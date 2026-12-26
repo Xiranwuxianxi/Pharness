@@ -70,9 +70,22 @@ test('service.mjs 递归依赖的所有本地模块与资源都在 bundle.resour
   }
   // 抽查关键依赖确实被收集到，避免解析正则失效时测试空转。
   for (const name of ['gateway.mjs', 'router.mjs', 'learning.mjs', 'knowledge.mjs', 'memory.mjs',
-    'store.mjs', 'context.mjs', 'cast.mjs', 'cast-output.mjs', 'ocr.ps1']) {
+    'store.mjs', 'context.mjs', 'cast.mjs', 'cast-output.mjs', 'assistants-process.mjs', 'assistants-acp.mjs', 'ocr.ps1']) {
     assert.ok(required.has(join(here, name)), '未收集到依赖: ' + name)
   }
+})
+
+test('Node assistant modules are required by both launchers and never served as pages', () => {
+  const server = readFileSync(join(here, 'server.mjs'), 'utf8')
+  const desktop = readFileSync(join(root, 'src-tauri/src/main.rs'), 'utf8')
+  for (const name of ['assistants-process.mjs', 'assistants-acp.mjs']) {
+    assert.ok(server.includes("'" + name + "'"))
+    assert.ok(desktop.includes('"apps/projects/' + name + '"'))
+    assert.ok(covered(join(here, name)))
+    assert.ok(!server.includes("['/" + name + "'"))
+  }
+  const cast = readFileSync(join(here, 'cast.mjs'), 'utf8')
+  assert.doesNotMatch(cast, /cast\.py|vendor\/agent-cast|\bpython\b/i)
 })
 
 test('vendor/agent-cast/cast.py 存在且随 vendor 目录打包', () => {

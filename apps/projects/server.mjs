@@ -4,6 +4,8 @@ import {fileURLToPath} from 'node:url'
 import {execFile} from 'node:child_process'
 import {service} from './service.mjs'
 const initial=fileURLToPath(new URL('../../',import.meta.url))
+// Backend resources are required at startup, and are never added to the HTTP page whitelist.
+for(const name of ['assistants-process.mjs','assistants-acp.mjs'])readFileSync(new URL('./'+name,import.meta.url))
 const api=service(initial,process.env.PHARNESS_TEST_DB||undefined)
 // The page set is fixed and small, so read it once. Restart to pick up edits.
 const pages=new Map([['/','index.html','text/html'],['/style.css','style.css','text/css'],['/app.js','app.js','text/javascript'],

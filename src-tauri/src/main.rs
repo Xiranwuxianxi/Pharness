@@ -16,6 +16,10 @@ use std::{
 use tauri::Manager;
 
 const GONE: &str = "服务已退出，请检查运行环境";
+const ASSISTANT_MODULES: [&str; 2] = [
+    "apps/projects/assistants-process.mjs",
+    "apps/projects/assistants-acp.mjs",
+];
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -167,6 +171,11 @@ fn node_path(path: &Path) -> PathBuf {
 impl Service {
     fn start(root: &Path) -> io::Result<(Arc<Self>, Worker)> {
         let root = &node_path(root);
+        for name in ASSISTANT_MODULES {
+            if !root.join(name).is_file() {
+                return Err(io::Error::new(io::ErrorKind::NotFound, format!("Missing backend resource: {name}")));
+            }
+        }
         let mut cmd = Command::new(root.join(if cfg!(windows) {
             "runtime/node.exe"
         } else {

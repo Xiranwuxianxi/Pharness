@@ -1,30 +1,51 @@
 import {cleanAnswer,safeError} from './cast-output.mjs'
-import {execFile} from 'node:child_process'
-import {promisify} from 'node:util'
-import {existsSync,statSync,readFileSync,mkdirSync,mkdtempSync,writeFileSync,readdirSync,unlinkSync,rmdirSync} from 'node:fs'
-import {dirname,join,delimiter,isAbsolute} from 'node:path'
+import {execFileSync} from 'node:child_process'
+import {existsSync,statSync,readFileSync,mkdirSync,mkdtempSync,writeFileSync,readdirSync,unlinkSync,rmdirSync,renameSync} from 'node:fs'
+import {dirname,join,isAbsolute} from 'node:path'
 import {tmpdir,homedir} from 'node:os'
-import {fileURLToPath} from 'node:url'
 import {storagePath} from './store.mjs'
 import {PARTNER_GUIDE} from './context.mjs'
-const run=promisify(execFile)
-const base=dirname(fileURLToPath(import.meta.url))
-const vendor=join(base,'../../vendor/agent-cast')
-const win=process.platform==='win32'
+import {which,newest,win,resolveCommand,runProcess,memberEnv,callCli} from './assistants-process.mjs'
+import {callAcp} from './assistants-acp.mjs'
 export const config=join(dirname(storagePath()),'agents','config.json')
-const options={cwd:tmpdir(),windowsHide:true,timeout:145000,maxBuffer:1024*1024,env:{...process.env,PYTHONUTF8:'1',AGENT_CAST_CONFIG:config,AGENT_CAST_TIMEOUT:'2'}}
-function locate(names){
- for(const dir of (process.env.PATH||'').split(delimiter)){
-   if(!dir||!isAbsolute(dir))continue
-   for(const name of names){
-     const candidate=join(dir,name)
-     if(existsSync(candidate))return candidate
-   }
+const kinds=new Set(['codex','claude','agy','zcode','openclaw','acp'])
+// Keep the established member ids and command-line entry points, without running a scanner.
+const registry=[
+ ['codex','GPT','codex',['codex'],['/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex','~/AppData/Roaming/npm/codex.cmd'],[],['login']],
+ ['claude','Claude','claude',['claude'],['~/Library/Application Support/Claude/claude-code/*/*/claude.app/Contents/MacOS/claude','~/.claude/local/claude','~/.local/bin/claude.exe','~/AppData/Roaming/npm/claude.cmd','~/AppData/Roaming/Claude/claude-code/*/*/claude.exe'],[],['auth','login']],
+ ['antigravity','Gemini','agy',['agy'],['~/AppData/Local/Programs/Antigravity/resources/app/bin/agy.cmd','~/.local/bin/agy.exe']],
+ ['gemini','Gemini CLI','acp',['gemini'],[],['--acp']],
+ ['grok','Grok Build','acp',['grok'],[],['agent','stdio'],['login']],
+ ['opencode','OpenCode','acp',['opencode'],[],['acp']],
+ ['hermes','Hermes','acp',['hermes'],[],['acp']],
+ ['openclaw','OpenClaw','openclaw',['openclaw']],
+ ['pi','pi','acp',['pi-acp']],
+ ['dsh','DeepSeek Harness','acp',['dsh'],[],['--profile','acp']],
+ ['zcode','ZCode','zcode',['zcode'],['/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs','~/AppData/Local/Programs/ZCode/resources/glm/zcode.cjs'],[],['login']],
+ ['codebuddy','CodeBuddy','acp',['codebuddy','cbc'],[],['--acp']],
+ ['qwen','通义千问','acp',['qwen'],[],['--acp']],
+ ['kimi','Kimi Code','acp',['kimi'],[],['acp'],['login']],
+ ['minimax','MiniMax','acp',['mcode'],[],['acp'],['login']]
+]
+function loadConfig(){
+ if(!existsSync(config))return {members:{},tested:{},scenes:{}}
+ let data
+ try{data=JSON.parse(readFileSync(config,'utf8'))}catch{throw Error('助手配置无法读取，请检查 config.json')}
+ if(!data||typeof data!=='object'||!data.members||Array.isArray(data.members)||typeof data.members!=='object')throw Error('助手配置格式无效，请检查 config.json')
+ for(const [id,m] of Object.entries(data.members)){
+   if(!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(id)||!m||!kinds.has(m.kind)||!Array.isArray(m.cmd)||!m.cmd.length||m.cmd.some(x=>typeof x!=='string'||!x))throw Error('助手配置格式无效，请检查 config.json')
  }
+ return {...data,tested:data.tested||{},scenes:data.scenes||{}}
 }
-const python=locate(win?['python.exe','python3.exe']:['python3','python'])
+function saveConfig(data){
+ const dir=dirname(config)
+ mkdirSync(dir,{recursive:true,mode:0o700})
+ const temp=join(dir,`.config-${process.pid}-${crypto.randomUUID()}.tmp`)
+ try{writeFileSync(temp,JSON.stringify(data,null,2)+'\n',{mode:0o600,flag:'wx'});renameSync(temp,config)}
+ finally{try{unlinkSync(temp)}catch{}}
+}
 function piArgs(){
- const pi=locate(win?['pi.exe','pi.cmd']:['pi'])
+ const pi=which('pi')
  if(!pi)return
  if(!pi.toLowerCase().endsWith('.cmd'))return [pi]
  for(const pkg of ['@earendil-works','@mariozechner'])for(const f of ['dist/bundle/cli.js','dist/cli.js']){
@@ -34,39 +55,44 @@ function piArgs(){
 }
 // 告诉助手登记的桌面 MCP 服务当前属于哪个对话。没有对话时写空串，避免沿用外层进程的值。
 export function castEnv(meta={}){
- return {...options.env,PHARNESS_CHAT:String(meta.chat??''),PHARNESS_PROJECT:meta.project==null?'':String(meta.project)}
-}
-function cast(args,env=options.env){
- if(!python)throw Error('agent-cast 需要 Python 3，请安装后重新扫描')
- return run(python,[join(vendor,'cast.py'),...args],{...options,env})
+ return {...process.env,AGENT_CAST_CONFIG:config,AGENT_CAST_TIMEOUT:'2',PHARNESS_CHAT:String(meta.chat??''),PHARNESS_PROJECT:meta.project==null?'':String(meta.project)}
 }
 let lastAgents
 export async function discover(){
- const dir=dirname(config)
- mkdirSync(dir,{recursive:true,mode:0o700})
  const notices=[]
- if(python){
-   try{
-    await cast(['setup']).catch(e=>{if(!e.stderr?.includes('没找到登记过'))throw e})
-    const known=existsSync(config)?JSON.parse(readFileSync(config,'utf8')).members:{}
+ let data={members:{}}
+ try{
+    data=loadConfig()
+    let changed=false
+    for(const [id,short,kind,find,paths=[],args=[],login=[]] of registry){
+      const file=find.map(n=>which(n)).find(Boolean)||paths.map(newest).find(Boolean)
+      if(!file)continue
+      let usable=false
+      try{resolveCommand(data.members[id]?.cmd);usable=true}catch{}
+      if(!data.members[id]){data.members[id]={kind,cmd:[file,...args],short,label:short,login};changed=true}
+      else if(!usable){data.members[id].cmd=[file,...args];changed=true}
+    }
     if(win){
       const local=process.env.LOCALAPPDATA||join(homedir(),'AppData/Local')
       const cli=join(process.env.APPDATA||join(homedir(),'AppData/Roaming'),'rune-opencode.stable/cli')
       const versions=existsSync(cli)?readdirSync(cli).sort((a,b)=>b.localeCompare(a,'en',{numeric:true})):[]
       const targets=[
-        ['dsh',[process.env.PHARNESS_DSH,locate(win?['dsh.cmd','dsh.exe']:['dsh']),join(local,'Programs/DeepSeek Harness/resources/runtime/cli/bin/dsh.cmd')],'--profile','acp'],
-        ['opencode',[process.env.PHARNESS_OPENCODE,locate(win?['opencode-cli.exe','opencode.exe','opencode.cmd']:['opencode']),...versions.map(x=>join(cli,x,'opencode-cli.exe'))],'acp']
+        ['dsh',[process.env.PHARNESS_DSH,which('dsh'),join(local,'Programs/DeepSeek Harness/resources/runtime/cli/bin/dsh.cmd')],'--profile','acp'],
+        ['opencode',[process.env.PHARNESS_OPENCODE,which('opencode-cli')||which('opencode'),...versions.map(x=>join(cli,x,'opencode-cli.exe'))],'acp']
       ]
       for(const [id,paths,...args] of targets){
         const file=paths.find(x=>x&&existsSync(x))
-        if(file&&(!known[id]||!existsSync(known[id].cmd[0])))await cast(['member',id,'acp','--',file,...args])
+        let usable=false
+        try{resolveCommand(data.members[id]?.cmd);usable=true}catch{}
+        if(file&&!usable){data.members[id]={...data.members[id],kind:'acp',cmd:[file,...args]};changed=true}
       }
     }
-   }catch(e){notices.push(safeError(e))}
- }else notices.push('未发现 Python，agent-cast 暂不可用')
- const members=python&&existsSync(config)?JSON.parse(readFileSync(config,'utf8')).members:{}
+    if(changed)saveConfig(data)
+ }catch(e){notices.push(safeError(e))}
+ const members=data.members
  const agents=Object.entries(members).map(([id,m])=>({id,label:({dsh:'DeepSeek Harness',opencode:'OpenCode',antigravity:'Gemini · Antigravity'})[id]||m.short||id,mode:m.kind}))
  if(!members.pi&&piArgs())agents.push({id:'pi-direct',label:'Pi',mode:'CLI'})
+ if(!agents.length)notices.push('未找到已配置的本机助手，请安装助手 CLI 后重新扫描')
  lastAgents=agents
  return {agents,notices}
 }
@@ -103,7 +129,7 @@ export function prepare(id,text,image='',dir=''){
  }catch(e){cleanup();throw e}
  return {real,workspace,task,text,cleanup}
 }
-// 只读问答结束时 agent-cast 会比对目录，发现变动即以退出码 3 结束，但回答已经输出。
+// 只读问答结束时比对目录，发现变动即以退出码 3 结束，但回答已经输出。
 // 使用真实目录时，用户自己保存文件也会触发，因此保留回答并附上提醒。
 export function flaggedAnswer(e,real){
  if(!real||e?.code!==3)return ''
@@ -123,25 +149,101 @@ export function promptWithContext(text,context){
  parts.push('Current user message:\n'+text)
  return parts.join('\n\n')
 }
+function snapshot(folder){
+ const excluded=new Set(['.git','node_modules','__pycache__','.venv','venv','.pytest_cache'])
+ function stamp(file){try{const s=statSync(join(folder,file),{bigint:true});return [String(s.size),String(s.mtimeNs)]}catch{return null}}
+ const git=which('git')
+ if(git)try{
+   const args=['--no-optional-locks','-C',folder,'-c','core.quotePath=false']
+   const options={encoding:'utf8',windowsHide:true,timeout:5000,maxBuffer:1024*1024,stdio:['ignore','pipe','ignore']}
+   const status=execFileSync(git,[...args,'status','--porcelain','-uall','-z'],options).split('\0')
+   let head=''
+   try{head=execFileSync(git,[...args,'rev-parse','HEAD'],options).trim()}catch{}
+   const files=[]
+   for(let i=0;i<status.length;i++){
+     const entry=status[i]
+     if(entry.length<=3)continue
+     const code=entry.slice(0,2),path=entry.slice(3)
+     files.push([path,code,stamp(path)])
+     if(/[RC]/.test(code)&&status[i+1]){const old=status[++i];files.push([old,code+'<-',stamp(old)])}
+   }
+   return JSON.stringify([head,files.sort((a,b)=>a[0].localeCompare(b[0]))])
+ }catch{}
+ const files=[]
+ function walk(rel){
+   for(const e of readdirSync(join(folder,rel),{withFileTypes:true})){
+     const path=join(rel,e.name)
+     if(e.isSymbolicLink())continue
+     if(e.isDirectory()){if(!excluded.has(e.name))walk(path)}
+     else if(e.name!=='.DS_Store')files.push([path,stamp(path)])
+   }
+ }
+ walk('')
+ return JSON.stringify(files.sort((a,b)=>a[0].localeCompare(b[0])))
+}
+function loadState(){
+ try{return JSON.parse(readFileSync(join(dirname(config),'state.json'),'utf8'))}catch{return {rounds:{},failed:{}}}
+}
+function noteResult(id,error){
+ const state=loadState();state.failed||={}
+ if(error)state.failed[id]={at:Date.now()/1000,why:safeError(error)}
+ else delete state.failed[id]
+ // State is advisory. A read-only configuration directory must not discard an answer.
+ try{writeFileSync(join(dirname(config),'state.json'),JSON.stringify(state)+'\n',{mode:0o600})}catch{}
+}
 export async function ask(id,text,image='',dir='',meta={}){
  if(typeof text!=='string'||!text.trim()||text.length>16000)throw Error('请输入 1 至 16000 个字符')
  const agents=lastAgents||(await discover()).agents
  if(!agents.some(a=>a.id===id))throw Error('请重新扫描本机助手')
  let job
- const env=castEnv(meta)
+ let dispatched=false
  try{
+   const timeoutMs=Number(process.env.PHARNESS_ASSISTANT_TIMEOUT_MS||120000)
+   if(!Number.isFinite(timeoutMs)||timeoutMs<=0||timeoutMs>2147483647)throw Error('助手超时配置无效')
+   const env=castEnv(meta)
    job=prepare(id,promptWithContext(text,meta.context),image,dir)
    if(id==='pi-direct'){
-     const [exe,...args]=piArgs()
-     const cp=run(exe,[...args,'--print','--no-session','--no-tools','--no-extensions','--no-skills','--no-context-files'],{...options,env,cwd:job.workspace})
-     cp.child.stdin.on('error',()=>{});cp.child.stdin.end(job.text)
-     return (await cp).stdout.trim()
+     const cmd=piArgs()
+     if(!cmd)throw Error('找不到助手程序，请重新扫描本机助手')
+     const result=await runProcess({args:[...cmd,'--print','--no-session','--no-tools','--no-extensions','--no-skills','--no-context-files'],env,cwd:job.workspace,input:job.text,timeoutMs,signal:meta.signal})
+     if(result.code!==0)throw Object.assign(Error('助手运行失败：'),result)
+     return cleanAnswer(result.stdout)
    }
-   const {stdout}=await cast(['run','ask',job.workspace,job.task,'--to',id],env)
-   return cleanAnswer(stdout)
+   const data=loadConfig(),saved=data.members[id]
+   if(!saved)throw Error('助手未配置，请重新扫描本机助手')
+   if(data.tested[id]&&!data.tested[id].answers)throw Error('助手上次检查未通过，请修复后重新测试')
+   const previous=loadState().failed?.[id]
+   const cooldown=Number(process.env.AGENT_CAST_RETRY_COOLDOWN??300)
+   if(previous&&Date.now()/1000>=previous.at&&Date.now()/1000-previous.at<cooldown)throw Error('助手刚调用失败，请稍后重试或检查登录状态')
+   const own=data.scenes.ask?.set?.[id]||{}
+   const member={...saved,model:own.model||saved.model||'',effort:own.effort||saved.effort||'',firm:Boolean(own.effort||saved.effort)}
+   const childEnv=memberEnv(member,env)
+   // This is the old ask scene's read-only policy and one-shot task framing.
+   const prompt=['[Runtime constraints] Read only: you may read files and run commands to inspect the current state. Do not modify files, commit, push, change external state, or delegate to another assistant.',
+     'Another assistant is asking on behalf of the user. Answer directly. Mark facts as checked or inferred; state uncertainty and do not invent facts. Put the answer in your final reply.',
+     'Project directory: '+job.workspace,'Task:\n'+job.text].join('\n\n')
+   const before=snapshot(job.workspace)
+   dispatched=true
+   const got=member.kind==='acp'
+     ?await callAcp({cmd:member.cmd,model:member.model,effort:member.effort,firm:member.firm,env:childEnv,cwd:job.workspace,prompt,timeoutMs,signal:meta.signal})
+     :await callCli({member,env:childEnv,cwd:job.workspace,prompt,timeoutMs,signal:meta.signal,scratch:dirname(job.task)})
+   const answer=cleanAnswer(got.answer)
+   if(!answer)throw Error('助手未返回有效结果，请检查本机助手状态。')
+   const changed=before!==snapshot(job.workspace)
+   noteResult(id)
+   try{
+     const latest=loadConfig()
+     if(latest.members[id]){latest.tested[id]={...latest.tested[id],at:new Date().toISOString().slice(0,10),answers:true};saveConfig(latest)}
+   }catch{}
+   if(changed||got.problems?.length){
+     const message='只读运行检查发现异常，请核对工作目录和回答'
+     throw Object.assign(Error(message),{code:3,stdout:answer,stderr:message})
+   }
+   return answer
  }catch(e){
    const answer=flaggedAnswer(e,job?.real)
    if(answer)return answer
+   if(dispatched&&e?.code!==3)noteResult(id,e)
    throw Error(safeError(e))
  }finally{job?.cleanup()}
 }
