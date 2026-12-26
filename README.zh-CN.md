@@ -32,7 +32,7 @@
 | 关注点 | 在 Pharness 里可以做什么 |
 | :--- | :--- |
 | **项目与对话** | 按项目管理任务、草稿和对话，让系统自动选模型，或将请求交给指定的本机 CLI 助手。 |
-| **知识与记忆** | 核验来源后将笔记以 Markdown 格式写入 Obsidian，按需只读查询 AgentsMemory。 |
+| **知识与记忆** | 核验来源后将笔记以 Markdown 格式写入本地笔记目录，按需只读查询 AgentsMemory。 |
 | **数据与隐私** | 历史记录保存在本机 SQLite，无遥测。[查看哪些请求会联网](#网络与外发边界)。 |
 | **桌面操控** | 助手在后台操作支持的窗口，不占用你的键鼠，也不抢前台。 |
 | **轻量桌面端** | 复用系统 WebView。中英双语界面与自动更新均未新增 npm 或 Rust 依赖。 |
@@ -123,7 +123,7 @@ v0.8 实测数据（Windows 11、Node 24.19、调试构建、独立数据目录�
 - **模型侧**：兼容任何提供 `/models` 与 `/chat/completions` 接口的 OpenAI 风格文本服务。导入一次服务地址和 Key，自动发现模型并保存在本地，重启直接可用。同名模型按服务商区分，按任务分级自动选模，并展示上次请求的用量与耗时。
 - **模型列表**支持手动添加模型、修改路由属性、启停、删除与刷新对账；遇到 `401`/`403` 自动将连接标记为过期、清除密钥并停止参与路由，遇到 `404`/`410` 自动将已下架模型移出列表。
 - **助手侧**：内嵌 [agent-cast](https://github.com/KKKKhazix/khazix-skills/tree/main/agent-cast)（MIT 授权），兼容 Claude Code、DeepSeek Harness、Gemini / Antigravity、OpenCode 等多种本机 CLI 助手。助手「发现」与「可用性」分开判断；Pi 在没有 ACP 时支持只读文本直连。运行依赖本机 Python 3 以及各助手自身的安装与登录。
-- **知识库侧**：确认核验后直接写入 Obsidian Vault 的标准 Markdown 与本地附件，应用关闭后依然可以脱离 Pharness 独立阅读与维护，不锁定专有格式。
+- **知识库侧**：确认核验后直接写入本地笔记目录的标准 Markdown 与本地附件，应用关闭后依然可以脱离 Pharness 独立阅读与维护，不锁定专有格式。
 
 ### 3. 按项目和对话隔离工作
 
@@ -136,7 +136,7 @@ v0.8 实测数据（Windows 11、Node 24.19、调试构建、独立数据目录�
 
 - **不打包浏览器内核**：Tauri 2 复用操作系统 WebView，不把一整套 Chromium 塞进安装包。
 - **直接复用 CLI**：内嵌的 `agent-cast` 只是一个单文件 Python 脚本（`vendor/agent-cast/cast.py`），直接复用你本机已经装好的助手 CLI，不额外部署一套调度服务。
-- **依赖克制、数据简单**：打包只通过 `scripts/prepare.mjs` 暂存一个 Node 24 运行时，双语界面与自动更新均未新增任何 npm 或 Rust 第三方依赖；工作记录保存在 SQLite，核验后的笔记和附件保存在 Obsidian 目录。
+- **依赖克制、数据简单**：打包只通过 `scripts/prepare.mjs` 暂存一个 Node 24 运行时，双语界面与自动更新均未新增任何 npm 或 Rust 第三方依赖；工作记录保存在 SQLite，核验后的笔记和附件保存在本地笔记目录。
 
 ### 5. 本地存储与外发边界
 
@@ -164,7 +164,7 @@ v0.8 实测数据（Windows 11、Node 24.19、调试构建、独立数据目录�
 flowchart TD
     shell["Tauri 2"] <-->|stdio · JSON| svc["Node.js 24"]
     svc <--> db[("SQLite")]
-    svc -->|核验后写入| vault["Obsidian Vault"]
+    svc -->|核验后写入| notes["本地笔记"]
     mem["AgentsMemory"] -->|只读| svc
     svc <--> route["模型路由"]
     route <--> api["OpenAI 兼容接口<br/>/models<br/>/chat/completions"]
@@ -189,7 +189,7 @@ flowchart TD
 | **提示词优化（v0.10）** | 输入框旁「优化提示词」入口；只编辑提示词，不执行原任务、不写入对话历史、不派发本机助手；支持一键优化与先提问澄清，并在遇到不确定事实时经 Bing RSS 检索核验。 |
 | **模型路由** | 兼容 `/models` 与 `/chat/completions`；导入一次自动发现并本地持久化；多服务商并存与同名模型区分；手动增改启停删除、刷新对账、过期清理与下架移除；按任务分级自动选模，显示上次请求用量与耗时。 |
 | **本机助手** | 通过 `npm run agents` 查看发现的入口；桌面端按次确认后发送；内嵌 `agent-cast` 兼容多家本机 CLI 助手（可按 PATH 自动发现，也可用 `PHARNESS_DSH`、`PHARNESS_OPENCODE` 指定可执行文件），Pi 无 ACP 时支持只读文本直连。 |
-| **个人知识库** | 从消息点击「收藏到知识库」，或新建摘录、粘贴图片（本机 OCR 识别）；核对文字、分类、出处并填写核验依据后，写入 Obsidian Vault 的 `Pharness/主题/` 目录。 |
+| **个人知识库** | 从消息点击「收藏到知识库」，或新建摘录、粘贴图片（本机 OCR 识别）；核对文字、分类、出处并填写核验依据后，写入本地笔记目录的 `Pharness/主题/` 目录。 |
 | **共享记忆** | 绑定本机 AgentsMemory 根目录，只读查找用户文档与活跃任务，随时可断开，不向记忆库回写内容。 |
 | **桌面操控（v0.11 / v0.12）** | 让本机助手查看窗口与界面结构、截图、点击、输入、快捷键与滚动；授权一次后自动执行；应用级后台定向输入，不占用本机键鼠与前台；Windows 和 Linux X11 坐标点击经 `expect` 核对控件；密码框禁止输入、敏感文本打码、本地资料夹占位符、截图不可逆涂黑；高危自动拦截；本地审计与一键停止；Windows / macOS / Linux 三平台适配。 |
 | **双语界面（v0.13）** | 全应用中英双语（默认英文），可在「权限与设置」即时切换简体中文；语言保存在本机 SQLite（`prefs.lang`），桌面版与浏览器版共享。 |
@@ -372,7 +372,7 @@ claude mcp add pharness-desktop -- node "<安装目录>/apps/projects/desktop-mc
 
 ### 个人知识库与共享记忆
 
-- **Obsidian Vault**：默认路径为当前用户主目录下的 `~/Pharness/Vault`，首次启动自动创建并登记为默认 Vault，也可在知识库页面绑定已有 Vault 目录。核验确认后，笔记与附件写入 `Pharness/主题/` 目录；发布后请直接在 Obsidian 中维护，Pharness 不做双向同步。
+- **本地笔记目录**：默认使用 Pharness 应用数据目录下的 `notes`（首次启动自动创建），也可在知识库页面绑定已有目录。核验确认后，笔记与附件写入 `Pharness/主题/` 目录，为纯本地 Markdown；发布后可直接用任意文本编辑器维护，Pharness 不做双向同步。
 - **AgentsMemory**：可在界面中绑定本地 AgentsMemory 根目录（含 `10_user` 与 `30_tasks`；开发版也可在 Git 忽略的 `.local/settings.json` 中通过 `agentsMemory` 字段指定，初次绑定后以数据库记录为准），仅作只读查询，随时可断开。
 
 ## 数据与隐私

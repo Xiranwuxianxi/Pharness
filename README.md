@@ -32,7 +32,7 @@
 | Focus | What you can do |
 | :--- | :--- |
 | **Projects** | Keep tasks, drafts and chats together. Route a prompt to a model or choose an installed CLI assistant. |
-| **Knowledge** | Review sources before saving Markdown to Obsidian. Search AgentsMemory in read-only mode. |
+| **Knowledge** | Review sources before saving Markdown notes to the local notes folder. Search AgentsMemory in read-only mode. |
 | **Privacy** | Keep history in local SQLite with no telemetry. [See what leaves your machine](#network-and-outbound-requests). |
 | **Desktop control** | Work in the foreground while an assistant operates a supported window in the background, leaving your mouse and keyboard free. |
 | **Desktop app** | The app uses the system WebView. The bilingual UI and auto-updater add no npm or Rust dependencies. |
@@ -123,7 +123,7 @@ Measured v0.8 benchmarks (Windows 11, Node 24.19, debug build, isolated data dir
 - **Model routing** supports OpenAI-compatible text APIs with `/models` and `/chat/completions`. Enter a base URL and key once. Pharness discovers models, saves them locally and distinguishes identical names by provider. It routes tasks by tier and shows token usage and latency for the last request.
 - **Catalog management** lets you add, enable, disable or delete models, edit routing attributes and reconcile the list on refresh. A `401`/`403` expires the connection, clears the key and stops routing to it. A `404`/`410` removes a delisted model.
 - **Local assistants**: Bundles [agent-cast](https://github.com/KKKKhazix/khazix-skills/tree/main/agent-cast) (MIT license) to work with Claude Code, DeepSeek Harness, Gemini / Antigravity, OpenCode, and other local CLI assistants. Assistant discovery and availability are evaluated separately; Pi supports read-only plain-text direct calls when ACP is unavailable. Execution relies on a local Python 3 installation and each assistant's own installation and login.
-- **Knowledge base**: After verification, Pharness writes standard Markdown notes and local attachments directly to an Obsidian Vault. Even if you close or stop using Pharness, your notes remain standalone and portable with no proprietary lock-in.
+- **Knowledge base**: After verification, Pharness writes standard Markdown notes and local attachments to its own local notes folder. Even if you close or stop using Pharness, your notes remain standalone and portable with no proprietary lock-in.
 
 ### 3. Project and conversation isolation
 
@@ -136,7 +136,7 @@ Measured v0.8 benchmarks (Windows 11, Node 24.19, debug build, isolated data dir
 
 - **No bundled browser engine**: Tauri 2 reuses the OS WebView instead of shipping a full Chromium runtime.
 - **No redundant runtime layers**: The bundled `agent-cast` adapter is a single Python script (`vendor/agent-cast/cast.py`) that invokes your already-installed CLI assistants directly without running an extra orchestration daemon.
-- **Restrained dependencies and simple storage**: Packaging stages only a Node 24 runtime via `scripts/prepare.mjs` alongside lightweight repository modules—bilingual support and auto-updating add zero external npm or Rust dependencies. SQLite holds workspace records. Verified notes and attachments live in your Obsidian Vault.
+- **Restrained dependencies and simple storage**: Packaging stages only a Node 24 runtime via `scripts/prepare.mjs` alongside lightweight repository modules—bilingual support and auto-updating add zero external npm or Rust dependencies. SQLite holds workspace records. Verified notes and attachments live in the local notes folder.
 
 ### 5. Local storage and explicit network access
 
@@ -164,7 +164,7 @@ The desktop shell exchanges one JSON object per line with the Node service. The 
 flowchart TD
     shell["Tauri 2"] <-->|stdio · JSON| svc["Node.js 24"]
     svc <--> db[("SQLite")]
-    svc -->|verified notes| vault["Obsidian Vault"]
+    svc -->|verified notes| notes["Local Notes"]
     mem["AgentsMemory"] -->|read only| svc
     svc <--> route["Model router"]
     route <--> api["OpenAI-compatible API<br/>/models<br/>/chat/completions"]
@@ -189,7 +189,7 @@ The browser edition uses `server.mjs` and local HTTP. It shares the database and
 | **Prompt Optimization (v0.10)** | Available next to the composer. Edits prompts only without running tasks, writing to chat history, or dispatching local assistants; supports One-click optimize and Ask clarifying questions first, with Bing RSS factual checks when needed. |
 | **Model Routing** | OpenAI-compatible `/models` and `/chat/completions`; import once to auto-discover and persist locally; multi-provider support with provider-scoped duplicate names; manual add/edit/enable/disable/delete, refresh reconciliation, expiry cleanup, and delisted removal; task-tiered auto-selection with token usage and latency display. |
 | **Local Assistants** | Inspect discovered entries via `npm run agents`; desktop app confirms before sending; bundles `agent-cast` for multiple local CLI assistants (auto-discovered via `PATH` or overridden via `PHARNESS_DSH` / `PHARNESS_OPENCODE`); read-only text fallback for Pi without ACP. |
-| **Personal Knowledge Base** | Collect from any message via "Save to Knowledge", or create new excerpts and paste images (with local OCR); review text, category, source, and verification evidence before writing to `Pharness/<Topic>/` in your Obsidian Vault. |
+| **Personal Knowledge Base** | Collect from any message via "Save to Knowledge", or create new excerpts and paste images (with local OCR); review text, category, source, and verification evidence before writing to `Pharness/<Topic>/` under the local notes folder. |
 | **Shared Memory** | Bind a local AgentsMemory root folder for read-only lookup of user docs and active tasks; disconnect anytime; never writes back to the memory repository. |
 | **Desktop Control (v0.11 / v0.12)** | Let local assistants inspect windows and UI trees, take redacted screenshots, click, type, press keys, and scroll in the background without stealing your mouse, keyboard, or foreground focus; Windows and Linux X11 verify coordinate clicks via `expect`; password blocking, text masking, Local Profile placeholders, irreversible screenshot redaction, high-risk auto-blocking, local audit log, and one-click Stop across Windows, macOS, and Linux. |
 | **Bilingual UI (v0.13)** | Full English and Simplified Chinese interface (defaults to English). Switch instantly in Permissions & Settings; stored in local SQLite (`prefs.lang`) and shared between desktop and browser editions. |
@@ -372,7 +372,7 @@ claude mcp add pharness-desktop -- node "<install-dir>/apps/projects/desktop-mcp
 
 ### Personal Knowledge Base and Shared Memory
 
-- **Obsidian Vault**: Defaults to `~/Pharness/Vault` under your home directory (created and registered automatically on first launch), or bind any existing Vault directory on the Knowledge Base page. Verified notes and attachments are written under `Pharness/<Topic>/`. After publishing, maintain them directly in Obsidian—Pharness does not perform two-way sync.
+- **Local Notes Folder**: Defaults to the `notes` folder under the Pharness app data directory (created and registered automatically on first launch), or bind any existing folder on the Knowledge Base page. Verified notes and attachments are written under `Pharness/<Topic>/` as plain local Markdown. After publishing, you can edit the files directly with any text editor—Pharness does not perform two-way sync.
 - **AgentsMemory**: Bind a local AgentsMemory root folder (containing `10_user` and `30_tasks`) in the UI—or in dev mode via the gitignored `.local/settings.json` `agentsMemory` field (once bound, the database record takes precedence). Access is strictly read-only and can be disconnected anytime.
 
 ## Data and Privacy

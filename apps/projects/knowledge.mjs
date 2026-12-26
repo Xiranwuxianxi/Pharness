@@ -54,7 +54,7 @@ function inspectDirectory(path) {
   }
   return identity(info)
 }
-function inspectVault(input,create=false) {
+function inspectNotesDir(input,create=false) {
   if(!isAbsolute(input) || (process.platform==='win32' && !/^[A-Za-z]:[\\/]/.test(input)))throw Error('请选择已有的本机绝对路径')
   const path=resolve(input)
   let current=parse(path).root
@@ -71,14 +71,14 @@ function inspectVault(input,create=false) {
     }
     return {path,identity:inspectDirectory(path)}
   } catch(e) {
-    if(e.code)throw Error('Vault 目录不存在或无法访问')
+    if(e.code)throw Error('笔记目录不存在或无法访问')
     throw e
   }
 }
 function publicationFolder(binding,topic) {
-  if(!binding)throw Error('请先绑定 Obsidian Vault')
+  if(!binding)throw Error('请先绑定笔记目录')
   const checkRoot=()=>{
-    if(inspectVault(binding.path).identity!==binding.identity)throw Error('Vault 目录已变更，请重新绑定')
+    if(inspectNotesDir(binding.path).identity!==binding.identity)throw Error('笔记目录已变更，请重新绑定')
   }
   checkRoot()
   const folders=new Map()
@@ -98,7 +98,7 @@ function publicationFolder(binding,topic) {
   return {dir,check}
 }
 function literal(text) {
-  // User, webpage and model content must not turn into active Obsidian embeds.
+  // User, webpage and model content must not turn into active Markdown or wiki-link embeds.
   let length=3
   for(const match of text.matchAll(/`+/g))length=Math.max(length,match[0].length+1)
   const fence='`'.repeat(length)
@@ -109,7 +109,7 @@ function markdown(item,evidence,imageName) {
   const lines=['# '+title,'核验时间 '+new Date().toISOString(),
     '## 来源',literal(item.source),'## 核验依据',literal(evidence),
     '## 原文',item.text?literal(item.text):'原始内容为图片。']
-  if(imageName)lines.push('## 原图','![['+imageName+']]')
+  if(imageName)lines.push('## 原图','![原图]('+imageName+')')
   lines.push('## 模型整理（可编辑）',item.summary?literal(item.summary):'暂无整理内容。')
   lines.push('## 回顾与练习','- [ ] 合上笔记后，用自己的话复述这条内容。\n- [ ] 举一个具体应用或反例。\n- [ ] 重看出处，说明哪些条件会改变结论。')
   return lines.join('\n\n')+'\n'
@@ -136,7 +136,7 @@ export function knowledge(file,options={}){
   let vaultNotice=''
   if(options.defaultVault && !vault()){
     try{
-      const current=inspectVault(field(options.defaultVault,4096,true),true)
+      const current=inspectNotesDir(field(options.defaultVault,4096,true),true)
       db.prepare('INSERT OR IGNORE INTO kb_vault VALUES(1,?,?)').run(current.path,current.identity)
     } catch(e){
       // 默认目录不可用（例如被符号链接重定向）不应阻止整个服务启动；提示用户手动绑定。
@@ -152,7 +152,7 @@ export function knowledge(file,options={}){
     }
     if(a.op==='kbGet')return get(a.id)
     if(a.op==='kbBind'){
-      const current=inspectVault(field(a.path,4096,true))
+      const current=inspectNotesDir(field(a.path,4096,true))
       db.prepare('INSERT OR REPLACE INTO kb_vault VALUES(1,?,?)').run(current.path,current.identity)
       vaultNotice=''
       return {vault:current.path}

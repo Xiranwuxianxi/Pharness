@@ -93,7 +93,7 @@ test('图片保存：校验文件头，发布时原样写出附件并在笔记�
   assert.deepEqual(readFileSync(pub.imagePath), pngBytes)
   const md = readFileSync(pub.path, 'utf8')
   assert.match(md, /原始内容为图片。/)
-  assert.ok(md.includes('![[' + pub.imagePath.split(/[\\/]/).pop() + ']]'))
+  assert.ok(md.includes('![原图](' + pub.imagePath.split(/[\\/]/).pop() + ')'))
   for (const f of walk(vault)) assert.ok(!relative(join(vault, 'Pharness'), f).startsWith('..'))
 })
 
@@ -132,7 +132,7 @@ test('绑定独立 Vault：必须是已存在的绝对路径，未绑定不能�
   const root = tmp()
   const kb = open(knowledge(join(root, 'kb.db')))
   const item = kb.handle({op: 'kbCapture', text: 'x', source: 's'})
-  assert.throws(() => kb.handle({op: 'kbPublish', id: item.id, verified: true, evidence: 'e'}), /请先绑定 Obsidian Vault/)
+  assert.throws(() => kb.handle({op: 'kbPublish', id: item.id, verified: true, evidence: 'e'}), /请先绑定笔记目录/)
   assert.throws(() => kb.handle({op: 'kbBind', path: 'relative/vault'}), /绝对路径/)
   assert.throws(() => kb.handle({op: 'kbBind', path: join(root, 'missing')}), /不存在或无法访问/)
   assert.ok(!existsSync(join(root, 'missing')), 'kbBind 不应创建目录')
@@ -184,7 +184,7 @@ test('禁止跨目录写：非法主题被拒，Vault 被替换后拒绝写入',
   // 替换 Vault 目录（同路径新目录）后发布必须失败
   renameSync(vault, join(root, 'moved'))
   mkdirSync(vault)
-  assert.throws(() => kb.handle({op: 'kbPublish', id: item.id, verified: true, evidence: 'e'}), /Vault 目录已变更/)
+  assert.throws(() => kb.handle({op: 'kbPublish', id: item.id, verified: true, evidence: 'e'}), /笔记目录已变更/)
   assert.deepEqual(walk(vault), [])
   assert.deepEqual(walk(join(root, 'moved')), [])
   assert.equal(kb.handle({op: 'kbGet', id: item.id}).status, 'inbox')

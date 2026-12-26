@@ -30,7 +30,7 @@ export async function knowledgeView(root,{rpc,escape:e,tell,desktop,seed,tab='li
  function renderLibrary(){
   const topics=[...new Set(data.items.map(x=>x.topic))]
   if(!topics.includes(topic))topic=''
-  page('<div class="top"><div>'+head(t('kb.title'),t('kb.subtitle'))+'</div>'+act('new',t('kb.newExcerpt'),'primary')+'</div>'+path('Obsidian',data.vault)+(data.vaultNotice?'<p class="vault-notice" role="alert">'+e(localize(data.vaultNotice))+'</p>':'')+
+  page('<div class="top"><div>'+head(t('kb.title'),t('kb.subtitle'))+'</div>'+act('new',t('kb.newExcerpt'),'primary')+'</div>'+path(t('kb.notesFolder'),data.vault)+(data.vaultNotice?'<p class="vault-notice" role="alert">'+e(localize(data.vaultNotice))+'</p>':'')+
   '<div class="kfilter">'+FILTERS.map(f=>act('filter',t('kb.filter.'+f),filter===f?'on':'',' data-filter="'+f+'"')).join('')+
   '<select aria-label="'+e(t('kb.topicLabel'))+'" id="k-topic"><option value="">'+e(t('kb.allTopics'))+'</option>'+topics.map(x=>'<option '+(x===topic?'selected':'')+'>'+e(x)+'</option>').join('')+'</select><input id="k-query" type="search" placeholder="'+e(t('kb.searchPlaceholder'))+'" value="'+e(query)+'"></div><div class="entries"></div>')
   draw()
