@@ -1,0 +1,9 @@
+.local/
+node_modules/
+target/
+.env
+.env.*
+!.env.example
+*.log
+src-tauri/runtime/
+src-tauri/gen/

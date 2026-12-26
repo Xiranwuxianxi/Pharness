@@ -1,0 +1,131 @@
+name: Desktop packages
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.id }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: windows-x64
+            runner: windows-2025
+            arch: x64
+            bundles: nsis
+          - id: macos-arm64
+            runner: macos-15
+            arch: arm64
+            bundles: dmg
+          - id: macos-x64
+            runner: macos-15-intel
+            arch: x64
+            bundles: dmg
+          - id: linux-x64
+            runner: ubuntu-22.04
+            arch: x64
+            bundles: deb,appimage
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          architecture: ${{ matrix.arch }}
+          package-manager-cache: false
+
+      - name: Install native Linux build tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y build-essential libssl-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev patchelf libfuse2 file xdg-utils
+
+      - name: Install pinned Rust and check native architecture
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          TOOLCHAIN=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
+          test -n "$TOOLCHAIN"
+          rustup toolchain install "$TOOLCHAIN" --profile minimal --no-self-update
+          rustup default "$TOOLCHAIN"
+          node -v
+          rustc -vV
+          node --input-type=module <<'JS'
+          import { execFileSync } from 'node:child_process'
+          import assert from 'node:assert/strict'
+          const host = execFileSync('rustc', ['-vV'], { encoding: 'utf8' }).match(/^host: (.+)$/m)[1]
+          assert.equal(process.arch, process.env.EXPECTED_ARCH)
+          assert.ok(host.startsWith(process.arch === 'arm64' ? 'aarch64-' : 'x86_64-'))
+          JS
+
+      - name: Test storage and stage the platform runtime
+        run: |
+          npm test
+          node scripts/prepare.mjs
+          node --input-type=module <<'JS'
+          import { existsSync, writeFileSync } from 'node:fs'
+          import { execFileSync } from 'node:child_process'
+          import assert from 'node:assert/strict'
+          const runtime = 'src-tauri/runtime/' + (process.platform === 'win32' ? 'node.exe' : 'node')
+          for (const path of ['apps/projects/public/index.html', 'apps/projects/public/app.js',
+              'apps/projects/public/style.css', 'vendor/agent-cast/cast.py', 'vendor/agent-cast/LICENSE']) {
+            assert.ok(existsSync(path), 'Missing file: ' + path)
+          }
+          const nodeLicense = await fetch('https://raw.githubusercontent.com/nodejs/node/' + process.version + '/LICENSE')
+          assert.ok(nodeLicense.ok, 'Could not get the license for the staged Node release')
+          writeFileSync('src-tauri/runtime/NODE-LICENSE.txt', await nodeLicense.text())
+          execFileSync(runtime, ['-e', 'require("node:sqlite")'], { stdio: 'inherit' })
+          JS
+
+      - name: Build native installer
+        env:
+          BUNDLES: ${{ matrix.bundles }}
+        run: npm exec --yes --package=@tauri-apps/cli@2 -- tauri build --ci --bundles "$BUNDLES" -- --locked
+
+      - name: Verify every requested installer and generate checksums
+        env:
+          BUNDLES: ${{ matrix.bundles }}
+        run: |
+          node --input-type=module <<'JS'
+          import { copyFileSync, mkdirSync, readdirSync, statSync, writeFileSync, createReadStream } from 'node:fs'
+          import { createHash } from 'node:crypto'
+          import assert from 'node:assert/strict'
+          const suffix = { nsis: '.exe', dmg: '.dmg', appimage: '.AppImage', deb: '.deb' }
+          const hashes = []
+          mkdirSync('installers')
+          for (const bundle of process.env.BUNDLES.split(',')) {
+            const dir = 'src-tauri/target/release/bundle/' + bundle
+            const files = readdirSync(dir).filter(name => name.endsWith(suffix[bundle]))
+            assert.ok(files.length, 'Missing package for ' + bundle)
+            for (const name of files) {
+              const path = dir + '/' + name
+              assert.ok(statSync(path).size > 0, 'Empty package: ' + path)
+              const hash = createHash('sha256')
+              for await (const block of createReadStream(path)) hash.update(block)
+              hashes.push(hash.digest('hex') + '  ' + name)
+              copyFileSync(path, 'installers/' + name)
+            }
+          }
+          writeFileSync('installers/SHA256SUMS', hashes.join('\n') + '\n')
+          JS
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Pharness-${{ matrix.id }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: installers/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

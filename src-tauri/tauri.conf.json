@@ -1,0 +1,47 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Pharness",
+  "version": "0.1.0",
+  "identifier": "local.pharness.desktop",
+  "build": {
+    "frontendDist": "../apps/projects/public"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "Pharness",
+        "width": 1200,
+        "height": 800,
+        "minWidth": 760,
+        "minHeight": 540,
+        "dragDropEnabled": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "resources": {
+      "../apps/projects/store.mjs": "apps/projects/store.mjs",
+      "../apps/projects/cast.mjs": "apps/projects/cast.mjs",
+      "../apps/projects/service.mjs": "apps/projects/service.mjs",
+      "../vendor/agent-cast/": "vendor/agent-cast/",
+      "runtime/": "runtime/",
+      "../apps/projects/cast-output.mjs": "apps/projects/cast-output.mjs",
+      "../apps/projects/learning.mjs": "apps/projects/learning.mjs",
+      "../apps/projects/knowledge.mjs": "apps/projects/knowledge.mjs",
+      "../apps/projects/memory.mjs": "apps/projects/memory.mjs",
+      "../apps/projects/ocr.ps1": "apps/projects/ocr.ps1",
+      "../apps/projects/router.mjs": "apps/projects/router.mjs",
+      "../apps/projects/gateway.mjs": "apps/projects/gateway.mjs"
+    }
+  }
+}
