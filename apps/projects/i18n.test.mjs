@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
 import {DatabaseSync} from 'node:sqlite'
 import {openStore} from './store.mjs'
-import {backupActions, backupSectionHtml, contextActions, contextPanelHtml, historyHtml, navigationHtml, restoreView, saveBackupFile, settingsHtml, submitContextLimits} from './public/app.js'
+import {anyDialogOpen, backupActions, backupSectionHtml, botActions, botEntryHtml, botHeaderHtml, botOverviewHtml, botSettingsHtml, botTime, contextActions, contextPanelHtml, historyHtml, navigationHtml, restoreView, saveBackupFile, settingsHtml, sidebarHtml, submitContextLimits, thread} from './public/app.js'
 import {knowledgeView} from './public/knowledge.js'
 import {
   DICT, LANGS, applyDocumentLang, getLang, isUnknownOp,
@@ -440,7 +440,7 @@ test('navigation exposes just four named icon buttons in both languages', ctx =>
   }
 })
 
-test('settings groups controls into four tabs and Bot only displays a notice', ctx => {
+test('settings groups controls into four tabs and Bot renders the Bot settings container', ctx => {
   ctx.after(() => setLangValue('en'))
   const tabs = ['general', 'models', 'bot', 'security']
   for (const {id} of LANGS) {
@@ -456,7 +456,9 @@ test('settings groups controls into four tabs and Bot only displays a notice', c
     assert.match(settingsHtml('models', false), /id="agent-settings"/)
     assert.doesNotMatch(settingsHtml('models', false), /id="model-settings"/)
     assert.match(settingsHtml('security'), /name="permission".*id="desktop-settings"/)
-    assert.equal(settingsHtml('bot').split('id="settings-body">')[1], '<p>' + t('settings.botNote') + '</p></div>')
+    assert.equal(settingsHtml('bot').split('id="settings-body">')[1], '<div id="bot-settings" class="bot-settings">' + htmlEscape(t('common.loading')) + '</div></div>')
+    assert.doesNotMatch(settingsHtml('bot'), /<p>|settings\.botNote/, 'the old placeholder notice is gone')
+    assert.equal(Object.hasOwn(DICT[id], 'settings.botNote'), false)
   }
 })
 
@@ -1622,4 +1624,466 @@ test('backup UI keeps native dialogs out, registers its dialogs and adds no exte
   assert.ok(block.length > 1000, 'backup block found')
   assert.doesNotMatch(block, /https?:|<script|<link|<img|<iframe|fetch\(|import\(/i, 'backup UI must not load external resources')
   for (const key of Object.keys(DICT.en).filter(k => k.startsWith('backup.'))) assert.ok(Object.hasOwn(DICT.zh, key), key)
+})
+
+// ---- 9. Always-on Bot: settings tab, sidebar entry and overview, Bot chat header ----
+
+const BOT_NOW = Date.UTC(2026, 11, 26, 8, 0)
+
+function botFixtures() {
+  return [
+    {
+      id: 1, name: 'Daily <digest>', title: 'Daily', instructions: 'Summarize <news>', model: 'api-auto', paused: 1,
+      workdir: 'D:\\work\\<bot>', created: 1, updated: 2, running: false,
+      schedules: [
+        {id: 11, bot: 1, label: '', rule: 'daily 09:00', timezone: 'Asia/Shanghai', enabled: 1, nextAt: BOT_NOW + 3600000, lastAt: BOT_NOW - 86400000, created: 1, description: 'Every day at 09:00 <tz>'},
+        {id: 12, bot: 1, label: 'Weekly <wrap>', rule: 'weekdays 18:00', timezone: '', enabled: 0, nextAt: null, lastAt: null, created: 1, description: ''},
+      ],
+      lastRun: {id: 100, schedule: 11, kind: 'schedule', status: 'failed', started: BOT_NOW - 7200000, ended: BOT_NOW - 7100000, error: 'Model <timeout>', summary: ''},
+    },
+    {
+      id: 2, name: 'Watcher', title: 'Watcher', instructions: '', model: 'codex', paused: 0, workdir: '', created: 1, updated: 2, running: true,
+      schedules: [],
+      lastRun: {id: 101, schedule: null, kind: 'manual', status: 'done', started: BOT_NOW - 600000, ended: BOT_NOW - 500000, error: '', summary: 'All good <ok>'},
+    },
+  ]
+}
+
+// <dialog> 替身：字段按选择器返回；close() 触发 onclose，与真实 dialog 一致。
+function fakeBotDialog(id) {
+  const fields = {
+    '[name=name]': {value: ''}, '[name=instructions]': {value: ''}, '[name=model]': {value: 'api-auto'}, '[name=workdir]': {value: ''},
+    '[role=alert]': {textContent: '', hidden: true}, '[type=submit]': {textContent: 'Save', disabled: false},
+  }
+  return {
+    id, fields, open: false, innerHTML: '', className: '',
+    showModal() { this.open = true },
+    close() { this.open = false; this.onclose?.() },
+    querySelector: sel => fields[sel] || null,
+    submit() { return this.onsubmit({preventDefault() {}}) },
+    act(dataset) { return this.onclick({target: {closest: () => ({dataset})}}) },
+  }
+}
+
+function fakeScheduleForm(bid, values = {}) {
+  const fields = {
+    '[name=label]': {value: values.label ?? ''}, '[name=rule]': {value: values.rule ?? ''},
+    '[name=timezone]': {value: values.timezone ?? ''}, '[name=enabled]': {checked: values.enabled ?? true},
+    '[role=alert]': {textContent: '', hidden: true}, '[type=submit]': {textContent: 'Add', disabled: false},
+  }
+  return {dataset: {botForm: 'schedule', bid: String(bid)}, fields, querySelector: sel => fields[sel] || null}
+}
+
+function botHarness(handlers = {}, opts = {}) {
+  const calls = [], told = [], asked = [], dialogs = [], refreshed = [], opened = [], settingsOpened = [], timers = []
+  const bots = handlers.bots || botFixtures()
+  const rpc = async msg => {
+    calls.push(msg)
+    if (handlers[msg.op]) return handlers[msg.op](msg)
+    if (msg.op === 'botState') return {bots}
+    if (msg.op === 'agents') return {agents: [{id: 'api-auto', label: 'Auto'}, {id: 'codex', label: 'Codex CLI'}]}
+    const ok = {open: {}, botCreate: {id: 3}, botUpdate: {id: msg.id}, botDelete: {}, botPause: {paused: msg.paused}, botRunNow: {run: {id: 1}}, botScheduleUpdate: {schedule: {}}, botScheduleRemove: {}, botRuns: {runs: []}}
+    if (Object.hasOwn(ok, msg.op)) return ok[msg.op]
+    throw Error('unexpected ' + msg.op)
+  }
+  const ui = botActions({
+    rpc, tell: m => told.push(m),
+    ask: async (...a) => { asked.push(a); return handlers.ask ? handlers.ask(...a) : true },
+    dialog: id => { if (dialogs.some(d => d.id === id && d.open)) return null; const d = fakeBotDialog(id); dialogs.push(d); return d },
+    refresh: async (id, o) => { refreshed.push(o ? [id, o] : [id]) },
+    openChat: async id => { opened.push(id) },
+    openSettings: id => { settingsOpened.push(id) },
+    active: opts.active || (() => false),
+    timer: {set: (fn, ms) => { const x = {ms, cleared: false, fired: false}; x.fn = () => { x.fired = true; return fn() }; timers.push(x); return timers.length - 1 }, clear: i => { timers[i].cleared = true }},
+  })
+  const ops = () => calls.map(c => c.op)
+  return {ui, calls, ops, told, asked, dialogs, refreshed, opened, settingsOpened, timers}
+}
+
+test('settings Bot tab lists Bots with badges, model, schedules, last result, run history and the schedule form', ctx => {
+  ctx.after(() => setLangValue('en'))
+  const agents = [{id: 'codex', label: 'Codex CLI'}]
+  for (const {id} of LANGS) {
+    setLangValue(id)
+    const html = botSettingsHtml(botFixtures(), {agents})
+    assert.ok(html.includes(htmlEscape(t('bot.title'))) && html.includes(htmlEscape(t('bot.intro'))))
+    assert.match(html, /data-bot="create"/)
+    assert.equal((html.match(/<section class="bot-card/g) || []).length, 2)
+    // 名称、指令、路径、错误、summary、description 全部转义。
+    for (const raw of ['<digest>', '<news>', '<bot>', '<timeout>', '<ok>', '<tz>', '<wrap>']) assert.equal(html.includes(raw), false, raw)
+    assert.ok(html.includes('Daily &lt;digest&gt;'))
+    assert.ok(html.includes('D:\\work\\&lt;bot&gt;'))
+    assert.match(html, /<b class="bot-badge paused">/)
+    assert.match(html, /<b class="bot-badge run">/)
+    assert.ok(html.includes(htmlEscape(t('bot.paused'))) && html.includes(htmlEscape(t('bot.running'))))
+    assert.ok(html.includes(htmlEscape(t('assistant.autoRoute'))), 'api-auto uses the localized name')
+    assert.ok(html.includes('Codex CLI'))
+    assert.ok(html.includes(htmlEscape(t('bot.workdirUnset'))))
+    assert.ok(html.includes(htmlEscape(botTime(BOT_NOW + 3600000) + ' · Every day at 09:00 <tz>')), 'next run with description')
+    assert.ok(html.includes(htmlEscape(t('bot.status.failed'))) && html.includes('Model &lt;timeout&gt;'))
+    assert.ok(html.includes(htmlEscape(t('bot.status.done'))) && html.includes('All good &lt;ok&gt;'))
+    assert.match(html, /data-bot="runs" data-bid="1"/)
+    assert.match(html, /data-bot="runs" data-bid="2"/)
+    assert.match(html, /data-bot="run" data-bid="2"[^>]*disabled/, 'running Bot cannot be started again')
+    assert.doesNotMatch(html, /data-bot="run" data-bid="1"[^>]*disabled/)
+    assert.match(html, /data-bot="pause" data-bid="1" data-paused="1"[^>]*>[^<]*<\/button>/)
+    assert.ok(html.includes('>' + htmlEscape(t('bot.resume')) + '</button>') && html.includes('>' + htmlEscape(t('bot.pause')) + '</button>'))
+    for (const act of ['open', 'edit', 'delete']) assert.match(html, new RegExp(`data-bot="${act}" data-bid="1"`))
+    // 定时规则：空 label 用 description，停用规则显示「已停用」，时区与上次运行。
+    assert.ok(html.includes('<strong>Every day at 09:00 &lt;tz&gt;</strong>'))
+    assert.ok(html.includes('<code>daily 09:00</code>'))
+    assert.ok(html.includes('<strong>Weekly &lt;wrap&gt;</strong>'))
+    assert.ok(html.includes(htmlEscape(t('bot.schedTimezone', {zone: 'Asia/Shanghai'}))))
+    assert.ok(html.includes(htmlEscape(t('bot.schedNext', {time: botTime(BOT_NOW + 3600000)}))))
+    assert.ok(html.includes(htmlEscape(t('bot.schedLast', {time: botTime(BOT_NOW - 86400000)}))))
+    assert.ok(html.includes(htmlEscape(t('bot.schedOff'))) && html.includes(htmlEscape(t('bot.schedPaused'))))
+    assert.match(html, /data-bot="schedToggle" data-bid="11"[^>]*>[^<]*<\/button><button[^>]*data-bot="schedRemove" data-bid="11"/)
+    assert.ok(html.includes(htmlEscape(t('bot.noSchedules'))), 'Bot without schedules says so')
+    assert.match(html, /<form class="bot-sched-form" data-bot-form="schedule" data-bid="1" novalidate>/)
+    assert.match(html, /<input name="rule"[^>]*placeholder="[^"]*every 15m[^"]*daily 09:00[^"]*weekdays 09:00[^"]*once 2026-01-01T09:00/)
+    assert.match(html, /<input name="timezone"[^>]*placeholder="[^"]*Asia\/Shanghai/)
+    assert.match(html, /<input type="checkbox" name="enabled" checked>/)
+    assert.doesNotMatch(html, /bot\.\w+/, 'no raw i18n keys')
+  }
+  setLangValue('zh')
+  const zh = botSettingsHtml(botFixtures(), {agents})
+  for (const text of ['常驻 Bot', '新建 Bot', '已暂停', '运行中', '自动路由', '下次运行', '最后运行', '运行记录', '现在运行', '定时规则', '添加定时规则', '失败', '已完成']) assert.ok(zh.includes(text), text)
+  setLangValue('en')
+  const en = botSettingsHtml(botFixtures(), {agents})
+  for (const text of ['New Bot', 'Paused', 'Running', 'Auto Routing', 'Next run', 'Last run', 'Run History', 'Run Now', 'Schedules', 'Add Schedule', 'Failed', 'Done']) assert.ok(en.includes(text), text)
+  // 空列表、加载失败、无运行记录。
+  const empty = botSettingsHtml([])
+  assert.ok(empty.includes(htmlEscape(t('bot.empty'))) && empty.includes(htmlEscape(t('bot.emptyNote'))))
+  assert.equal((empty.match(/data-bot="create"/g) || []).length, 2)
+  const failed = botSettingsHtml([], {error: 'Boom <x>'})
+  assert.ok(failed.includes('Boom &lt;x&gt;') && failed.includes('data-bot="retry"'))
+  assert.match(failed, /role="alert"/)
+  assert.ok(botSettingsHtml([{...botFixtures()[0], lastRun: null}]).includes(htmlEscape(t('bot.noRuns'))))
+  assert.ok(botSettingsHtml([], {loaded: false}).includes(htmlEscape(t('common.loading'))))
+})
+
+test('Bot create and edit use an in-app dialog, validate input and call botCreate / botUpdate', async ctx => {
+  ctx.after(() => setLangValue('en'))
+  setLangValue('en')
+  const h = botHarness()
+  await h.ui.load()
+  const d = await h.ui.click({dataset: {bot: 'create'}})
+  assert.equal(d.id, 'bot-edit')
+  assert.equal(d.open, true)
+  assert.ok(h.ops().includes('agents'), 'model list comes from agents')
+  assert.match(d.innerHTML, /<option value="api-auto" selected>Auto Routing<\/option><option value="codex">Codex CLI<\/option>/)
+  assert.match(d.innerHTML, /<input name="name" maxlength="80"/)
+  assert.match(d.innerHTML, /<textarea name="instructions" maxlength="20000">/)
+  assert.match(d.innerHTML, /<input name="workdir" maxlength="4096"/)
+  assert.ok(d.innerHTML.includes(htmlEscape(t('bot.instructionsNote'))))
+  // 名称必填。
+  await d.submit()
+  assert.equal(d.fields['[role=alert]'].textContent, t('bot.nameInvalid'))
+  assert.equal(h.ops().includes('botCreate'), false)
+  d.fields['[name=name]'].value = 'x'.repeat(81)
+  await d.submit()
+  assert.equal(h.ops().includes('botCreate'), false)
+  d.fields['[name=name]'].value = '  New <bot>  '
+  d.fields['[name=instructions]'].value = 'Check mail'
+  d.fields['[name=model]'].value = 'codex'
+  d.fields['[name=workdir]'].value = ' D:\\w '
+  await d.submit()
+  assert.deepEqual(h.calls.find(c => c.op === 'botCreate'), {op: 'botCreate', name: 'New <bot>', instructions: 'Check mail', model: 'codex', workdir: 'D:\\w'})
+  assert.equal(d.open, false)
+  assert.ok(h.told.includes(t('bot.created')))
+  assert.equal(h.ops().at(-1), 'botState', 'list reloads after create')
+
+  const e = await h.ui.click({dataset: {bot: 'edit', bid: '1'}})
+  assert.match(e.innerHTML, /value="Daily &lt;digest&gt;"/)
+  assert.match(e.innerHTML, /<textarea name="instructions" maxlength="20000">Summarize &lt;news&gt;<\/textarea>/)
+  assert.ok(e.innerHTML.includes(htmlEscape(t('bot.editTitle'))))
+  Object.assign(e.fields, {'[name=name]': {value: 'Daily'}, '[name=instructions]': {value: 'New text'}, '[name=model]': {value: 'api-auto'}, '[name=workdir]': {value: ''}})
+  await e.submit()
+  assert.deepEqual(h.calls.find(c => c.op === 'botUpdate'), {op: 'botUpdate', id: 1, name: 'Daily', instructions: 'New text', model: 'api-auto', workdir: ''})
+  assert.equal(e.open, false)
+  assert.deepEqual(h.refreshed.at(-1), [1])
+  assert.ok(h.told.includes(t('bot.saved')))
+
+  // 保存失败：提示经 localize，弹窗保持打开，按钮恢复。
+  const bad = botHarness({botUpdate: () => { throw Error('请输入 1 至 120 个字符') }})
+  await bad.ui.load()
+  const b = await bad.ui.edit(1)
+  b.fields['[name=name]'].value = 'Daily'
+  await b.submit()
+  assert.equal(b.open, true)
+  assert.equal(b.fields['[role=alert]'].textContent, 'Please enter 1 to 120 characters.')
+  assert.equal(b.fields['[role=alert]'].hidden, false)
+  assert.equal(b.fields['[type=submit]'].disabled, false)
+  assert.deepEqual(bad.told, ['Please enter 1 to 120 characters.'])
+  await b.act({bf: 'cancel'})
+  assert.equal(b.open, false)
+  // agents 失败时只剩自动路由。
+  const noAgents = botHarness({agents: () => { throw Error('offline') }})
+  const n = await noAgents.ui.create()
+  assert.match(n.innerHTML, /<select name="model"><option value="api-auto" selected>Auto Routing<\/option><\/select>/)
+})
+
+test('Bot pause, run now, delete, open and run history call the documented ops and surface localized errors', async ctx => {
+  ctx.after(() => setLangValue('en'))
+  setLangValue('en')
+  const h = botHarness()
+  await h.ui.load()
+  await h.ui.click({dataset: {bot: 'pause', bid: '1', paused: '1'}})
+  assert.deepEqual(h.calls.find(c => c.op === 'botPause'), {op: 'botPause', id: 1, paused: false})
+  assert.ok(h.told.includes(t('bot.resumedToast')))
+  assert.deepEqual(h.refreshed.at(-1), [1])
+  await h.ui.pause(2)
+  assert.deepEqual(h.calls.filter(c => c.op === 'botPause').at(-1), {op: 'botPause', id: 2, paused: true})
+  assert.ok(h.told.includes(t('bot.pausedToast')))
+
+  // 现在运行：运行期间按钮忙碌、重复点击无效；运行中的 Bot 不再触发。
+  let release
+  const slow = botHarness({botRunNow: () => new Promise(r => { release = () => r({run: {id: 9}}) })})
+  await slow.ui.load()
+  const pending = slow.ui.click({dataset: {bot: 'run', bid: '1'}})
+  await new Promise(r => setImmediate(r))
+  assert.ok(slow.ui.busy.has('run:1'))
+  assert.match(botSettingsHtml(slow.ui.bots, {busy: slow.ui.busy}), /data-bot="run" data-bid="1"[^>]*disabled aria-busy="true">/)
+  assert.equal(await slow.ui.runNow(1), false)
+  release()
+  assert.equal(await pending, true)
+  assert.deepEqual(slow.calls.filter(c => c.op === 'botRunNow'), [{op: 'botRunNow', bot: 1}])
+  assert.ok(slow.told.includes(t('bot.runStarted', {name: 'Daily <digest>'})))
+  assert.deepEqual(slow.refreshed.at(-1), [1], 'current chat refreshes to show the pending reply')
+  assert.equal(slow.ui.busy.size, 0)
+  assert.equal(await slow.ui.runNow(2), false)
+  assert.equal(slow.calls.filter(c => c.op === 'botRunNow').length, 1)
+  const busyRun = botHarness({botRunNow: () => { throw Error('Bot 正在运行') }})
+  await busyRun.ui.load()
+  await busyRun.ui.runNow(1)
+  assert.deepEqual(busyRun.told, [localize('Bot 正在运行')])
+
+  // 删除前确认；取消不删除。
+  const keep = botHarness({ask: () => false})
+  await keep.ui.load()
+  assert.equal(await keep.ui.click({dataset: {bot: 'delete', bid: '1'}}), false)
+  assert.equal(keep.ops().includes('botDelete'), false)
+  assert.equal(keep.asked[0][0], t('bot.deleteTitle'))
+  assert.equal(keep.asked[0][1], t('bot.deleteConfirm', {name: 'Daily <digest>'}))
+  await h.ui.click({dataset: {bot: 'delete', bid: '1'}})
+  assert.deepEqual(h.calls.find(c => c.op === 'botDelete'), {op: 'botDelete', id: 1})
+  assert.deepEqual(h.refreshed.at(-1), [1, {deleted: true}])
+  assert.ok(h.told.includes(t('bot.deleted')))
+
+  // 打开对话：open 不带 project，再切到会话视图。
+  await h.ui.click({dataset: {bot: 'open', bid: '2'}})
+  assert.deepEqual(h.calls.find(c => c.op === 'open'), {op: 'open', chat: 2})
+  assert.deepEqual(h.opened, [2])
+
+  // 运行记录：最近 20 条，状态/类型/错误/summary 转义。
+  const many = Array.from({length: 25}, (_, i) => ({id: i, kind: i ? 'schedule' : 'channel', status: i ? 'done' : 'failed', started: BOT_NOW - i * 1000, ended: BOT_NOW - i * 900, error: i ? '' : 'Bad <err>', summary: i ? 'Sum <' + i + '>' : ''}))
+  const r = botHarness({botRuns: () => ({runs: many})})
+  await r.ui.load()
+  const d = await r.ui.click({dataset: {bot: 'runs', bid: '1'}})
+  assert.equal(d.id, 'bot-runs')
+  assert.equal(d.open, true)
+  assert.deepEqual(r.calls.find(c => c.op === 'botRuns'), {op: 'botRuns', bot: 1, limit: 20})
+  assert.equal((d.innerHTML.match(/<li>/g) || []).length, 20)
+  assert.ok(d.innerHTML.includes(htmlEscape(t('bot.runsTitle', {name: 'Daily <digest>'}))))
+  assert.ok(d.innerHTML.includes('Bad &lt;err&gt;') && d.innerHTML.includes('Sum &lt;1&gt;'))
+  assert.ok(d.innerHTML.includes(htmlEscape(t('bot.status.failed'))) && d.innerHTML.includes(htmlEscape(t('bot.kind.channel'))))
+  assert.ok(d.innerHTML.includes(htmlEscape(t('bot.started', {time: botTime(BOT_NOW)}))))
+  assert.doesNotMatch(d.innerHTML, /<err>|<1>/)
+  await d.act({br: 'close'})
+  const rf = botHarness({botRuns: () => { throw Error('未知命令') }})
+  await rf.ui.load()
+  const d2 = await rf.ui.runs(1)
+  assert.ok(d2.innerHTML.includes('Unknown command.'))
+  assert.deepEqual(rf.told, ['Unknown command.'])
+})
+
+test('Bot schedules add, toggle and remove call botSchedule ops; errors stay in the form', async ctx => {
+  ctx.after(() => setLangValue('en'))
+  setLangValue('en')
+  const h = botHarness({botScheduleAdd: msg => ({id: 13, schedule: msg})})
+  await h.ui.load()
+  const empty = fakeScheduleForm(1, {rule: '   '})
+  assert.equal(await h.ui.submit(empty), false)
+  assert.equal(empty.fields['[role=alert]'].textContent, t('bot.ruleRequired'))
+  assert.equal(h.ops().includes('botScheduleAdd'), false)
+  const form = fakeScheduleForm(1, {label: ' Morning ', rule: ' daily 09:00 ', timezone: ' Asia/Shanghai ', enabled: false})
+  assert.equal(await h.ui.submit(form), true)
+  assert.deepEqual(h.calls.find(c => c.op === 'botScheduleAdd'), {op: 'botScheduleAdd', bot: 1, label: 'Morning', rule: 'daily 09:00', timezone: 'Asia/Shanghai', enabled: false})
+  assert.equal(form.fields['[name=rule]'].value, '', 'form is cleared after adding')
+  assert.equal(form.fields['[name=enabled]'].checked, true)
+  assert.equal(form.fields['[type=submit]'].disabled, false)
+  assert.ok(h.told.includes(t('bot.schedAdded')))
+  assert.equal(h.ops().at(-1), 'botState')
+
+  const bad = botHarness({botScheduleAdd: () => { throw Error('请输入 1 至 120 个字符') }})
+  await bad.ui.load()
+  const f2 = fakeScheduleForm(1, {rule: 'every 1s'})
+  assert.equal(await bad.ui.submit(f2), false)
+  assert.equal(f2.fields['[role=alert]'].textContent, 'Please enter 1 to 120 characters.')
+  assert.equal(f2.fields['[role=alert]'].hidden, false)
+  assert.equal(f2.fields['[name=rule]'].value, 'every 1s', 'input kept on failure')
+  assert.deepEqual(bad.told, ['Please enter 1 to 120 characters.'])
+
+  await h.ui.click({dataset: {bot: 'schedToggle', bid: '11'}})
+  assert.deepEqual(h.calls.find(c => c.op === 'botScheduleUpdate'), {op: 'botScheduleUpdate', id: 11, label: '', rule: 'daily 09:00', timezone: 'Asia/Shanghai', enabled: false})
+  await h.ui.toggleSchedule(12)
+  assert.deepEqual(h.calls.filter(c => c.op === 'botScheduleUpdate').at(-1), {op: 'botScheduleUpdate', id: 12, label: 'Weekly <wrap>', rule: 'weekdays 18:00', timezone: '', enabled: true})
+
+  const no = botHarness({ask: () => false})
+  await no.ui.load()
+  await no.ui.removeSchedule(12)
+  assert.equal(no.ops().includes('botScheduleRemove'), false)
+  await h.ui.click({dataset: {bot: 'schedRemove', bid: '12'}})
+  assert.deepEqual(h.calls.find(c => c.op === 'botScheduleRemove'), {op: 'botScheduleRemove', id: 12})
+  assert.deepEqual(h.asked.at(-1), [t('bot.schedRemoveTitle'), t('bot.schedRemoveConfirm', {label: 'Weekly <wrap>'}), t('common.delete')])
+
+  const upd = botHarness({botScheduleUpdate: () => { throw Error('未知命令') }})
+  await upd.ui.load()
+  assert.equal(await upd.ui.toggleSchedule(11), false)
+  assert.deepEqual(upd.told, ['Unknown command.'])
+  assert.equal(upd.ui.busy.size, 0)
+})
+
+test('Bot polling runs only while a Bot is running and the view is active', async () => {
+  let active = true
+  const h = botHarness({}, {active: () => active})
+  await h.ui.load()
+  const live = h.timers.filter(x => !x.cleared && !x.fired)
+  assert.equal(live.length, 1)
+  assert.equal(live[0].ms, 2500)
+  await live[0].fn()
+  assert.equal(h.ops().filter(op => op === 'botState').length, 2, 'poll reloads botState')
+  active = false
+  h.ui.syncPoll()
+  assert.equal(h.timers.filter(x => !x.cleared && !x.fired).length, 0, 'inactive view stops polling')
+  assert.equal(h.ui.polling, false)
+  // 没有运行中的 Bot 不轮询。
+  const idle = botHarness({bots: [{...botFixtures()[0]}]}, {active: () => true})
+  await idle.ui.load()
+  assert.equal(idle.timers.length, 0)
+})
+
+test('sidebar shows a Bot entry above the lists and the overview dialog lists Bots with quick actions', async ctx => {
+  ctx.after(() => { setLangValue('en'); delete globalThis.document })
+  const st = {projects: [{id: 7, name: 'Demo', path: 'D:\\demo', pending: 0}], current: {id: 7, name: 'Demo'}, view: 'standalone', chats: [{id: 3, title: 'Hello', updated: 1}], thread: null}
+  for (const {id} of LANGS) {
+    setLangValue(id)
+    const html = sidebarHtml(st, 'conversations', 'chat', botFixtures())
+    const nav = html.slice(html.indexOf('<nav>'), html.indexOf('</nav>') + 6)
+    assert.deepEqual([...nav.matchAll(/data-go="([^"]+)"/g)].map(m => m[1]), ['conversations', 'projects', 'knowledge', 'settings'])
+    assert.equal((html.match(/data-go="openBots"/g) || []).length, 1)
+    const entry = html.indexOf('data-go="openBots"')
+    assert.ok(entry > html.indexOf('</nav>') && entry < html.indexOf('toggle-list') && entry < html.indexOf('class="history"'), 'entry sits above the lists')
+    assert.match(html, /<button type="button" data-go="openBots" class="bot-entry live" aria-haspopup="dialog"[^>]*><svg [^>]*>.*<\/svg><span>[^<]+<\/span><i class="bot-live" aria-hidden="true"><\/i><\/button>/)
+    assert.ok(html.includes('<span>' + htmlEscape(t('bot.entry')) + '</span>'))
+    assert.match(sidebarHtml(st, 'projects', 'board', botFixtures()), /data-go="openBots"/)
+    assert.doesNotMatch(sidebarHtml(st, 'knowledge', 'chat', botFixtures()), /openBots/)
+  }
+  setLangValue('en')
+  assert.doesNotMatch(botEntryHtml([{id: 1, running: false}]), /bot-live/)
+  assert.doesNotMatch(botEntryHtml([]), /bot-live/)
+
+  const h = botHarness({}, {active: () => !!h.dialogs.find(d => d.id === 'bot-overview')?.open})
+  globalThis.document = {getElementById: id => h.dialogs.find(d => d.id === id) || null}
+  assert.equal(anyDialogOpen(), false)
+  const d = await h.ui.overview()
+  assert.equal(d.id, 'bot-overview')
+  assert.equal(d.open, true)
+  assert.equal(anyDialogOpen(), true, 'overview counts as an open dialog')
+  assert.ok(d.innerHTML.includes('Daily &lt;digest&gt;') && !d.innerHTML.includes('<digest>'))
+  for (const bid of ['1', '2']) {
+    for (const act of ['open', 'run', 'pause', 'settings']) assert.match(d.innerHTML, new RegExp(`data-bot="${act}" data-bid="${bid}"`))
+  }
+  assert.ok(d.innerHTML.includes(htmlEscape(t('bot.nextRunAt', {time: botTime(BOT_NOW + 3600000) + ' · Every day at 09:00 <tz>'}))))
+  assert.ok(d.innerHTML.includes(htmlEscape(t('bot.nextRunAt', {time: t('bot.noNextRun')}))))
+  assert.ok(d.innerHTML.includes('Model &lt;timeout&gt;') && d.innerHTML.includes(htmlEscape(t('bot.status.failed'))))
+  assert.match(d.innerHTML, /<b class="bot-badge paused">.*<b class="bot-badge run">/)
+  assert.equal(h.timers.filter(x => !x.cleared && !x.fired).length, 1, 'polls while a Bot runs and the overview is open')
+  // 打开对话：关闭弹窗，open 不带 project，再切换并刷新。
+  await h.ui.click({dataset: {bot: 'open', bid: '1'}})
+  assert.equal(d.open, false)
+  assert.deepEqual(h.calls.find(c => c.op === 'open'), {op: 'open', chat: 1})
+  assert.deepEqual(h.opened, [1])
+  assert.equal(anyDialogOpen(), false)
+  assert.equal(h.timers.filter(x => !x.cleared && !x.fired).length, 0, 'closing the overview stops polling')
+  // 设置按钮：关闭弹窗并打开设置的 Bot 标签。
+  h.dialogs.length = 0
+  const d2 = await h.ui.overview()
+  await h.ui.click({dataset: {bot: 'settings', bid: '2'}})
+  assert.equal(d2.open, false)
+  assert.deepEqual(h.settingsOpened, [2])
+  const d3 = await h.ui.overview()
+  await h.ui.click({dataset: {bot: 'closeOverview'}})
+  assert.equal(d3.open, false)
+  // 空列表：提示与新建/设置按钮。
+  const none = botHarness({bots: []})
+  const e = await none.ui.overview()
+  assert.ok(e.innerHTML.includes(htmlEscape(t('bot.empty'))))
+  assert.match(e.innerHTML, /data-bot="create"/)
+  assert.match(e.innerHTML, /data-bot="settings"/)
+  const html = botOverviewHtml([], {error: 'x <y>'})
+  assert.ok(html.includes('x &lt;y&gt;') && html.includes('data-bot="retry"'))
+})
+
+test('Bot chat header shows the Bot tag, name, status and quick actions; ordinary chats are unchanged', ctx => {
+  ctx.after(() => setLangValue('en'))
+  const base = {view: 'standalone', current: null, messages: [{id: 1, role: 'user', body: 'hi <there>', created: 1}]}
+  const botState = {...base, thread: {id: 1, kind: 'bot', title: 'Thread <t>', archived: 0, draft: ''}, bot: {bot: 1, name: 'Daily <digest>', instructions: '', model: 'api-auto', paused: 1, workdir: '', created: 1}}
+  for (const {id} of LANGS) {
+    setLangValue(id)
+    const html = thread(botState)
+    assert.match(html, /<div class="thread bot-thread"><header><div class="bot-head"><b class="bot-tag">/)
+    assert.ok(html.includes(htmlEscape(t('bot.badge'))))
+    assert.ok(html.includes('<strong>Daily &lt;digest&gt;</strong>'))
+    assert.ok(html.includes('<b class="bot-badge paused">' + htmlEscape(t('bot.paused')) + '</b>'))
+    assert.match(html, new RegExp(`data-bot="pause" data-bid="1" data-paused="1" class="small">${htmlEscape(t('bot.resume'))}</button>`))
+    assert.match(html, new RegExp(`data-bot="run" data-bid="1"[^>]*>${htmlEscape(t('bot.runNow'))}</button>`))
+    assert.match(html, /data-bot="settings" data-bid="1"/)
+    // 现有会话操作与输入框保留。
+    for (const go of ['pin', 'rename', 'archive', 'export', 'delete', 'save']) assert.match(html, new RegExp(`data-go="${go}"`))
+    assert.match(html, /<textarea id="draft"/)
+    assert.ok(html.includes('hi &lt;there&gt;'))
+    assert.doesNotMatch(html, /bot\.\w+/)
+  }
+  setLangValue('en')
+  // state.bot 为空时用会话标题。
+  const fallback = thread({...botState, bot: null})
+  assert.ok(fallback.includes('<strong>Thread &lt;t&gt;</strong>'))
+  assert.match(fallback, /data-bot="pause" data-bid="1" data-paused="0" class="small">Pause<\/button>/)
+  // 缓存显示运行中：运行按钮禁用并显示运行徽标。
+  const running = botHeaderHtml({...botState, bot: null}, [{id: 1, name: 'Daily', paused: 0, running: true}])
+  assert.match(running, /<b class="bot-badge run">Running<\/b>/)
+  assert.match(running, /data-bot="run" data-bid="1"[^>]*disabled/)
+  // 普通对话没有 Bot 头部。
+  const plain = thread({...base, thread: {id: 5, title: 'Plan <A>', archived: 0, draft: ''}, bot: null})
+  assert.match(plain, /^<div class="thread"><header><strong>Plan &lt;A&gt;<\/strong>/)
+  assert.doesNotMatch(plain, /bot-head|data-bot=/)
+  assert.equal(botHeaderHtml({thread: {id: 5, kind: 'chat', title: 'x'}}), '')
+  assert.equal(botHeaderHtml({thread: null}), '')
+  setLangValue('zh')
+  assert.ok(thread(botState).includes('现在运行') && thread(botState).includes('Bot 设置'))
+})
+
+test('Bot UI keeps native dialogs out, registers its dialogs, adds no external resources and has en/zh copy', () => {
+  const app = stripJsComments(readFileSync(join(here, 'public/app.js'), 'utf8'))
+  assert.equal(/(?<![.\w$])(confirm|alert|prompt)\s*\(/.test(app), false)
+  assert.match(app, /function anyDialogOpen\(\)\{return \[[^\]]*'bot-overview','bot-edit','bot-runs'[^\]]*\]/)
+  for (const op of ['botState', 'botCreate', 'botUpdate', 'botDelete', 'botPause', 'botScheduleAdd', 'botScheduleUpdate', 'botScheduleRemove', 'botRunNow', 'botRuns']) assert.ok(app.includes(`op:'${op}'`), op)
+  assert.ok(app.includes("case 'openBots':"), 'sidebar entry is wired')
+  assert.ok(app.includes("if(tab==='bot')return '<div id=\"bot-settings\""))
+  const raw = readFileSync(join(here, 'public/app.js'), 'utf8')
+  const block = raw.slice(raw.indexOf('// ===== 常驻 Bot'), raw.indexOf('// ===== 桌面操控'))
+  assert.ok(block.length > 5000, 'Bot block found')
+  assert.doesNotMatch(block, /https?:|<script|<link|<img|<iframe|(?<![\w.])fetch\(|import\(/i, 'Bot UI must not load external resources')
+  for (const key of Object.keys(DICT.en).filter(k => k.startsWith('bot.'))) {
+    assert.ok(Object.hasOwn(DICT.zh, key), key)
+    assert.equal(HAN.test(DICT.en[key]), false, key)
+  }
+  for (const s of ['running', 'done', 'failed', 'skipped', 'awaiting_human']) assert.ok(Object.hasOwn(DICT.en, 'bot.status.' + s))
+  for (const k of ['schedule', 'manual', 'channel']) assert.ok(Object.hasOwn(DICT.en, 'bot.kind.' + k))
+  const css = readFileSync(join(here, 'public/style.css'), 'utf8')
+  assert.doesNotMatch(css, /@import|url\(\s*['"]?https?:/i)
+  assert.match(css, /@media\(max-width:740px\)\{\.bot-entry/)
+  const html = readFileSync(join(here, 'public/index.html'), 'utf8')
+  assert.doesNotMatch(html, /bot-/, 'index.html is unchanged by the Bot UI')
 })
