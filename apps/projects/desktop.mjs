@@ -386,7 +386,7 @@ export function desktop(store,options={}){
      try{
        const done=await api[op](plan.send)
        if(op==='focus'){targets.delete(chat);targets.set(chat,plan.send.windowId);if(targets.size>200)targets.delete(targets.keys().next().value)}
-       return op==='click'&&typeof done?.via==='string'?{ok:true,via:done.via}:{ok:true}
+       return (op==='click'||op==='scroll')&&typeof done?.via==='string'?{ok:true,via:done.via}:{ok:true}
      }finally{windowCache=null}
    })
  }

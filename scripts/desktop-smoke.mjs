@@ -81,7 +81,9 @@ w.show_all()
 Gtk.main()
 `
 
-// WinForms 测试窗口：B 是目标窗口（ShowWithoutActivation，不抢前台），A 是模拟用户正在使用的前台窗口（后显示并激活）。
+// 两个 WinForms 测试窗口分属不同进程：B 是目标窗口（ShowWithoutActivation，不抢前台），A 是模拟用户正在使用的前台窗口。
+// 必须分开进程：同一个输入队列里 A、B 共享活动窗口状态，点击 B 的控件（取得焦点）会让整个队列的前台变成 B，
+// 这与真实场景（用户前台窗口和目标窗口是不同应用）不符，也无法靠 LockSetForegroundWindow/SetActiveWindow 阻止。
 // 控件用 AccessibleName 命名，UIA 的 Name 能读到；按键与滚动写入专门的标签，便于用界面树核对是否真的送达。
 // 进程声明 DPI 感知，窗口矩形、界面树坐标与截图尺寸才和 win.ps1 的物理像素一致。
 // 把指定窗口切到前台：借 AttachThreadInput 取得前台权限，不模拟任何物理键鼠输入（等价于 Linux 分支的 wmctrl -ia）。
@@ -95,12 +97,10 @@ public static void Take(IntPtr h){uint p;uint fg=GetWindowThreadProcessId(GetFor
 if(fg==me){SetForegroundWindow(h);return;}
 if(!AttachThreadInput(me,fg,true))return;try{SetForegroundWindow(h);}finally{AttachThreadInput(me,fg,false);}}}`
 const WIN_ACTIVATE=id=>`Add-Type -TypeDefinition '${FG_TYPE}';[Fg]::Take([IntPtr]::new(${id}))`
-const WIN_APP=`$ErrorActionPreference='Stop'
+const WIN_TARGET=`$ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
 Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public class Dpi{[DllImport("user32.dll")]public static extern bool SetProcessDPIAware();}'
 $null=[Dpi]::SetProcessDPIAware()
-# 启动时把前台窗口 A 切到前台。
-Add-Type -TypeDefinition '${FG_TYPE}'
 Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition 'public class QuietForm:System.Windows.Forms.Form{protected override bool ShowWithoutActivation{get{return true;}}}'
 $b=New-Object QuietForm; $b.Text='${TITLE}'; $b.AutoScaleMode='None'; $b.ClientSize='464,600'; $b.StartPosition='Manual'; $b.Location='40,40'; $b.BackColor='White'; $b.KeyPreview=$true
 function add($type,$name,$text,$x,$y,$w,$h){$c=New-Object ('Windows.Forms.'+$type);$c.AccessibleName=$name;$c.Text=$text;$c.Left=$x;$c.Top=$y;$c.Width=$w;$c.Height=$h;$b.Controls.Add($c);$c}
@@ -137,12 +137,20 @@ $b.Add_MouseWheel($onWheel)
 $timer=New-Object Windows.Forms.Timer; $timer.Interval=100
 $timer.Add_Tick({$scrollLog.Text=[string][Math]::Abs($panel.AutoScrollPosition.Y)})
 $timer.Start()
+$b.Show(); [Windows.Forms.Application]::Run($b)`
+// 独立的模拟前台窗口进程：显示后把自己切到前台，之后保持运行。
+const WIN_FOREGROUND=`$ErrorActionPreference='Stop'
+Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public class Dpi{[DllImport("user32.dll")]public static extern bool SetProcessDPIAware();}'
+$null=[Dpi]::SetProcessDPIAware()
+Add-Type -TypeDefinition '${FG_TYPE}'
 $a=New-Object Windows.Forms.Form; $a.Text='${FOREGROUND}'; $a.AutoScaleMode='None'; $a.ClientSize='380,160'; $a.StartPosition='CenterScreen'; $a.BackColor='White'
 $note=New-Object Windows.Forms.Label; $note.AutoSize=$true; $note.Left=20; $note.Top=20; $note.Text='模拟用户正在使用的前台窗口'; $a.Controls.Add($note)
-$b.Show(); $a.Show(); [Fg]::Take($a.Handle); $null=$a.Activate(); [Windows.Forms.Application]::Run($a)`
+$a.Add_Shown({[Fg]::Take($a.Handle); $null=$a.Activate()})
+[Windows.Forms.Application]::Run($a)`
 
 // 每 20 毫秒采样一次：前台窗口标题不能变成目标窗口；光标变了而没有真实输入，说明移动不是来自真实鼠标。
-// 与 desktop-check.mjs 的 WATCH 相同做法，但两个测试窗口同属一个进程，因此按窗口标题而不是进程编号判断抢前台。
+// 与 desktop-check.mjs 的 WATCH 相同做法，按窗口标题判断抢前台（目标窗口与前台窗口分属不同进程）。
 // 目标窗口切入前台或光标移动时，按前后 500 毫秒内有没有真实输入归因：GetLastInputInfo 的时间戳与采样存在
 // 毫秒级错位，用户点击也要看它之后几帧的输入；窗口之外没有任何输入伴随的变化才判为适配器违规。
 const WIN_WATCH=(title,stop)=>`Add-Type -TypeDefinition 'using System;using System.Collections.Generic;using System.Runtime.InteropServices;using System.Text;public class W{
@@ -271,11 +279,12 @@ async function smoke(platform){
 
       const box=named('输入框')
       const at={x:box.x+Math.floor(box.w/2),y:box.y+Math.floor(box.h/2)}
-      // 安全加固后文本框不再用 grab_focus 抢前台，也没有 AT-SPI 动作：坐标点击必须如实返回 background_unsupported，
+      // 安全加固后文本框不再用 grab_focus 抢前台，也没有 AT-SPI 动作：坐标点击必须被拒绝（适配器返回 background_unsupported），
       // 且不改动已输入的内容（之前依赖点击后直接输入的行为已废弃）。
+      // desktop.mjs 对调用方只抛提示文本（不带错误码），因此这里按提示断言；错误码由 desktop-platform-selftest.mjs 覆盖。
       const boxClick=await error('click',{windowId,x:at.x,y:at.y})
       nodes=await reload()
-      check('坐标点击文本框按新规则拒绝且不改内容',/^background_unsupported /.test(boxClick)&&named('输入框')?.value==='你好 Hello',boxClick)
+      check('坐标点击文本框按新规则拒绝且不改内容',/坐标处是文本输入框/.test(boxClick)&&named('输入框')?.value==='你好 Hello',boxClick)
 
       // 坐标点击：命中区域内的控件同样经过风险评估，高危控件应被拦截，普通按钮应送达。
       const dangerNode=named('删除全部')
@@ -326,8 +335,10 @@ async function smoke(platform){
       if(shot.ok)check('截图返回有效 PNG',shot.meta.width>0&&shot.meta.height>0,shot.meta.width+'x'+shot.meta.height)
       else console.log('  screenshot 返回结构化错误：',shot.msg)
     }else if(platform==='win32'){
-      const child=spawn('powershell.exe',['-NoProfile','-STA','-Command',WIN_APP],{windowsHide:true,stdio:'ignore'})
-      children.push(child)
+      const targetApp=spawn('powershell.exe',['-NoProfile','-STA','-Command',WIN_TARGET],{windowsHide:true,stdio:'ignore'})
+      children.push(targetApp)
+      const fgApp=spawn('powershell.exe',['-NoProfile','-STA','-Command',WIN_FOREGROUND],{windowsHide:true,stdio:'ignore'})
+      children.push(fgApp)
 
       const status=await timed('status')
       const caps=status.result.capabilities
@@ -356,7 +367,8 @@ async function smoke(platform){
       }
       console.log('listWindows',list.ms+'ms','共',list.result.windows.length,'个；目标',target?.id,'前台',activeWindow?.title)
       check('列出窗口并找到目标窗口',!!target)
-      check('目标窗口没有在前台',!!target&&!target.active&&activeWindow?.title===FOREGROUND)
+      // 只断言目标窗口不在前台；模拟用户窗口是否仍在前台取决于本机是否有人在使用电脑（CI 无人时是它），末尾由监视进程核对。
+      check('目标窗口没有在前台',!!target&&!target.active,activeWindow?.title?'前台 '+activeWindow.title:'没有活动窗口')
       if(!target)throw Error('没有可检查的窗口')
       const windowId=target.id
 
@@ -465,9 +477,9 @@ async function smoke(platform){
       check('光标没有在无人操作时移动',seen.moved===0&&(seen.inputs>0||seen.first===seen.last),'光标 '+seen.first+' → '+seen.last+'，无真实输入伴随的移动 '+seen.moved+' 次，期间真实输入 '+seen.inputs+' 次')
       await locate()
       const activeAfter=list.result.windows.find(w=>w.active)
-      // 用户自己点开了目标窗口（切入前台的瞬间伴随真实输入）不算适配器违规，但要在结果里写明。
-      const userTookTarget=seen.inputs>0&&seen.stolen>0&&seen.stolenNoInput===0
-      check('前台窗口仍是 Pharness Foreground',activeAfter?.title===FOREGROUND||(seen.inputs>0&&(activeAfter?.title!==TITLE||userTookTarget)),'前台 '+activeAfter?.title+'，监视进程末次采样 '+seen.fg+'，期间真实输入 '+seen.inputs+' 次')
+      // 前台窗口可以仍是模拟用户窗口，也可以是本机用户自己正在使用的其它窗口（无真实输入时也不能是目标窗口）。
+      const fgSafe=activeAfter?.title===FOREGROUND||(!!activeAfter?.title&&seen.fg!==TITLE&&seen.stolenNoInput===0)
+      check('前台窗口没有被目标窗口抢占',fgSafe,'前台 '+activeAfter?.title+'，监视进程末次采样 '+seen.fg+'，期间真实输入 '+seen.inputs+' 次')
     }else{
       throw Error('当前平台没有桌面冒烟实现')
     }
