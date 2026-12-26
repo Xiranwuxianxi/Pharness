@@ -4,10 +4,9 @@ export async function knowledgeView(root,{rpc,escape:e,tell,desktop,seed,tab='li
  const value=(key)=>find('#k-'+key)?.value.trim()||''
  const label=(key,title,v='',area=false,placeholder='')=>'<label>'+title+(area?'<textarea id="k-'+key+'" placeholder="'+e(placeholder)+'">'+e(v)+'</textarea>':'<input id="k-'+key+'" value="'+e(v)+'" placeholder="'+e(placeholder)+'">')+'</label>'
  let view=tab,item,image='',query='',filter='全部',topic='',data,agentList,serial=0
- const tabs=()=>'<header class="kb-tabs">'+act('library','学习与素材',view==='library'?'on':'')+act('memory','共享记忆',view==='memory'?'on':'')+act('new','＋ 新建摘录','primary')+'</header>'
- const path=(name,s)=>'<div class="vault"><span>'+name+' · '+e(s||'尚未绑定')+'</span>'+act('bind','选择目录')+'</div>'
- const head=(title,info)=>'<h1>'+e(title)+'</h1><small>'+e(info)+'</small>'
- function page(html){root.innerHTML='<div class="kb">'+tabs()+'<div class="kb-content">'+html+'</div></div>'}
+  const path=(name,s)=>'<div class="vault"><span>'+name+' · '+e(s||'尚未绑定')+'</span>'+act('bind','选择目录')+'</div>'
+  const head=(title,info)=>'<h1>'+e(title)+'</h1><small>'+e(info)+'</small>'
+  function page(html){root.innerHTML='<div class="kb"><div class="kb-content">'+html+'</div></div>'}
  async function showLibrary(){
    const id=++serial;view='library';item=null
    const result=await rpc({op:'kbState'})
@@ -15,7 +14,7 @@ export async function knowledgeView(root,{rpc,escape:e,tell,desktop,seed,tab='li
    data=result
    const topics=[...new Set(data.items.map(t=>t.topic))]
    if(!topics.includes(topic))topic=''
-   page(head('个人知识库','把对话、笔记和图片整理成可以反复学习的资料。')+path('Obsidian',data.vault)+
+   page('<div class="top"><div>'+head('个人知识库','把对话、笔记和图片整理成可以反复学习的资料。')+'</div>'+act('new','＋ 新建摘录','primary')+'</div>'+path('Obsidian',data.vault)+
    '<div class="kfilter">'+['全部','待核验','已入库','图片素材'].map(t=>act('filter',t,filter===t?'on':'')).join('')+
    '<select aria-label="分类" id="k-topic"><option value="">所有分类</option>'+topics.map(t=>'<option '+(t===topic?'selected':'')+'>'+e(t)+'</option>').join('')+'</select><input id="k-query" type="search" placeholder="搜索标题、分类和摘要" value="'+e(query)+'"></div><div class="entries"></div>')
    draw()
