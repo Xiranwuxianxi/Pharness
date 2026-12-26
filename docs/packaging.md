@@ -41,6 +41,10 @@ npm exec --yes --package=@tauri-apps/cli@2 -- tauri build --ci --bundles nsis --
 - Linux 应在目标发行版实测 WebKitGTK、FUSE 与文件执行权限。GitHub 下载的压缩包可能丢失 AppImage 的执行权限，运行前检查并按需执行 `chmod +x 文件名.AppImage`。
 - 每次验收记录提交号、产物散列、系统版本、CPU 架构、安装、升级、卸载与数据恢复结果。构建成功只能确认生成了安装文件。
 
+## 桌面能力冒烟
+
+[desktop-smoke.yml](../.github/workflows/desktop-smoke.yml) 独立于打包流程，在推送 main 与 PR 时检查三平台桌面适配器：Windows 跑 `scripts/desktop-check.mjs --input`，Linux 在 Xvfb + openbox 下跑 `scripts/desktop-smoke.mjs`（自建 GTK3 测试窗口，核对界面树、脱敏、策略拦截、后台输入/点击/滚动与截图，并确认前台窗口和光标不变），macOS 核对能力报告与只读路径的容错。冒烟只验证桌面适配器，不生成安装产物。
+
 ## 参考
 
 - [GitHub 原生运行器](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)

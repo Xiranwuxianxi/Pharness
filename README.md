@@ -125,7 +125,7 @@ v0.11 让本机助手可以在你授权的对话里操作桌面：查看窗口�
 | --- | --- | --- | --- |
 | **Windows** | 窗口枚举、UI Automation 界面树、`PrintWindow` 截图 | UIA 动作 + `PostMessage` 鼠标/键盘/滚轮消息 | 无需安装；UIA 访问不了的高权限窗口会如实失败，不绕过 UAC/安全桌面 |
 | **macOS** | `CGWindowListCopyWindowInfo`、System Events（只读属性）界面树、`screencapture -l` | `AXPress`/`AXValue` + `CGEventPostToPid` 定向事件 | 系统设置 → 隐私与安全性 → 辅助功能、屏幕录制（`status` 会给出中文引导） |
-| **Linux X11** | `wmctrl`/`xdotool` 列表、AT-SPI 界面树（需 `python3-gi` + `gir1.2-atspi-2.0`）、`import`/`scrot`/`gnome-screenshot` 截图 | AT-SPI 动作/文本；坐标点击与滚动用 `XSendEvent`；键盘用 `xdotool --window <id>` | `wmctrl`、`xdotool`、ImageMagick `import`（或 `scrot`/`gnome-screenshot`）、可选 `python3-gi` + `gir1.2-atspi-2.0`；缺哪个 `status` 明确列出 |
+| **Linux X11** | `wmctrl`/`xdotool` 列表、AT-SPI 界面树（需 `python3-gi` + `gir1.2-atspi-2.0`）、`import`/`scrot`/`gnome-screenshot` 截图 | AT-SPI 动作/文本、按坐标点击并聚焦元素、滚动条数值滚动；目标没有 AT-SPI 元素时回退 `XSendEvent`；快捷键用 `xdotool --window <id>`（部分应用会忽略合成按键） | `wmctrl`、`xdotool`、ImageMagick `import`（或 `scrot`/`gnome-screenshot`）、可选 `python3-gi` + `gir1.2-atspi-2.0`；缺哪个 `status` 明确列出 |
 | **Linux Wayland** | 仅 `grim` / `gnome-screenshot` 全屏截图 | 仅 AT-SPI 应用级点击/输入（需 `python3-gi`） | 不支持全局按键/滚动、窗口枚举、界面树、定向窗口；`status` 如实说明，建议改用 X11 会话 |
 
 > 平台说明：Windows 适配器已在本仓库开发机上实测（窗口枚举、界面树、截图、后台输入且真实光标与前台窗口不变）；macOS 与 Linux 适配器已按上述系统能力实现并通过离线模拟自测，**尚未在对应桌面实测**，可在对应系统运行 `node scripts/desktop-check.mjs` 自检。Linux X11 的 AT-SPI 和 Wayland 的输入能力受桌面环境与依赖安装情况影响，不可用时会明确报错而不是假装成功。
@@ -216,6 +216,8 @@ node scripts/desktop-check.mjs
 ```
 
 打印当前平台的桌面能力状态、窗口列表、界面树节点数、目标窗口截图（字节数与宽高）；加 `--input` 会做一次后台输入测试，并在本机打印真实光标位置与前台窗口是否保持不变。macOS 与 Linux 上需要先按上文授予权限或安装对应依赖。离线模拟自测（不碰真实桌面）用 `node --test scripts/desktop-platform-selftest.mjs`，已随 `npm test` 一起运行。
+
+Linux X11 另有自动化冒烟脚本 `node scripts/desktop-smoke.mjs`：自建两个 GTK3 测试窗口，核对界面树、脱敏、策略拦截、AT-SPI 输入/点击、滚动与截图，并确认前台窗口和光标始终不变（需要 `python3-gi`、`gir1.2-atspi-2.0`、`at-spi2-core`、`xdotool`、`wmctrl`、ImageMagick `import` 与窗口管理器）。GitHub Actions 的 `.github/workflows/desktop-smoke.yml` 会在推送到 main 与 PR 时在三平台运行桌面适配器检查：Windows 跑 `desktop-check.mjs --input`，Linux 在 Xvfb 下跑 `desktop-smoke.mjs`，macOS 核对能力报告与只读路径（受运行器权限限制）。
 
 ---
 
