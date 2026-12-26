@@ -754,6 +754,79 @@ test('service：项目 ask/none/inherit 档位与 pi-direct、api-auto 免授权
  assert.equal(calls.at(-1).id,'pi-direct') // 没有新的本机调用
 })
 
+test('compressSummary：项目预览按顺序保留用户与助手消息，规范化结果且不写库',async t=>{
+ const f=fixture(t),project=f.call('add',{path:f.a}),chat=f.call('new',{project})
+ f.call('setLang',{lang:'zh'})
+ f.call('setContextLimits',{budget:100,maxMessages:1})
+ f.db.record(project,chat,'user','超出预算'.repeat(30))
+ f.db.record(project,chat,'user','计划内容')
+ f.db.record(project,chat,'error','错误详情')
+ f.db.record(project,chat,'assistant','计划回复')
+ f.db.record(project,chat,'agent','其他角色')
+ f.close()
+ const calls=[]
+ const api=service(undefined,f.file,{promptComplete:async args=>{calls.push(args);return '  ## 目标\r\n\r\n\r\n- 计划  '}})
+ try{
+  const state=()=>api.handle({op:'state',project,chat})
+  const before=await state()
+  assert.equal(before.summary,null)
+  assert.deepEqual(await api.handle({op:'compressSummary',project,chat}),{summary:'## 目标\n\n- 计划'})
+  assert.equal(calls.length,1)
+  const {system,messages,maxTokens}=calls[0]
+  assert.match(system,/## 目标/)
+  assert.equal(maxTokens,2048)
+  assert.deepEqual(messages.map(m=>m.role),['user'])
+  assert.match(messages[0].content,/<<<PHARNESS:BEGIN_MESSAGES>>>.*计划内容.*计划回复.*<<<PHARNESS:END_MESSAGES>>>/s)
+  assert.doesNotMatch(messages[0].content,/错误详情|其他角色|超出预算/)
+  assert.deepEqual(await state(),before)
+ }finally{await api.close()}
+})
+
+test('compressSummary：独立对话使用英文标题并引用旧摘要，保留原摘要',async t=>{
+ const api=service(undefined,':memory:',{promptComplete:async({system,messages})=>{
+  assert.match(system,/## Goal/)
+  assert.match(messages[0].content,/<<<PHARNESS:BEGIN_EXISTING_SUMMARY>>>\n旧摘要\n<<<PHARNESS:END_EXISTING_SUMMARY>>>/)
+  return '## Goal\n- Update'
+ }})
+ t.after(()=>api.close())
+ const chat=await api.handle({op:'newStandalone'}),scope='standalone'
+ await api.handle({op:'setLang',lang:'en'})
+ await api.handle({op:'saveSummary',chat,summary:'旧摘要'})
+ await api.handle({op:'message',chat,text:'新消息'})
+ const before=await api.handle({op:'state',chat,scope})
+ assert.deepEqual(await api.handle({op:'compressSummary',chat,scope}),{summary:'## Goal\n- Update'})
+ assert.deepEqual(await api.handle({op:'state',chat,scope}),before)
+})
+
+test('compressSummary：无效编号、作用域不符或空对话不调用模型也不写库',async t=>{
+ const api=service(undefined,':memory:',{promptComplete:async()=>assert.fail('不应调用模型')})
+ t.after(()=>api.close())
+ const chat=await api.handle({op:'newStandalone'})
+ const project=await api.handle({op:'add',path:process.cwd()})
+ const other=await api.handle({op:'new',project})
+ const state=()=>api.handle({op:'state',chat,scope:'standalone'})
+ const before=await state()
+ for(const id of [undefined,0,-1,1.5,String(chat),99999,other])
+  await assert.rejects(api.handle({op:'compressSummary',chat:id}),/对话不存在或已切换/)
+ await assert.rejects(api.handle({op:'compressSummary',project,chat}),/对话不存在或已切换/)
+ await assert.rejects(api.handle({op:'compressSummary',chat}),/当前对话没有可压缩的消息/)
+ assert.deepEqual(await state(),before)
+})
+
+test('compressSummary：拒绝空白结果并原样抛出模型错误，失败不写库',async t=>{
+ const failure=Error('模型不可用')
+ let blank=true
+ const api=service(undefined,':memory:',{promptComplete:async()=>{if(blank)return ' \r\n ';throw failure}})
+ t.after(()=>api.close())
+ const chat=await api.handle({op:'newStandalone'})
+ await api.handle({op:'message',chat,text:'原始消息'})
+ const before=await api.handle({op:'state',chat})
+ await assert.rejects(api.handle({op:'compressSummary',chat}),/摘要生成失败，请稍后重试/)
+ blank=false
+ await assert.rejects(api.handle({op:'compressSummary',chat}),e=>e===failure)
+ assert.deepEqual(await api.handle({op:'state',chat}),before)
+})
+
 // ---- 5. cast.mjs 工作目录（不实跑 CLI） ----
 
 test('cast：只接受绝对且真实存在的目录，pi-direct 始终隔离',async t=>{

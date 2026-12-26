@@ -221,6 +221,9 @@ export const BACKEND_EN = {
   '地址格式不正确': 'Invalid URL format.',
   '本地数据库操作失败，请重试': 'Local database operation failed. Please try again.',
   '等待服务响应超时，请重试': 'Timed out waiting for service response. Please try again.',
+  '对话不存在或已切换': 'The conversation no longer exists or has changed.',
+  '当前对话没有可压缩的消息': 'There are no messages to summarize in this conversation.',
+  '摘要生成失败，请稍后重试': 'Could not generate a summary. Please try again later.',
   '操作未完成，请重试': 'Operation failed. Please try again.',
   '无法连接服务，请检查地址和网络': 'Could not connect to the service. Check the URL and network.',
 

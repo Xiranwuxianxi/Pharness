@@ -1,6 +1,6 @@
 import {gateway} from './gateway.mjs'
 import {learning} from './learning.mjs'
-import {assembleContext} from './context.mjs'
+import {assembleContext,buildSummaryMessages,normalizeSummary} from './context.mjs'
 import {optimizePrompt} from './prompt-optimizer.mjs'
 import {webSearch} from './websearch.mjs'
 import {openStore,storagePath,secretBox,memoryBox} from './store.mjs'
@@ -115,6 +115,26 @@ export function service(initial,file=storagePath(),options={}){
    }
    // 只编辑提示词：不写对话历史、不创建 pending、不派发本机助手；草稿替换由前端走现有 draft op。
    if(a.op==='optimizePrompt')return optimizePrompt({text:a.text,context:a.context,answers:a.answers,mode:a.mode},{complete:promptComplete,search:promptSearch})
+   if(a.op==='compressSummary'){
+     const chat=a.chat,project=a.project??null
+     if(!Number.isSafeInteger(chat)||chat<1)throw Error('对话不存在或已切换')
+     const scope=a.scope==='standalone'||project==null?'standalone':'project'
+     const snap=store.call({op:'state',project,chat,scope})
+     if(snap.thread?.id!==chat)throw Error('对话不存在或已切换')
+     const prior=snap.messages.filter(m=>m.role==='user'||m.role==='assistant')
+     if(!prior.length)throw Error('当前对话没有可压缩的消息')
+     const budget=snap.settings?.context?.budget
+     const built=buildSummaryMessages({
+       summary:snap.summary?.summary||'',
+       messages:prior.map(({role,body,created})=>({role,body,created})),
+       ...(budget===undefined?{}:{budget}),
+       lang:snap.settings?.lang==='en'?'en':'zh'
+     })
+     const text=await promptComplete({system:built[0].content,messages:built.slice(1),maxTokens:2048})
+     const summary=normalizeSummary(text,100000)
+     if(!summary)throw Error('摘要生成失败，请稍后重试')
+     return {summary}
+   }
    // 只有 desktop 开头的命令在这里等待：其余存储操作必须保持同步，才能按到达顺序执行。
    if(String(a.op).startsWith('desktop')){
      const handled=await desktopApi.handle(a)
