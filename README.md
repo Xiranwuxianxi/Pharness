@@ -111,7 +111,7 @@ v0.8 实测数据（Windows 11、Node 24.19、调试构建、独立数据目录�
 
 ### 桌面操控与隐私保护（v0.11）
 
-v0.11 让本机助手可以在你授权的对话里操作桌面：查看窗口列表与界面结构（可访问性树）、截图、点击、输入文字、按快捷键和滚动。默认只为**当前对话**开启读权限，首次使用由你授权一次，之后助手直接执行，不再每一步弹窗。
+v0.11 让本机助手可以在你授权的对话里操作桌面：查看窗口列表与界面结构（可访问性树）、截图、点击、输入文字、按快捷键和滚动。默认模式为**按对话确认**（初始无读/写权限），每个对话首次使用时由你授权一次（只读或可操作），之后助手直接执行，不再每一步弹窗。
 
 #### 独立虚拟键鼠：后台操作，不占用你的键鼠与界面
 
@@ -124,11 +124,11 @@ v0.11 让本机助手可以在你授权的对话里操作桌面：查看窗口�
 | 平台 | 读取（窗口/界面树/截图） | 后台操作输入 | 需要的权限或依赖 |
 | --- | --- | --- | --- |
 | **Windows** | 窗口枚举、UI Automation 界面树、`PrintWindow` 截图 | UIA 动作 + `PostMessage` 鼠标/键盘/滚轮消息 | 无需安装；UIA 访问不了的高权限窗口会如实失败，不绕过 UAC/安全桌面 |
-| **macOS** | `CGWindowListCopyWindowInfo`、System Events（只读属性）界面树、`screencapture -l` | `AXPress`/`AXValue` + `CGEventPostToPid` 定向事件 | 系统设置 → 隐私与安全性 → 辅助功能、屏幕录制（`status` 会给出中文引导） |
-| **Linux X11** | `wmctrl`/`xdotool` 列表、AT-SPI 界面树（需 `python3-gi` + `gir1.2-atspi-2.0`）、`import`/`scrot`/`gnome-screenshot` 截图 | AT-SPI 动作/文本、按坐标点击并聚焦元素、滚动条数值滚动；目标没有 AT-SPI 元素时回退 `XSendEvent`；快捷键用 `xdotool --window <id>`（部分应用会忽略合成按键） | `wmctrl`、`xdotool`、ImageMagick `import`（或 `scrot`/`gnome-screenshot`）、可选 `python3-gi` + `gir1.2-atspi-2.0`；缺哪个 `status` 明确列出 |
-| **Linux Wayland** | 仅 `grim` / `gnome-screenshot` 全屏截图 | 仅 AT-SPI 应用级点击/输入（需 `python3-gi`） | 不支持全局按键/滚动、窗口枚举、界面树、定向窗口；`status` 如实说明，建议改用 X11 会话 |
+| **macOS** | `CGWindowListCopyWindowInfo`、System Events（只读属性）界面树、`screencapture -l` | `AXPress`/`AXValue` + `CGEventPostToPid` 定向事件 | 系统自带 `osascript`、`screencapture`；需在 系统设置 → 隐私与安全性 → 辅助功能、屏幕录制 中授权（`status` 会给出中文引导） |
+| **Linux X11** | `wmctrl`/`xdotool` 列表、AT-SPI 界面树（需 `python3` + `python3-gi` + `gir1.2-atspi-2.0` + `at-spi2-core`）、`import`（或 `scrot`/`gnome-screenshot`，后两者无法按后台窗口 ID 抓图）截图 | AT-SPI 动作/文本、按坐标点击并聚焦元素、滚动条数值滚动；目标没有 AT-SPI 元素时回退 `python3` `XSendEvent`（点击/滚动）或 `xdotool type --window <id>`（文本）；快捷键用 `xdotool key --window <id>`（部分应用会忽略合成按键） | X11 会话（设置 `DISPLAY` 且非 Wayland）；`wmctrl`、`xdotool`、ImageMagick `import`（或 `scrot`/`gnome-screenshot`）、`python3`（`XSendEvent` 坐标点击与滚动必需）、可选 `python3-gi` + `gir1.2-atspi-2.0` + `at-spi2-core`（界面树、密码框检测与 AT-SPI 后台操作必需）；缺哪个 `status` 明确列出 |
+| **Linux Wayland** | 仅 `grim` / `gnome-screenshot` 全屏截图 | 仅 AT-SPI 应用级点击/输入（需 `python3` + `python3-gi` + `gir1.2-atspi-2.0` + `at-spi2-core`） | Wayland 会话（`WAYLAND_DISPLAY` 或 `XDG_SESSION_TYPE=wayland`）；`grim` 或 `gnome-screenshot`、可选 `python3` + `python3-gi` + `gir1.2-atspi-2.0` + `at-spi2-core`；不支持窗口枚举、界面树、窗口定向、坐标点击、全局按键与滚动，`status` 如实说明，建议改用 X11 会话 |
 
-> 平台说明：Windows 适配器已在本仓库开发机上实测（窗口枚举、界面树、截图、后台输入且真实光标与前台窗口不变）；Linux X11 适配器已在 GitHub Actions 的 Xvfb + openbox 会话里用 GTK3 测试窗口实测（界面树、脱敏、策略拦截、AT-SPI 输入与坐标点击、滚动、截图，且前台窗口和光标不变，见 `.github/workflows/desktop-smoke.yml`），但尚未在实体 Linux 桌面验收；macOS 适配器按上述系统能力实现并通过离线模拟自测，CI 上验证了能力报告、窗口枚举与只读路径的容错，**尚未在真实 macOS 桌面实测**。可在对应系统运行 `node scripts/desktop-check.mjs` 自检。Linux X11 的 AT-SPI 和 Wayland 的输入能力受桌面环境与依赖安装情况影响，不可用时会明确报错而不是假装成功。
+> 平台说明：Windows 适配器已在本仓库开发机上实测（窗口枚举、界面树、截图、后台输入且真实光标与前台窗口不变）；Linux X11 适配器已在 GitHub Actions 的 Xvfb + openbox 会话里用 GTK3 测试窗口实测（界面树、脱敏、策略拦截、AT-SPI 输入与坐标点击、按键调用、滚动、截图，且前台窗口和光标不变，见 `.github/workflows/desktop-smoke.yml`），但尚未在实体 Linux 桌面验收；macOS 适配器按上述系统能力实现并通过离线模拟自测，CI 上验证了能力报告（三项能力为 `true` 并说明缺少屏幕录制权限）、窗口枚举（返回 0 个窗口）与只读截图路径的结构化容错，**尚未在真实 macOS 桌面实测**。可在对应系统运行 `node scripts/desktop-check.mjs` 自检（Windows 加 `--input` 会执行后台输入测试；macOS 与 Linux 仅对当前前台窗口做只读检查，Linux X11 完整后台输入冒烟请运行 `node scripts/desktop-smoke.mjs`）。Linux X11 的 AT-SPI 和 Wayland 的输入能力受桌面环境与依赖安装情况影响，不可用时会明确报错而不是假装成功。
 
 #### 授权与安全策略（方便优先，harness 内部兜底）
 
@@ -215,9 +215,9 @@ npm run agents
 node scripts/desktop-check.mjs
 ```
 
-打印当前平台的桌面能力状态、窗口列表、界面树节点数、目标窗口截图（字节数与宽高）；加 `--input` 会做一次后台输入测试，并在本机打印真实光标位置与前台窗口是否保持不变。macOS 与 Linux 上需要先按上文授予权限或安装对应依赖。离线模拟自测（不碰真实桌面）用 `node --test scripts/desktop-platform-selftest.mjs`，已随 `npm test` 一起运行。
+打印当前平台的桌面能力状态、窗口列表、界面树节点数与目标窗口截图（宽高、脱敏状态与原图字节数）；在 Windows 上会打开一个不激活的临时测试窗口并校验脱敏与涂黑，加 `--input` 还会执行后台输入测试，并核对测试窗口是否始终未被切到前台、真实光标是否在无人操作时保持未移动。macOS 与 Linux 上该脚本只对当前前台窗口做只读检查（`--input` 仅在 Windows 生效），运行前需先按上文授予权限或安装对应依赖。离线模拟自测（不碰真实桌面）用 `node --test scripts/desktop-platform-selftest.mjs`，已随 `npm test` 一起运行。
 
-Linux X11 另有自动化冒烟脚本 `node scripts/desktop-smoke.mjs`：自建两个 GTK3 测试窗口，核对界面树、脱敏、策略拦截、AT-SPI 输入/点击、滚动与截图，并确认前台窗口和光标始终不变（需要 `python3-gi`、`gir1.2-atspi-2.0`、`at-spi2-core`、`xdotool`、`wmctrl`、ImageMagick `import` 与窗口管理器）。GitHub Actions 的 `.github/workflows/desktop-smoke.yml` 会在推送到 main 与 PR 时在三平台运行桌面适配器检查：Windows 跑 `desktop-check.mjs --input`，Linux 在 Xvfb 下跑 `desktop-smoke.mjs`，macOS 核对能力报告与只读路径（受运行器权限限制）。`.github/workflows/test.yml` 在同一时机于三平台运行 `npm test`。
+Linux X11 与 macOS 另有自动化冒烟脚本 `node scripts/desktop-smoke.mjs`：在 Linux X11 下自建两个 GTK3 测试窗口，核对能力报告、界面树、脱敏、策略拦截、AT-SPI 输入/点击、按键调用、滚动与截图，并确认前台窗口和光标始终不变（需要 `python3-gi`、`gir1.2-gtk-3.0`、`gir1.2-atspi-2.0`、`at-spi2-core`、`xdotool`、`wmctrl`、ImageMagick `import` 与窗口管理器；无实体显示器时还需 `xvfb` 与 `dbus-x11`）；在 macOS 下核对 `status`、`listWindows` 与 `screenshot` 的容错路径。GitHub Actions 的 `.github/workflows/desktop-smoke.yml` 会在推送到 main、PR 以及手动触发时在三平台运行桌面适配器检查：Windows 跑 `desktop-check.mjs --input`，Linux 在 Xvfb + openbox 下跑 `desktop-smoke.mjs`，macOS 跑 `desktop-smoke.mjs` 核对能力报告与只读路径（受运行器权限限制）。`.github/workflows/test.yml` 在同一时机于三平台运行 `npm test`。
 
 ---
 
@@ -298,7 +298,7 @@ node scripts/prepare.mjs
 - 本机助手的“发现”与“可用性”分开；实际派发需要本机安装 Python 3 以及各助手自身的安装与登录；Pi 无 ACP 时仅支持只读文本直连。
 - 浏览器版仅用于本机项目、记录和知识管理，不开放模型连接、模型路由与本机助手派发。
 - 目录权限仅控制 Pharness 是否把目录交给助手，不是操作系统沙箱。
-- 桌面操控只走应用级后台定向输入：目标应用不支持时如实报错，不退回物理键鼠模拟；截图涂黑依赖可访问性树，画布/图片/游戏等窗口无法自动识别敏感区域（请设为「只留本地」）；脱敏是模式匹配加资料夹比对，不是完整的数据防泄漏系统；macOS 与 Linux 适配器尚未在对应平台实机验证，以 `scripts/desktop-check.mjs` 实测为准。
+- 桌面操控只走应用级后台定向输入：目标应用不支持时如实报错，不退回物理键鼠模拟；截图涂黑依赖可访问性树，画布/图片/游戏等窗口无法自动识别敏感区域（请设为「只留本地」）；脱敏是模式匹配加资料夹比对，不是完整的数据防泄漏系统；Linux X11 适配器已在 CI 的 Xvfb + openbox 会话下通过 GTK3 冒烟，但尚未在实体 Linux 桌面验收；macOS 适配器仅通过离线模拟自测与 CI 容错检查，尚未在真实 macOS 桌面实测，请分别以对应平台的 `scripts/desktop-check.mjs`（Windows 可加 `--input`）与 `scripts/desktop-smoke.mjs` 实测为准。
 - 通用 Cordis 宿主、通用 MCP 接入以及自动多 Agent 编排仍在设计中。
 
 ---

@@ -39,7 +39,9 @@ jobs:
 
   macos:
     runs-on: macos-15
-    timeout-minutes: 15
+    # Job timeout also counts runner queue time; macOS runners can queue for
+    # tens of minutes, while the job itself finishes in about a minute.
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
