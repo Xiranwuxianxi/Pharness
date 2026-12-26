@@ -446,6 +446,58 @@ test('独立对话新建、自动标题、草稿、重命名、置顶、归档�
  assert.deepEqual(f.state({project:p}).messages.map(m=>m.body),['项目消息'])
 })
 
+test('对话在独立对话与项目之间迁移，归档列表集中返回',t=>{
+ const f=fixture(t)
+ const p=f.call('add',{path:f.a})
+ const other=f.call('newStandalone')
+ const sa=f.call('newStandalone')
+ f.call('message',{chat:sa,text:'迁移标题\n内容'})
+ f.call('draft',{chat:sa,text:'迁移草稿'})
+ assert.equal(f.state({scope:'standalone'}).thread.id,sa)
+ // 迁入新目录：自动建立项目，消息与草稿保留，独立对话列表与当前指向更新。
+ const moved=f.call('chatToProject',{chat:sa,path:f.b})
+ assert.equal(typeof moved.project,'number')
+ assert.equal(moved.chat,sa)
+ const inProject=f.state({project:moved.project})
+ assert.equal(inProject.view,'project')
+ assert.equal(inProject.thread.id,sa)
+ assert.equal(inProject.thread.draft,'迁移草稿')
+ assert.equal(inProject.thread.workdir,null)
+ assert.deepEqual(inProject.messages.map(m=>m.body),['迁移标题\n内容'])
+ assert.equal(inProject.current.path,f.b)
+ assert.deepEqual(f.state({scope:'standalone'}).standaloneChats.map(c=>c.id),[other])
+ // 迁回独立对话：项目目录成为该对话的工作目录，项目当前对话清空。
+ const back=f.call('chatToStandalone',{project:moved.project,chat:sa})
+ assert.deepEqual(back,{project:null,chat:sa})
+ const solo=f.state({scope:'standalone'})
+ assert.equal(solo.view,'standalone')
+ assert.equal(solo.thread.id,sa)
+ assert.equal(solo.thread.workdir,f.b)
+ assert.deepEqual(f.state({project:moved.project}).chats,[])
+ assert.equal(f.state({project:moved.project}).thread,null)
+ // 迁入已有项目：直接复用项目，不新建目录。
+ const again=f.call('chatToProject',{chat:sa,project:p})
+ assert.deepEqual(again,{project:p,chat:sa})
+ assert.equal(f.state({project:p}).thread.id,sa)
+ // 归属与参数校验。
+ assert.throws(()=>f.call('chatToProject',{chat:sa,path:f.a}),/当前对话不存在/)
+ assert.throws(()=>f.call('chatToProject',{chat:other}),/请选择项目文件夹/)
+ const third=f.call('newStandalone')
+ f.call('archive',{chat:third})
+ assert.throws(()=>f.call('chatToProject',{chat:third,project:p}),/恢复已归档/)
+ assert.throws(()=>f.call('chatToStandalone',{chat:third}),/不在项目中/)
+ assert.throws(()=>f.call('chatToStandalone',{project:p,chat:third}),/当前项目/)
+ // 归档列表包含独立对话与项目对话，并带项目名；恢复后移出列表。
+ f.call('archive',{chat:other})
+ f.call('archive',{project:p,chat:sa})
+ const archived=f.call('archivedChats')
+ assert.deepEqual(archived.map(x=>({id:x.id,project:x.project,projectName:x.projectName})).sort((a,b)=>a.id-b.id),
+  [{id:third,project:null,projectName:null},{id:other,project:null,projectName:null},{id:sa,project:p,projectName:'项目目录'}].sort((a,b)=>a.id-b.id))
+ assert.ok(archived.every(x=>x.title&&x.updated))
+ f.call('archive',{project:p,chat:sa})
+ assert.deepEqual(f.call('archivedChats').map(x=>x.id).sort((a,b)=>a-b),[third,other].sort((a,b)=>a-b))
+})
+
 test('项目与独立对话互不可见，任务只属于项目对话',t=>{
  const f=fixture(t)
  const p=f.call('add',{path:f.a})

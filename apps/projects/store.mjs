@@ -644,6 +644,43 @@ export function openStore(file,initial,options={}){
      const id=run("INSERT INTO chats(project,title,updated) VALUES(NULL,'新对话',?)",now).lastInsertRowid
      prefsSet({view:'standalone',standalone:id});return id
    }
+   // 归档对话集中给设置页查看：不带项目、只列普通对话，最近更新的在前。
+   if(a.op==='archivedChats'){
+     return all(`SELECT c.id,c.title,c.updated,c.project,p.name AS projectName FROM chats c
+       LEFT JOIN projects p ON p.id=c.project
+       WHERE c.archived=1 AND (c.kind IS NULL OR c.kind='chat')
+       ORDER BY c.updated DESC,c.id DESC`)
+   }
+   // 独立对话迁入项目：复用已有项目目录或为新目录建项目，消息与设置随对话保留。
+   if(a.op==='chatToProject'){
+     const item=chat(null,c)
+     if(item.kind==='bot')throw Error('Bot 对话不能转为项目对话')
+     if(item.archived)throw Error('请先恢复已归档的对话')
+     let target
+     if(a.project!=null){project(a.project);target=a.project}
+     else if(String(a.path??'').trim())target=add(required(a.path,4096))
+     else throw Error('请选择项目文件夹')
+     run('UPDATE chats SET project=?,workdir=NULL WHERE id=?',target,c)
+     run('DELETE FROM chat_grants WHERE chat=?',c)
+     run(`UPDATE prefs SET standalone=(SELECT id FROM chats WHERE project IS NULL AND archived=0
+       AND (kind IS NULL OR kind='chat') ORDER BY pin DESC,updated DESC,id DESC LIMIT 1) WHERE id=1 AND standalone=?`,c)
+     show(target,c)
+     return {project:target,chat:c}
+   }
+   // 项目对话迁回独立对话：目录保留为该对话的工作目录，项目的当前对话指向下一个。
+   if(a.op==='chatToStandalone'){
+     if(p==null)throw Error('当前对话不在项目中')
+     const item=scopedChat(p,c)
+     if(item.kind==='bot')throw Error('Bot 对话不能转为普通对话')
+     if(item.archived)throw Error('请先恢复已归档的对话')
+     const owner=project(p)
+     run('UPDATE chats SET project=NULL,workdir=? WHERE id=?',owner.path,c)
+     run('DELETE FROM chat_grants WHERE chat=?',c)
+     run(`UPDATE projects SET current=(SELECT id FROM chats WHERE project=? AND archived=0
+       AND (kind IS NULL OR kind='chat') ORDER BY pin DESC,updated DESC,id DESC LIMIT 1) WHERE id=? AND current=?`,p,p,c)
+     show(null,c)
+     return {project:null,chat:c}
+   }
    if(a.op==='state'){
      const projects=all('SELECT id,path,name,permission,(SELECT count(*) FROM tasks WHERE project=projects.id AND status!=2) AS pending FROM projects ORDER BY id')
      const prefs=one('SELECT * FROM prefs WHERE id=1')
