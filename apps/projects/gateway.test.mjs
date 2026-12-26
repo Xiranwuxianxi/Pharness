@@ -31,11 +31,12 @@ function fakeServer(models=['alpha-mini','alpha-pro']){
 const names=info=>info.models.map(m=>m.name).sort()
 
 test('model discovery, bounded context, cache accounting and no key in info',async()=>{
- const s=fakeServer(['embedding','alpha-mini','alpha-pro'])
+ const s=fakeServer(['embedding','alpha-mini','alpha-pro','qwen-image-3.0-pro','wan2.7-image-pro','wan3.0-video','happywan','qwen-audio-3.0-asr-flash'])
  const v=fakeVault()
  const api=gateway(s.fetch,{secrets:v.box})
  await assert.rejects(api.connect({endpoint:'http://example.org/v1'}))
  await api.connect({endpoint:'https://example.org/v1/',key:'test-secret'})
+ assert.deepEqual(names(api.info()),['alpha-mini','alpha-pro'])
  assert.equal(api.info().count,2)
  const result=await api.answer('帮我解释递归函数',Array.from({length:30},(_,i)=>({role:'user',body:'record '+i})))
  assert.equal(result.text,'ok')

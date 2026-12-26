@@ -2,7 +2,8 @@ import {route} from './router.mjs'
 import {DatabaseSync} from 'node:sqlite'
 import {modelCatalog,modelName,memoryBox} from './store.mjs'
 
-const NON_TEXT=/embed|rerank|moderation|whisper|tts|image-gen|dall-e|^sora|transcri|audio|realtime/i
+// 仅保留文本对话模型：排除向量、审核、语音以及图像/视频生成模型（例如百炼 /models 会同时列出 wan、qwen-image、happywan）。
+const NON_TEXT=/embed|rerank|moderation|whisper|tts|speech|asr|dall-e|^sora|transcri|audio|realtime|image|video|happywan/i
 // 按模型名估计路由属性；手动添加的模型也用它补全缺省值。
 export function estimate(id,capabilities={}){
  const fast=/mini|flash|nano|haiku|lite|small|instant|[1-8]b\b/i.test(id)

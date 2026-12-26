@@ -49,8 +49,8 @@ export async function discover(){
       const cli=join(process.env.APPDATA||join(homedir(),'AppData/Roaming'),'rune-opencode.stable/cli')
       const versions=existsSync(cli)?readdirSync(cli).sort((a,b)=>b.localeCompare(a,'en',{numeric:true})):[]
       const targets=[
-        ['dsh',[process.env.PHARNESS_DSH,join(local,'Programs/DeepSeek Harness/resources/runtime/cli/bin/dsh.cmd'),'D:/soft/dsh/resources/runtime/cli/bin/dsh.cmd'],'--profile','acp'],
-        ['opencode',[process.env.PHARNESS_OPENCODE,...versions.map(x=>join(cli,x,'opencode-cli.exe'))],'acp']
+        ['dsh',[process.env.PHARNESS_DSH,locate(win?['dsh.cmd','dsh.exe']:['dsh']),join(local,'Programs/DeepSeek Harness/resources/runtime/cli/bin/dsh.cmd')],'--profile','acp'],
+        ['opencode',[process.env.PHARNESS_OPENCODE,locate(win?['opencode-cli.exe','opencode.exe','opencode.cmd']:['opencode']),...versions.map(x=>join(cli,x,'opencode-cli.exe'))],'acp']
       ]
       for(const [id,paths,...args] of targets){
         const file=paths.find(x=>x&&existsSync(x))
