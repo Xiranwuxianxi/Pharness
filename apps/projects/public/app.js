@@ -14,7 +14,7 @@ const fmt=ms=>new Date(ms).toLocaleString(localeTag(),{month:'numeric',day:'nume
 let state={},view='',mode='board',q='',list=false,agents=[],selected='',notices=[],busy=false,toastTimer,seq=0,draftSave=Promise.resolve()
 // 桌面操控前端缓存：desktopState 来自 desktopState op；后端未提供 op 时 desktopAvailable=false，优雅降级。
 let desktopState=null,desktopAvailable=true,desktopError='',desktopChat,desktopQueue=[],desktopShownId=null,desktopHandled=new Set(),desktopPollTimer,desktopTicket=0,desktopNames=[],onboardStep=0,onboardAuto=false
-let activeKb=null,section='projects',lastProject,scopeChange=Promise.resolve()
+let activeKb=null,section='projects',lastProject,scopeChange=Promise.resolve(),ctxOpen=false
 // 自动更新前端状态（仅桌面模式使用；浏览器版不轮询也不显示）。
 const UPDATE_POLL_MS=5000
 const UPDATE_RELEASE_URL='https://github.com/Xiranwuxianxi/Pharness/releases'
@@ -151,9 +151,147 @@ function updateComposer(){
 function thread(){
  const th=state.thread
  if(!th)return '<div class="blank">'+icon('chat')+'<h2>'+escape(q?t('chat.emptySearch'):mode==='archive'?t('chat.emptyArchive'):t('chat.emptyNone'))+'</h2>'+btn(solo()?'newStandalone':'new',t('nav.newChat'),'plus','primary')+'</div>'
- return '<div class="thread"><header><strong>'+escape(th.title)+'</strong>'+btn('pin',th.pin?t('chat.unpin'):t('chat.pin'))+btn('rename',t('chat.rename'))+btn('archive',th.archived?t('chat.restore'):t('chat.archive'))+btn('export',t('common.export'))+btn('delete',t('common.delete'),'','danger')+'</header><div id="log" role="log">'+messages()+'</div>'+
+ return '<div class="thread"><header><strong>'+escape(th.title)+'</strong>'+btn('pin',th.pin?t('chat.unpin'):t('chat.pin'))+btn('rename',t('chat.rename'))+btn('archive',th.archived?t('chat.restore'):t('chat.archive'))+btn('export',t('common.export'))+btn('delete',t('common.delete'),'','danger')+'</header>'+contextPanelHtml(state,ctxOpen)+'<div id="log" role="log">'+messages()+'</div>'+
  (th.archived?'':('<div class="compose"><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><header>'+btn('agents',assistantLabel(selected)||t('assistant.localNote'),'team')+btn('optimize',t('chat.optimize'),'wand','','',t('chat.optimizeHint'))+'<small id="saving"></small>'+btn('save',selected?t('chat.ask'):t('common.save'),'send','primary')+'</header></div>'))+'</div>'
 }
+// 「本轮上下文」面板：展示摘要、实际带入的最近消息与用量。摘要与消息都按不可信文本转义。
+const oneLine=(s,max=240)=>{const v=String(s??'').replace(/\s+/g,' ').trim();return v.length>max?v.slice(0,max)+'…':v}
+export function contextPanelHtml(st,open=false){
+ const th=st?.thread,ctx=st?.context
+ if(!th||!ctx)return ''
+ const meta=ctx.meta||{},status=ctx.status||{},sum=st.summary,list=ctx.messages||[]
+ const roleLabel=r=>r==='user'?t('chat.role.user'):assistantLabel(r)
+ const usage=t('ctx.usage',{used:meta.used??status.used??0,budget:meta.budget??status.budget??0})
+ const flag=status.shouldWarn?'<b class="ctx-flag">'+escape(t('ctx.nearLimit'))+'</b>':''
+ const notes=[]
+ if(meta.droppedCount>0)notes.push(t('ctx.dropped',{count:meta.droppedCount}))
+ if(meta.summaryTruncated)notes.push(t('ctx.summaryTruncated'))
+ if(meta.messageTruncated)notes.push(t('ctx.messageTruncated'))
+ const warn=status.shouldWarn?'<p class="ctx-warn" role="status">'+escape(t(status.overBudget?'ctx.over':'ctx.warn'))+'</p>':''
+ const source=sum&&sum.source!=null?'<b class="ctx-source">'+escape(sum.sourceTitle?t('ctx.source',{title:sum.sourceTitle}):t('ctx.sourceChat',{id:sum.source}))+'</b>':''
+ const summary=sum?'<div class="ctx-meta">'+source+(sum.updated?'<small>'+escape(t('ctx.updated',{time:fmt(sum.updated)}))+'</small>':'')+'</div><pre class="ctx-text" tabindex="0">'+escape(sum.summary)+'</pre>':'<small>'+escape(t('ctx.noSummary'))+'</small>'
+ const items=list.map(m=>'<li'+(m.truncated?' class="cut"':'')+'><span class="ctx-role">'+escape(roleLabel(m.role))+'</span><span class="ctx-line" title="'+escape(oneLine(m.body,400))+'">'+escape(oneLine(m.body))+'</span>'+(m.truncated?'<b>'+escape(t('ctx.truncatedTag'))+'</b>':'')+'</li>').join('')
+ const hasMessages=(st.messages||[]).some(m=>m.role!=='pending'&&m.role!=='error')
+ const actions=th.archived?'':(hasMessages?btn('ctxCompress',t('ctx.compress'),'','small','',t('ctx.compressHint')):'')+
+  (sum?btn('ctxEdit',t('ctx.editSummary'),'','small')+btn('ctxCarry',t('ctx.carry'),'','small','',t('ctx.carryHint'))+btn('ctxRemove',t('ctx.removeSummary'),'','small danger'):'')
+ return '<details class="ctx-panel" id="ctx-panel"'+(open?' open':'')+'><summary><span>'+escape(t('ctx.title'))+'</span>'+flag+'<small>'+escape(usage)+'</small></summary><div class="ctx-body">'+warn+
+  '<section class="ctx-part"><h3>'+escape(t('ctx.summaryHeading'))+'</h3>'+summary+'</section>'+
+  '<section class="ctx-part"><h3>'+escape(t('ctx.messagesHeading',{count:list.length}))+'</h3>'+(items?'<ol class="ctx-messages">'+items+'</ol>':'<small>'+escape(t('ctx.noMessages'))+'</small>')+'</section>'+
+  (notes.length?'<ul class="ctx-notes">'+notes.map(n=>'<li>'+escape(n)+'</li>').join('')+'</ul>':'')+
+  (actions?'<div class="ctx-actions">'+actions+'</div>':'')+'</div></details>'
+}
+// 摘要操作：压缩预览 → 编辑确认 → 保存；编辑、移除、新会话承接。依赖由调用方注入，便于测试。
+// dialog() 返回一个新的 <dialog>（或 null 表示已有摘要对话框打开）；refresh(chat) 刷新状态；afterNew({chat,standalone}) 切到新对话。
+export function contextActions({rpc,state,tell,ask,dialog,refresh,afterNew}){
+ const scoped=(st,op,extra={})=>({op,...(st.view==='standalone'?{scope:'standalone'}:{project:st.current?.id}),chat:st.thread?.id,...extra})
+ const message=e=>localize(e?.message||String(e))
+ const editable=()=>{const st=state();return st?.thread&&!st.thread.archived?st:null}
+ const hold=(button,label)=>{
+  if(!button)return ()=>{}
+  const prev=button.textContent
+  button.disabled=true
+  if(label)button.textContent=label
+  return ()=>{button.disabled=false;if(label)button.textContent=prev}
+ }
+ function editor(title,text,save){
+  const d=dialog()
+  if(!d)return null
+  d.className='summary-dialog'
+  d.innerHTML='<div class="summary-body"><header><h2>'+escape(title)+'</h2></header><small>'+escape(t('ctx.dialogNote'))+'</small>'+
+   '<label>'+escape(t('ctx.dialogField'))+'<textarea id="summary-text" maxlength="100000">'+escape(text)+'</textarea></label>'+
+   '<small class="danger" role="alert" hidden></small>'+
+   '<footer><button type="button" data-sum="cancel">'+escape(t('common.cancel'))+'</button><button type="button" data-sum="save" class="primary">'+escape(t('ctx.save'))+'</button></footer></div>'
+  const showError=msg=>{const el=d.querySelector('[role=alert]');if(el){el.textContent=msg;el.hidden=!msg}}
+  let saving=false
+  d.onclick=async ev=>{
+   const b=ev.target?.closest?.('[data-sum]')
+   if(!b)return
+   if(b.dataset.sum==='cancel')return d.close()
+   if(saving)return
+   const value=d.querySelector('textarea')?.value??''
+   if(!value.trim())return showError(t('ctx.empty'))
+   saving=true
+   const buttons=[...(d.querySelectorAll?.('[data-sum]')||[])]
+   for(const x of buttons)x.disabled=true
+   try{await save(value);d.close()}
+   catch(e){showError(message(e));tell(message(e))}
+   finally{saving=false;for(const x of buttons)x.disabled=false}
+  }
+  d.showModal()
+  d.querySelector('textarea')?.focus?.()
+  return d
+ }
+ async function compress(button){
+  const st=editable()
+  if(!st)return
+  const chat=st.thread.id,release=hold(button,t('ctx.compressing'))
+  let r
+  try{r=await rpc(scoped(st,'compressSummary'))}
+  catch(e){tell(message(e));return}
+  finally{release()}
+  if(state()?.thread?.id!==chat)return tell(t('ctx.chatChanged'))
+  return editor(t('ctx.previewTitle'),String(r?.summary??''),async summary=>{
+   await rpc(scoped(st,'saveSummary',{summary}))
+   await refresh(chat)
+   tell(t('ctx.saved'))
+  })
+ }
+ function edit(){
+  const st=editable()
+  if(!st?.summary)return null
+  const sum=st.summary,chat=st.thread.id
+  // 保留原有来源，不因编辑丢失承接关系。
+  const keep=sum.source!=null?{source:sum.source,sourceTitle:sum.sourceTitle||''}:{}
+  return editor(t('ctx.editTitle'),sum.summary,async summary=>{
+   await rpc(scoped(st,'saveSummary',{summary,...keep}))
+   await refresh(chat)
+   tell(t('ctx.saved'))
+  })
+ }
+ async function remove(){
+  const st=editable()
+  if(!st?.summary)return
+  if(!await ask(t('ctx.removeTitle'),t('ctx.removeConfirm'),t('ctx.removeSummary')))return
+  try{await rpc(scoped(st,'clearSummary'))}
+  catch(e){tell(message(e));return}
+  await refresh(st.thread.id)
+  tell(t('ctx.removed'))
+ }
+ async function carry(button){
+  const st=editable()
+  if(!st?.summary)return
+  const standalone=st.view==='standalone',release=hold(button)
+  const summary=st.summary.summary,source=st.thread.id,sourceTitle=st.thread.title||''
+  let chat
+  try{chat=await rpc(standalone?{op:'newStandalone'}:scoped(st,'new'))}
+  catch(e){tell(message(e));return}
+  finally{release()}
+  let failed
+  try{await rpc(scoped({...st,thread:{id:chat}},'saveSummary',{summary,source,sourceTitle}))}
+  catch(e){failed=e}
+  // 无论摘要是否保存成功都切到新对话并重新拉取状态，界面与服务端保持一致。
+  await afterNew({chat,standalone})
+  tell(failed?t('ctx.carryFailed',{reason:message(failed)}):t('ctx.carried'))
+ }
+ return {compress,edit,remove,carry}
+}
+function summaryDialog(){
+ if($('summary-dialog'))return null
+ const d=document.createElement('dialog')
+ d.id='summary-dialog'
+ document.body.append(d)
+ d.addEventListener('close',()=>d.remove())
+ return d
+}
+const ctxActions=contextActions({
+ rpc,state:()=>state,tell,ask:askConfirm,dialog:summaryDialog,
+ refresh:chat=>refresh(state.current?.id,false,chat),
+ afterNew:async({chat,standalone})=>{
+  if(standalone){section='conversations';view='standalone'}
+  mode='chat';q='';composing=false
+  await refresh(state.current?.id,false,chat)
+ }
+})
 const LEVEL_KEYS=['full','ask','none']
 const levelLabel=k=>t('perm.level.'+k)
 // 对话内的目录权限状态。授权按目录记录在对话上，可撤销。
@@ -280,7 +418,7 @@ function dismissDesktopConfirm(){
  $('desktop-confirm').close()
  showDesktopConfirm()
 }
-function anyDialogOpen(){return ['dialog','settings','optimize-dialog','desktop-confirm','confirm-dialog','desktop-onboard'].some(id=>$(id)?.open)}
+function anyDialogOpen(){return ['dialog','settings','optimize-dialog','desktop-confirm','confirm-dialog','desktop-onboard','summary-dialog'].some(id=>$(id)?.open)}
 function maybeOnboard(){
  if(onboardAuto||!desktopAvailable||!desktopState||desktopState.onboarded!==false)return
  onboardAuto=true
@@ -635,14 +773,14 @@ async function pollUpdateStatus(){
 function teardownUpdatePolling(){updateStopped=true;stopUpdatePolling()}
 const SETTINGS_TABS=['general','models','bot','security']
 let settingsTab='general',settingsTrigger
-export function settingsHtml(tab,isDesktop=desktop){
+export function settingsHtml(tab,isDesktop=desktop,st=state){
  const tabs=SETTINGS_TABS.map((key,i)=>
   '<button type="button" data-go="settingsTab" data-id="'+i+'" data-tab="'+key+'" aria-pressed="'+(key===tab)+'" class="tab'+(key===tab?' chosen':'')+'">'+escape(t('settings.'+key))+'</button>'
  ).join('')
  return '<header><h2 id="settings-title">'+escape(t('nav.settings'))+'</h2>'+btn('settingsClose','','close','small','',t('common.close'))+'</header>'+
-  '<div class="settings-tabs">'+tabs+'</div><div id="settings-body">'+settingsBody(tab,isDesktop)+'</div>'
+  '<div class="settings-tabs">'+tabs+'</div><div id="settings-body">'+settingsBody(tab,isDesktop,st)+'</div>'
 }
-function settingsBody(tab,isDesktop){
+function settingsBody(tab,isDesktop,st){
  if(tab==='bot')return '<p>'+escape(t('settings.botNote'))+'</p>'
  if(tab==='models')return '<div id="agent-settings">'+escape(t('agents.discovering'))+'</div>'+
   (isDesktop?'<div id="model-settings">'+escape(t('common.loading'))+'</div>':'')
@@ -654,7 +792,35 @@ function settingsBody(tab,isDesktop){
  }
  const langOpts=LANGS.map(l=>'<option value="'+l.id+'"'+(getLang()===l.id?' selected':'')+'>'+escape(l.label)+'</option>').join('')
  return '<label>'+escape(t('settings.language'))+'<select id="lang-select">'+langOpts+'</select></label>'+
-  '<small>'+escape(t('settings.languageNote'))+'</small><div id="update-section"></div>'
+  '<small>'+escape(t('settings.languageNote'))+'</small>'+contextLimitsHtml(st?.settings?.context)+'<div id="update-section"></div>'
+}
+// 上下文预算设置：与后端 setContextLimits 校验范围一致，先在前端拦下明显错误。
+function contextLimitsHtml(lim={}){
+ const num=(name,label,min,max,v)=>'<label>'+escape(label)+'<input name="'+name+'" type="number" required min="'+min+'" max="'+max+'" step="1" inputmode="numeric" value="'+escape(v??'')+'"></label>'
+ return '<form id="context-form" class="ctx-limits"><h3>'+escape(t('ctx.settingsHeading'))+'</h3><div class="group">'+
+  num('budget',t('ctx.budgetField'),100,200000,lim?.budget)+num('maxMessages',t('ctx.maxField'),1,50,lim?.maxMessages)+'</div>'+
+  '<small>'+escape(t('ctx.settingsNote'))+'</small>'+submitRow(t('ctx.settingsSave'))+'</form>'
+}
+export async function submitContextLimits(v,{rpc,refresh}){
+ const budget=Number(String(v?.budget??'').trim()||NaN),maxMessages=Number(String(v?.maxMessages??'').trim()||NaN)
+ if(!Number.isInteger(budget)||budget<100||budget>200000)throw Error(t('ctx.budgetInvalid'))
+ if(!Number.isInteger(maxMessages)||maxMessages<1||maxMessages>50)throw Error(t('ctx.maxInvalid'))
+ const r=await rpc({op:'setContextLimits',budget,maxMessages})
+ if(refresh)await refresh(r)
+ return r
+}
+function bindContextForm(form){
+ if(!form)return
+ form.onsubmit=async e=>{
+  e.preventDefault()
+  const button=form.querySelector('[type=submit]')
+  button.disabled=true
+  try{
+   await submitContextLimits(Object.fromEntries(new FormData(form)),{rpc,refresh:()=>refresh()})
+   tell(t('ctx.settingsSaved'))
+  }catch(err){fail(err)}
+  finally{button.disabled=false}
+ }
 }
 function submitRow(label,extra=''){
  return '<footer>'+extra+'<button class="primary" type="submit">'+escape(label)+'</button></footer>'
@@ -690,6 +856,7 @@ function openSettings(tab='general',focusGrant=false){
  }
  d.querySelector('[aria-pressed=true]').focus()
  if(tab==='general'){
+  bindContextForm($('context-form'))
   renderUpdateSection()
   if(desktop)loadUpdateStatus()
  }else if(tab==='security'){
@@ -922,6 +1089,10 @@ async function perform(action,id){
    for(const k of ['m-name','m-quality','m-cost'])if($(k))$(k).value=''
    tell(t('models.addedManual'))
    break}
+ case 'ctxCompress':await ctxActions.compress(document.querySelector('[data-go=ctxCompress]'));break
+ case 'ctxEdit':ctxActions.edit();break
+ case 'ctxRemove':await ctxActions.remove();break
+ case 'ctxCarry':await ctxActions.carry(document.querySelector('[data-go=ctxCarry]'));break
  case 'newStandalone':await rpc({op:'newStandalone'});section='conversations';view='standalone';mode='chat';q='';await refresh();$('draft')?.focus();break
  case 'workdir':
    modal(t('workdir.title'),field(t('workdir.field'),'path',th.workdir||'')+btn('pick',t('common.browseFolder'),'folder')+
@@ -1147,6 +1318,8 @@ document.addEventListener('click',e=>{
  const b=e.target.closest('[data-go]');if(!b)return
  perform(b.dataset.go,b.dataset.id?Number(b.dataset.id):undefined).catch(fail)
 })
+// 记住「本轮上下文」面板的展开状态，刷新重绘后保持。toggle 不冒泡，用捕获阶段监听。
+document.addEventListener('toggle',e=>{if(e.target?.id==='ctx-panel')ctxOpen=e.target.open},true)
 document.addEventListener('compositionstart',e=>{if(e.target.id==='query')composing=true})
 document.addEventListener('compositionend',e=>{
  if(e.target.id!=='query')return

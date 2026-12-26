@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
 import {DatabaseSync} from 'node:sqlite'
 import {openStore} from './store.mjs'
-import {historyHtml, navigationHtml, restoreView, settingsHtml} from './public/app.js'
+import {contextActions, contextPanelHtml, historyHtml, navigationHtml, restoreView, settingsHtml, submitContextLimits} from './public/app.js'
 import {knowledgeView} from './public/knowledge.js'
 import {
   DICT, LANGS, applyDocumentLang, getLang, isUnknownOp,
@@ -1068,4 +1068,266 @@ test('frontend updater UI: required RPC/Tauri calls, i18n error codes, no native
     assert.ok(Object.hasOwn(DICT.en, key), `missing en key ${key}`)
     assert.ok(Object.hasOwn(DICT.zh, key), `missing zh key ${key}`)
   }
+})
+
+// ---- 8. Conversation context panel, summary flows and context limits ----
+
+const htmlEscape = v => String(v ?? '').replace(/[&<>"']/g, ch => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[ch]))
+
+function contextState(over = {}) {
+  return {
+    view: 'project',
+    current: {id: 7, name: 'Demo'},
+    thread: {id: 5, title: 'Plan <A>', archived: 0},
+    messages: [
+      {id: 1, role: 'user', body: 'hello <b>world</b>', created: 1},
+      {id: 2, role: 'api-auto', body: 'answer', created: 2},
+    ],
+    summary: {summary: '# Goal\n<script>alert(1)</script>', source: 3, sourceTitle: 'Old <chat>', updated: Date.UTC(2026, 0, 2)},
+    context: {
+      summary: '# Goal',
+      messages: [
+        {role: 'user', body: 'hello <b>world</b>', id: 1},
+        {role: 'api-auto', body: 'answer\nsecond line', id: 2, truncated: true},
+      ],
+      meta: {budget: 1000, used: 900, summaryChars: 40, summaryTruncated: true, includedIds: [1, 2], droppedCount: 3, messageTruncated: true},
+      status: {used: 900, budget: 1000, ratio: 0.9, shouldWarn: true, droppedCount: 3, overBudget: false},
+    },
+    settings: {lang: 'en', permission: 'ask', context: {budget: 1000, maxMessages: 8}},
+    ...over,
+  }
+}
+
+// 最小 <dialog> 替身：记录 innerHTML/open，按选择器返回字段对象。
+function fakeDialog() {
+  const fields = {textarea: {value: '', focus() {}}, '[role=alert]': {textContent: '', hidden: true}}
+  return {
+    fields, open: false, innerHTML: '', className: '',
+    showModal() { this.open = true },
+    close() { this.open = false },
+    querySelector: sel => fields[sel] || null,
+    click(sum) { return this.onclick({target: {closest: () => ({dataset: {sum}})}}) },
+  }
+}
+
+function harness(st, handlers = {}) {
+  const calls = [], told = [], refreshed = [], opened = [], dialogs = []
+  const rpc = async msg => {
+    calls.push(msg)
+    if (handlers[msg.op]) return handlers[msg.op](msg)
+    throw Error('unexpected ' + msg.op)
+  }
+  const ui = contextActions({
+    rpc, state: () => st, tell: m => told.push(m),
+    ask: handlers.ask || (async () => true),
+    dialog: () => { const d = fakeDialog(); dialogs.push(d); return d },
+    refresh: async chat => { refreshed.push(chat) },
+    afterNew: async info => { opened.push(info) },
+  })
+  return {ui, calls, told, refreshed, opened, dialogs}
+}
+
+test('chat context panel shows summary, source, included messages, usage, omissions and warning in both languages', ctx => {
+  ctx.after(() => setLangValue('en'))
+  for (const {id} of LANGS) {
+    setLangValue(id)
+    const st = contextState()
+    const html = contextPanelHtml(st)
+    assert.match(html, /^<details class="ctx-panel" id="ctx-panel">/)
+    assert.ok(html.includes(htmlEscape(t('ctx.title'))))
+    assert.ok(html.includes(htmlEscape(t('ctx.usage', {used: 900, budget: 1000}))))
+    assert.ok(html.includes(htmlEscape(t('ctx.source', {title: 'Old <chat>'}))))
+    assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'))
+    assert.equal(html.includes('<script>'), false, 'summary must be escaped')
+    assert.equal(html.includes('<b>world</b>'), false, 'message body must be escaped')
+    assert.ok(html.includes('hello &lt;b&gt;world&lt;/b&gt;'))
+    assert.ok(html.includes('answer second line'), 'message body shown on one line')
+    assert.ok(html.includes(htmlEscape(t('ctx.messagesHeading', {count: 2}))))
+    assert.equal((html.match(/class="cut"/g) || []).length, 1)
+    assert.ok(html.includes(htmlEscape(t('ctx.truncatedTag'))))
+    assert.ok(html.includes(htmlEscape(t('ctx.dropped', {count: 3}))))
+    assert.ok(html.includes(htmlEscape(t('ctx.summaryTruncated'))))
+    assert.ok(html.includes(htmlEscape(t('ctx.messageTruncated'))))
+    assert.ok(html.includes('class="ctx-warn" role="status">' + htmlEscape(t('ctx.warn'))))
+    assert.ok(html.includes(htmlEscape(t('chat.role.user'))))
+    assert.deepEqual([...html.matchAll(/data-go="(ctx\w+)"/g)].map(m => m[1]), ['ctxCompress', 'ctxEdit', 'ctxCarry', 'ctxRemove'])
+    assert.doesNotMatch(html, /ctx\.\w+/, 'no raw i18n keys')
+  }
+  setLangValue('en')
+  // 无来源标题时显示来源对话编号；无摘要时没有编辑/承接/移除。
+  const noTitle = contextPanelHtml(contextState({summary: {summary: 'S', source: 9, sourceTitle: '', updated: 1}}), true)
+  assert.match(noTitle, /id="ctx-panel" open>/)
+  assert.ok(noTitle.includes(htmlEscape(t('ctx.sourceChat', {id: 9}))))
+  const quiet = contextState({summary: null})
+  quiet.context = {...quiet.context, meta: {...quiet.context.meta, droppedCount: 0, summaryTruncated: false, messageTruncated: false}, status: {...quiet.context.status, shouldWarn: false}}
+  const plain = contextPanelHtml(quiet)
+  assert.ok(plain.includes(htmlEscape(t('ctx.noSummary'))))
+  assert.doesNotMatch(plain, /ctx-warn|ctx-notes|ctx-source/)
+  assert.deepEqual([...plain.matchAll(/data-go="(ctx\w+)"/g)].map(m => m[1]), ['ctxCompress'])
+  // 超出预算换用对应提醒。
+  const over = contextState()
+  over.context = {...over.context, status: {...over.context.status, overBudget: true}}
+  assert.ok(contextPanelHtml(over).includes(htmlEscape(t('ctx.over'))))
+  // 归档对话只读；没有对话或没有上下文时不渲染。
+  assert.doesNotMatch(contextPanelHtml(contextState({thread: {id: 5, title: 'x', archived: 1}})), /data-go="ctx/)
+  assert.equal(contextPanelHtml(contextState({thread: null})), '')
+  assert.equal(contextPanelHtml(contextState({context: null})), '')
+  // 没有消息时不提供压缩。
+  assert.doesNotMatch(contextPanelHtml(contextState({messages: [], summary: null})), /ctxCompress/)
+})
+
+test('compress to summary previews in a dialog, saves the edited text and refreshes', async ctx => {
+  ctx.after(() => setLangValue('en'))
+  setLangValue('en')
+  const st = contextState({summary: null})
+  const h = harness(st, {
+    compressSummary: () => ({summary: '## Goal\n- ship <it>'}),
+    saveSummary: msg => ({summary: msg.summary, source: null, sourceTitle: '', updated: 2}),
+  })
+  const button = {disabled: false, textContent: 'Compress to Summary'}
+  const pending = h.ui.compress(button)
+  assert.equal(button.disabled, true)
+  assert.equal(button.textContent, t('ctx.compressing'))
+  const d = await pending
+  assert.deepEqual(h.calls[0], {op: 'compressSummary', project: 7, chat: 5})
+  assert.deepEqual(button, {disabled: false, textContent: 'Compress to Summary'})
+  assert.equal(d, h.dialogs[0])
+  assert.equal(d.open, true)
+  assert.match(d.innerHTML, /<textarea id="summary-text"[^>]*>## Goal\n- ship &lt;it&gt;<\/textarea>/)
+  assert.ok(d.innerHTML.includes(htmlEscape(t('ctx.previewTitle'))))
+  assert.match(d.innerHTML, /data-sum="cancel".*data-sum="save"/)
+  assert.equal(h.calls.length, 1, 'preview must not save')
+  // 空文本不保存。
+  d.fields.textarea.value = '   '
+  await d.click('save')
+  assert.equal(h.calls.length, 1)
+  assert.equal(d.fields['[role=alert]'].textContent, t('ctx.empty'))
+  d.fields.textarea.value = '## Goal\n- edited'
+  await d.click('save')
+  assert.deepEqual(h.calls[1], {op: 'saveSummary', project: 7, chat: 5, summary: '## Goal\n- edited'})
+  assert.equal(d.open, false)
+  assert.deepEqual(h.refreshed, [5])
+  assert.equal(h.told.at(-1), t('ctx.saved'))
+})
+
+test('compress errors are shown, keep the button usable and open no dialog; save errors keep the dialog open', async () => {
+  const st = contextState({summary: null})
+  const h = harness(st, {compressSummary: () => { throw Error('No model is available') }})
+  const button = {disabled: false, textContent: 'Compress'}
+  assert.equal(await h.ui.compress(button), undefined)
+  assert.deepEqual(button, {disabled: false, textContent: 'Compress'})
+  assert.deepEqual(h.told, ['No model is available'])
+  assert.equal(h.dialogs.length, 0)
+
+  const h2 = harness(contextState(), {
+    compressSummary: () => ({summary: 'draft'}),
+    saveSummary: () => { throw Error('Summary cannot be empty.') },
+  })
+  const d = await h2.ui.compress()
+  d.fields.textarea.value = 'x'
+  await d.click('save')
+  assert.equal(d.open, true)
+  assert.equal(d.fields['[role=alert]'].textContent, 'Summary cannot be empty.')
+  assert.deepEqual(h2.told, ['Summary cannot be empty.'])
+  assert.deepEqual(h2.refreshed, [])
+  await d.click('cancel')
+  assert.equal(d.open, false)
+})
+
+test('editing a summary keeps its source; removing asks first and clears it', async ctx => {
+  ctx.after(() => setLangValue('en'))
+  setLangValue('en')
+  const st = contextState({view: 'standalone', current: null, thread: {id: 9, title: 'Solo', archived: 0}})
+  const asked = []
+  const h = harness(st, {
+    saveSummary: msg => ({summary: msg.summary, source: msg.source, sourceTitle: msg.sourceTitle, updated: 3}),
+    clearSummary: () => undefined,
+    ask: async (...args) => { asked.push(args); return asked.length > 1 },
+  })
+  const d = h.ui.edit()
+  assert.ok(d.innerHTML.includes('# Goal\n&lt;script&gt;'))
+  d.fields.textarea.value = 'new text'
+  await d.click('save')
+  assert.deepEqual(h.calls[0], {op: 'saveSummary', scope: 'standalone', chat: 9, summary: 'new text', source: 3, sourceTitle: 'Old <chat>'})
+  // 第一次取消确认：不调用 clearSummary。
+  await h.ui.remove()
+  assert.equal(h.calls.length, 1)
+  assert.deepEqual(asked[0], [t('ctx.removeTitle'), t('ctx.removeConfirm'), t('ctx.removeSummary')])
+  await h.ui.remove()
+  assert.deepEqual(h.calls[1], {op: 'clearSummary', scope: 'standalone', chat: 9})
+  assert.deepEqual(h.refreshed, [9, 9])
+  assert.equal(h.told.at(-1), t('ctx.removed'))
+  // 归档对话不允许编辑或移除。
+  const ro = harness(contextState({thread: {id: 5, title: 'x', archived: 1}}), {})
+  assert.equal(ro.ui.edit(), null)
+  await ro.ui.remove()
+  await ro.ui.compress()
+  assert.deepEqual(ro.calls, [])
+})
+
+test('new chat with summary creates a chat in the current scope and saves the summary with its source', async ctx => {
+  ctx.after(() => setLangValue('en'))
+  setLangValue('en')
+  const saved = msg => ({summary: msg.summary, source: msg.source, sourceTitle: msg.sourceTitle, updated: 4})
+  const project = harness(contextState(), {new: () => 11, saveSummary: saved})
+  await project.ui.carry()
+  assert.deepEqual(project.calls, [
+    {op: 'new', project: 7, chat: 5},
+    {op: 'saveSummary', project: 7, chat: 11, summary: '# Goal\n<script>alert(1)</script>', source: 5, sourceTitle: 'Plan <A>'},
+  ])
+  assert.deepEqual(project.opened, [{chat: 11, standalone: false}])
+  assert.equal(project.told.at(-1), t('ctx.carried'))
+
+  const solo = harness(contextState({view: 'standalone', current: null, thread: {id: 9, title: 'Solo', archived: 0}}), {newStandalone: () => 12, saveSummary: saved})
+  await solo.ui.carry()
+  assert.deepEqual(solo.calls, [
+    {op: 'newStandalone'},
+    {op: 'saveSummary', scope: 'standalone', chat: 12, summary: '# Goal\n<script>alert(1)</script>', source: 9, sourceTitle: 'Solo'},
+  ])
+  assert.deepEqual(solo.opened, [{chat: 12, standalone: true}])
+
+  // 承接后的对话显示来源标签。
+  const carried = contextPanelHtml(contextState({thread: {id: 12, title: 'New', archived: 0}, summary: {summary: 'S', source: 9, sourceTitle: 'Solo', updated: 5}}))
+  assert.ok(carried.includes(htmlEscape(t('ctx.source', {title: 'Solo'}))))
+
+  // 新建失败：只提示，不切换；保存失败：仍切到新对话并刷新，提示原因。
+  const failNew = harness(contextState(), {new: () => { throw Error('Project does not exist.') }})
+  await failNew.ui.carry()
+  assert.deepEqual(failNew.opened, [])
+  assert.deepEqual(failNew.told, ['Project does not exist.'])
+  const failSave = harness(contextState(), {new: () => 13, saveSummary: () => { throw Error('Disk full') }})
+  await failSave.ui.carry()
+  assert.deepEqual(failSave.opened, [{chat: 13, standalone: false}])
+  assert.equal(failSave.told.at(-1), t('ctx.carryFailed', {reason: 'Disk full'}))
+})
+
+test('settings general tab edits the context budget and submits setContextLimits', async ctx => {
+  ctx.after(() => setLangValue('en'))
+  for (const {id} of LANGS) {
+    setLangValue(id)
+    const html = settingsHtml('general', false, {settings: {context: {budget: 8000, maxMessages: 8}}})
+    assert.match(html, /id="lang-select".*id="context-form".*id="update-section"/)
+    assert.match(html, /name="budget" type="number" required min="100" max="200000" step="1" inputmode="numeric" value="8000"/)
+    assert.match(html, /name="maxMessages" type="number" required min="1" max="50" step="1" inputmode="numeric" value="8"/)
+    assert.ok(html.includes(htmlEscape(t('ctx.budgetField'))))
+    assert.ok(html.includes(htmlEscape(t('ctx.maxField'))))
+  }
+  setLangValue('en')
+  const calls = [], refreshed = []
+  const rpc = async msg => { calls.push(msg); return {settings: {context: {budget: msg.budget, maxMessages: msg.maxMessages}}} }
+  const r = await submitContextLimits({budget: '5000', maxMessages: ' 12 '}, {rpc, refresh: async v => refreshed.push(v)})
+  assert.deepEqual(calls, [{op: 'setContextLimits', budget: 5000, maxMessages: 12}])
+  assert.deepEqual(r, {settings: {context: {budget: 5000, maxMessages: 12}}})
+  assert.deepEqual(refreshed, [r])
+  for (const [v, key] of [
+    [{budget: '99', maxMessages: '8'}, 'ctx.budgetInvalid'],
+    [{budget: '200001', maxMessages: '8'}, 'ctx.budgetInvalid'],
+    [{budget: '1.5', maxMessages: '8'}, 'ctx.budgetInvalid'],
+    [{budget: '', maxMessages: '8'}, 'ctx.budgetInvalid'],
+    [{budget: '8000', maxMessages: '0'}, 'ctx.maxInvalid'],
+    [{budget: '8000', maxMessages: '51'}, 'ctx.maxInvalid'],
+  ]) {
+    await assert.rejects(submitContextLimits(v, {rpc}), {message: t(key)})
+  }
+  assert.equal(calls.length, 1, 'invalid values never reach the backend')
 })
