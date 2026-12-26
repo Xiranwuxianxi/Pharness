@@ -7,10 +7,102 @@ import {openStore,storagePath,secretBox,memoryBox} from './store.mjs'
 import {ask,discover} from './cast.mjs'
 import {desktop} from './desktop.mjs'
 import {createUpdater} from './updater.mjs'
+import {BACKUP_TABLES,BACKUP_MAX_FILES,BACKUP_FILE_MAX_BYTES,BACKUP_MAX_BYTES,buildBackup,parseBackup,analyzeConflicts,backupFileName,normalizeBackupPath} from './backup.mjs'
+import {existsSync,lstatSync,readdirSync,readFileSync,mkdirSync,writeFileSync,renameSync,rmSync} from 'node:fs'
+import {randomUUID} from 'node:crypto'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {fileURLToPath} from 'node:url'
-import {resolve,dirname,join} from 'node:path'
+import {resolve,dirname,join,relative,isAbsolute,parse,sep,extname} from 'node:path'
+
+const emptyBackupTables=tables=>['projects','chats','messages','tasks','kb_items','model_connections','model_entries'].every(t=>!tables[t].length)
+function plainDecisions(value){
+ if(value===null||typeof value!=='object'||![Object.prototype,null].includes(Object.getPrototypeOf(value)))return {}
+ return Object.fromEntries(Object.entries(value).filter(([,v])=>['overwrite','keep','skip'].includes(v)))
+}
+function fileStat(path){
+ try{return lstatSync(path)}catch(e){if(e.code==='ENOENT')return null;throw e}
+}
+// Check every component, including the root itself, without following directory links.
+function backupDirectory(path,create=false){
+ const absolute=resolve(path),root=parse(absolute).root
+ let current=root
+ for(const part of relative(root,absolute).split(sep).filter(Boolean)){
+   current=join(current,part)
+   let stat=fileStat(current)
+   if(!stat&&create){mkdirSync(current,{recursive:true,mode:0o700});stat=lstatSync(current)}
+   if(!stat||stat.isSymbolicLink()||!stat.isDirectory())return false
+ }
+ return true
+}
+function collectBackupFiles(roots,contents=true){
+ const files=[]
+ function add(path,disk,stat){
+   if(stat.isSymbolicLink()||!stat.isFile())return
+   if(files.length>=BACKUP_MAX_FILES)throw Error('导出文件过多')
+   path=normalizeBackupPath(path)
+   if(!contents){files.push(path);return}
+   if(stat.size>BACKUP_FILE_MAX_BYTES)throw Error('导出文件过大')
+   const bytes=readFileSync(disk)
+   if(bytes.length>BACKUP_FILE_MAX_BYTES)throw Error('导出文件过大')
+   const encoding=['.md','.txt','.json'].includes(extname(path).toLowerCase())?'utf8':'base64'
+   files.push({path,encoding,content:bytes.toString(encoding)})
+ }
+ function notes(dir,path){
+   for(const name of readdirSync(dir).sort()){
+     const disk=join(dir,name),stat=lstatSync(disk)
+     if(stat.isSymbolicLink())continue
+     if(stat.isDirectory())notes(disk,path+'/'+name)
+     else add(path+'/'+name,disk,stat)
+   }
+ }
+ if(roots.notes&&backupDirectory(join(roots.notes,'Pharness')))notes(join(roots.notes,'Pharness'),'notes/Pharness')
+ for(const folder of ['00_protocol','10_user','30_tasks/active']){
+   if(!roots.memory)break
+   const dir=join(roots.memory,folder)
+   if(!backupDirectory(dir))continue
+   for(const name of readdirSync(dir).sort())if(name.endsWith('.md'))add('memory/'+folder+'/'+name,join(dir,name),lstatSync(join(dir,name)))
+ }
+ return files
+}
+function validateTransferFiles(files){
+ for(const {path} of files)if(!/^notes\/Pharness\/.+/.test(path)&&!/^memory\/(?:00_protocol|10_user|30_tasks\/active)\/[^/]+\.md$/.test(path))
+   throw Error('导出包文件路径无效')
+}
+function writeBackupFiles(files,roots,dataDir,decisions){
+ const result={written:0,overwritten:0,skipped:0},warnings=new Set()
+ const usable=path=>{try{return path&&fileStat(path)?.isDirectory()}catch{return false}}
+ const targets={}
+ for(const kind of ['notes','memory']){
+   targets[kind]=usable(roots[kind])?roots[kind]:usable(join(dataDir,kind))?join(dataDir,kind):''
+   if(!targets[kind]&&files.some(f=>f.path.startsWith(kind+'/')))warnings.add(kind==='notes'?'笔记目录不可用，已跳过笔记文件':'共享记忆目录不可用，已跳过记忆文件')
+ }
+ for(const file of files){
+   const [kind,...parts]=file.path.split('/'),root=targets[kind]
+   if(!root){result.skipped++;continue}
+   let temporary
+   try{
+     const target=resolve(root,...parts),rel=relative(resolve(root),target)
+     if(rel.startsWith('..')||isAbsolute(rel)||!backupDirectory(dirname(target),true)){
+       warnings.add('文件目标目录不安全，已跳过');result.skipped++;continue
+     }
+     const old=fileStat(target)
+     if(old&&(old.isSymbolicLink()||!old.isFile())){
+       warnings.add('文件目标不安全，已跳过');result.skipped++;continue
+     }
+     if(old&&decisions['file:'+file.path]!=='overwrite'){result.skipped++;continue}
+     const bytes=Buffer.from(file.content,file.encoding)
+     if(old){
+       temporary=join(dirname(target),'.pharness-import-'+randomUUID())
+       writeFileSync(temporary,bytes,{mode:0o600,flag:'wx'})
+       if(!backupDirectory(dirname(target))||fileStat(target)?.isSymbolicLink())throw Error('文件目标不安全，已跳过')
+       renameSync(temporary,target);temporary=undefined;result.overwritten++
+     }else{writeFileSync(target,bytes,{mode:0o600,flag:'wx'});result.written++}
+   }catch{warnings.add('文件写入失败，已跳过');result.skipped++}
+   finally{if(temporary)try{rmSync(temporary)}catch{}}
+ }
+ return {files:result,warnings:[...warnings]}
+}
 
 async function pick(){
  const [cmd,args]=process.platform==='win32'?['powershell.exe',['-NoProfile','-STA','-Command',
@@ -31,6 +123,7 @@ function failure(e){
 }
 export function service(initial,file=storagePath(),options={}){
  const store=openStore(file,initial)
+ const dataDir=dirname(file===':memory:'?storagePath():file)
  // 启动时不联网、不解密：连接与模型直接从 SQLite 读取，Key 在首次调用时才解密。
  const secrets=options.secrets||(file===':memory:'?memoryBox():secretBox({dir:join(dirname(file),'model-keys')}))
  const models=gateway(options.fetch,{catalog:store.models,secrets})
@@ -49,6 +142,68 @@ export function service(initial,file=storagePath(),options={}){
  const updater=options.updater||createUpdater({dataDir:dirname(file===':memory:'?storagePath():file),desktopHost,
    busy:()=>store.call({op:'pendingCount'})>0||(desktopApi.pendingCount?.()??0)>0,...options.updaterOptions})
  let closed=false
+ async function backupExport(includeKeys=false,now=Date.now()){
+   const data=structuredClone(store.exportTables())
+   for(const row of data.model_connections){
+     try{row.secret=includeKeys&&row.secret?await secrets.open(row.secret):''}catch{row.secret=''}
+   }
+   if(!includeKeys)for(const row of data.bot_channels)row.secret=''
+   const files=backupFiles(true)
+   const pkg=buildBackup({data,files,includeKeys,appVersion:options.appVersion??'',schemaVersion:4,now})
+   const text=JSON.stringify(pkg,null,2)
+   if(Buffer.byteLength(text,'utf8')>BACKUP_MAX_BYTES)throw Error('导出包过大')
+   return {filename:backupFileName(now),text}
+ }
+ function backupAnalysis(backup){
+   const tables=store.exportTables()
+   const current={projects:tables.projects,chats:tables.chats,connections:tables.model_connections,entries:tables.model_entries,
+     files:backupFiles(false)}
+   return {...analyzeConflicts({backup,current,exists:p=>existsSync(p)}),empty:emptyBackupTables(tables)}
+ }
+ function backupFiles(contents){
+   try{return collectBackupFiles(store.backupRoots(),contents)}
+   catch(e){
+     if(['导出文件过多','导出文件过大','导出包文件路径无效'].includes(e.message))throw e
+     throw Error('无法读取备份文件')
+   }
+ }
+ async function backupApply(a){
+   const backup=parseBackup(String(a.text??''))
+   validateTransferFiles(backup.files)
+   const decisions=plainDecisions(a.decisions)
+   const {missingPaths}=backupAnalysis(backup)
+   const before=await backupExport(false)
+   let preImportBackup
+   try{
+     const dir=resolve(dataDir,'backups')
+     if(!backupDirectory(dir,true))throw Error('无法创建导入前备份')
+     const name=before.filename.replace('Pharness-backup-','pre-import-').slice(0,-5)
+     for(let i=0;i<1000;i++){
+       const path=join(dir,name+(i?'-'+i:'')+'.json')
+       try{writeFileSync(path,before.text,{mode:0o600,flag:'wx'});preImportBackup=path;break}
+       catch(e){if(e.code!=='EEXIST')throw e}
+     }
+     if(!preImportBackup)throw Error('无法创建导入前备份')
+   }catch{throw Error('无法创建导入前备份')}
+   // Secret storage may be asynchronous; it must finish before the SQLite transaction.
+   const sealed=[]
+   let result
+   try{
+     for(const row of backup.data.model_connections){
+       if(backup.options.includeKeys&&row.secret){row.secret=await secrets.seal(row.secret);sealed.push(row.secret)}
+       else row.secret=''
+     }
+     if(!backup.options.includeKeys)for(const row of backup.data.bot_channels)row.secret=''
+     result=store.importTables({data:backup.data,decisions})
+   }catch(e){
+     for(const ref of sealed)try{await secrets.remove(ref)}catch{}
+     throw e
+   }
+   // Remove newly sealed keys that were skipped by conflict decisions.
+   const used=new Set(store.exportTables().model_connections.map(r=>r.secret))
+   for(const ref of sealed)if(!used.has(ref))try{await secrets.remove(ref)}catch{}
+   return {preImportBackup,...result,missingPaths,...writeBackupFiles(backup.files,store.backupRoots(),dataDir,decisions)}
+ }
  async function dispatch(id,{project,chat,agent,text},dir){
    if(closed)return
    let role=agent,reply
@@ -142,6 +297,13 @@ export function service(initial,file=storagePath(),options={}){
      // 资料夹的真实值只在服务端内部使用，不经前端 RPC 返回。
      if(a.op==='desktopProfileValues')throw Error('未知命令')
    }
+   if(a.op==='backupExport')return backupExport(a.includeKeys===true)
+   if(a.op==='backupPreview'){
+     const backup=parseBackup(String(a.text??''))
+     return {summary:{tables:Object.fromEntries(BACKUP_TABLES.map(t=>[t,backup.data[t].length])),files:backup.files.length,
+       includeKeys:backup.options.includeKeys,exportedAt:backup.exportedAt,appVersion:backup.appVersion},...backupAnalysis(backup)}
+   }
+   if(a.op==='backupApply')return backupApply(a)
    return store.call(a)
  }}
 }
@@ -172,7 +334,7 @@ async function* lines(input){
  if(rest)yield rest
 }
 // Repeats of these must not overlap: a late connect would undo a disconnect, and two pickers would open at once.
-const lanes={modelConnect:'model',modelDisconnect:'model',agents:'agents',pick:'pick'}
+const lanes={modelConnect:'model',modelDisconnect:'model',agents:'agents',pick:'pick',backupExport:'backup',backupPreview:'backup',backupApply:'backup'}
 export async function serve(api,input,output){
  const active=new Set(),tails=new Map()
  function run(msg){

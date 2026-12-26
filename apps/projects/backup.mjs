@@ -7,7 +7,7 @@ export const BACKUP_MAX_FILES = 5000
 export const BACKUP_TABLES = Object.freeze([
   'projects', 'chats', 'messages', 'tasks', 'prefs', 'chat_grants', 'desktop_grants',
   'desktop_audit', 'desktop_profile', 'chat_summaries', 'bot_config', 'bot_schedules',
-  'bot_channels', 'bot_runs', 'model_connections', 'model_entries',
+  'bot_channels', 'bot_runs', 'model_connections', 'model_entries', 'kb_items', 'kb_vault',
 ])
 export const BACKUP_FILE_ROOTS = Object.freeze(['notes', 'memory'])
 

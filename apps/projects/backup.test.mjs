@@ -51,7 +51,7 @@ test('构建时只复制指定表并按顺序补空数组，行、嵌套字段�
   assert.deepEqual(BACKUP_TABLES, [
     'projects', 'chats', 'messages', 'tasks', 'prefs', 'chat_grants', 'desktop_grants',
     'desktop_audit', 'desktop_profile', 'chat_summaries', 'bot_config', 'bot_schedules',
-    'bot_channels', 'bot_runs', 'model_connections', 'model_entries',
+    'bot_channels', 'bot_runs', 'model_connections', 'model_entries', 'kb_items', 'kb_vault',
   ])
   assert.deepEqual(Object.keys(backup.data), BACKUP_TABLES)
   for (const table of BACKUP_TABLES.slice(1)) assert.deepEqual(backup.data[table], [])

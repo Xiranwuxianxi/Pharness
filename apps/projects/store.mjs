@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 import { spawn,execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { assembleContext,contextStatus,normalizeSummary,DEFAULT_BUDGET,DEFAULT_MAX_MESSAGES } from './context.mjs'
+import { BACKUP_TABLES } from './backup.mjs'
 
 export function storagePath(){
  const base=process.platform==='win32'?process.env.LOCALAPPDATA||join(homedir(),'AppData','Local')
@@ -273,6 +274,118 @@ export function openStore(file,initial,options={}){
  function transact(fn){
    db.exec('BEGIN IMMEDIATE')
    try{const result=fn();db.exec('COMMIT');return result}catch(e){db.exec('ROLLBACK');throw e}
+ }
+ // Identifiers come only from the fixed backup list and the local SQLite schema.
+ const tableColumns=table=>all('PRAGMA table_info('+table+')')
+ function exportTables(){
+   return Object.fromEntries(BACKUP_TABLES.map(table=>{
+     const columns=tableColumns(table)
+     const keys=columns.filter(c=>c.pk).sort((a,b)=>a.pk-b.pk).map(c=>c.name)
+     return [table,columns.length?all('SELECT * FROM '+table+' ORDER BY '+keys.join(',')):[]]
+   }))
+ }
+ function backupRoots(){
+   const read=(table,column)=>{try{return one('SELECT '+column+' FROM '+table+' WHERE id=1')?.[column]||''}catch{return ''}}
+   return {notes:read('kb_vault','path'),memory:read('ph_memory','root')}
+ }
+ function importTables({data,decisions={}}){
+   return transact(()=>{
+     const tables=exportTables()
+     const empty=['projects','chats','messages','tasks','kb_items','model_connections','model_entries'].every(t=>!tables[t].length)
+     const counterKey=t=>t==='model_connections'?'connections':t==='model_entries'?'entries':t
+     const counts=()=>Object.fromEntries([...BACKUP_TABLES,'connections','entries'].map(t=>[t,0]))
+     const result={remapped:!empty,imported:counts(),updated:counts(),skipped:counts()}
+     const count=(category,table,n=1)=>{
+       result[category][table]+=n
+       if(counterKey(table)!==table)result[category][counterKey(table)]+=n
+     }
+     const rows=table=>data[table]||[]
+     const maps={projects:new Map(),chats:new Map(),schedules:new Map(),connections:new Map()}
+     const mapped=(map,id)=>id==null?null:map.get(String(id))??null
+     const overwrite=(kind,key)=>Object.hasOwn(decisions,kind+':'+key)&&decisions[kind+':'+key]==='overwrite'
+     const columns=new Map(BACKUP_TABLES.map(t=>[t,tableColumns(t).map(c=>c.name)]))
+     function insert(table,row,mode='INSERT',preserveId=empty){
+       const keys=columns.get(table).filter(k=>Object.hasOwn(row,k)&&(preserveId||k!=='id'))
+       const info=run(mode+' INTO '+table+' ('+keys.join(',')+') VALUES ('+keys.map(()=>'?').join(',')+')',...keys.map(k=>row[k]))
+       count(info.changes?'imported':'skipped',table)
+       return Number(info.lastInsertRowid)
+     }
+     const existingProjects=new Map(tables.projects.map(r=>[r.path,r]))
+     for(const row of rows('projects')){
+       const old=existingProjects.get(row.path)
+       if(old){
+         if(!overwrite('project',row.path)){count('skipped','projects');continue}
+         run('UPDATE projects SET name=?,permission=? WHERE id=?',row.name,row.permission,old.id)
+         maps.projects.set(String(row.id),old.id);count('updated','projects')
+       }else maps.projects.set(String(row.id),insert('projects',{...row,current:null}))
+     }
+     for(const row of rows('chats')){
+       const project=mapped(maps.projects,row.project)
+       if(row.project!=null&&project==null){count('skipped','chats');continue}
+       maps.chats.set(String(row.id),insert('chats',{...row,project}))
+     }
+     for(const row of rows('projects')){
+       // Preserve the current selection of an overwritten project.
+       if(existingProjects.has(row.path))continue
+       const id=mapped(maps.projects,row.id),current=mapped(maps.chats,row.current)
+       if(id!=null&&current!=null&&rows('chats').some(c=>String(c.id)===String(row.current)&&String(c.project)===String(row.id)))
+         run('UPDATE projects SET current=? WHERE id=?',current,id)
+     }
+     for(const row of rows('messages')){
+       const chat=mapped(maps.chats,row.chat)
+       if(chat==null){count('skipped','messages');continue}
+       insert('messages',{...row,chat})
+     }
+     for(const row of rows('tasks')){
+       const project=mapped(maps.projects,row.project)
+       if(project==null){count('skipped','tasks');continue}
+       insert('tasks',{...row,project,chat:mapped(maps.chats,row.chat)})
+     }
+     for(const table of ['chat_grants','desktop_grants','chat_summaries'])for(const row of rows(table)){
+       const chat=mapped(maps.chats,row.chat)
+       if(chat==null){count('skipped',table);continue}
+       insert(table,{...row,chat,...(table==='chat_summaries'?{source:mapped(maps.chats,row.source)}:{})},'INSERT OR REPLACE')
+     }
+     for(const row of rows('desktop_audit'))insert('desktop_audit',{...row,chat:mapped(maps.chats,row.chat)})
+     for(const table of ['bot_config','bot_schedules','bot_channels','bot_runs'])for(const row of rows(table)){
+       const bot=mapped(maps.chats,row.bot)
+       if(bot==null){count('skipped',table);continue}
+       const id=insert(table,{...row,bot,...(table==='bot_runs'?{schedule:mapped(maps.schedules,row.schedule)}:{})})
+       if(table==='bot_schedules')maps.schedules.set(String(row.id),id)
+     }
+     const existingConnections=new Map(tables.model_connections.map(r=>[r.base,r]))
+     const existingEntries=new Map(tables.model_entries.map(r=>[String(r.connection)+' / '+r.name,r]))
+     const incomingConnections=new Map(rows('model_connections').map(r=>[String(r.id),r]))
+     for(const row of rows('model_connections')){
+       const old=existingConnections.get(row.base)
+       if(old){
+         if(!overwrite('connection',row.base)){count('skipped','model_connections');continue}
+         run("UPDATE model_connections SET label=?,updated=?,status='active',secret=? WHERE id=?",row.label,row.updated,row.secret||old.secret,old.id)
+         maps.connections.set(String(row.id),old.id);count('updated','model_connections')
+       }else maps.connections.set(String(row.id),insert('model_connections',row))
+     }
+     for(const row of rows('model_entries')){
+       const connection=mapped(maps.connections,row.connection)
+       if(connection==null){count('skipped','model_entries');continue}
+       const base=incomingConnections.get(String(row.connection))?.base
+       const oldConnection=existingConnections.get(base)
+       const old=oldConnection&&existingEntries.get(String(oldConnection.id)+' / '+row.name)
+       if(old){
+         if(!overwrite('entry',base+' / '+row.name)){count('skipped','model_entries');continue}
+         const keys=['quality','cost','reasoning','vision','tools','source','enabled','edited','updated']
+         run('UPDATE model_entries SET '+keys.map(k=>k+'=?').join(',')+' WHERE id=?',...keys.map(k=>row[k]),old.id)
+         count('updated','model_entries')
+       }else insert('model_entries',{...row,connection})
+     }
+     if(empty){
+       run('DELETE FROM prefs');run('DELETE FROM desktop_profile')
+       for(const row of rows('prefs'))insert('prefs',row)
+     }else count('skipped','prefs',rows('prefs').length)
+     for(const row of rows('desktop_profile'))insert('desktop_profile',row,empty?'INSERT':'INSERT OR IGNORE')
+     for(const row of rows('kb_items'))insert('kb_items',row)
+     count('skipped','kb_vault',rows('kb_vault').length)
+     return result
+   })
  }
  function interrupt(message){
    run("UPDATE messages SET role='error',body=? WHERE id=? AND role='pending'",'上次调用已中断，未自动重发。',message)
@@ -564,7 +677,7 @@ export function openStore(file,initial,options={}){
      default:throw Error('未知命令')
    }
  }
- return {models,begin,finish,close,access,record:(p,c,role,text)=>transact(()=>{chat(p,c);const now=Date.now();run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,role,text,now);run('UPDATE chats SET updated=? WHERE id=?',now,c)}),call:a=>a.op==='state'?call(a):transact(()=>call(a))}
+ return {models,begin,finish,close,access,exportTables,backupRoots,importTables,record:(p,c,role,text)=>transact(()=>{chat(p,c);const now=Date.now();run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,role,text,now);run('UPDATE chats SET updated=? WHERE id=?',now,c)}),call:a=>a.op==='state'?call(a):transact(()=>call(a))}
 }
 
 const unit=(v,name)=>{

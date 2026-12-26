@@ -527,6 +527,15 @@ export const BACKEND_EN = {
   '导出包文件路径重复': 'Duplicate file path in the backup.',
   '导出包文件过大': 'The backup contains too many files or a file that is too large.',
   '导入映射无效': 'Invalid ID mapping for import.',
+  '导出文件过多': 'There are too many files to export.',
+  '导出文件过大': 'A file is too large to export.',
+  '无法创建导入前备份': 'Could not create the pre-import backup.',
+  '无法读取备份文件': 'Could not read the backup files.',
+  '笔记目录不可用，已跳过笔记文件': 'The notes folder is unavailable. Notes files were skipped.',
+  '共享记忆目录不可用，已跳过记忆文件': 'The shared memory folder is unavailable. Memory files were skipped.',
+  '文件目标目录不安全，已跳过': 'The destination folder is unsafe. The file was skipped.',
+  '文件目标不安全，已跳过': 'The destination is unsafe. The file was skipped.',
+  '文件写入失败，已跳过': 'Could not write the file. It was skipped.',
 
   // src-tauri/src/main.rs
   '服务已退出，请检查运行环境': 'The background service exited. Please check your runtime environment.',
