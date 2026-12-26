@@ -6,6 +6,8 @@ import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
 import {DatabaseSync} from 'node:sqlite'
 import {openStore} from './store.mjs'
+import {historyHtml, navigationHtml, restoreView, settingsHtml} from './public/app.js'
+import {knowledgeView} from './public/knowledge.js'
 import {
   DICT, LANGS, applyDocumentLang, getLang, isUnknownOp,
   localize, localizeReplyNotice, localizeRouteReason, setLangValue, t,
@@ -421,6 +423,125 @@ test('app.js, knowledge.js, and index.html contain zero Han characters outside c
     assert.equal(raw.includes('\r\n'), false, `${name} must use LF line endings`)
     assert.equal(raw.charCodeAt(0) === 0xfeff, false, `${name} must not have UTF-8 BOM`)
   }
+})
+
+test('navigation exposes just four named icon buttons in both languages', ctx => {
+  ctx.after(() => setLangValue('en'))
+  for (const {id} of LANGS) {
+    setLangValue(id)
+    const html = navigationHtml('knowledge')
+    const buttons = [...html.matchAll(/<button [^>]*data-go="([^"]+)"[^>]*>(.*?)<\/button>/g)]
+    assert.deepEqual(buttons.map(m => m[1]), ['conversations', 'projects', 'knowledge', 'settings'])
+    for (const [button] of buttons) {
+      assert.match(button, /title="([^"]+)" aria-label="\1"><svg .*<span>\1<\/span>/)
+      assert.doesNotMatch(button, /nav\./)
+    }
+    assert.match(html, /data-go="knowledge"[^>]*aria-current="page"/)
+  }
+})
+
+test('settings groups controls into four tabs and Bot only displays a notice', ctx => {
+  ctx.after(() => setLangValue('en'))
+  const tabs = ['general', 'models', 'bot', 'security']
+  for (const {id} of LANGS) {
+    setLangValue(id)
+    for (const key of tabs) {
+      const html = settingsHtml(key)
+      assert.deepEqual([...html.matchAll(/data-tab="(\w+)"/g)].map(m => m[1]), tabs)
+      assert.deepEqual([...html.matchAll(/data-tab="(\w+)" aria-pressed="true"/g)].map(m => m[1]), [key])
+      assert.ok(Object.hasOwn(DICT[id], 'settings.' + key))
+    }
+    assert.match(settingsHtml('general'), /id="lang-select".*id="update-section"/)
+    assert.match(settingsHtml('models', true), /id="agent-settings".*id="model-settings"/)
+    assert.match(settingsHtml('models', false), /id="agent-settings"/)
+    assert.doesNotMatch(settingsHtml('models', false), /id="model-settings"/)
+    assert.match(settingsHtml('security'), /name="permission".*id="desktop-settings"/)
+    assert.equal(settingsHtml('bot').split('id="settings-body">')[1], '<p>' + t('settings.botNote') + '</p></div>')
+  }
+})
+
+test('legacy prefs.view selects a workspace without overwriting the remembered chats', ctx => {
+  const dir = mkdtempSync(join(TMP_BASE, 'pharness-navigation-'))
+  const file = join(dir, 'state.sqlite')
+  let db = openStore(file)
+  ctx.after(() => { db.close(); rmSync(dir, {recursive: true, force: true}) })
+  const project = db.call({op: 'add', path: dir})
+  const chat = db.call({op: 'new', project})
+  db.call({op: 'new', project})
+  db.call({op: 'open', project, chat})
+  const standalone = db.call({op: 'newStandalone'})
+  db.close()
+  db = openStore(file)
+  const solo = db.call({op: 'state'})
+  assert.deepEqual(restoreView(solo, {scope: 'project', project, mode: 'board'}), {scope: 'standalone', section: 'conversations', mode: 'chat'})
+  assert.equal(solo.thread.id, standalone)
+  db.call({op: 'select', project})
+  const current = db.call({op: 'state'})
+  assert.deepEqual(restoreView(current), {scope: 'project', section: 'projects', mode: 'board'})
+  assert.equal(current.thread.id, chat)
+  for (const section of ['projects', 'conversations']) {
+    for (const mode of ['chat', 'archive']) {
+      const saved = {scope: 'project', project, section, mode}
+      assert.deepEqual(restoreView(current, saved), {scope: 'project', section, mode})
+    }
+  }
+  assert.equal(db.call({op: 'state', scope: 'standalone'}).thread.id, standalone)
+})
+
+test('restore keeps an empty standalone list and ignores stale project pages', () => {
+  const state = {view: 'project', current: {id: 7}, standaloneChats: []}
+  const solo = {scope: 'standalone', project: 7, section: 'conversations', mode: 'archive'}
+  const board = {scope: 'project', section: 'projects', mode: 'board'}
+  assert.deepEqual(restoreView(state, solo), {scope: 'standalone', section: 'conversations', mode: 'archive'})
+  assert.deepEqual(restoreView({...state, standaloneChats: [{id: 3}]}, solo), board)
+  assert.deepEqual(restoreView(state, {...solo, project: 8, scope: 'project'}), board)
+  assert.deepEqual(restoreView({...state, view: 'standalone'}, solo).mode, 'archive')
+})
+
+test('archive is a history filter for both scopes, with scope-specific new chat actions', () => {
+  const thread = {id: 12, title: 'test <chat>', updated: 1}
+  for (const view of ['project', 'standalone']) {
+    for (const mode of ['chat', 'archive']) {
+      const html = historyHtml({view, chats: [thread], thread}, mode)
+      const actions = [...html.matchAll(/data-go="(\w+)"/g)].map(m => m[1])
+      assert.deepEqual(actions, [view === 'standalone' ? 'newStandalone' : 'new', 'chat', 'archiveTab', 'open'])
+      assert.equal(html.match(/data-go="(\w+)" aria-pressed="true"/)[1], mode === 'chat' ? 'chat' : 'archiveTab')
+      assert.match(html, /data-id="12" class="on"><span>test &lt;chat&gt;/)
+    }
+  }
+})
+
+test('knowledge and shared memory switch inside the same view', async () => {
+  const root = {querySelector: () => ({})}
+  const rpc = async ({op}) => op === 'kbState' ? {items: []} : {connected: false}
+  const kb = await knowledgeView(root, {rpc, escape: String, tell: assert.fail})
+  for (const tab of ['memory', 'library']) {
+    assert.ok(root.innerHTML.includes('data-k="' + tab + '"'))
+    await root.onclick({target: {closest: () => ({dataset: {k: tab}})}})
+    assert.equal(kb.tab(), tab)
+    assert.ok(root.innerHTML.includes('data-k="' + tab + '" aria-pressed="true"'))
+  }
+})
+
+test('a failed knowledge load leaves the shared memory tab usable', async () => {
+  const root = {querySelector: () => ({})}
+  const rpc = async ({op}) => {
+    if (op === 'kbState') throw Error('Unavailable')
+    return {connected: false}
+  }
+  const kb = await knowledgeView(root, {rpc, escape: String, tell: assert.fail})
+  assert.match(root.innerHTML, /role="alert">Unavailable/)
+  assert.match(root.innerHTML, /data-k="memory"/)
+  await root.onclick({target: {closest: () => ({dataset: {k: 'memory'}})}})
+  assert.equal(kb.tab(), 'memory')
+})
+
+test('global permission, desktop and update controls are outside the settings dialog and workspace', () => {
+  const html = readFileSync(join(here, 'public/index.html'), 'utf8')
+  for (const id of ['access-slot', 'desktop-slot', 'update-banner']) {
+    assert.ok(html.split('<div id="shell">')[0].includes('id="' + id + '"'))
+  }
+  assert.match(html, /<dialog id="settings"[^>]*><\/dialog>[\s\S]*<dialog id="desktop-confirm">/)
 })
 
 // ---- 5. Backend & Rust Chinese literal coverage scan ----

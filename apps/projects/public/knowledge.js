@@ -22,7 +22,11 @@ export async function knowledgeView(root,{rpc,escape:e,tell,desktop,seed,tab='li
   })
  }
  const head=(title,info)=>'<h1>'+e(title)+'</h1><small>'+e(info)+'</small>'
- function page(html){root.innerHTML='<div class="kb"><div class="kb-content">'+html+'</div></div>'}
+ function page(html){
+  const kbTab=view==='memory'?'memory':'library'
+  const tabs=['library','memory'].map(key=>act(key,t(key==='library'?'nav.knowledge':'nav.memory'),key===kbTab?'tab chosen':'tab',' aria-pressed="'+(key===kbTab)+'"')).join('')
+  root.innerHTML='<div class="kb"><div class="kb-content"><div class="kb-tabs">'+tabs+'</div>'+html+'</div></div>'
+ }
  function renderLibrary(){
   const topics=[...new Set(data.items.map(x=>x.topic))]
   if(!topics.includes(topic))topic=''
@@ -31,13 +35,25 @@ export async function knowledgeView(root,{rpc,escape:e,tell,desktop,seed,tab='li
   '<select aria-label="'+e(t('kb.topicLabel'))+'" id="k-topic"><option value="">'+e(t('kb.allTopics'))+'</option>'+topics.map(x=>'<option '+(x===topic?'selected':'')+'>'+e(x)+'</option>').join('')+'</select><input id="k-query" type="search" placeholder="'+e(t('kb.searchPlaceholder'))+'" value="'+e(query)+'"></div><div class="entries"></div>')
   draw()
  }
- async function showLibrary(){
-  const id=++serial;view='library';item=null
-  const result=await rpc({op:'kbState'})
+ async function showTab(next){
+  const id=++serial
+  const memory=next==='memory'
+  let result
+  try{result=await rpc({op:memory?'memoryState':'kbState'})}
+  catch(err){
+   if(id!==serial)return
+   // An unavailable source must not block the other tab or discard an open draft.
+   if(!root.innerHTML)page('<p role="alert">'+e(localize(err.message))+'</p>')
+   else tell(localize(err.message))
+   return
+  }
   if(id!==serial)return
-  data=result
-  renderLibrary()
+  view=next;item=null
+  if(memory){memData=result;renderMemory()}
+  else{data=result;renderLibrary()}
  }
+ const showLibrary=()=>showTab('library')
+ const showMemory=()=>showTab('memory')
  function draw(){
   const items=data.items.filter(x=>(!topic||x.topic===topic)&&
   (filter==='all'||(filter==='inbox'&&x.status==='inbox')||(filter==='published'&&x.status==='published')||(filter==='image'&&x.hasImage))&&
@@ -84,17 +100,10 @@ export async function knowledgeView(root,{rpc,escape:e,tell,desktop,seed,tab='li
   page(head(t('mem.title'),t('mem.subtitle'))+path('AgentsMemory',m.path)+
     (m.connected?'<div class="kfilter"><b>'+e(t('mem.userDocs',{count:m.counts.user}))+'</b><b>'+e(t('mem.activeTasks',{count:m.counts.tasks}))+'</b>'+act('unlink',t('mem.unlink'))+'</div><div class="kfilter"><input type="search" id="k-mquery" placeholder="'+e(t('mem.searchPlaceholder'))+'" value="'+e(memQuery)+'">'+act('search',t('mem.searchBtn'),'primary')+'</div><div id="k-results"></div>':'<p>'+e(t('mem.bindPrompt'))+'</p>'))
  }
- async function showMemory(){
-  const id=++serial;view='memory'
-  const m=await rpc({op:'memoryState'});if(id!==serial)return
-  memData=m
-  renderMemory()
- }
  async function go(b){
   const key=b.dataset.k
   switch(key){
-   case 'library':return showLibrary()
-   case 'memory':return showMemory()
+   case 'library':case 'memory':return showTab(key)
    case 'new':return form()
    case 'bind':{
     const memory=view==='memory';let folder;try{folder=await rpc({op:'pick'})}catch{folder=await askPath(t('kb.askPathTitle'))}
