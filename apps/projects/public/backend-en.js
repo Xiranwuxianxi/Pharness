@@ -225,6 +225,10 @@ export const BACKEND_EN = {
   '无法连接服务，请检查地址和网络': 'Could not connect to the service. Check the URL and network.',
 
   // store.mjs
+  '上下文预算需为 100 至 200000 的整数': 'Context budget must be an integer between 100 and 200000.',
+  '上下文消息条数需为 1 至 50 的整数': 'Context message count must be an integer between 1 and 50.',
+  '摘要内容不能为空': 'Summary cannot be empty.',
+  '摘要来源对话无效': 'Invalid summary source conversation.',
   '请输入绝对目录路径': 'Please enter an absolute folder path.',
   '请选择文件夹': 'Please select a folder.',
   '数据库版本过高，请升级 Pharness': 'Database version is too new. Please upgrade Pharness.',

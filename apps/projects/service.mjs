@@ -1,5 +1,6 @@
 import {gateway} from './gateway.mjs'
 import {learning} from './learning.mjs'
+import {assembleContext} from './context.mjs'
 import {optimizePrompt} from './prompt-optimizer.mjs'
 import {webSearch} from './websearch.mjs'
 import {openStore,storagePath,secretBox,memoryBox} from './store.mjs'
@@ -52,14 +53,19 @@ export function service(initial,file=storagePath(),options={}){
    if(closed)return
    let role=agent,reply
    try{
+     const snap=store.call({op:'state',project,chat,scope:project==null?'standalone':'project'})
+     if(snap.thread?.id!==chat)throw Error('对话已切换')
+     const at=snap.messages.findIndex(m=>m.id===id)
+     if(at<1)throw Error('会话已变更')
+     // 上下文只包含当前用户提问之前的消息；pending/error 不进入上下文。
+     const limits=snap.settings.context
+     const context=assembleContext({summary:snap.summary?.summary||'',
+       messages:snap.messages.slice(0,at-1).filter(m=>m.role!=='pending'&&m.role!=='error'),
+       budget:limits.budget,maxMessages:limits.maxMessages})
      if(agent==='api-auto'){
-       const snap=store.call({op:'state',project,chat,scope:project==null?'standalone':'project'})
-       if(snap.thread?.id!==chat)throw Error('对话已切换')
-       const at=snap.messages.findIndex(m=>m.id===id)
-       if(at<1)throw Error('会话已变更')
-       const result=await models.answer(text,snap.messages.slice(0,at-1))
+       const result=await models.answer(text,[],{context})
        role=result.model;reply=result.text
-     }else reply=await request(agent,text,'',dir,{chat,project})
+     }else reply=await request(agent,text,'',dir,{chat,project,context})
      if(typeof reply!=='string'||!reply.trim())throw Error('empty')
    }catch(e){role='error';reply=e?.safe?e.message:failure(e)}
    if(!closed)store.finish(project,chat,id,role,reply)

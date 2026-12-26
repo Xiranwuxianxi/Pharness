@@ -4,6 +4,7 @@ import { join,isAbsolute,basename,dirname } from 'node:path'
 import { homedir } from 'node:os'
 import { spawn,execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { assembleContext,contextStatus,normalizeSummary,DEFAULT_BUDGET,DEFAULT_MAX_MESSAGES } from './context.mjs'
 
 export function storagePath(){
  const base=process.platform==='win32'?process.env.LOCALAPPDATA||join(homedir(),'AppData','Local')
@@ -191,6 +192,10 @@ export function openStore(file,initial,options={}){
    db.exec('ALTER TABLE pending_jobs ADD COLUMN owner_start INTEGER')
   if(!db.prepare('PRAGMA table_info(prefs)').all().some(x=>x.name==='lang'))
    db.exec('ALTER TABLE prefs ADD COLUMN lang TEXT')
+  if(!db.prepare('PRAGMA table_info(prefs)').all().some(x=>x.name==='context_budget'))
+   db.exec('ALTER TABLE prefs ADD COLUMN context_budget INTEGER')
+  if(!db.prepare('PRAGMA table_info(prefs)').all().some(x=>x.name==='context_max_messages'))
+   db.exec('ALTER TABLE prefs ADD COLUMN context_max_messages INTEGER')
   db.exec('COMMIT')
  }catch(e){db.exec('ROLLBACK');db.close();throw e}
  // 模型目录只新增表，自身不改变 user_version。
@@ -218,6 +223,25 @@ export function openStore(file,initial,options={}){
    run('INSERT INTO prefs(id) VALUES(1) ON CONFLICT(id) DO NOTHING')
    const keys=Object.keys(patch)
    run('UPDATE prefs SET '+keys.map(k=>k+'=?').join(',')+' WHERE id=1',...Object.values(patch))
+ }
+ // 上下文预算与条数：存入 prefs，可空；缺失或非法时回到默认值。
+ function contextLimits(){
+   const row=one('SELECT context_budget,context_max_messages FROM prefs WHERE id=1')
+   const budget=Number.isInteger(row?.context_budget)&&row.context_budget>0?row.context_budget:DEFAULT_BUDGET
+   const maxMessages=Number.isInteger(row?.context_max_messages)&&row.context_max_messages>0?row.context_max_messages:DEFAULT_MAX_MESSAGES
+   return {budget,maxMessages}
+ }
+ function summaryRow(chatId){
+   const row=one('SELECT summary,source,source_title,updated FROM chat_summaries WHERE chat=?',chatId)
+   if(!row)return null
+   return {summary:row.summary,source:row.source,sourceTitle:row.source_title,updated:row.updated}
+ }
+ // 界面“本轮上下文”与模型/本机助手共用同一份装配结果（摘要 + 最近消息）。
+ function threadContext(messages,summary,limits){
+   const prior=messages.filter(m=>m.role!=='pending'&&m.role!=='error')
+   const opts={summary:summary?.summary||'',messages:prior,budget:limits.budget,maxMessages:limits.maxMessages}
+   const assembled=assembleContext(opts)
+   return {summary:assembled.summary,messages:assembled.messages,meta:assembled.meta,status:contextStatus(opts)}
  }
  function select(p){prefsSet({active:p,view:'project'})}
  function add(path){
@@ -399,6 +423,13 @@ export function openStore(file,initial,options={}){
      prefsSet({lang:a.lang})
      return {settings:{lang:a.lang}}
    }
+   if(a.op==='setContextLimits'){
+     const budget=Number(a.budget),maxMessages=Number(a.maxMessages)
+     if(!Number.isInteger(budget)||budget<100||budget>200000)throw Error('上下文预算需为 100 至 200000 的整数')
+     if(!Number.isInteger(maxMessages)||maxMessages<1||maxMessages>50)throw Error('上下文消息条数需为 1 至 50 的整数')
+     prefsSet({context_budget:budget,context_max_messages:maxMessages})
+     return {settings:{context:{budget,maxMessages}}}
+   }
    if(a.op==='newStandalone'){
      const id=run("INSERT INTO chats(project,title,updated) VALUES(NULL,'新对话',?)",now).lastInsertRowid
      prefsSet({view:'standalone',standalone:id});return id
@@ -406,7 +437,8 @@ export function openStore(file,initial,options={}){
    if(a.op==='state'){
      const projects=all('SELECT id,path,name,permission,(SELECT count(*) FROM tasks WHERE project=projects.id AND status!=2) AS pending FROM projects ORDER BY id')
      const prefs=one('SELECT * FROM prefs WHERE id=1')
-     const settings={permission:prefs?.permission||'ask',lang:prefs?.lang==='zh'?'zh':'en'}
+     const limits=contextLimits()
+     const settings={permission:prefs?.permission||'ask',lang:prefs?.lang==='zh'?'zh':'en',context:limits}
      const standaloneChats=all('SELECT id,title,pin,archived,updated,workdir FROM chats WHERE project IS NULL AND archived=0 ORDER BY pin DESC,updated DESC,id DESC')
      const view=['project','standalone'].includes(a.scope)?a.scope:(p!=null?'project':prefs?.view||'project')
      const q=String(a.query||'').trim()
@@ -417,10 +449,12 @@ export function openStore(file,initial,options={}){
        const active=chats.find(x=>x.id===c)??chats.find(x=>x.id===prefs?.standalone)??chats[0]
        const thread=active?{...chat(null,active.id),scope:view,access:access(null,active.id)}:null
        const messages=thread?all('SELECT * FROM messages WHERE chat=? ORDER BY id',thread.id):[]
-       return {projects,current:null,tasks:[],chats,thread,messages,settings,view,standaloneChats}
+       const summary=thread?summaryRow(thread.id):null
+       const context=thread?threadContext(messages,summary,limits):null
+       return {projects,current:null,tasks:[],chats,thread,messages,summary,context,settings,view,standaloneChats}
      }
      const id=p??prefs?.active??projects[0]?.id
-     if(!id)return {projects,current:null,tasks:[],chats:[],thread:null,messages:[],settings,view,standaloneChats}
+     if(!id)return {projects,current:null,tasks:[],chats:[],thread:null,messages:[],summary:null,context:null,settings,view,standaloneChats}
      const current=project(id)
      const tasks=all('SELECT * FROM tasks WHERE project=? ORDER BY priority DESC,id',id)
      const chats=all(`SELECT id,title,pin,archived,updated FROM chats WHERE project=? AND archived=?
@@ -429,7 +463,9 @@ export function openStore(file,initial,options={}){
      const active=chats.find(x=>x.id===c)??chats.find(x=>x.id===current.current)??chats[0]
      const thread=active?{...chat(id,active.id),scope:view,access:access(id,active.id)}:null
      const messages=thread?all('SELECT * FROM messages WHERE chat=? ORDER BY id',thread.id):[]
-     return {projects,current,tasks,chats,thread,messages,settings,view,standaloneChats}
+     const summary=thread?summaryRow(thread.id):null
+     const context=thread?threadContext(messages,summary,limits):null
+     return {projects,current,tasks,chats,thread,messages,summary,context,settings,view,standaloneChats}
    }
    if(a.op==='select'){project(p);select(p);return}
    if(a.op==='relink'){
@@ -491,6 +527,20 @@ export function openStore(file,initial,options={}){
    const t=scopedChat(p,c)
    switch(a.op){
      case 'open':show(p,c);break
+     case 'saveSummary':{
+       const summary=normalizeSummary(a.summary,100000)
+       if(!summary)throw Error('摘要内容不能为空')
+       let source=null,sourceTitle=''
+       if(a.source!=null){
+         if(!Number.isSafeInteger(a.source)||a.source<1)throw Error('摘要来源对话无效')
+         source=a.source;sourceTitle=String(a.sourceTitle??'').slice(0,200)
+       }
+       run(`INSERT INTO chat_summaries(chat,summary,source,source_title,updated) VALUES(?,?,?,?,?)
+         ON CONFLICT(chat) DO UPDATE SET summary=excluded.summary,source=excluded.source,source_title=excluded.source_title,updated=excluded.updated`,
+         c,summary,source,sourceTitle,now)
+       return summaryRow(c)
+     }
+     case 'clearSummary':run('DELETE FROM chat_summaries WHERE chat=?',c);break
      case 'pin':run('UPDATE chats SET pin=1-pin WHERE id=?',c);break
      case 'rename':run('UPDATE chats SET title=? WHERE id=?',required(a.title),c);break
      case 'archive':run('UPDATE chats SET archived=1-archived WHERE id=?',c);break

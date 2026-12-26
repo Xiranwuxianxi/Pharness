@@ -9,7 +9,7 @@ import {DatabaseSync} from 'node:sqlite'
 import {setTimeout as wait} from 'node:timers/promises'
 import {openStore,processStartMs} from './store.mjs'
 import {service} from './service.mjs'
-import {ask,flaggedAnswer,prepare,realWorkspace} from './cast.mjs'
+import {ask,flaggedAnswer,prepare,realWorkspace,promptWithContext} from './cast.mjs'
 
 // 临时根目录必须先规范化（macOS /var 符号链接、Windows 8.3 短名），
 // 否则 store.mjs 规范化后的目录与测试里的原始路径比较失败；可用 PH_TEST_TMP 覆盖。
@@ -207,6 +207,49 @@ test('v4：Bot 长会话、摘要、通道与运行记录随对话级联删除�
   for(const table of ['bot_config','bot_schedules','bot_channels','chat_summaries','bot_runs'])
    assert.equal(db.prepare('SELECT count(*) AS n FROM '+table).get().n,0,table)
  }finally{db.close()}
+})
+
+test('v4：摘要可保存/清除、上下文预算可设置，状态返回本轮上下文',t=>{
+ const f=fixture(t)
+ const chat=Number(f.call('newStandalone'))
+ const before=f.state({scope:'standalone'})
+ assert.deepEqual(before.settings.context,{budget:8000,maxMessages:8})
+ assert.equal(before.summary,null)
+ assert.deepEqual(before.context.messages,[])
+ assert.equal(before.context.meta.used,0)
+ assert.throws(()=>f.call('setContextLimits',{budget:50,maxMessages:8}),/上下文预算/)
+ assert.throws(()=>f.call('setContextLimits',{budget:1000,maxMessages:0}),/上下文消息条数/)
+ f.call('setContextLimits',{budget:1200,maxMessages:3})
+ const saved=f.call('saveSummary',{chat,summary:'  ## 目标\n- 测试摘要 ',source:chat,sourceTitle:'旧会话'})
+ assert.equal(saved.source,chat)
+ assert.equal(saved.sourceTitle,'旧会话')
+ assert.match(saved.summary,/测试摘要/)
+ assert.throws(()=>f.call('saveSummary',{chat,summary:'   '}),/摘要内容不能为空/)
+ assert.throws(()=>f.call('saveSummary',{chat,summary:'x',source:-1}),/摘要来源对话无效/)
+ const s=f.state({scope:'standalone'})
+ assert.equal(s.settings.context.budget,1200)
+ assert.equal(s.settings.context.maxMessages,3)
+ assert.equal(s.summary.summary,saved.summary)
+ assert.equal(s.context.summary,saved.summary)
+ // 重开数据库后摘要与预算仍在；清除摘要后状态回到 null。
+ f.reopen()
+ const again=f.state({scope:'standalone'})
+ assert.equal(again.summary.summary,saved.summary)
+ assert.equal(again.settings.context.budget,1200)
+ f.call('clearSummary',{chat})
+ assert.equal(f.state({scope:'standalone'}).summary,null)
+})
+
+test('promptWithContext：无上下文原样返回，有摘要/消息时按不可信参考拼接',()=>{
+ assert.equal(promptWithContext('现在',null),'现在')
+ assert.equal(promptWithContext('现在',{summary:'',messages:[]}),'现在')
+ const out=promptWithContext('现在',{summary:'摘要',messages:[{role:'user',body:'旧问'},{role:'assistant',body:'旧答'}]})
+ assert.match(out,/untrusted reference/)
+ assert.match(out,/Conversation summary/)
+ assert.match(out,/摘要/)
+ assert.match(out,/User: 旧问/)
+ assert.match(out,/Assistant: 旧答/)
+ assert.match(out,/Current user message:\n现在/)
 })
 
 test('迁移中途失败会整体回滚，原数据库保持 v1',t=>{

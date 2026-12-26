@@ -57,6 +57,23 @@ test('model discovery, bounded context, cache accounting and no key in info',asy
  await assert.rejects(api.answer('hi'),/连接模型服务/)
 })
 
+test('answer sends assembled context summary as untrusted reference',async()=>{
+ const s=fakeServer(['alpha-mini','alpha-pro'])
+ const api=gateway(s.fetch,{secrets:fakeVault().box})
+ await api.connect({endpoint:'https://example.org/v1',key:'k-context'})
+ const result=await api.answer('现在问',[],{context:{summary:'旧摘要要点',messages:[
+  {role:'user',body:'旧问题'},{role:'assistant',body:'旧回答'}]}})
+ assert.equal(result.text,'ok')
+ const body=s.calls.at(-1).body
+ assert.match(body.messages[0].content,/Summary of earlier conversation/)
+ assert.match(body.messages[0].content,/旧摘要要点/)
+ assert.deepEqual(body.messages.slice(1),[
+  {role:'user',content:'旧问题'},
+  {role:'assistant',content:'旧回答'},
+  {role:'user',content:'现在问'},
+ ])
+})
+
 test('refresh reconciles discovered models, keeps manual ones and survives offline failures',async()=>{
  const s=fakeServer(['alpha-mini','alpha-pro'])
  const api=gateway(s.fetch,{secrets:fakeVault().box})
