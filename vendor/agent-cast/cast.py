@@ -1340,13 +1340,27 @@ def call_acp(
                 log.write(f"[模型] 续聊未返回可选列表，沿用原会话模型（预设为 {model}）\n")
             else:
                 pick("model", "模型", model)
+        if effort == "none":
+            # “none” means the caller has no preference; let the tool/model use its own default.
+            log.write("[深度] 未指定深度，按这个工具和模型自己的默认运行\n")
+            effort = ""
         if effort:
             if resume and not info["effort"]:
                 log.write(f"[深度] 续聊未返回可选列表，沿用原会话深度（预设为 {effort}）\n")
-            elif member.get("firm") or effort in info["effort"]:
-                pick("effort", "推理深度", effort)
             else:
-                log.write(f"[深度] 该工具没有 {effort} 这一档，按它的默认配置运行\n")
+                _, now = offered("effort")
+                values = [str(c.get("value", "")) for c in now]
+                if member.get("firm") or effort in values:
+                    try:
+                        pick("effort", "推理深度", effort)
+                    except Fail as err:
+                        # Some models (e.g. ones without reasoning effort) reject a scene default.
+                        # Only a deliberate user choice should fail the whole call.
+                        if member.get("firm"):
+                            raise
+                        log.write(f"[深度] 当前工具或模型不接受 {effort}，按它的默认配置运行：{err}\n")
+                else:
+                    log.write(f"[深度] 该工具没有 {effort} 这一档，按它的默认配置运行\n")
         problems: list[str] = []
         finished = request("session/prompt", {"sessionId": session, "prompt": [{"type": "text", "text": prompt}]})
         if finished.get("stopReason") not in (None, "end_turn"):
