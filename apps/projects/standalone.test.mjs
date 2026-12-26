@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {DatabaseSync} from 'node:sqlite'
 import {setTimeout as wait} from 'node:timers/promises'
-import {openStore} from './store.mjs'
+import {openStore,processStartMs} from './store.mjs'
 import {service} from './service.mjs'
 import {ask,flaggedAnswer,prepare,realWorkspace} from './cast.mjs'
 
@@ -90,7 +90,7 @@ test('v1 库迁移到 v2：数据完整、权限默认值正确、id 不冲突�
   assert.deepEqual({...raw.prepare('SELECT permission,view,standalone,active FROM prefs WHERE id=1').get()},
    {permission:'ask',view:'project',standalone:null,active:1})
   assert.deepEqual(raw.prepare('PRAGMA foreign_key_check').all(),[])
-  assert.deepEqual({...raw.prepare('SELECT * FROM pending_jobs').get()},{message:3,owner_pid:process.pid})
+  assert.deepEqual({...raw.prepare('SELECT * FROM pending_jobs').get()},{message:3,owner_pid:process.pid,owner_start:null})
   // 迁移后的表结构（列、默认值、索引、外键）与全新数据库一致
   const shape=db=>['projects','chats','messages','pending_jobs','tasks','prefs','chat_grants'].map(x=>
    ['table_info','foreign_key_list','index_list'].map(k=>db.prepare(`PRAGMA ${k}(${x})`).all().map(r=>JSON.stringify({...r,seq:0})).sort()))
@@ -162,6 +162,127 @@ test('迁移中途失败会整体回滚，原数据库保持 v1',t=>{
   assert.equal(raw.prepare('SELECT count(*) AS n FROM chats').get().n,3)
   assert.ok(!raw.prepare('PRAGMA table_info(projects)').all().some(x=>x.name==='permission'))
  }finally{raw.close()}
+})
+
+// ---- 1b. pending_jobs 的 PID 复用判断 ----
+
+// 长驻子进程：提供一个确定存活、且不属于本进程的 PID。测试结束统一 kill。
+function liveChild(t){
+ const child=spawn(process.execPath,['-e','setTimeout(()=>{},30000)'],{stdio:'ignore',windowsHide:true})
+ t.after(()=>{child.kill()})
+ return child
+}
+
+// 关闭库后直接用 SQL 写入一条外来 pending 行。不能经 begin 构造：close 会 interrupt 本进程 owned 行。
+function seedForeignPending(file,chat,pid,start){
+ const raw=new DatabaseSync(file)
+ try{
+  const id=raw.prepare("INSERT INTO messages(chat,role,body,created) VALUES(?,'pending','dsh',?)").run(chat,Date.now()).lastInsertRowid
+  raw.prepare('INSERT INTO pending_jobs(message,owner_pid,owner_start) VALUES(?,?,?)').run(id,pid,start)
+  return Number(id)
+ }finally{raw.close()}
+}
+
+test('begin 写入 owner_start：非空且与本进程真实启动时间一致',t=>{
+ const f=fixture(t)
+ const sa=f.call('newStandalone')
+ const id=f.db.begin({chat:sa,agent:'dsh',text:'问'})
+ const raw=f.raw()
+ let row
+ try{row=raw.prepare('SELECT owner_pid,owner_start FROM pending_jobs WHERE message=?').get(id)}finally{raw.close()}
+ assert.equal(row.owner_pid,process.pid)
+ assert.ok(row.owner_start!=null)
+ const real=processStartMs(process.pid)
+ // 本机取不到真实启动时间时退化为只断言非空。
+ if(real!=null)assert.ok(Math.abs(row.owner_start-real)<=5000)
+ f.db.finish(null,sa,id,'dsh','答')
+})
+
+test('PID 被复用：owner_start 与现进程启动时间相差过大时中断 pending，对话可再次 begin',t=>{
+ const f=fixture(t)
+ const child=liveChild(t)
+ const sa=f.call('newStandalone')
+ f.close()
+ const real=processStartMs(child.pid)??Date.now()
+ // 记录的是“原所有者”的启动时间（假值，比该 PID 现在的进程早 1 小时）；
+ // pidStart 注入该 PID 现在的真实启动时间，相差超过容差 → 判定 PID 被复用。
+ const fake=real-3600_000
+ const id=seedForeignPending(f.file,sa,child.pid,fake)
+ const db=openStore(f.file,undefined,{pidStart:pid=>pid===child.pid?real:processStartMs(pid)})
+ try{
+  const msg=db.call({op:'state',scope:'standalone',chat:sa}).messages.find(m=>m.id===id)
+  assert.equal(msg.role,'error')
+  assert.match(msg.body,/中断/)
+  const raw=f.raw()
+  try{assert.equal(raw.prepare('SELECT count(*) AS n FROM pending_jobs WHERE message=?').get(id).n,0)}finally{raw.close()}
+  const again=db.begin({chat:sa,agent:'dsh',text:'再问'})
+  db.finish(null,sa,again,'dsh','新回复')
+ }finally{db.close()}
+})
+
+test('PID 仍属原进程：owner_start 与现进程启动时间接近时保留 pending',t=>{
+ const f=fixture(t)
+ const child=liveChild(t)
+ const sa=f.call('newStandalone')
+ f.close()
+ const real=processStartMs(child.pid)??Date.now()
+ const id=seedForeignPending(f.file,sa,child.pid,real)
+ const db=openStore(f.file,undefined,{pidStart:pid=>pid===child.pid?real:processStartMs(pid)})
+ try{
+  const msg=db.call({op:'state',scope:'standalone',chat:sa}).messages.find(m=>m.id===id)
+  assert.equal(msg.role,'pending')
+  const raw=f.raw()
+  try{assert.equal(raw.prepare('SELECT count(*) AS n FROM pending_jobs WHERE message=?').get(id).n,1)}finally{raw.close()}
+  assert.throws(()=>db.begin({chat:sa,agent:'dsh',text:'再问'}),/正在回复/)
+ }finally{db.close()}
+})
+
+test('进程已退出（ESRCH）：不查询启动时间，直接中断',async t=>{
+ const f=fixture(t)
+ const child=spawn(process.execPath,['-e',''],{stdio:'ignore',windowsHide:true})
+ await new Promise(done=>child.once('exit',done))
+ const sa=f.call('newStandalone')
+ f.close()
+ const id=seedForeignPending(f.file,sa,child.pid,Date.now())
+ let queried=false
+ const db=openStore(f.file,undefined,{pidStart:()=>{queried=true;return null}})
+ try{
+  const msg=db.call({op:'state',scope:'standalone',chat:sa}).messages.find(m=>m.id===id)
+  assert.equal(msg.role,'error')
+  assert.match(msg.body,/中断/)
+  assert.equal(queried,false)
+ }finally{db.close()}
+})
+
+test('旧库兼容：owner_start 为 NULL 且 PID 存活时保留 pending，不查询启动时间',t=>{
+ const f=fixture(t)
+ const child=liveChild(t)
+ const sa=f.call('newStandalone')
+ f.close()
+ const id=seedForeignPending(f.file,sa,child.pid,null)
+ let queried=false
+ const db=openStore(f.file,undefined,{pidStart:()=>{queried=true;return null}})
+ try{
+  const msg=db.call({op:'state',scope:'standalone',chat:sa}).messages.find(m=>m.id===id)
+  assert.equal(msg.role,'pending')
+  assert.equal(queried,false)
+ }finally{db.close()}
+})
+
+test('旧进程的 PID 被本进程复用：owner_start 与本进程差很多时中断 pending',t=>{
+ const f=fixture(t)
+ const sa=f.call('newStandalone')
+ f.close()
+ // 模拟：已崩溃的旧进程 PID 恰好等于本进程 PID，但它记录的启动时间早 1 小时。
+ const id=seedForeignPending(f.file,sa,process.pid,Date.now()-3600_000)
+ const db=openStore(f.file,undefined,{pidStart:()=>null})
+ try{
+  const msg=db.call({op:'state',scope:'standalone',chat:sa}).messages.find(m=>m.id===id)
+  assert.equal(msg.role,'error')
+  assert.match(msg.body,/中断/)
+  const again=db.begin({chat:sa,agent:'dsh',text:'再问'})
+  db.finish(null,sa,again,'dsh','新回复')
+ }finally{db.close()}
 })
 
 // ---- 2. 独立对话 CRUD 与隔离 ----

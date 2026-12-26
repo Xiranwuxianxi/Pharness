@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { mkdirSync,realpathSync,statSync,writeFileSync,readFileSync,rmSync,chmodSync } from 'node:fs'
 import { join,isAbsolute,basename,dirname } from 'node:path'
 import { homedir } from 'node:os'
-import { spawn } from 'node:child_process'
+import { spawn,execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 
 export function storagePath(){
@@ -21,7 +21,44 @@ function canonical(path){
  if(!statSync(real).isDirectory())throw Error('请选择文件夹')
  return real
 }
-export function openStore(file,initial){
+// PID 会被操作系统复用：kill(pid,0) 成功不代表进程还是原来的所有者。
+// 用进程启动时间辅助判断；取不到（平台不支持、进程已退出、解析失败）一律返回 null，调用方不得猜测。
+const PID_REUSE_TOLERANCE_MS=5000
+export function processStartMs(pid){
+ if(!Number.isSafeInteger(pid)||pid<=0)return null
+ try{
+  if(process.platform==='linux'){
+   // comm 可能含空格和括号，从最后一个 ')' 之后取字段；rest 从第 3 字段开始，starttime 是第 22 字段。
+   const stat=readFileSync('/proc/'+pid+'/stat','utf8')
+   const end=stat.lastIndexOf(')')
+   if(end<0)return null
+   const starttime=Number(stat.slice(end+2).split(' ')[19])
+   if(!Number.isFinite(starttime))return null
+   const btimeLine=readFileSync('/proc/stat','utf8').split('\n').find(l=>l.startsWith('btime '))
+   const btime=Number(btimeLine?.split(' ')[1])
+   if(!Number.isFinite(btime))return null
+   // Linux USER_HZ 恒为 100。
+   return btime*1000+Math.round(starttime*1000/100)
+  }
+  if(process.platform==='darwin'){
+   const out=execFileSync('ps',['-p',String(pid),'-o','lstart='],{encoding:'utf8',env:{...process.env,LC_ALL:'C'},timeout:2000,windowsHide:true})
+   const ms=Date.parse(out.trim())
+   return Number.isFinite(ms)?ms:null
+  }
+  if(process.platform==='win32'){
+   // pid 已校验为正整数，拼进命令无注入风险。
+   const out=execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',
+    "(Get-Process -Id "+pid+" -ErrorAction Stop).StartTime.ToUniversalTime().ToString('o')"],{encoding:'utf8',timeout:3000,windowsHide:true})
+   const ms=Date.parse(out.trim())
+   return Number.isFinite(ms)?ms:null
+  }
+  return null
+ }catch{return null}
+}
+export function openStore(file,initial,options={}){
+ const pidStart=options.pidStart??processStartMs
+ // 本进程启动时间只取一次，begin 写入 pending_jobs 时复用。
+ const ownerStart=(options.now??(()=>Math.round(Date.now()-process.uptime()*1000)))()
  if(file!==':memory:')mkdirSync(dirname(file),{recursive:true,mode:0o700})
  const db=new DatabaseSync(file)
  const version=db.prepare('PRAGMA user_version').get().user_version
@@ -96,6 +133,16 @@ export function openStore(file,initial){
    }catch(e){db.exec('ROLLBACK');db.close();throw e}
  }
  db.exec('PRAGMA foreign_keys=ON;'+schema+indexes+desktopTables)
+ // 向后兼容补列：owner_start 记录所有者进程启动时间（毫秒），NULL 表示旧版本写入。
+ // 可空列不提升 user_version：旧版本不含此列的 INSERT/SELECT 仍能正常读写。
+ // 必须放在所有迁移之后：v1→v2 的 CREATE TABLE IF NOT EXISTS 不会改已有表，这里统一补上。
+ // 事务内先查列再补，两个进程同时打开时后到的一方不会重复 ALTER。
+ db.exec('BEGIN IMMEDIATE')
+ try{
+  if(!db.prepare('PRAGMA table_info(pending_jobs)').all().some(x=>x.name==='owner_start'))
+   db.exec('ALTER TABLE pending_jobs ADD COLUMN owner_start INTEGER')
+  db.exec('COMMIT')
+ }catch(e){db.exec('ROLLBACK');db.close();throw e}
  // 模型目录只新增表，自身不改变 user_version。
  const models=modelCatalog(db)
  const one=(sql,...a)=>db.prepare(sql).get(...a)
@@ -158,10 +205,32 @@ export function openStore(file,initial){
    run('DELETE FROM pending_jobs WHERE message=?',message)
  }
  // A concurrent desktop or web process may share this file. Only recover dead workers.
+ // 恢复判断：先看 PID 是否存活（ESRCH 即中断），再用 owner_start 核对启动时间。
+ // 本进程 PID 也要核对 owner_start：旧进程崩溃后它的 PID 可能正好被现在这个进程复用。
+ // 相差超过容差才判定 PID 被复用；owner_start 为 NULL（旧库）或取不到启动时间时保留，宁可漏杀不可误杀。
+ // OS 启动时间查询可能起子进程，放在写事务之外计算；任何异常都不阻断打开。
+ const stale=[]
+ const startCache=new Map()
+ const lookupStart=pid=>{
+   if(!startCache.has(pid))startCache.set(pid,pidStart(pid))
+   return startCache.get(pid)
+ }
+ for(const job of all('SELECT message,owner_pid,owner_start FROM pending_jobs')){
+   try{
+     if(job.owner_pid===process.pid){
+       if(job.owner_start!=null&&Math.abs(job.owner_start-ownerStart)>PID_REUSE_TOLERANCE_MS)stale.push(job.message)
+       continue
+     }
+     let gone=false
+     try{process.kill(job.owner_pid,0)}catch(e){gone=e.code==='ESRCH'}
+     if(gone){stale.push(job.message);continue}
+     if(job.owner_start==null)continue
+     const actual=lookupStart(job.owner_pid)
+     if(actual!=null&&Math.abs(actual-job.owner_start)>PID_REUSE_TOLERANCE_MS)stale.push(job.message)
+   }catch{}
+ }
  transact(()=>{
-   for(const job of all('SELECT message,owner_pid FROM pending_jobs')){
-     try{process.kill(job.owner_pid,0)}catch(e){if(e.code==='ESRCH')interrupt(job.message)}
-   }
+   for(const message of stale)interrupt(message)
    run('UPDATE projects SET current=NULL WHERE current IS NOT NULL AND NOT EXISTS(SELECT 1 FROM chats WHERE chats.id=projects.current AND chats.project=projects.id)')
  })
  const owned=new Set()
@@ -174,7 +243,7 @@ export function openStore(file,initial){
      required(text,16000)
      call({op:'message',project:p,chat:c,text})
      const id=run("INSERT INTO messages(chat,role,body,created) VALUES(?,'pending',?,?)",c,agent,Date.now()).lastInsertRowid
-     run('INSERT INTO pending_jobs(message,owner_pid) VALUES(?,?)',id,process.pid)
+     run('INSERT INTO pending_jobs(message,owner_pid,owner_start) VALUES(?,?,?)',id,process.pid,ownerStart)
      return id
    })
    owned.add(id)
