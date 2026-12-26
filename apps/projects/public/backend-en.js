@@ -466,6 +466,28 @@ export const BACKEND_EN = {
   '缺少 UIAutomation 组件，无法读取界面树': 'UIAutomation is unavailable; cannot read the UI tree.',
   '文本过长': 'Text is too long.',
 
+  // schedule.mjs
+  '支持的格式：every <n>m|h|d、daily HH:MM、weekdays HH:MM、once <ISO 时间>':
+    'Supported formats: every <n>m|h|d, daily HH:MM, weekdays HH:MM, once <ISO time>',
+  '时区必须是 IANA 时区名称字符串，例如 Asia/Shanghai':
+    'Time zone must be an IANA time zone name string, such as Asia/Shanghai.',
+  '时区名称不能为空': 'Time zone name cannot be empty.',
+  'parseSchedule 的 options 必须是对象': 'parseSchedule options must be an object.',
+  '时间表必须是字符串': 'Schedule must be a string.',
+  '时间表不能为空': 'Schedule cannot be empty.',
+  '时间表必须是字符串或 parseSchedule 返回的对象':
+    'Schedule must be a string or an object returned by parseSchedule.',
+  'every 时间表需要整数 value 与单位 unit（m/h/d）':
+    'every schedule requires an integer value and a unit (m/h/d).',
+  'every 时间表的 intervalMs 与 value/unit 不一致':
+    'every schedule intervalMs does not match value/unit.',
+  '下一次触发时间超出支持范围（9999-12-31 之后）':
+    'Next run time is outside the supported range (after 9999-12-31).',
+  '无法在合理范围内找到下一次触发时间，请检查时区数据':
+    'Could not find the next run time within a reasonable range. Please check the time zone data.',
+  '语言参数必须是字符串，例如 zh 或 en':
+    'Language parameter must be a string, for example zh or en.',
+
   // src-tauri/src/main.rs
   '服务已退出，请检查运行环境': 'The background service exited. Please check your runtime environment.',
   '缺少文件扩展名': 'Missing file extension.',
@@ -521,6 +543,30 @@ export const BACKEND_PATTERNS = [
   // prompt-optimizer.mjs
   [/^(\S+) 必须是字符串数组$/, '$1 must be an array of strings.'],
   [/^type 必须是 (.+) 之一$/, 'type must be one of: $1.'],
+
+  // schedule.mjs
+  [/^(.+) 必须是有限的毫秒时间戳数字或有效的 Date 对象$/, '$1 must be a finite millisecond timestamp number or a valid Date object.'],
+  [/^(.+) 必须是整数毫秒时间戳$/, '$1 must be an integer millisecond timestamp.'],
+  [/^(.+) 超出支持的时间范围（1900-01-01 至 9999-12-31）$/, '$1 is outside the supported time range (1900-01-01 to 9999-12-31).'],
+  [/^无效的时区名称：“([\s\S]*?)”，请使用 IANA 时区名，例如 Asia\/Shanghai 或 America\/New_York$/, 'Invalid time zone name: "$1". Use an IANA time zone name such as Asia/Shanghai or America/New_York.'],
+  [/^时区名称过长（最多 (\d+) 个字符）$/, 'Time zone name is too long (at most $1 characters).'],
+  [/^间隔格式无效：“([\s\S]*?)”，应为正整数加单位 m（分钟）\/h（小时）\/d（天），例如 every 15m$/, 'Invalid interval format: "$1". Use a positive integer with unit m (minutes), h (hours), or d (days), for example every 15m.'],
+  [/^不支持的间隔单位：“([\s\S]*?)”，只能是 m、h 或 d$/, 'Unsupported interval unit: "$1". Use m, h, or d.'],
+  [/^间隔数值不能有前导零：“([\s\S]*?)”$/, 'Interval value cannot have leading zeros: "$1".'],
+  [/^间隔超出范围：“([\s\S]*?)”，必须在 1 分钟到 30 天之间$/, 'Interval is out of range: "$1". It must be between 1 minute and 30 days.'],
+  [/^时间格式无效：“([\s\S]*?)”，(daily|weekdays) 需要两位数的 24 小时制 HH:MM，例如 09:05$/, 'Invalid time format: "$1". $2 requires a two-digit 24-hour HH:MM time, for example 09:05.'],
+  [/^时间超出范围：“([\s\S]*?)”，小时应为 00-23，分钟应为 00-59$/, 'Time is out of range: "$1". Hours must be 00-23 and minutes 00-59.'],
+  [/^一次性时间格式无效：“([\s\S]*?)”，应为 ISO 时间，例如 2026-03-08T09:00 或 2026-03-08T09:00:00\+08:00$/, 'Invalid one-time time format: "$1". Use an ISO time, for example 2026-03-08T09:00 or 2026-03-08T09:00:00+08:00.'],
+  [/^无效日期：“([\s\S]*?)”，月份应为 01-12$/, 'Invalid date: "$1". Month must be 01-12.'],
+  [/^无效日期：“([\s\S]*?)”，(\d{4}) 年 (\d+) 月没有第 (\d+) 天$/, 'Invalid date: "$1". Year $2, month $3 has no day $4.'],
+  [/^无效时间：“([\s\S]*?)”，小时应为 00-23，分钟和秒应为 00-59$/, 'Invalid time: "$1". Hours must be 00-23; minutes and seconds must be 00-59.'],
+  [/^无效的时区偏移：“([\s\S]*?)”，范围应在 -18:00 到 \+18:00 之间$/, 'Invalid time zone offset: "$1". Range must be between -18:00 and +18:00.'],
+  [/^一次性时间超出支持范围：“([\s\S]*?)”（1900-01-01 至 9999-12-31）$/, 'One-time timestamp is outside the supported range: "$1" (1900-01-01 to 9999-12-31).'],
+  [/^时间表过长（最多 (\d+) 个字符）$/, 'Schedule is too long (at most $1 characters).'],
+  [/^无法识别的时间表：“([\s\S]*?)”。支持的格式：every <n>m\|h\|d、daily HH:MM、weekdays HH:MM、once <ISO 时间>$/, 'Unrecognized schedule: "$1". Supported formats: every <n>m|h|d, daily HH:MM, weekdays HH:MM, once <ISO time>'],
+  [/^未知的时间表类型：“([\s\S]*?)”。支持的格式：every <n>m\|h\|d、daily HH:MM、weekdays HH:MM、once <ISO 时间>$/, 'Unknown schedule type: "$1". Supported formats: every <n>m|h|d, daily HH:MM, weekdays HH:MM, once <ISO time>'],
+  [/^(\S+) 时间表需要 0-23 的整数 hour 与 0-59 的整数 minute$/, '$1 schedule requires an integer hour 0-23 and an integer minute 0-59.'],
+  [/^不支持的语言：“([\s\S]*?)”，只支持 zh 或 en$/, 'Unsupported language: "$1". Only zh and en are supported.'],
 
   // src-tauri/src/main.rs
   [/^无法在下载目录创建文件：([\s\S]+)$/, 'Could not create file in Downloads folder: $1'],

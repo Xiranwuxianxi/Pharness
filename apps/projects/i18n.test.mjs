@@ -482,6 +482,46 @@ const DYNAMIC_FRAGMENTS = new Map([
   ['纵向', 'linux.mjs: direction fragment assembled into the background scroll unsupported message'],
   ['横向', 'linux.mjs: direction fragment assembled into the background scroll unsupported message'],
   ['滚动条，未执行滚动', 'linux.mjs: assembled into the background scroll unsupported message covered by BACKEND_PATTERNS'],
+
+  // schedule.mjs: fragments assembled with interpolated values into messages covered by BACKEND_PATTERNS
+  [' 必须是有限的毫秒时间戳数字或有效的 Date 对象', 'schedule.mjs: assembled with a field name, covered by BACKEND_PATTERNS /^(.+) 必须是有限的毫秒时间戳数字或有效的 Date 对象$/'],
+  [' 必须是整数毫秒时间戳', 'schedule.mjs: assembled with a field name, covered by BACKEND_PATTERNS /^(.+) 必须是整数毫秒时间戳$/'],
+  [' 超出支持的时间范围（1900-01-01 至 9999-12-31）', 'schedule.mjs: assembled with a field name, covered by BACKEND_PATTERNS /^(.+) 超出支持的时间范围（1900-01-01 至 9999-12-31）$/'],
+  ['无效的时区名称：“', 'schedule.mjs: assembled with an interpolated value, covered by BACKEND_PATTERNS /^无效的时区名称：.../'],
+  ['”，请使用 IANA 时区名，例如 Asia/Shanghai 或 America/New_York', 'schedule.mjs: assembled with an interpolated value, covered by BACKEND_PATTERNS /^无效的时区名称：.../'],
+  ['时区名称过长（最多 ', 'schedule.mjs: assembled with a limit, covered by BACKEND_PATTERNS /^时区名称过长（最多 (\\d+) 个字符）$/'],
+  [' 个字符）', 'schedule.mjs: assembled with a limit, covered by BACKEND_PATTERNS for time zone name and schedule length'],
+  ['间隔格式无效：“', 'schedule.mjs: assembled with an interpolated value, covered by BACKEND_PATTERNS /^间隔格式无效：.../'],
+  ['”，应为正整数加单位 m（分钟）/h（小时）/d（天），例如 every 15m', 'schedule.mjs: assembled with an interpolated value, covered by BACKEND_PATTERNS /^间隔格式无效：.../'],
+  ['不支持的间隔单位：“', 'schedule.mjs: assembled with an interpolated value, covered by BACKEND_PATTERNS /^不支持的间隔单位：.../'],
+  ['”，只能是 m、h 或 d', 'schedule.mjs: assembled with an interpolated value, covered by BACKEND_PATTERNS /^不支持的间隔单位：.../'],
+  ['间隔数值不能有前导零：“', 'schedule.mjs: assembled with an interpolated value, covered by BACKEND_PATTERNS /^间隔数值不能有前导零：.../'],
+  ['间隔超出范围：“', 'schedule.mjs: assembled with an interpolated value, covered by BACKEND_PATTERNS /^间隔超出范围：.../'],
+  ['”，必须在 1 分钟到 30 天之间', 'schedule.mjs: assembled with an interpolated value, covered by BACKEND_PATTERNS /^间隔超出范围：.../'],
+  ['时间格式无效：“', 'schedule.mjs: assembled with an interpolated value, covered by BACKEND_PATTERNS /^时间格式无效：.../'],
+  [' 需要两位数的 24 小时制 HH:MM，例如 09:05', 'schedule.mjs: assembled with the schedule keyword, covered by BACKEND_PATTERNS /^时间格式无效：.../'],
+  ['时间超出范围：“', 'schedule.mjs: assembled with an interpolated value, covered by BACKEND_PATTERNS /^时间超出范围：.../'],
+  ['”，小时应为 00-23，分钟应为 00-59', 'schedule.mjs: assembled with an interpolated value, covered by BACKEND_PATTERNS /^时间超出范围：.../'],
+  ['一次性时间格式无效：“', 'schedule.mjs: assembled with an interpolated value, covered by BACKEND_PATTERNS /^一次性时间格式无效：.../'],
+  ['”，应为 ISO 时间，例如 2026-03-08T09:00 或 2026-03-08T09:00:00+08:00', 'schedule.mjs: assembled with an interpolated value, covered by BACKEND_PATTERNS /^一次性时间格式无效：.../'],
+  ['无效日期：“', 'schedule.mjs: assembled with interpolated values, covered by BACKEND_PATTERNS /^无效日期：.../'],
+  ['”，月份应为 01-12', 'schedule.mjs: assembled with an interpolated value, covered by BACKEND_PATTERNS /^无效日期：...，月份应为 01-12$/'],
+  [' 年 ', 'schedule.mjs: assembled with a date, covered by BACKEND_PATTERNS /^无效日期：... 年 ... 月没有第 ... 天$/'],
+  [' 月没有第 ', 'schedule.mjs: assembled with a date, covered by BACKEND_PATTERNS /^无效日期：... 年 ... 月没有第 ... 天$/'],
+  [' 天', 'schedule.mjs: assembled with a date, covered by BACKEND_PATTERNS /^无效日期：... 年 ... 月没有第 ... 天$/'],
+  ['无效时间：“', 'schedule.mjs: assembled with an interpolated value, covered by BACKEND_PATTERNS /^无效时间：.../'],
+  ['”，小时应为 00-23，分钟和秒应为 00-59', 'schedule.mjs: assembled with an interpolated value, covered by BACKEND_PATTERNS /^无效时间：.../'],
+  ['无效的时区偏移：“', 'schedule.mjs: assembled with an interpolated value, covered by BACKEND_PATTERNS /^无效的时区偏移：.../'],
+  ['”，范围应在 -18:00 到 +18:00 之间', 'schedule.mjs: assembled with an interpolated value, covered by BACKEND_PATTERNS /^无效的时区偏移：.../'],
+  ['一次性时间超出支持范围：“', 'schedule.mjs: assembled with an interpolated value, covered by BACKEND_PATTERNS /^一次性时间超出支持范围：.../'],
+  ['”（1900-01-01 至 9999-12-31）', 'schedule.mjs: assembled with an interpolated value, covered by BACKEND_PATTERNS /^一次性时间超出支持范围：.../'],
+  ['时间表过长（最多 ', 'schedule.mjs: assembled with a limit, covered by BACKEND_PATTERNS /^时间表过长（最多 (\\d+) 个字符）$/'],
+  ['无法识别的时间表：“', 'schedule.mjs: assembled with an interpolated value, covered by BACKEND_PATTERNS /^无法识别的时间表：.../'],
+  ['未知的时间表类型：“', 'schedule.mjs: assembled with an interpolated value, covered by BACKEND_PATTERNS /^未知的时间表类型：.../'],
+  ['once 时间表的 at', 'schedule.mjs: field label assembled with a timestamp validation suffix covered by BACKEND_PATTERNS'],
+  ['不支持的语言：“', 'schedule.mjs: assembled with an interpolated value, covered by BACKEND_PATTERNS /^不支持的语言：.../'],
+  ['”，只支持 zh 或 en', 'schedule.mjs: assembled with an interpolated value, covered by BACKEND_PATTERNS /^不支持的语言：.../'],
+  [' 时间表需要 0-23 的整数 hour 与 0-59 的整数 minute', 'schedule.mjs: assembled with the schedule type, covered by BACKEND_PATTERNS /^(\\S+) 时间表需要 0-23 的整数 hour 与 0-59 的整数 minute$/'],
 ])
 
 // Non-UI / internal / MCP schema / LLM prompt / exported note / data / Rust test literals with explicit reasons.
@@ -599,6 +639,15 @@ const ALLOW = new Map([
   ['新对话', 'store.mjs: default chat title data'],
   ['分支 · ', 'store.mjs: forked chat title prefix data'],
 
+  // schedule.mjs: Chinese description templates and unit labels built only when lang is zh (English built separately)
+  ['分钟', 'schedule.mjs: zh description unit label (English labels are built separately in describeSchedule)'],
+  ['小时', 'schedule.mjs: zh description unit label (English labels are built separately in describeSchedule)'],
+  ['天', 'schedule.mjs: zh description unit label (English labels are built separately in describeSchedule)'],
+  ['每 ', 'schedule.mjs: zh description template assembled in describeSchedule'],
+  ['每天 ', 'schedule.mjs: zh description template assembled in describeSchedule'],
+  ['工作日（周一至周五）', 'schedule.mjs: zh description template assembled in describeSchedule'],
+  ['一次性：', 'schedule.mjs: zh description template assembled in describeSchedule'],
+
   // src-tauri/src/main.rs: #[cfg(test)] unit test fixtures
   ['已取消', 'main.rs: #[cfg(test)] unit test fixture'],
   ['D:\\应用\\Pharness', 'main.rs: #[cfg(test)] unit test fixture'],
@@ -702,6 +751,11 @@ test('backend & main.rs Chinese user-facing literals are all covered by BACKEND_
     '找不到系统命令 xdotool',
     'questions 必须是字符串数组',
     'type 必须是 keep、rewrite 之一',
+    'anchor 必须是有限的毫秒时间戳数字或有效的 Date 对象',
+    '间隔超出范围：“every 31d”，必须在 1 分钟到 30 天之间',
+    '无效日期：“2026-02-30T09:00”，2026 年 2 月没有第 30 天',
+    '无法识别的时间表：“hourly”。支持的格式：every <n>m|h|d、daily HH:MM、weekdays HH:MM、once <ISO 时间>',
+    '不支持的语言：“fr”，只支持 zh 或 en',
   ]
   for (const sample of samples) {
     const out = localize(sample)
