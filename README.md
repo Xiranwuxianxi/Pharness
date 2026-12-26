@@ -1,6 +1,8 @@
-<h1 align="center">
+<h1 align="center">Pharness</h1>
+
+<p align="center">
   <img src="docs/assets/banner.svg" width="100%" alt="Pharness — Your local-first agent workspace">
-</h1>
+</p>
 
 <p align="center"><strong>Manage projects and chats, route prompts to models and call local CLI assistants from one desktop app.</strong></p>
 

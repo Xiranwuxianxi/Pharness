@@ -1,6 +1,8 @@
-<h1 align="center">
+<h1 align="center">Pharness</h1>
+
+<p align="center">
   <img src="docs/assets/banner.svg" width="100%" alt="Pharness — 本地优先的个人 Agent 工作台">
-</h1>
+</p>
 
 <p align="center"><strong>Pharness 是本地优先的个人 Agent 工作台，帮你按项目管理对话与任务、选择模型、调用本机 CLI 助手。</strong></p>
 
