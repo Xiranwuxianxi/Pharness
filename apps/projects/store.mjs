@@ -25,7 +25,7 @@ export function openStore(file,initial){
  if(file!==':memory:')mkdirSync(dirname(file),{recursive:true,mode:0o700})
  const db=new DatabaseSync(file)
  const version=db.prepare('PRAGMA user_version').get().user_version
- if(version>2){db.close();throw Error('数据库版本过高，请升级 Pharness')}
+ if(version>3){db.close();throw Error('数据库版本过高，请升级 Pharness')}
  db.exec('PRAGMA busy_timeout=4000; PRAGMA journal_mode=WAL;')
  // v2：项目带目录权限；对话可不属于项目并自带工作目录；prefs 记录全局权限与当前视图。
  const chatsTable=name=>`CREATE TABLE IF NOT EXISTS ${name}(id INTEGER PRIMARY KEY AUTOINCREMENT,project INTEGER REFERENCES projects ON DELETE CASCADE,
@@ -47,6 +47,15 @@ export function openStore(file,initial){
  CREATE INDEX IF NOT EXISTS tasks_project ON tasks(project,status);
  CREATE INDEX IF NOT EXISTS chats_project ON chats(project,archived,pin,updated);
  CREATE INDEX IF NOT EXISTS chats_standalone ON chats(archived,pin,updated) WHERE project IS NULL;`
+ // v3：桌面操控的按对话授权、审计与本地资料夹。资料夹的值只在本机使用。
+ const desktopTables=`CREATE TABLE IF NOT EXISTS desktop_grants(chat INTEGER PRIMARY KEY REFERENCES chats ON DELETE CASCADE,
+ level TEXT NOT NULL CHECK(level IN ('read','control')),updated INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS desktop_audit(id INTEGER PRIMARY KEY AUTOINCREMENT,chat INTEGER,ts INTEGER NOT NULL,op TEXT NOT NULL,
+ risk TEXT NOT NULL CHECK(risk IN ('read','control','guard','block')),
+ decision TEXT NOT NULL CHECK(decision IN ('allowed','denied','confirmed','cancelled','blocked','failed')),
+ target TEXT NOT NULL DEFAULT '',detail TEXT NOT NULL DEFAULT '');
+ CREATE TABLE IF NOT EXISTS desktop_profile(name TEXT PRIMARY KEY,value TEXT NOT NULL,updated INTEGER NOT NULL);
+ CREATE INDEX IF NOT EXISTS desktop_audit_time ON desktop_audit(id DESC);`
  if(version<2){
    // v1→v2 在单个事务内完成：重建 chats 并保留全部 id，projects/prefs 只增列，不触碰模型表。
    // 每一步都先看实际列，两个进程同时升级时后到的一方不会重复迁移。
@@ -71,7 +80,22 @@ export function openStore(file,initial){
      db.exec('PRAGMA user_version=2; COMMIT')
    }catch(e){db.exec('ROLLBACK');db.close();throw e}
  }
- db.exec('PRAGMA foreign_keys=ON;'+schema+indexes)
+ if(version<3){
+   // v2→v3 单事务：prefs 只增列，其余为新表。逐列检查，重复执行或两个进程同时升级都安全。
+   db.exec('BEGIN IMMEDIATE')
+   try{
+     const columns=db.prepare('PRAGMA table_info(prefs)').all().map(x=>x.name)
+     for(const [column,type] of [
+       ['desktop',"TEXT NOT NULL DEFAULT 'ask' CHECK(desktop IN ('off','ask','read','control'))"],
+       ['desktop_risk',"TEXT NOT NULL DEFAULT 'guard' CHECK(desktop_risk IN ('guard','ask','allow'))"],
+       ['desktop_image',"TEXT NOT NULL DEFAULT 'redacted' CHECK(desktop_image IN ('off','redacted','full'))"],
+       ['onboarded','INTEGER NOT NULL DEFAULT 0']])
+       if(!columns.includes(column))db.exec('ALTER TABLE prefs ADD COLUMN '+column+' '+type)
+     db.exec(desktopTables)
+     db.exec('PRAGMA user_version=3; COMMIT')
+   }catch(e){db.exec('ROLLBACK');db.close();throw e}
+ }
+ db.exec('PRAGMA foreign_keys=ON;'+schema+indexes+desktopTables)
  // 模型目录只新增表，自身不改变 user_version。
  const models=modelCatalog(db)
  const one=(sql,...a)=>db.prepare(sql).get(...a)
@@ -182,8 +206,68 @@ export function openStore(file,initial){
     ['三平台安装与升级测试','在 Windows、macOS、Linux 分别验证安装、重启和数据迁移。',1]]
    for(const [title,note,rank] of items)run('INSERT INTO tasks(project,title,note,priority,status) VALUES(?,?,?,?,0)',p,title,note,rank)
  })
+ // 桌面操控的存取。对话只按编号查找，独立对话与项目对话相同。
+ const oneOf=(v,list,message)=>{if(!list.includes(v))throw Error(message);return v}
+ function desktopChat(id){
+   if(!Number.isSafeInteger(id)||!one('SELECT 1 FROM chats WHERE id=?',id))throw Error('当前对话不存在')
+   return id
+ }
+ const profileNames=()=>all('SELECT name FROM desktop_profile ORDER BY name').map(x=>x.name)
+ function desktopPrefs(){
+   const row=one('SELECT desktop,desktop_risk,desktop_image,onboarded FROM prefs WHERE id=1')
+   return {desktop:row?.desktop??'ask',risk:row?.desktop_risk??'guard',image:row?.desktop_image??'redacted',onboarded:!!row?.onboarded,
+     grants:all('SELECT chat,level,updated FROM desktop_grants ORDER BY chat'),profile:profileNames()}
+ }
+ const desktopOps={
+   desktopPrefs,
+   desktopSetPref(a){
+     const bad='桌面操控设置无效',patch={}
+     if(a.mode!==undefined)patch.desktop=oneOf(a.mode,['off','ask','read','control'],bad)
+     if(a.risk!==undefined)patch.desktop_risk=oneOf(a.risk,['guard','ask','allow'],bad)
+     if(a.image!==undefined)patch.desktop_image=oneOf(a.image,['off','redacted','full'],bad)
+     if(a.onboarded!==undefined)patch.onboarded=+oneOf(a.onboarded,[true,false],bad)
+     if(Object.keys(patch).length)prefsSet(patch)
+     return desktopPrefs()
+   },
+   desktopGrantSet(a){
+     const id=desktopChat(a.chat),level=oneOf(a.level,['read','control',null],'桌面授权级别无效')
+     if(level===null)run('DELETE FROM desktop_grants WHERE chat=?',id)
+     else run(`INSERT INTO desktop_grants(chat,level,updated) VALUES(?,?,?)
+       ON CONFLICT(chat) DO UPDATE SET level=excluded.level,updated=excluded.updated`,id,level,Date.now())
+     return {chat:id,level}
+   },
+   desktopGrantGet(a){return {level:one('SELECT level FROM desktop_grants WHERE chat=?',desktopChat(a.chat))?.level??null}},
+   // 动作名用 action 传入：op 已是命令名，同一对象里放不下两个。读取时仍以 op 返回。
+   desktopAuditAdd(a){
+     const bad='桌面审计记录无效',text=(v,max)=>Array.from(String(v??'')).slice(0,max).join('')
+     oneOf(a.risk,['read','control','guard','block'],bad)
+     oneOf(a.decision,['allowed','denied','confirmed','cancelled','blocked','failed'],bad)
+     if(typeof a.action!=='string'||!a.action||a.action.length>40||a.chat!=null&&!Number.isSafeInteger(a.chat))throw Error(bad)
+     const id=run('INSERT INTO desktop_audit(chat,ts,op,risk,decision,target,detail) VALUES(?,?,?,?,?,?,?)',
+       a.chat??null,Date.now(),a.action,a.risk,a.decision,text(a.target,120),text(a.detail,2000)).lastInsertRowid
+     run('DELETE FROM desktop_audit WHERE id NOT IN (SELECT id FROM desktop_audit ORDER BY id DESC LIMIT 1000)')
+     return {id:Number(id)}
+   },
+   desktopAuditList(a){
+     const limit=Math.min(1000,Math.max(1,Math.trunc(Number(a.limit??200))||200))
+     return {items:all('SELECT id,chat,ts,op,risk,decision,target,detail FROM desktop_audit ORDER BY id DESC LIMIT ?',limit)}
+   },
+   desktopAuditClear(){return {cleared:Number(run('DELETE FROM desktop_audit').changes)}},
+   desktopProfileList(){return {names:profileNames()}},
+   desktopProfileSet(a){
+     if(typeof a.name!=='string'||!/^[\p{L}\p{N}_-]{1,40}$/u.test(a.name))throw Error('字段名只能包含文字、数字、下划线和短横线，最多 40 字')
+     if(typeof a.value!=='string'||a.value.length>2000)throw Error('字段值不能超过 2000 字')
+     run(`INSERT INTO desktop_profile(name,value,updated) VALUES(?,?,?)
+       ON CONFLICT(name) DO UPDATE SET value=excluded.value,updated=excluded.updated`,a.name,a.value,Date.now())
+     return {names:profileNames()}
+   },
+   desktopProfileDelete(a){run('DELETE FROM desktop_profile WHERE name=?',String(a.name??''));return {names:profileNames()}},
+   // 含真实值：只供 desktop.mjs 在本机展开占位符与脱敏，service.handle 会拒绝转发。
+   desktopProfileValues(){return {values:Object.fromEntries(all('SELECT name,value FROM desktop_profile ORDER BY name').map(x=>[x.name,x.value]))}}
+ }
  function call(a){
    const p=a.project,c=a.chat,now=Date.now()
+   if(Object.hasOwn(desktopOps,a.op))return desktopOps[a.op](a)
    if(a.op==='add')return add(required(a.path,4096))
    if(a.op==='setPermission'){
      if(!['full','ask','none'].includes(a.permission))throw Error('全局权限需为 full、ask 或 none')

@@ -1,0 +1,548 @@
+import {createServer} from 'node:http'
+import {randomBytes,randomUUID,timingSafeEqual} from 'node:crypto'
+import {mkdirSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs'
+import {mkdir,readFile,readdir,rm,stat,writeFile} from 'node:fs/promises'
+import {dirname,join} from 'node:path'
+import {storagePath} from './store.mjs'
+// 用双引号：ipc.test.mjs 的依赖收集只认单引号且不支持子目录；此文件由 packaging.test.mjs 按目录映射检查。
+import {pngSize,redactRects} from "./desktop/png.mjs"
+
+// 桌面操控的服务端核心：授权、风险策略、停止、脱敏、截图涂黑、审计都在这里完成，
+// 平台适配器只负责执行动作，助手只能拿到这里处理后的结果。
+// 输入动作一律在后台定向到指定窗口，不占用用户的鼠标键盘，也不切换前台窗口。
+const READ=['status','listWindows','getTree','screenshot','profileList']
+const CONTROL=['focus','click','type','key','scroll']
+const CAPTURE_ID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const STOPPED='已停止桌面操控，请在 Pharness 中恢复。'
+const CANCELLED='用户未确认该桌面操作，已取消。'
+const NO_TARGET='没有可操作的目标窗口，请先给出 windowId 或调用 focus_window'
+const MAX_TEXT=10000
+
+// ---- 风险判定（纯函数）----
+const SENSITIVE_TEXT=/密码|口令|验证码|支付|付款|转账|银行卡|信用卡|身份证|password|passwd|otp|verification code|card number|seed phrase/i
+const RISKY_NAME=/删除|卸载|格式化|清空|重置|支付|付款|购买|转账|确认订单|delete|remove|uninstall|format|erase|pay|purchase|reset/i
+const RISKY_WINDOW=/设置|Settings|系统偏好|控制面板|注册表|regedit|任务管理器|Task Manager|终端|Terminal|命令提示符|PowerShell|银行|支付|支付宝|微信支付|checkout|UAC|用户账户控制/i
+const RISKY_KEYS=['enter','return','delete','backspace']
+const MODIFIERS=['ctrl','control','alt','option','cmd','command','meta','win','super']
+const NAVIGATION=['tab','esc','escape','up','down','left','right','home','end','pageup','pagedown']
+const PLACEHOLDER=/\{\{\s*([\p{L}\p{N}_-]{1,40})\s*\}\}/gu
+const lower=v=>String(v??'').trim().toLowerCase()
+// 占位符里的字段名（如 {{身份证}}）不是敏感值，判断前先去掉。
+const sensitiveText=text=>SENSITIVE_TEXT.test(String(text??'').replace(PLACEHOLDER,''))
+
+export function assessRisk({op,args={},element=null,windowInfo=null}){
+ if(!CONTROL.includes(op))return {risk:'read',reason:''}
+ // Pharness 自己的窗口里有授权、风险设置和待确认按钮，助手不能替用户点。
+ if(windowInfo&&(/^pharness(\.exe)?$/i.test(windowInfo.app||'')||windowInfo.title==='Pharness'))return {risk:'block',reason:'self'}
+ if(op==='type'&&element?.password)return {risk:'block',reason:'password'}
+ if(op==='type'&&sensitiveText(args.text))return {risk:'guard',reason:'sensitive_text'}
+ if(op==='click'&&RISKY_NAME.test(element?.name||''))return {risk:'guard',reason:'risky_target'}
+ if(windowInfo&&(RISKY_WINDOW.test(windowInfo.title||'')||RISKY_WINDOW.test(windowInfo.app||'')))return {risk:'guard',reason:'risky_window'}
+ if(op==='key'){
+   const key=lower(args.key),modified=(args.modifiers||[]).some(m=>MODIFIERS.includes(lower(m)))
+   if(RISKY_KEYS.includes(key)||modified&&!NAVIGATION.includes(key))return {risk:'guard',reason:'risky_key'}
+ }
+ // 没有目标控件时文字按键盘输入，换行等同回车，与 key enter 同样处理。
+ if(op==='type'&&args.ref==null&&/[\r\n]/.test(String(args.text??'')))return {risk:'guard',reason:'risky_key'}
+ return {risk:'control',reason:''}
+}
+
+// ---- 脱敏（纯函数）----
+// 单字值不参与比对，否则会把普通文本大面积遮住。多行值同时比对不同换行写法。
+function needles(values){
+ const list=Array.isArray(values)?values:Object.values(values??{})
+ const out=new Set()
+ for(const value of list){
+   if(typeof value!=='string')continue
+   for(const v of [value,value.trim(),...['\n','\r\n','\r'].map(eol=>value.replace(/\r\n|\r|\n/g,eol))])if(v.trim().length>=2)out.add(v)
+ }
+ return [...out].sort((a,b)=>b.length-a.length)
+}
+export function sanitizeText(text,profileValues=[]){
+ if(typeof text!=='string'||!text)return text
+ for(const value of needles(profileValues))text=text.split(value).join('•••')
+ return text
+   .replace(/(?<![0-9])\d{17}[\dXx](?![0-9])/g,s=>'•'.repeat(s.length-4)+s.slice(-4))
+   // 16 至 19 位卡号，可按四位一组用空格或短横线分隔。
+   .replace(/(?<![0-9])(?:\d{4}[ -]?){3}\d{4}(?:[ -]?\d{1,3})?(?![0-9])/g,s=>'••••'+s.replace(/\D/g,'').slice(-4))
+   .replace(/(?<![0-9])1[3-9]\d{9}(?![0-9])/g,s=>s.slice(0,3)+'••••'+s.slice(-4))
+   .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g,s=>s[0]+'•••'+s.slice(s.indexOf('@')))
+}
+export function expandPlaceholders(text,values={}){
+ let count=0
+ return text.replace(PLACEHOLDER,(_,name)=>{
+   if(++count>20)throw Error('占位符过多')
+   if(!Object.hasOwn(values,name))throw Error('本地资料夹中没有字段：'+name)
+   return values[name]
+ })
+}
+
+const clip=(v,max)=>{const s=Array.from(String(v??''));return s.length>max?s.slice(0,max).join(''):s.join('')}
+const invalid=()=>Error('参数无效')
+// 只放行写给用户看的中文消息，路径、堆栈和命令输出一律不外传。
+function publicMessage(e,fallback){
+ const text=typeof e?.message==='string'?e.message:''
+ return /\p{Script=Han}/u.test(text)&&text.length<=120&&!/[\r\n]|(?<![a-z])[a-z]:[\\/]|\\\\|\/(users|home|root|tmp|var|private|opt|etc|mnt)\//i.test(text)?text:fallback
+}
+// 携带审计结论的拒绝，统一在 call 的出口写入审计。
+const refuse=(message,decision,extra={})=>Object.assign(Error(message),{audit:{decision,...extra}})
+
+const METHODS=['status','listWindows','getTree','screenshot','focus','click','type','key','scroll']
+const unsupported={platform:process.platform,status:()=>({read:false,control:false,tree:false,details:['当前平台桌面适配不可用']})}
+for(const name of METHODS.slice(1))unsupported[name]=()=>{throw Object.assign(Error('当前平台桌面适配不可用'),{code:'unsupported'})}
+const usable=x=>x&&METHODS.every(name=>typeof x[name]==='function')
+async function loadAdapter(){
+ const name=process.platform==='win32'?'win':process.platform==='darwin'?'darwin':'linux'
+ // 路径必须拼接：打包检查按字面量收集依赖，不能要求其他平台的文件存在。
+ try{
+   const made=(await import(new URL('./desktop/'+name+'.mjs',import.meta.url))).createAdapter({})
+   if(usable(made))return made
+ }catch{}
+ return unsupported
+}
+
+export function desktop(store,options={}){
+ const dataDir=join(options.dataDir||dirname(storagePath()),'desktop')
+ const capturesDir=options.capturesDir||join(dataDir,'captures')
+ const confirmTimeoutMs=options.confirmTimeoutMs??60000
+ const maxCaptures=options.maxCaptures??200
+ const pad=options.redactPad??4
+ const now=options.now||Date.now
+ // targets：每个对话用 focus 选定的虚拟目标窗口，与系统的前台窗口无关。
+ const pending=new Map(),trees=new Map(),targets=new Map()
+ let stopped=false,closed=false,loading,windowCache=null,statusCache=null,server=null,ipcToken='',queue=Promise.resolve()
+
+ const adapter=()=>loading??=options.adapter?Promise.resolve(usable(options.adapter)?options.adapter:unsupported):loadAdapter()
+ function prefs(){const p=store.call({op:'desktopPrefs'});return {mode:p.desktop,risk:p.risk,image:p.image,onboarded:p.onboarded}}
+ const profileValues=()=>store.call({op:'desktopProfileValues'}).values
+ // 对话不存在时由存储层抛出「当前对话不存在」。
+ function levelOf(chat,mode){
+   const {level}=store.call({op:'desktopGrantGet',chat})
+   return mode==='off'?null:level??(mode==='ask'?null:mode)
+ }
+ // 动作已经发生时，审计写入失败不能反过来让调用报错；关闭后的迟到写入同样忽略。
+ function audit(chat,{op,risk,decision,target='',detail=''}){
+   try{store.call({op:'desktopAuditAdd',chat,action:clip(op||'unknown',40),risk,decision,target,detail})}catch{}
+ }
+
+ // 状态查询在 Windows 上要启动一次进程，短时间内的重复查询共用结果。
+ function capabilities(){
+   if(statusCache&&now()-statusCache.at<5000)return statusCache.value
+   const value=(async()=>{
+     try{
+       const s=await (await adapter()).status()
+       return {read:!!s.read,control:!!s.control,tree:!!s.tree,details:Array.isArray(s.details)?s.details.map(String):[]}
+     }catch{return {read:false,control:false,tree:false,details:['桌面适配不可用']}}
+   })()
+   statusCache={at:now(),value}
+   return value
+ }
+
+ // ---- 窗口与界面树缓存（保存未脱敏的原始信息，只在本机使用）----
+ async function refreshWindows(){
+   const result=await (await adapter()).listWindows()
+   windowCache={at:now(),list:Array.isArray(result?.windows)?result.windows:[]}
+   return windowCache.list
+ }
+ // 窗口的标题与位置随时会变，因此缓存只在很短时间内有效；刷新失败时退回旧结果。
+ async function windows(force=false){
+   if(!force&&windowCache&&now()-windowCache.at<2000)return windowCache.list
+   try{return await refreshWindows()}
+   catch(e){if(e?.code==='secure_desktop')throw e;return windowCache?.list||[]}
+ }
+ const sameId=(a,b)=>a!=null&&b!=null&&String(a)===String(b)
+ // 指定的窗口不在缓存里时再刷新一次，可能是刚打开的。
+ async function windowsFor(windowId){
+   const list=await windows()
+   return windowId==null||list.some(w=>sameId(w.id,windowId))?list:windows(true)
+ }
+ const inside=(r,x,y)=>x>=r.x&&y>=r.y&&x<r.x+r.w&&y<r.y+r.h
+ function rememberTree(chat,windowId,nodes){
+   const mine=trees.get(chat)||new Map()
+   trees.delete(chat);trees.set(chat,mine)
+   mine.delete(String(windowId))
+   mine.set(String(windowId),{windowId,elements:new Map(nodes.map(n=>[String(n.ref),
+     {password:!!n.password,role:String(n.role??''),name:String(n.name??''),x:n.x,y:n.y,w:n.w,h:n.h}]))})
+   while(mine.size>4)mine.delete(mine.keys().next().value)
+   while(trees.size>50)trees.delete(trees.keys().next().value)
+ }
+ const treeOf=(chat,windowId)=>trees.get(chat)?.get(String(windowId))
+ async function readTree(chat,args){
+   const result=await (await adapter()).getTree(args)
+   const nodes=Array.isArray(result?.nodes)?result.nodes:[]
+   rememberTree(chat,args.windowId,nodes)
+   return nodes
+ }
+ function cleanNode(node,values){
+   const text=v=>clip(sanitizeText(String(v??''),values),2000)
+   return {...node,name:text(node.name),value:node.password?'':text(node.value)}
+ }
+ function isSensitive(node,values){
+   if(node.password)return true
+   const value=String(node.value??'')
+   if([String(node.name??''),value].some(v=>sanitizeText(v,values)!==v))return true
+   return value!==''&&/edit|textfield|document/.test(lower(node.role))
+ }
+
+ // ---- 参数准备 ----
+ const id=v=>{if(Number.isSafeInteger(v)||typeof v==='string'&&v&&v.length<=64)return v;throw invalid()}
+ const count=(v,max)=>{if(!Number.isSafeInteger(v)||v<1)throw invalid();return Math.min(v,max)}
+ function point(a){
+   if(a.x==null&&a.y==null)return {}
+   if(!Number.isFinite(a.x)||!Number.isFinite(a.y))throw invalid()
+   return {x:a.x,y:a.y}
+ }
+ // 审计与确认只记录未展开的原文；命中敏感词时只留开头。
+ const preview=text=>sensitiveText(text)?clip(text,40)+'…':text
+
+ async function prepare(chat,op,a,values){
+   const send={},plan={send,element:null,window:null,target:'',detail:'',summary:'',textPreview:''}
+   if(a.windowId!=null)send.windowId=id(a.windowId)
+   if(op==='getTree'){
+     if(send.windowId==null)throw invalid()
+     // 上限与适配器解析 ref 时的遍历范围一致，超出后编号会对不上。
+     if(a.maxDepth!=null)send.maxDepth=count(a.maxDepth,6)
+     if(a.maxNodes!=null)send.maxNodes=count(a.maxNodes,200)
+   }
+   if(op==='screenshot'||op==='getTree'){
+     // 选定过目标的对话默认截取目标窗口，而不是用户正在用的前台窗口。
+     if(op==='screenshot'&&send.windowId==null&&targets.has(chat))send.windowId=targets.get(chat)
+     const list=op==='screenshot'?await windowsFor(send.windowId):windowCache?.list||[]
+     plan.window=list.find(w=>send.windowId==null?w.active:sameId(w.id,send.windowId))||null
+     if(send.windowId==null&&plan.window)send.windowId=plan.window.id
+     plan.target=sanitizeText(plan.window?.title||'',values)
+   }
+   if(!CONTROL.includes(op))return plan
+
+   if(op==='focus'&&send.windowId==null)throw invalid()
+   if(op==='type'){
+     if(typeof a.text!=='string'||!a.text||a.text.length>MAX_TEXT)throw invalid()
+     plan.detail=preview(a.text);plan.textPreview=clip(plan.detail,200)
+     send.text=expandPlaceholders(a.text,values)
+     if(!send.text||send.text.length>MAX_TEXT)throw invalid()
+   }
+   if(op==='key'){
+     if(typeof a.key!=='string'||!a.key.trim()||a.key.length>32)throw invalid()
+     if(a.modifiers!=null&&(!Array.isArray(a.modifiers)||a.modifiers.length>8||a.modifiers.some(m=>typeof m!=='string'||m.length>16)))throw invalid()
+     send.key=lower(a.key);send.modifiers=(a.modifiers||[]).map(lower)
+     plan.detail='按键 '+[...send.modifiers,send.key].join('+')
+   }
+   if(op==='scroll'){
+     if(!['up','down','left','right'].includes(a.direction)||!Number.isSafeInteger(a.amount)||a.amount<1||a.amount>100)throw invalid()
+     Object.assign(send,{direction:a.direction,amount:a.amount},point(a))
+     plan.detail='滚动 '+a.direction+' '+a.amount
+   }
+   if(op==='click')Object.assign(send,point(a))
+   if((op==='click'||op==='type')&&a.ref!=null)send.ref=String(id(a.ref))
+   if(op==='click'&&send.ref==null&&send.x==null)throw invalid()
+
+   // 确定目标窗口。控件编号只在它所属的树里有意义，因此带 ref 时先看最近读取的树；其余先看 focus 选定的窗口。
+   // 都没有时报错，不会落到用户正在用的前台窗口。
+   const latest=[...trees.get(chat)?.values()||[]].at(-1)?.windowId
+   send.windowId??=send.ref!=null?latest??targets.get(chat):targets.get(chat)??latest
+   if(send.windowId==null)throw Error(NO_TARGET)
+   const list=await windowsFor(send.windowId)
+   plan.window=list.find(w=>sameId(w.id,send.windowId))||null
+   // 列表可用却找不到该窗口时无法判断风险，不执行。
+   if(!plan.window&&list.length)throw Error('窗口不存在或已关闭，请重新列出窗口')
+   if(send.ref!=null){
+     if(!treeOf(chat,send.windowId)?.elements.has(send.ref))try{await readTree(chat,{windowId:send.windowId})}catch(e){if(e?.code==='secure_desktop')throw e}
+     plan.element=treeOf(chat,send.windowId)?.elements.get(send.ref)||null
+     // 让适配器核对目标仍是判断过的那个控件，避免界面变化后点到别处。
+     if(plan.element)send.expect={role:plan.element.role,name:plan.element.name}
+   }
+   if(op==='click'&&send.ref==null){
+     const hits=[...treeOf(chat,send.windowId)?.elements.values()||[]].filter(e=>e.w>0&&e.h>0&&inside(e,send.x,send.y))
+     plan.element=hits.sort((m,n)=>m.w*m.h-n.w*n.h)[0]||null
+   }
+
+   const title=sanitizeText(plan.window?.title||'',values),name=sanitizeText(plan.element?.name||'',values)
+   const where=send.x!=null?'坐标 ('+send.x+', '+send.y+')':''
+   plan.target=[title,name||where].filter(Boolean).join(' · ')
+   if(op==='click')plan.detail=[send.ref!=null?'控件 '+send.ref:'',where].filter(Boolean).join(' ')
+   plan.summary=clip({focus:'选定目标窗口「'+title+'」',click:'点击'+(name?'「'+name+'」':where||'控件'),
+     type:'在'+(title?'「'+clip(title,30)+'」':'目标窗口')+'输入文字',key:plan.detail.replace('按键','按下'),scroll:plan.detail}[op],80)
+   plan.title=title
+   return plan
+ }
+
+ // ---- 待确认 ----
+ function settle(item,allow){
+   if(!pending.delete(item.id))return
+   clearTimeout(item.timer)
+   // 取消时立即写审计，关闭服务时数据库随后就会关闭。
+   if(!allow)audit(item.chat,{...item.record,risk:'guard',decision:'cancelled'})
+   item.resolve(allow)
+ }
+ const cancelAll=()=>{for(const item of [...pending.values()])settle(item,false)}
+ function confirm(chat,op,plan,record){
+   return new Promise(resolve=>{
+     const createdAt=now()
+     const item={id:randomUUID(),chat,kind:'action',op,summary:plan.summary,detail:clip(plan.detail,2000),textPreview:plan.textPreview,
+       windowTitle:plan.title,createdAt,expiresAt:createdAt+confirmTimeoutMs,resolve,record}
+     item.timer=setTimeout(()=>settle(item,false),confirmTimeoutMs)
+     pending.set(item.id,item)
+   })
+ }
+ function stop(){
+   stopped=true
+   cancelAll()
+   // 让适配器中断仍在执行的动作。
+   if(loading)loading.then(x=>x.stop?.()).catch(()=>{})
+   return {stopped}
+ }
+
+ // ---- 截图 ----
+ async function saveCapture(png){
+   const captureId=randomUUID(),file=captureId+'.png'
+   await mkdir(capturesDir,{recursive:true,mode:0o700})
+   await writeFile(join(capturesDir,file),png,{mode:0o600})
+   const others=[]
+   for(const name of await readdir(capturesDir)){
+     if(name===file||!name.endsWith('.png')||!CAPTURE_ID.test(name.slice(0,-4)))continue
+     try{others.push({name,time:(await stat(join(capturesDir,name))).mtimeMs})}catch{}
+   }
+   others.sort((a,b)=>b.time-a.time)
+   for(const old of others.slice(Math.max(0,maxCaptures-1)))await rm(join(capturesDir,old.name),{force:true}).catch(()=>{})
+   return captureId
+ }
+ // 找不到敏感区域的位置就返回说明文字，由调用方决定不发图；绝不退回原图。
+ async function redact(windowId,shot,values){
+   const lost={note:'无法定位敏感区域，截图未发送给助手'}
+   if(windowId==null||!(await capabilities()).tree)return lost
+   let list,tree
+   try{
+     // 每次都重新读取：先前的树可能早于刚输入的内容、滚动或窗口移动。full 请求不限深度的扫描，适配器可忽略。
+     [list,tree]=await Promise.all([windows(true),(await adapter()).getTree({windowId,full:true})])
+   }catch{return lost}
+   const win=list.find(w=>sameId(w.id,windowId))
+   if(!win||!(win.w>0&&win.h>0)||!Array.isArray(tree?.nodes)||!tree.nodes.length||tree.truncated)return lost
+   const found=tree.nodes.filter(n=>isSensitive(n,values))
+   if(found.some(n=>![n.x,n.y,n.w,n.h].every(Number.isFinite)))return lost
+   try{
+     const size=pngSize(shot.png),sx=size.width/win.w,sy=size.height/win.h
+     const rects=found.filter(n=>n.w>0&&n.h>0).map(n=>({x:Math.floor((n.x-win.x)*sx)-pad,y:Math.floor((n.y-win.y)*sy)-pad,
+       w:Math.ceil(n.w*sx)+pad*2,h:Math.ceil(n.h*sy)+pad*2}))
+     return redactRects(shot.png,rects)
+   }catch{return {note:'截图格式无法脱敏，未发送给助手'}}
+ }
+ async function takeScreenshot(plan,image,values,record){
+   const {windowId}=plan.send
+   const shot=await (await adapter()).screenshot({windowId})
+   if(!Buffer.isBuffer(shot?.png)||!shot.png.length)throw Error('截图失败，没有得到图像')
+   const captureId=await saveCapture(shot.png)
+   const windowTitle=sanitizeText(String(shot.title||plan.window?.title||''),values)
+   const base={captureId,width:shot.width,height:shot.height,windowTitle}
+   const picture=png=>({mime:'image/png',data:png.toString('base64')})
+   let result
+   if(image==='full')result={...base,sent:true,redacted:false,image:picture(shot.png),warning:'原图发送，包含全部画面内容'}
+   else if(image==='redacted'){
+     const done=await redact(windowId,shot,values)
+     result=done.png?{...base,sent:true,redacted:true,redactions:done.redactions,image:picture(done.png)}:{...base,sent:false,redacted:false,note:done.note}
+   }else result={...base,sent:false,redacted:false}
+   record.target=windowTitle
+   record.detail=[shot.png.length+' 字节',shot.width+'x'+shot.height,result.redacted?'涂黑 '+result.redactions+' 处':result.sent?'发送原图':'未发送图像'].join('，')
+   return result
+ }
+
+ async function execute(chat,op,plan,state,level,values,record){
+   if(op==='status')return {level,capabilities:await capabilities()}
+   if(op==='profileList')return store.call({op:'desktopProfileList'})
+   if(op==='listWindows'){
+     const list=await refreshWindows()
+     record.target=clip(sanitizeText(list.find(w=>w.active)?.title||'',values),120)
+     record.detail='共 '+list.length+' 个窗口'
+     return {windows:list.map(w=>({...w,title:sanitizeText(String(w.title??''),values)}))}
+   }
+   if(op==='getTree'){
+     const nodes=await readTree(chat,plan.send)
+     record.detail='共 '+nodes.length+' 个节点'
+     return {nodes:nodes.map(n=>cleanNode(n,values))}
+   }
+   if(op==='screenshot')return takeScreenshot(plan,state.image,values,record)
+   return enqueue(async()=>{
+     const api=await adapter()
+     // 排队期间可能已停止、撤销授权或删除对话。
+     const {refusal}=gate(chat,op)
+     if(refusal)throw refuse(refusal,'denied')
+     // 动作可能改变窗口标题或打开新窗口，之后重新读取。
+     try{
+       const done=await api[op](plan.send)
+       if(op==='focus'){targets.delete(chat);targets.set(chat,plan.send.windowId);if(targets.size>200)targets.delete(targets.keys().next().value)}
+       return op==='click'&&typeof done?.via==='string'?{ok:true,via:done.via}:{ok:true}
+     }finally{windowCache=null}
+   })
+ }
+ // 只有一套虚拟输入：所有对话的操作排成一队，同一时刻最多执行一个。等待用户确认时不占用队列。
+ function enqueue(run){
+   const job=queue.then(run)
+   queue=job.catch(()=>{})
+   return job
+ }
+
+ // 返回拒绝原因；允许时为空串。执行前与用户确认后各检查一次。
+ function gate(chat,op){
+   const state=prefs()
+   const level=levelOf(chat,state.mode)
+   const refusal=stopped?STOPPED:state.mode==='off'?'桌面操控已关闭，请在 Pharness 的权限设置中开启。'
+     :!level?'当前对话尚未授权桌面访问，请在 Pharness 中允许。'
+     :level==='read'&&CONTROL.includes(op)?'当前对话只有只读权限，不能执行桌面操作。':''
+   return {state,level,refusal}
+ }
+
+ async function call(chat,op,args={}){
+   if(closed)throw Error('桌面服务已关闭')
+   store.call({op:'desktopGrantGet',chat})
+   if(op==='stop'){
+     stop()
+     audit(chat,{op,risk:'read',decision:'allowed'})
+     return {stopped:true}
+   }
+   const known=READ.includes(op)||CONTROL.includes(op)
+   const record={op:typeof op==='string'?op:'unknown',risk:READ.includes(op)?'read':'control',target:'',detail:''}
+   let decision='allowed'
+   try{
+     const {state,level,refusal}=gate(chat,op)
+     if(refusal)throw refuse(refusal,'denied')
+     if(!known)throw refuse('未知桌面操作','failed')
+     if(!args||typeof args!=='object'||Array.isArray(args))throw invalid()
+     const values=profileValues()
+     const plan=await prepare(chat,op,args,values)
+     Object.assign(record,{target:clip(plan.target,120),detail:plan.detail})
+     // 判断用原文，不用展开后的真实值。
+     const {risk,reason}=assessRisk({op,args:{...plan.send,text:args.text},element:plan.element,windowInfo:plan.window})
+     record.risk=risk
+     if(risk==='block'){
+       if(op==='type')record.detail=''
+       throw refuse(reason==='self'?'不能操作 Pharness 自己的窗口，请由用户本人处理。':'密码框不允许自动输入。','blocked')
+     }
+     if(risk==='guard'&&state.risk==='guard')
+       throw refuse('该操作被本地安全策略拦截，如需执行请在 Pharness 的桌面设置中调整风险处理方式。','blocked')
+     if(risk==='guard'&&state.risk==='ask'){
+       if(!await confirm(chat,op,plan,record))throw refuse(CANCELLED,'cancelled',{logged:true})
+       // 等待期间可能已停止、关闭、撤销授权或删除对话。
+       let after
+       try{after=gate(chat,op).refusal}catch{after='gone'}
+       if(after||closed)throw refuse(CANCELLED,'cancelled')
+       decision='confirmed'
+     }
+     const result=await execute(chat,op,plan,state,level,values,record)
+     // 读取期间用户按了停止：结果不再交给助手。
+     if(stopped&&READ.includes(op))throw refuse(STOPPED,'denied')
+     audit(chat,{...record,decision})
+     return result
+   }catch(e){
+     let failure=e
+     if(!e?.audit){
+       if(stopped)failure=refuse(STOPPED,'cancelled')
+       else if(e?.code==='password_field'){record.detail='';failure=refuse('密码框不允许自动输入，已阻止。','blocked',{risk:'block'})}
+       else if(e?.code==='secure_desktop')failure=refuse('当前无法操作系统安全桌面。','blocked',{risk:'block'})
+       else failure=refuse(publicMessage(e,'桌面操作失败。'),'failed')
+     }
+     const {logged,...outcome}=failure.audit
+     if(!logged)audit(chat,{...record,...outcome})
+     throw Error(failure.message)
+   }
+ }
+
+ // ---- 前端 RPC：返回 undefined 的 op 由 service 交给 store ----
+ const publicPrefs=p=>({mode:p.desktop,risk:p.risk,image:p.image,onboarded:p.onboarded})
+ const ops={
+   async desktopState(a){
+     const state=prefs()
+     let level=null
+     if(a.chat!=null)try{level=levelOf(a.chat,state.mode)}catch{}
+     const waiting=[...pending.values()].filter(x=>a.chat==null||x.chat===a.chat).length
+     return {platform:process.platform,...state,level,stopped,capabilities:await capabilities(),pending:waiting}
+   },
+   desktopSetPref:a=>publicPrefs(store.call({op:'desktopSetPref',mode:a.mode,risk:a.risk,image:a.image,onboarded:a.onboarded})),
+   desktopGrant:a=>store.call({op:'desktopGrantSet',chat:a.chat,level:a.level}),
+   desktopStop:stop,
+   desktopResume(){stopped=false;return {stopped}},
+   desktopPending(a){
+     store.call({op:'desktopGrantGet',chat:a.chat})
+     return {items:[...pending.values()].filter(x=>x.chat===a.chat).map(({id,kind,op,summary,detail,textPreview,windowTitle,createdAt})=>
+       ({id,kind,op,summary,detail,textPreview,windowTitle,createdAt}))}
+   },
+   desktopDecide(a){
+     if(typeof a.allow!=='boolean')throw invalid()
+     const item=pending.get(a.id)
+     if(!item)throw Error('待确认操作已失效')
+     settle(item,a.allow)
+     return {ok:true}
+   },
+   desktopAudit:a=>store.call({op:'desktopAuditList',limit:a.limit}),
+   desktopAuditClear:()=>store.call({op:'desktopAuditClear'}),
+   async desktopCapture(a){
+     if(typeof a.id!=='string'||!CAPTURE_ID.test(a.id))throw Error('截图编号无效')
+     let png
+     try{png=await readFile(join(capturesDir,a.id+'.png'))}catch{throw Error('截图不存在或已清理')}
+     let size
+     try{size=pngSize(png)}catch{throw Error('截图文件已损坏')}
+     return {id:a.id,...size,dataUrl:'data:image/png;base64,'+png.toString('base64')}
+   },
+   desktopProfileList:()=>store.call({op:'desktopProfileList'}),
+   desktopProfileSet:a=>store.call({op:'desktopProfileSet',name:a.name,value:a.value}),
+   desktopProfileDelete:a=>store.call({op:'desktopProfileDelete',name:a.name})
+ }
+ async function handle(a){return Object.hasOwn(ops,a.op)?ops[a.op](a):undefined}
+
+ // ---- 供 MCP 进程调用的本机入口 ----
+ const ipcFile=join(dataDir,'ipc.json')
+ function authorized(req){
+   const given=Buffer.from(String(req.headers.authorization||'')),want=Buffer.from('Bearer '+ipcToken)
+   return given.length===want.length&&timingSafeEqual(given,want)
+ }
+ async function respond(req,res){
+   const send=(status,body)=>{
+     res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store',...(status===413?{Connection:'close'}:{})})
+     res.end(JSON.stringify(body))
+   }
+   if(req.url!=='/desktop')return send(404,{error:'地址不存在'})
+   if(req.method!=='POST')return send(405,{error:'只接受 POST 请求'})
+   if(!authorized(req))return send(401,{error:'桌面服务校验失败'})
+   if(!/^application\/json\b/i.test(req.headers['content-type']||''))return send(415,{error:'请求格式无效'})
+   const parts=[];let size=0
+   for await(const part of req){
+     size+=part.length
+     if(size>200*1024)return send(413,{error:'请求过大'})
+     parts.push(part)
+   }
+   let body
+   try{body=JSON.parse(Buffer.concat(parts).toString('utf8'))}catch{}
+   if(!body||typeof body!=='object'||typeof body.op!=='string')return send(400,{error:'请求格式无效'})
+   const chat=Number(req.headers['x-pharness-chat'])
+   if(!Number.isSafeInteger(chat)||chat<1)return send(400,{error:'缺少对话编号，请从 Pharness 对话中启动助手'})
+   try{send(200,{result:await call(chat,body.op,body.args??{})})}
+   catch(e){send(200,{error:e?.code?'桌面操作失败':publicMessage(e,'桌面操作失败')})}
+ }
+ async function startIpc(){
+   if(server)return {port:server.address().port}
+   const next=createServer((req,res)=>{respond(req,res).catch(()=>res.destroy())})
+   await new Promise((done,fail)=>{next.once('error',fail);next.listen(0,'127.0.0.1',done)})
+   const {port}=next.address()
+   ipcToken=randomBytes(24).toString('hex')
+   try{
+     mkdirSync(dataDir,{recursive:true,mode:0o700})
+     // 先写临时文件再改名：读取方不会看到半个文件，权限也不受旧文件影响。
+     const temp=ipcFile+'.'+process.pid+'.tmp'
+     rmSync(temp,{force:true})
+     writeFileSync(temp,JSON.stringify({port,token:ipcToken,pid:process.pid}),{mode:0o600})
+     renameSync(temp,ipcFile)
+   }catch(e){next.close();throw e}
+   server=next
+   return {port}
+ }
+ // 取消、审计和清理文件都在返回前同步完成；Promise 只等端口释放。
+ function close(){
+   closed=true
+   cancelAll()
+   if(loading)loading.then(x=>x.stop?.()).catch(()=>{})
+   if(!server)return Promise.resolve()
+   const old=server
+   server=null
+   try{if(JSON.parse(readFileSync(ipcFile,'utf8')).pid===process.pid)rmSync(ipcFile,{force:true})}catch{}
+   return new Promise(done=>{old.close(()=>done());old.closeAllConnections()})
+ }
+ return {handle,call,startIpc,close}
+}

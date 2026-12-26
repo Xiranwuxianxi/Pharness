@@ -43,7 +43,10 @@
       "../apps/projects/router.mjs": "apps/projects/router.mjs",
       "../apps/projects/gateway.mjs": "apps/projects/gateway.mjs",
       "../apps/projects/prompt-optimizer.mjs": "apps/projects/prompt-optimizer.mjs",
-      "../apps/projects/websearch.mjs": "apps/projects/websearch.mjs"
+      "../apps/projects/websearch.mjs": "apps/projects/websearch.mjs",
+      "../apps/projects/desktop.mjs": "apps/projects/desktop.mjs",
+      "../apps/projects/desktop-mcp.mjs": "apps/projects/desktop-mcp.mjs",
+      "../apps/projects/desktop/": "apps/projects/desktop/"
     }
   }
 }

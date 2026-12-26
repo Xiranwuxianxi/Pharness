@@ -31,9 +31,13 @@ function piArgs(){
     if(existsSync(script))return [process.execPath,script]
  }
 }
-function cast(args){
+// 告诉助手登记的桌面 MCP 服务当前属于哪个对话。没有对话时写空串，避免沿用外层进程的值。
+export function castEnv(meta={}){
+ return {...options.env,PHARNESS_CHAT:String(meta.chat??''),PHARNESS_PROJECT:meta.project==null?'':String(meta.project)}
+}
+function cast(args,env=options.env){
  if(!python)throw Error('agent-cast 需要 Python 3，请安装后重新扫描')
- return run(python,[join(vendor,'cast.py'),...args],options)
+ return run(python,[join(vendor,'cast.py'),...args],{...options,env})
 }
 let lastAgents
 export async function discover(){
@@ -105,20 +109,21 @@ export function flaggedAnswer(e,real){
  const answer=cleanAnswer(e.stdout)
  return answer&&answer+'\n\n[Pharness 提醒] 运行检查发现异常：回答期间工作目录有文件变动，或助手没有正常答完。变动可能来自你或其他程序，也可能是助手越过了只读要求。请先核对目录改动和回答是否完整。'
 }
-export async function ask(id,text,image='',dir=''){
+export async function ask(id,text,image='',dir='',meta={}){
  if(typeof text!=='string'||!text.trim()||text.length>16000)throw Error('请输入 1 至 16000 个字符')
  const agents=lastAgents||(await discover()).agents
  if(!agents.some(a=>a.id===id))throw Error('请重新扫描本机助手')
  let job
+ const env=castEnv(meta)
  try{
    job=prepare(id,text,image,dir)
    if(id==='pi-direct'){
      const [exe,...args]=piArgs()
-     const cp=run(exe,[...args,'--print','--no-session','--no-tools','--no-extensions','--no-skills','--no-context-files'],{...options,cwd:job.workspace})
+     const cp=run(exe,[...args,'--print','--no-session','--no-tools','--no-extensions','--no-skills','--no-context-files'],{...options,env,cwd:job.workspace})
      cp.child.stdin.on('error',()=>{});cp.child.stdin.end(job.text)
      return (await cp).stdout.trim()
    }
-   const {stdout}=await cast(['run','ask',job.workspace,job.task,'--to',id])
+   const {stdout}=await cast(['run','ask',job.workspace,job.task,'--to',id],env)
    return cleanAnswer(stdout)
  }catch(e){
    const answer=flaggedAnswer(e,job?.real)

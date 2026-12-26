@@ -81,7 +81,7 @@ test('v1 库迁移到 v2：数据完整、权限默认值正确、id 不冲突�
  const f=fixture(t,buildV1)
  const raw=f.raw()
  try{
-  assert.equal(raw.prepare('PRAGMA user_version').get().user_version,2)
+  assert.equal(raw.prepare('PRAGMA user_version').get().user_version,3)
   assert.deepEqual(raw.prepare('SELECT permission FROM projects').all().map(x=>x.permission),['full','full'])
   assert.deepEqual({...raw.prepare('SELECT permission,view,standalone,active FROM prefs WHERE id=1').get()},
    {permission:'ask',view:'project',standalone:null,active:1})
@@ -125,20 +125,20 @@ test('v1 库迁移到 v2：数据完整、权限默认值正确、id 不冲突�
  f.reopen()
  const again=f.raw()
  try{
-  assert.equal(again.prepare('PRAGMA user_version').get().user_version,2)
+  assert.equal(again.prepare('PRAGMA user_version').get().user_version,3)
   assert.equal(again.prepare('SELECT count(*) AS n FROM chats').get().n,4)
   assert.equal(again.prepare('SELECT count(*) AS n FROM messages').get().n,3)
  }finally{again.close()}
  assert.equal(f.state({project:1}).thread.draft,'草稿内容')
 })
 
-test('版本高于 2 的数据库拒绝打开；新鲜数据库直接建 v2',t=>{
+test('版本高于 3 的数据库拒绝打开；新鲜数据库直接建 v3',t=>{
  const f=fixture(t)
  const raw=f.raw()
- try{assert.equal(raw.prepare('PRAGMA user_version').get().user_version,2)}finally{raw.close()}
+ try{assert.equal(raw.prepare('PRAGMA user_version').get().user_version,3)}finally{raw.close()}
  f.close()
  const bump=new DatabaseSync(f.file)
- bump.exec('PRAGMA user_version=3')
+ bump.exec('PRAGMA user_version=4')
  bump.close()
  assert.throws(()=>openStore(f.file),/数据库版本过高，请升级 Pharness/)
 })

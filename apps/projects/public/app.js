@@ -9,6 +9,8 @@ const desktop=!!window.__TAURI__
 const fmt=ms=>new Date(ms).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})
 // view 是请求显示的视图；首次加载为空，由服务端返回上次保存的视图。
 let state={},view='',mode='board',q='',list=false,agents=[],selected='',notices=[],busy=false,toastTimer,seq=0,draftSave=Promise.resolve()
+// 桌面操控前端缓存：desktopState 来自 desktopState op；后端未提供 op 时 desktopAvailable=false，优雅降级。
+let desktopState=null,desktopAvailable=true,desktopError='',desktopChat,desktopQueue=[],desktopShownId=null,desktopHandled=new Set(),desktopPollTimer,desktopTicket=0,desktopNames=[],onboardStep=0,onboardAuto=false
 const status=['待处理','进行中','已完成'],rank=['低','中','高']
 async function rpc(msg){
  const r=desktop?await window.__TAURI__.core.invoke('call',{msg}):await (await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(msg)})).json()
@@ -67,6 +69,13 @@ async function refresh(p=state.current?.id,keep=false,chat){
  if(view==='standalone'&&mode==='board')mode='chat'
  render(keep)
  schedulePoll()
+ // 切换对话/项目/独立对话：清空本地待确认队列（后端待确认不丢弃，下次轮询重新拿到），重拉桌面状态。
+ const chatId=state.thread?.id??null
+ if(chatId!==desktopChat){
+  desktopChat=chatId;desktopQueue=[];desktopShownId=null
+  if($('desktop-confirm').open)$('desktop-confirm').close()
+ }
+ loadDesktop()
 }
 function card(t){
  return '<button class="card" data-go="task" data-id="'+t.id+'" draggable="true"><span class="eyebrow">PH-'+String(t.id).padStart(3,'0')+icon('edit')+'</span><strong>'+escape(t.title)+'</strong><span class="note">'+escape(t.note)+'</span><span class="foot"><span class="priority p'+t.priority+'">'+rank[t.priority]+'优先级</span>'+(t.chat?icon('chat'):'')+'</span></button>'
@@ -93,6 +102,7 @@ function thread(){
  if(!t)return '<div class="blank">'+icon('chat')+'<h2>'+(q?'没有匹配的对话':mode==='archive'?'暂无归档对话':'还没有对话')+'</h2>'+btn(solo()?'newStandalone':'new','新建对话','plus','primary')+'</div>'
  return '<div class="thread"><header><strong>'+escape(t.title)+'</strong>'+btn('pin',t.pin?'取消置顶':'置顶')+btn('rename','重命名')+btn('archive',t.archived?'恢复':'归档')+btn('export','导出')+btn('delete','删除','','danger')+'</header><div id="log" role="log">'+messages()+'</div>'+
  accessBar()+
+ '<div id="desktop-slot">'+desktopBar()+'</div>'+
  (t.archived?'':('<div class="compose"><textarea id="draft" maxlength="100000" placeholder="输入消息，Ctrl / ⌘ + Enter 保存"></textarea><header>'+btn('agents',assistantLabel(selected)||'本地记录','team')+btn('optimize','优化提示词','wand','','','只编辑提示词，不执行原任务')+'<small id="saving"></small>'+btn('save',selected?'提问':'保存','send','primary')+'</header></div>'))+'</div>'
 }
 const LEVEL={full:'全权限',ask:'需要授权',none:'无权限'}
@@ -107,7 +117,229 @@ function accessBar(){
  if(ac.mode==='full')return '<div class="permission allow">'+icon('lock')+'<span>可直接访问 '+dir+'</span>'+note+'</div>'
  if(ac.decision==='allow')return '<div class="permission allow">'+icon('lock')+'<span>已允许助手访问 '+dir+'</span>'+btn('revokeDir','撤销授权','','small')+note+'</div>'
  if(ac.decision==='deny')return '<div class="permission deny">'+icon('lock')+'<span>已拒绝，将在隔离临时目录运行。</span>'+btn('allowDir','允许访问','','small')+note+'</div>'
- return '<div class="permission ask">'+icon('lock')+'<span>助手访问 '+dir+' 需要你的授权</span>'+btn('allowDir','允许访问','','primary small')+btn('denyDir','拒绝','','small')+note+'</div>'
+  return '<div class="permission ask">'+icon('lock')+'<span>助手访问 '+dir+' 需要你的授权</span>'+btn('allowDir','允许访问','','primary small')+btn('denyDir','拒绝','','small')+note+'</div>'
+}
+// ===== 桌面操控（v0.11，契约见 docs/design/v0.11.md）=====
+const DESKTOP_MODES=[['off','关闭'],['ask','按对话确认（默认）'],['read','默认只读'],['control','默认可操作']]
+const DESKTOP_RISKS=[['guard','自动拦截高危（默认）'],['ask','高危逐次确认'],['allow','放行高危']]
+const DESKTOP_IMAGES=[['off','只留本地'],['redacted','涂黑敏感区域后发送（默认）'],['full','发送原图']]
+const DESKTOP_OP={status:'查看状态',listWindows:'列出窗口',getTree:'读取界面',screenshot:'截图',profileList:'查看资料夹字段',focus:'定向窗口',click:'点击',type:'输入文字',key:'按键',scroll:'滚动',stop:'停止'}
+const DESKTOP_DECISION={allowed:'已允许',denied:'已拒绝',confirmed:'已确认',cancelled:'已取消',blocked:'已拦截',failed:'失败'}
+const DESKTOP_RISK={read:'只读',control:'操作',guard:'高危',block:'禁止'}
+const fmtFull=ms=>new Date(ms).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'})
+const isUnknownOp=e=>/未知命令|未知操作|unknown\s*(op|command|operation)/i.test(e?.message||String(e||''))
+function rememberDesktop(id){
+ desktopHandled.add(id)
+ if(desktopHandled.size>500)desktopHandled.delete(desktopHandled.values().next().value)
+}
+function desktopMarkUnavailable(e){
+ desktopAvailable=false;desktopState=null;desktopError=e?.message||String(e||'')
+ updateDesktopBar();syncDesktopPolling()
+}
+// 只有「未知 op」类错误才整体降级；其他错误（校验、网络）仅提示，保留界面。
+async function desktopCall(op,args={}){
+ try{return await rpc({op,...args})}
+ catch(e){if(isUnknownOp(e))desktopMarkUnavailable(e);throw e}
+}
+async function loadDesktop(){
+ const ticket=++desktopTicket
+ try{
+  const r=await rpc({op:'desktopState',chat:state.thread?.id})
+  if(ticket!==desktopTicket)return
+  desktopState=r;desktopAvailable=true;desktopError=''
+ }catch(e){
+  if(ticket!==desktopTicket)return
+  desktopMarkUnavailable(e)
+  return
+ }
+ updateDesktopBar()
+ syncDesktopPolling()
+ maybeOnboard()
+}
+function desktopBar(){
+ const d=desktopState
+ if(!desktopAvailable||!d||d.mode==='off')return ''
+ if(d.stopped)return '<div class="desktop-bar stopped" role="status">'+icon('lock')+'<span>桌面操控已停止</span>'+btn('desktopResume','恢复','','small','','恢复桌面操控')+'</div>'
+ if(d.level==='read'||d.level==='control')return '<div class="desktop-bar" role="status" aria-live="polite" title="操作在后台进行，不占用你的键鼠">'+icon('lock')+'<span>桌面操控：'+(d.level==='read'?'只读':'可操作')+'</span>'+btn('desktopStop','停止','','small','','停止桌面操控，所有桌面调用立即失败')+btn('desktopPanel','权限','','small','','打开桌面操控授权设置')+'</div>'
+ return '<div class="desktop-bar offer">'+icon('lock')+'<span>本对话尚未开启桌面操控</span>'+btn('desktopEnable','开启桌面操控','','small','','为当前对话设置桌面授权')+'</div>'
+}
+function updateDesktopBar(){const slot=$('desktop-slot');if(slot)slot.innerHTML=desktopBar()}
+// 待确认轮询：仅 mode 非 off 且 risk==='ask' 且当前有对话时进行；页面隐藏时暂停。
+function syncDesktopPolling(){
+ clearTimeout(desktopPollTimer);desktopPollTimer=null
+ const d=desktopState
+ if(!desktopAvailable||!d||d.mode==='off'||d.risk!=='ask'||!state.thread||document.hidden)return
+ desktopPollTimer=setTimeout(pollDesktopPending,1500)
+}
+async function pollDesktopPending(){
+ const chat=state.thread?.id
+ if(chat==null||!desktopAvailable||desktopState?.risk!=='ask')return
+ try{
+  const r=await rpc({op:'desktopPending',chat})
+  if(state.thread?.id!==chat)return
+  const items=(r.items||[]).filter(x=>!desktopHandled.has(x.id)&&x.id!==desktopShownId&&!desktopQueue.some(y=>y.id===x.id)).sort((a,b)=>(a.createdAt||0)-(b.createdAt||0))
+  desktopQueue.push(...items)
+  showDesktopConfirm()
+ }catch(e){
+  if(isUnknownOp(e))desktopMarkUnavailable(e)
+ }finally{syncDesktopPolling()}
+}
+function showDesktopConfirm(){
+ const d=$('desktop-confirm')
+ if(d.open||!desktopQueue.length)return
+ const item=desktopQueue.shift()
+ desktopShownId=item.id
+ d.innerHTML='<div class="desktop-body"><header><h2>桌面操作待确认</h2>'+btn('desktopConfirmClose','','close','small','','关闭（不拒绝，60 秒后自动取消）')+'</header>'+
+  '<p class="desktop-summary">'+escape(item.summary||DESKTOP_OP[item.op]||item.op)+'</p>'+
+  '<small>'+escape(DESKTOP_OP[item.op]||item.op)+(item.windowTitle?' · 窗口：'+escape(item.windowTitle):'')+'</small>'+
+  (item.detail?'<p class="desktop-detail">'+escape(item.detail)+'</p>':'')+
+  (item.textPreview?'<pre class="desktop-preview" tabindex="0" aria-label="文本预览，可选中复制">'+escape(item.textPreview)+'</pre>':'')+
+  '<small class="desktop-note">60 秒未确认将自动取消。</small>'+
+  '<footer>'+btn('desktopConfirmDeny','拒绝','','','','拒绝这次桌面操作')+btn('desktopConfirmAllow','允许一次','','primary','','只允许这一次操作')+'</footer></div>'
+ d.showModal()
+}
+async function decideDesktopConfirm(allow){
+ const id=desktopShownId
+ desktopShownId=null
+ $('desktop-confirm').close()
+ if(id!=null){
+  rememberDesktop(id)
+  try{await rpc({op:'desktopDecide',id,allow})}
+  catch(e){fail(e)}
+ }
+ showDesktopConfirm()
+}
+// Esc/× 关闭不代替用户拒绝：该条仍由后端 60 秒超时取消；记住 id 避免反复弹出。
+function dismissDesktopConfirm(){
+ if(desktopShownId!=null)rememberDesktop(desktopShownId)
+ desktopShownId=null
+ $('desktop-confirm').close()
+ showDesktopConfirm()
+}
+function anyDialogOpen(){return ['dialog','optimize-dialog','desktop-confirm','confirm-dialog','desktop-onboard'].some(id=>$(id)?.open)}
+function maybeOnboard(){
+ if(onboardAuto||!desktopAvailable||!desktopState||desktopState.onboarded!==false)return
+ onboardAuto=true
+ if(anyDialogOpen())return
+ openOnboard()
+}
+const ONBOARD_TITLES=['桌面操控能做什么','我们怎么保护你','选一个初始模式','完成']
+function onboardHtml(){
+ const d=desktopState||{mode:'ask',level:null}
+ const step=onboardStep
+ let body=''
+ if(step===0)body='<p>让助手查看本机窗口、读取界面结构、截图，并在你授权后点击、输入、按键，帮你填写表单、处理重复操作。</p><small class="desktop-note">桌面操控属于对话：独立对话与项目对话都可以单独授权，互不影响。</small>'
+ if(step===1)body='<ul class="desktop-cards">'+[
+  '你授权一次后助手直接操作，不用每步点确认；随时可点状态条上的「停止」。',
+  '助手在后台操作目标窗口：不移动你的鼠标、不抢键盘、不切换前台、不置顶、不弹窗；你可以同时用自己的键鼠在前台干活。',
+  '密码框永远禁止自动输入；UAC、锁屏等系统安全桌面不碰。',
+  '支付、删除、系统设置等高风险动作默认自动拦截并记审计（可在设置里改）。',
+  '界面里的身份证、银行卡、手机号、邮箱自动打码；本地资料夹的值只在本机，助手只看得到字段名和 {{占位符}}。',
+  '截图给助手前，密码框、敏感文本、资料夹值和输入框区域先噪声覆写再纯黑涂黑——不是马赛克，无法还原；定位不了敏感区域就不发图；原图只留本地。',
+  '每个动作都记本地审计，可清空。'
+ ].map(x=>'<li>'+escape(x)+'</li>').join('')+'</ul>'
+ if(step===2)body='<label>初始模式<select id="onboard-mode">'+DESKTOP_MODES.map(([v,l])=>'<option value="'+v+'"'+(d.mode===v?' selected':'')+'>'+escape(l)+'</option>').join('')+'</select></label>'+
+  (state.thread?'<label>当前对话「'+escape(state.thread.title)+'」授权<select id="onboard-grant"><option value=""'+(!d.level?' selected':'')+'>不允许</option><option value="read"'+(d.level==='read'?' selected':'')+'>只读</option><option value="control"'+(d.level==='control'?' selected':'')+'>可操作</option></select></label>':'<small class="desktop-note">当前没有打开的对话，之后可在权限设置里按对话授权。</small>')+
+  '<small class="desktop-note">选择立即生效；之后仍可在「权限设置 → 桌面操控」里修改。</small>'
+ if(step===3)body='<p>保护机制已内置并默认开启。随时可以在「权限设置 → 桌面操控」调整模式、风险处理、截图选项，查看审计，或重新打开本引导。</p>'
+ return '<div class="desktop-body"><header><h2>'+escape(ONBOARD_TITLES[step])+'</h2>'+btn('onboardClose','','close','small','','关闭引导')+'</header>'+
+  '<div class="desktop-steps" aria-hidden="true">'+[0,1,2,3].map(i=>'<i class="'+(i===step?'on':'')+'"></i>').join('')+'</div>'+
+  '<small>第 '+(step+1)+' / 4 步</small>'+body+
+  '<footer>'+btn('onboardClose','跳过','','','','跳过引导，下次启动仍会出现')+(step>0?btn('onboardPrev','上一步'):'')+(step<3?btn('onboardNext','下一步','','primary'):btn('onboardFinish','开始使用','','primary'))+'</footer></div>'
+}
+function openOnboard(){
+ const d=$('desktop-onboard')
+ if(d.open)return
+ onboardStep=0
+ d.innerHTML=onboardHtml()
+ d.showModal()
+}
+function renderOnboard(){const d=$('desktop-onboard');if(d.open)d.innerHTML=onboardHtml()}
+async function finishOnboard(){
+ try{await rpc({op:'desktopSetPref',onboarded:true});if(desktopState)desktopState.onboarded=true}
+ catch(e){fail(e)}
+ $('desktop-onboard').close()
+}
+async function setDesktopPref(patch){
+ try{
+  const r=await desktopCall('desktopSetPref',patch)
+  if(desktopState)Object.assign(desktopState,r)
+  updateDesktopBar();syncDesktopPolling()
+  return true
+ }catch(e){fail(e);return false}
+}
+async function grantDesktop(value){
+ if(!state.thread)return tell('先选择或新建一个对话，再设置桌面授权')
+ try{
+  await desktopCall('desktopGrant',{chat:state.thread.id,level:value||null})
+  await loadDesktop()
+ }catch(e){fail(e)}
+}
+function desktopProfilesHtml(){
+ return desktopNames.map((n,i)=>'<li><span>'+escape(n)+'</span><code>{{'+escape(n)+'}}</code>'+btn('desktopProfileDelete','删除','','small danger',i,'删除字段 '+n)+'</li>').join('')||'<li class="empty">暂无字段</li>'
+}
+function desktopPanelHtml(){
+ if(!desktopAvailable)return '<div class="desktop-unavailable" role="alert">桌面操控不可用'+(desktopError?'：'+escape(desktopError):'')+'。<br>当前后端尚未提供桌面操控接口；合并 v0.11 后端后，此处将显示完整设置。</div>'
+ const d=desktopState||{},caps=d.capabilities||{},grant=d.level||''
+ const cap=v=>v?'可用':'不可用'
+ const opts=(list,cur)=>list.map(([v,l])=>'<option value="'+v+'"'+(cur===v?' selected':'')+'>'+escape(l)+'</option>').join('')
+ return '<div class="desktop-section"><label>总开关<select id="desktop-mode">'+opts(DESKTOP_MODES,d.mode)+'</select></label>'+
+  '<small class="desktop-note">授权一次后自动执行；可随时停止；默认不把截图交给助手。</small>'+
+  '<small class="desktop-note">操作在后台对目标窗口生效，不占用本机键鼠与前台；目标应用不支持后台输入时会报错，不会改用会抢键鼠的物理模拟。</small>'+
+  '<div class="group">'+btn('desktopOnboard','重新查看引导','','small','','重新打开首次引导')+'</div></div>'+
+  '<div class="desktop-section"><label>风险处理<select id="desktop-risk">'+opts(DESKTOP_RISKS,d.risk)+'</select></label>'+
+  '<small class="desktop-note">密码框与系统安全桌面始终阻止。</small></div>'+
+  '<div class="desktop-section"><label>截图选项<select id="desktop-image">'+opts(DESKTOP_IMAGES,d.image)+'</select></label>'+
+  '<small class="desktop-note">涂黑是直接破坏像素（噪声覆写＋纯黑），不是马赛克，无法还原；无法定位敏感区域时不发图。</small>'+
+  '<small class="desktop-warn" id="desktop-full-warn"'+(d.image==='full'?'':' hidden')+'>助手能看到完整画面，请确认画面不含敏感信息。</small></div>'+
+  '<div class="desktop-section"><h3>能力状态</h3><small>平台：'+escape(d.platform||'未知')+' · 读屏 '+cap(caps.read)+' · 操作 '+cap(caps.control)+' · 界面树 '+cap(caps.tree)+'</small>'+
+  (caps.details?.length?'<ul class="desktop-details">'+caps.details.map(x=>'<li>'+escape(x)+'</li>').join('')+'</ul>':'')+'</div>'+
+  '<div class="desktop-section"><h3>当前对话授权</h3>'+
+  (state.thread?'<label>对话「'+escape(state.thread.title)+'」<select id="desktop-grant"><option value=""'+(grant===''?' selected':'')+'>不允许</option><option value="read"'+(grant==='read'?' selected':'')+'>只读</option><option value="control"'+(grant==='control'?' selected':'')+'>可操作</option></select></label><small class="desktop-note">授权按对话编号记录，独立对话与项目对话都适用。</small>':'<label>当前对话授权<select id="desktop-grant" disabled title="先选择对话"><option>不允许</option></select></label><small class="desktop-note">先选择或新建一个对话，再设置桌面授权。</small>')+'</div>'+
+  '<div class="desktop-section"><h3>本地资料夹</h3><small class="desktop-note">值只保存在本机；助手只能看到字段名，输入时用 {{字段名}} 占位符，由 Pharness 在本机替换。</small>'+
+  '<ul class="desktop-profiles" id="desktop-profiles">'+desktopProfilesHtml()+'</ul>'+
+  '<div class="desktop-profile-form"><label>字段名<input id="dp-name" maxlength="40" autocomplete="off" placeholder="如 address"></label><label>值<input id="dp-value" type="password" maxlength="2000" autocomplete="new-password"></label>'+
+  btn('desktopProfileToggle','显示','','small','','显示或隐藏值')+btn('desktopProfileAdd','保存字段','','primary small','','保存字段名和值到本机')+'</div></div>'+
+  '<div class="desktop-section"><h3>最近审计</h3><div class="group">'+btn('desktopAuditRefresh','刷新','','small')+btn('desktopAuditClear','清空审计','','small danger')+'</div>'+
+  '<ul class="desktop-audit" id="desktop-audit"><li class="empty">正在加载…</li></ul></div>'
+}
+async function openDesktopPanel(){
+ await loadDesktop()
+ modal('桌面操控',desktopPanelHtml(),async()=>{},'完成')
+ $('dialog').classList.add('wide')
+ if(!desktopAvailable)return
+ try{
+  const r=await desktopCall('desktopProfileList')
+  desktopNames=r.names||[]
+  const ul=$('desktop-profiles');if(ul)ul.innerHTML=desktopProfilesHtml()
+ }catch(e){fail(e)}
+ await renderDesktopAudit()
+}
+async function renderDesktopAudit(){
+ if(!$('desktop-audit'))return
+ try{
+  const r=await desktopCall('desktopAudit',{limit:50})
+  const ul=$('desktop-audit');if(!ul)return
+  ul.innerHTML=(r.items||[]).map(a=>{
+   const detail=String(a.detail||'')
+   return '<li><div class="row"><time>'+escape(fmtFull(a.ts))+'</time><b class="risk-'+escape(a.risk)+'">'+escape(DESKTOP_RISK[a.risk]||a.risk)+'</b><span>'+escape(DESKTOP_OP[a.op]||a.op)+'</span><span class="target" title="'+escape(a.target||'')+'">'+escape(a.target||'')+'</span><b class="decision-'+escape(a.decision)+'">'+escape(DESKTOP_DECISION[a.decision]||a.decision)+'</b></div>'+
+    (detail?'<small title="'+escape(detail)+'">'+escape(detail.slice(0,80))+(detail.length>80?'…':'')+'</small>':'')+'</li>'
+  }).join('')||'<li class="empty">暂无审计记录</li>'
+ }catch(e){
+  const ul=$('desktop-audit');if(ul)ul.innerHTML='<li class="empty">桌面操控不可用</li>'
+  if(!isUnknownOp(e))fail(e)
+ }
+}
+// 页内二次确认（替代原生 confirm）：独立 <dialog>，可叠在其他弹窗之上；Esc/取消返回 false。
+function askConfirm(title,message,ok='确定'){
+ return new Promise(resolve=>{
+  const d=$('confirm-dialog')
+  if(d.open){resolve(false);return}
+  d.innerHTML='<form method="dialog"><header><h2>'+escape(title)+'</h2></header><p class="confirm-message">'+escape(message)+'</p><footer><button value="cancel" type="submit">取消</button><button value="ok" type="submit" class="primary">'+escape(ok)+'</button></footer></form>'
+  d.returnValue=''
+  d.addEventListener('close',()=>resolve(d.returnValue==='ok'),{once:true})
+  d.showModal()
+ })
 }
 async function exportChat(json){
  const {thread:t,messages}=state
@@ -223,7 +455,7 @@ async function perform(action,id){
    if(task?.chat&&!links.some(x=>x?.id===task.chat))links.push({id:task.chat,title:'原关联对话（已归档）'})
    modal(task?'编辑任务':'新建任务',field('标题','title',task?.title)+field('说明','note',task?.note,'area')+'<div class="group">'+choice('状态','status',status,task?.status??id??0)+choice('优先级','priority',rank,task?.priority??1)+'</div>'+choice('关联对话','link',links.map(x=>x?.title||'无'),links.findIndex(x=>x?.id===task?.chat)),v=>mutate('task',{id:task?.id,title:v.title,note:v.note,status:+v.status,priority:+v.priority,link:links[v.link]?.id}),'保存',task?btn('removeTask','删除','','danger',task.id):'')
    break}
- case 'removeTask':if(confirm('确定删除此任务？')){await mutate(action,{id});$('dialog').close()}break
+  case 'removeTask':if(await askConfirm('删除任务','确定删除此任务？','删除')){await mutate(action,{id});$('dialog').close()}break
  case 'open':await mutate('open',{chat:id});break
  case 'new':case 'fork':await rpc(payload(action,{message:id}));mode='chat';q='';await refresh();$('draft')?.focus();break
  case 'save':{
@@ -234,7 +466,7 @@ async function perform(action,id){
    // 与服务器端校验一致：需要授权且未决定时不能发送，先允许或拒绝。
    const ac=t.access||{},local=selected&&selected!=='api-auto'&&selected!=='pi-direct'
    if(local&&ac.dir&&ac.mode==='ask'&&ac.decision==='none')return tell('需要先允许助手访问此目录，或拒绝后在隔离目录运行。')
-   if(selected&&!confirm(selected==='api-auto'?'向已连接的 API 发送本次输入及本对话最近最多 8 条消息，确认继续？':'将本次输入交给 '+assistantLabel(selected)+'。'+(local&&ac.decision==='allow'?'工作目录为 '+ac.dir+'，助手可以读取其中内容。':'')+'该助手可能联网并按其自身权限运行，确认继续？'))return
+    if(selected&&!await askConfirm('发送确认',selected==='api-auto'?'向已连接的 API 发送本次输入及本对话最近最多 8 条消息，确认继续？':'将本次输入交给 '+assistantLabel(selected)+'。'+(local&&ac.decision==='allow'?'工作目录为 '+ac.dir+'，助手可以读取其中内容。':'')+'该助手可能联网并按其自身权限运行，确认继续？','继续发送'))return
    busy=true;$('draft').disabled=true;updateComposer();$('saving').textContent=selected?'正在派发…':'保存中…'
    try{
      await rpc(payload(selected?'ask':'message',{text,agent:selected}))
@@ -244,7 +476,7 @@ async function perform(action,id){
  case 'pin':await mutate('pin');break
  case 'archive':await rpc(payload('archive'));q='';if(t.archived){mode='chat';await rpc(payload('open'))}await refresh();break
  case 'rename':modal('重命名对话',field('标题','title',t.title),v=>mutate('rename',v));break
- case 'delete':if(confirm('永久删除这条对话及全部消息？关联任务将保留。'))await mutate('delete');break
+  case 'delete':if(await askConfirm('删除对话','永久删除这条对话及全部消息？关联任务将保留。','删除'))await mutate('delete');break
  case 'export':{
    modal('导出对话',choice('文件格式','format',['Markdown (.md)','JSON (.json)'],0)+'<small>仅包含本次对话的标题和已保存消息，不包含草稿。'+(desktop?'文件将保存到下载目录。':'')+'</small>',v=>exportChat(v.format==='1'),'导出')
    break}
@@ -265,9 +497,9 @@ async function perform(action,id){
    },'导入并启用',info.connections.length?btn('disconnect','全部删除','','danger'):'')
    $('dialog').classList.add('wide')
    break}
- case 'disconnect':
-   if(!confirm('删除全部模型连接、模型列表和保存的 Key？'))break
-   await rpc({op:'modelDisconnect'});selected='';$('dialog').close();await refresh();break
+  case 'disconnect':
+    if(!await askConfirm('删除模型连接','删除全部模型连接、模型列表和保存的 Key？','删除'))break
+    await rpc({op:'modelDisconnect'});selected='';$('dialog').close();await refresh();break
  case 'modelRefresh':{
    tell('正在刷新模型列表…')
    let r
@@ -278,12 +510,12 @@ async function perform(action,id){
    break}
  case 'modelDrop':{
    const c=modelInfo?.connections.find(x=>x.id===id)
-   if(!c||!confirm('删除连接「'+c.label+'」、它的 '+c.count+' 个模型和保存的 Key？'))break
+    if(!c||!await askConfirm('删除连接','删除连接「'+c.label+'」、它的 '+c.count+' 个模型和保存的 Key？','删除'))break
    await showModels(await rpc({op:'modelDisconnect',connection:id}))
    break}
  case 'modelRemove':{
    const m=modelInfo?.models.find(x=>x.id===id)
-   if(!m||!confirm('删除模型 '+m.name+'？'+(m.source==='discovered'?'服务仍提供时，下次刷新会重新加入；想长期排除请使用“停用”。':'')))break
+    if(!m||!await askConfirm('删除模型','删除模型 '+m.name+'？'+(m.source==='discovered'?'服务仍提供时，下次刷新会重新加入；想长期排除请使用“停用”。':''),'删除'))break
    await showModels(await rpc({op:'modelRemove',id}))
    break}
  case 'modelToggle':{
@@ -337,17 +569,66 @@ async function perform(action,id){
    const p=state.current,values=['inherit','full','ask','none']
    modal('项目目录权限',choice('本项目对话','permission',['跟随全局（当前：'+LEVEL[state.settings.permission]+'）','直接允许项目目录（默认）','每次对话授权','不提供目录'],values.indexOf(p.permission))+
     '<small>直接允许：本机助手在项目目录中回答。每次对话授权：每个对话首次使用目录前确认，可撤销。不提供目录：助手在隔离临时目录运行。'+BOUNDARY+'</small>',async v=>{
-     await rpc({op:'projectPermission',project:p.id,permission:values[v.permission]});await refresh()
-   })
-   break}
+      await rpc({op:'projectPermission',project:p.id,permission:values[v.permission]});await refresh()
+    },'保存',btn('desktopPanel','桌面操控','lock','','','打开桌面操控设置'))
+    break}
  case 'permission':{
    const values=Object.keys(LEVEL)
    modal('助手目录权限',choice('全局权限','permission',Object.values(LEVEL),values.indexOf(state.settings.permission))+
     '<small>用于独立对话和设为「跟随全局」的项目，其他项目以各自的「目录权限」为准。<br>全权限：直接使用对话的目录。需要授权：每个对话首次使用目录前确认，可撤销。无权限：助手在隔离临时目录运行。<br>'+BOUNDARY+'API 自动路由不读取本机目录。</small>',async v=>{
-     await rpc({op:'setPermission',permission:values[v.permission]});await refresh()
-   })
-   break}
- }
+      await rpc({op:'setPermission',permission:values[v.permission]});await refresh()
+    },'保存',btn('desktopPanel','桌面操控','lock','','','打开桌面操控设置'))
+    break}
+  case 'desktopPanel':$('dialog').close();await openDesktopPanel();break
+  case 'desktopEnable':await openDesktopPanel();break
+  case 'desktopStop':case 'desktopResume':{
+    try{
+      const r=await desktopCall(action)
+      if(desktopState)desktopState.stopped=r.stopped
+      updateDesktopBar();syncDesktopPolling()
+      if(action==='desktopStop'){desktopQueue=[];desktopShownId=null;$('desktop-confirm').close()}
+    }catch(e){fail(e)}
+    break}
+  case 'desktopOnboard':openOnboard();break
+  case 'desktopAuditRefresh':await renderDesktopAudit();break
+  case 'desktopAuditClear':{
+    if(!await askConfirm('清空审计','确定清空全部桌面操作审计记录？此操作不可恢复。','清空'))break
+    try{await desktopCall('desktopAuditClear');await renderDesktopAudit();tell('已清空审计')}catch(e){fail(e)}
+    break}
+  case 'desktopProfileToggle':{
+    const inp=$('dp-value');if(!inp)break
+    const show=inp.type==='password'
+    inp.type=show?'text':'password'
+    const b=document.querySelector('[data-go=desktopProfileToggle]');if(b)b.textContent=show?'隐藏':'显示'
+    break}
+  case 'desktopProfileAdd':{
+    const name=$('dp-name')?.value.trim(),value=$('dp-value')?.value??''
+    if(!name)return tell('请输入字段名')
+    try{
+      const r=await desktopCall('desktopProfileSet',{name,value})
+      desktopNames=r.names||[]
+      const ul=$('desktop-profiles');if(ul)ul.innerHTML=desktopProfilesHtml()
+      if($('dp-value'))$('dp-value').value=''
+      tell('已保存字段「'+name+'」，值只留在本机')
+    }catch(e){fail(e)}
+    break}
+  case 'desktopProfileDelete':{
+    const name=desktopNames[id]
+    if(name==null)break
+    try{
+      const r=await desktopCall('desktopProfileDelete',{name})
+      desktopNames=r.names||[]
+      const ul=$('desktop-profiles');if(ul)ul.innerHTML=desktopProfilesHtml()
+    }catch(e){fail(e)}
+    break}
+  case 'desktopConfirmAllow':await decideDesktopConfirm(true);break
+  case 'desktopConfirmDeny':await decideDesktopConfirm(false);break
+  case 'desktopConfirmClose':dismissDesktopConfirm();break
+  case 'onboardPrev':onboardStep=Math.max(0,onboardStep-1);renderOnboard();break
+  case 'onboardNext':onboardStep=Math.min(3,onboardStep+1);renderOnboard();break
+  case 'onboardClose':$('desktop-onboard').close();break
+  case 'onboardFinish':await finishOnboard();break
+  }
 }
 // 提示词优化：独立对话框（#optimize-dialog）与局部状态，不复用 modal()/#dialog，便于后续与独立对话合并。
 // 只编辑提示词，不执行原任务；采用到草稿走现有 draft op 的保存逻辑，不自动发送。
@@ -482,6 +763,30 @@ document.addEventListener('input',e=>{
 })
 document.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing&&e.target.closest?.('.madd')&&e.target.tagName==='INPUT'){e.preventDefault();perform('modelAdd').catch(fail)}})
 document.addEventListener('keydown',e=>{if(e.target.id==='draft'&&!e.isComposing&&(e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();perform('save').catch(fail)}})
+// 桌面操控设置项：改动即生效（desktopSetPref / desktopGrant），失败时回滚下拉显示。
+document.addEventListener('change',e=>{
+ const el=e.target
+ if(el.id==='desktop-mode')setDesktopPref({mode:el.value}).then(ok=>{if(!ok&&desktopState)el.value=desktopState.mode})
+ else if(el.id==='desktop-risk')setDesktopPref({risk:el.value}).then(ok=>{if(!ok&&desktopState)el.value=desktopState.risk})
+ else if(el.id==='desktop-image'){
+  const w=$('desktop-full-warn');if(w)w.hidden=el.value!=='full'
+  setDesktopPref({image:el.value}).then(ok=>{if(!ok&&desktopState){el.value=desktopState.image;if(w)w.hidden=desktopState.image!=='full'}})
+ }
+ else if(el.id==='desktop-grant')grantDesktop(el.value)
+ else if(el.id==='onboard-mode')setDesktopPref({mode:el.value})
+ else if(el.id==='onboard-grant')grantDesktop(el.value)
+})
+// Esc 原生关闭待确认弹窗：不代替拒绝，只记住该条 id（后端 60 秒超时取消），继续队列下一条。
+$('desktop-confirm').addEventListener('close',()=>{
+ if(desktopShownId!=null){rememberDesktop(desktopShownId);desktopShownId=null;showDesktopConfirm()}
+})
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden){clearTimeout(desktopPollTimer);desktopPollTimer=null}
+ else{
+  syncDesktopPolling()
+  if(desktopAvailable&&desktopState?.risk==='ask'&&state.thread)pollDesktopPending()
+ }
+})
 document.addEventListener('dragstart',e=>{const b=e.target.closest('.card');if(b)e.dataTransfer.setData('text/plain',b.dataset.id)})
 document.addEventListener('dragover',e=>{if(e.target.closest('[data-col]'))e.preventDefault()})
 document.addEventListener('drop',e=>{

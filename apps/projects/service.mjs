@@ -4,6 +4,7 @@ import {optimizePrompt} from './prompt-optimizer.mjs'
 import {webSearch} from './websearch.mjs'
 import {openStore,storagePath,secretBox,memoryBox} from './store.mjs'
 import {ask,discover} from './cast.mjs'
+import {desktop} from './desktop.mjs'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {fileURLToPath} from 'node:url'
@@ -34,12 +35,13 @@ export function service(initial,file=storagePath(),options={}){
  // 提示词优化：默认走模型网关的 complete 与 Bing RSS 搜索，测试可注入替换。
  const promptComplete=options.promptComplete||(async args=>(await models.complete(args)).text)
  const promptSearch=options.webSearch||webSearch
- const request=async (id,text,image,dir)=>{
-   if(id!=='api-auto')return (options.ask||ask)(id,text,image,dir)
+ const request=async (id,text,image,dir,meta={})=>{
+   if(id!=='api-auto')return (options.ask||ask)(id,text,image,dir,meta)
    if(image)throw Error('自动路由目前只处理文字')
    return (await models.answer(text)).text
  }
  const library=learning(file,initial,request,options)
+ const desktopApi=options.desktop||desktop(store,{dataDir:dirname(file===':memory:'?storagePath():file),...options.desktopOptions})
  let closed=false
  async function dispatch(id,{project,chat,agent,text},dir){
    if(closed)return
@@ -52,12 +54,18 @@ export function service(initial,file=storagePath(),options={}){
        if(at<1)throw Error('会话已变更')
        const result=await models.answer(text,snap.messages.slice(0,at-1))
        role=result.model;reply=result.text
-     }else reply=await request(agent,text,'',dir)
+     }else reply=await request(agent,text,'',dir,{chat,project})
      if(typeof reply!=='string'||!reply.trim())throw Error('empty')
    }catch(e){role='error';reply=e?.safe?e.message:failure(e)}
    if(!closed)store.finish(project,chat,id,role,reply)
  }
- return {close(){closed=true;library.close();store.close()},async handle(a){
+ return {close(){
+   closed=true
+   // 桌面模块在返回前已同步取消待确认、写完审计并清理 IPC 文件；返回的 Promise 只等端口释放。
+   const done=desktopApi.close()
+   library.close();store.close()
+   return done
+ },startIpc:()=>desktopApi.startIpc(),callDesktop:(chat,op,args)=>desktopApi.call(chat,op,args),async handle(a){
    if(/^kb|^memory/.test(a.op))return library.handle(a)
    if(a.op==='pick')return pick()
    if(a.op==='modelInfo')return models.info()
@@ -89,6 +97,13 @@ export function service(initial,file=storagePath(),options={}){
    }
    // 只编辑提示词：不写对话历史、不创建 pending、不派发本机助手；草稿替换由前端走现有 draft op。
    if(a.op==='optimizePrompt')return optimizePrompt({text:a.text,context:a.context,answers:a.answers,mode:a.mode},{complete:promptComplete,search:promptSearch})
+   // 只有 desktop 开头的命令在这里等待：其余存储操作必须保持同步，才能按到达顺序执行。
+   if(String(a.op).startsWith('desktop')){
+     const handled=await desktopApi.handle(a)
+     if(handled!==undefined)return handled
+     // 资料夹的真实值只在服务端内部使用，不经前端 RPC 返回。
+     if(a.op==='desktopProfileValues')throw Error('未知命令')
+   }
    return store.call(a)
  }}
 }
@@ -158,10 +173,12 @@ export async function serve(api,input,output){
    }
  }finally{
    await Promise.all(active)
-   api.close()
+   await api.close()
  }
 }
 if(process.argv[1]&&fileURLToPath(import.meta.url)===resolve(process.argv[1])){
  const api=service(process.argv[2])
+ // 桌面 MCP 的本机入口只由桌面版启动；启动失败不影响其他功能。
+ try{await api.startIpc()}catch{}
  await serve(api,process.stdin,process.stdout)
 }
