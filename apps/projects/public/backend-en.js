@@ -515,6 +515,16 @@ export const BACKEND_EN = {
   '语言参数不合法': 'Invalid language parameter.',
   '消息列表必须是数组': 'Messages must be an array.',
 
+  // backup.mjs
+  '导出包格式无效': 'Invalid backup format.',
+  '导出包内容无效': 'Invalid backup contents.',
+  '导出包版本过高，请升级 Pharness': 'This backup requires a newer version of Pharness. Please upgrade Pharness.',
+  '导出包过大': 'The backup is too large.',
+  '导出包文件路径无效': 'Invalid file path in the backup.',
+  '导出包文件路径重复': 'Duplicate file path in the backup.',
+  '导出包文件过大': 'The backup contains too many files or a file that is too large.',
+  '导入映射无效': 'Invalid ID mapping for import.',
+
   // src-tauri/src/main.rs
   '服务已退出，请检查运行环境': 'The background service exited. Please check your runtime environment.',
   '缺少文件扩展名': 'Missing file extension.',

@@ -1,0 +1,220 @@
+// 导出包的构建、校验和导入预览。调用方负责读取数据、按选项准备密钥和检查落盘位置。
+export const BACKUP_FORMAT = 'pharness-backup'
+export const BACKUP_VERSION = 1
+export const BACKUP_MAX_BYTES = 200 * 1024 * 1024
+export const BACKUP_FILE_MAX_BYTES = 5 * 1024 * 1024
+export const BACKUP_MAX_FILES = 5000
+export const BACKUP_TABLES = Object.freeze([
+  'projects', 'chats', 'messages', 'tasks', 'prefs', 'chat_grants', 'desktop_grants',
+  'desktop_audit', 'desktop_profile', 'chat_summaries', 'bot_config', 'bot_schedules',
+  'bot_channels', 'bot_runs', 'model_connections', 'model_entries',
+])
+export const BACKUP_FILE_ROOTS = Object.freeze(['notes', 'memory'])
+
+function isPlainObject(value) {
+  if (value === null || typeof value !== 'object') return false
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+const positiveInt = value => Number.isInteger(value) && value > 0
+
+function isoTime(now) {
+  try {
+    return new Date(now).toISOString()
+  } catch {
+    throw new Error('导出包内容无效')
+  }
+}
+
+export function backupFileName(now = Date.now()) {
+  const stamp = isoTime(now).slice(0, 19).replace(/[-:]/g, '').replace('T', '-')
+  return `Pharness-backup-${stamp}.json`
+}
+
+export function normalizeBackupPath(path) {
+  if (typeof path !== 'string' || path !== path.trim() || /[\\:\u0000-\u001f\u007f]/.test(path)) {
+    throw new Error('导出包文件路径无效')
+  }
+  const parts = path.split('/')
+  if (parts.length < 2 || !BACKUP_FILE_ROOTS.includes(parts[0]) ||
+      parts.some(part => !part || part === '.' || part === '..' || /[ .]$/.test(part))) {
+    throw new Error('导出包文件路径无效')
+  }
+  return parts.join('/')
+}
+
+function normalizeData(data) {
+  if (!isPlainObject(data)) throw new Error('导出包内容无效')
+  const tables = {}
+  for (const table of BACKUP_TABLES) {
+    const rows = Object.hasOwn(data, table) ? data[table] : []
+    if (!Array.isArray(rows)) throw new Error('导出包内容无效')
+    for (const row of rows) {
+      if (!isPlainObject(row)) throw new Error('导出包内容无效')
+    }
+    tables[table] = rows
+  }
+  return tables
+}
+
+function normalizeFiles(files = [], maxFileBytes = BACKUP_FILE_MAX_BYTES, maxFiles = BACKUP_MAX_FILES) {
+  if (!Array.isArray(files)) throw new Error('导出包内容无效')
+  if (files.length > maxFiles) throw new Error('导出包文件过大')
+  const seen = new Set()
+  const result = []
+  for (const file of files) {
+    if (!isPlainObject(file)) throw new Error('导出包内容无效')
+    const path = normalizeBackupPath(file.path)
+    if (seen.has(path)) throw new Error('导出包文件路径重复')
+    seen.add(path)
+    const {encoding = 'utf8', content} = file
+    if (typeof content !== 'string' || (encoding !== 'utf8' && encoding !== 'base64')) {
+      throw new Error('导出包内容无效')
+    }
+    const bytes = encoding === 'utf8' ? Buffer.byteLength(content, 'utf8') : Buffer.from(content, 'base64').length
+    if (bytes > maxFileBytes) throw new Error('导出包文件过大')
+    result.push({path, encoding, content})
+  }
+  return result
+}
+
+export function buildBackup(options = {}) {
+  if (!isPlainObject(options)) throw new Error('导出包内容无效')
+  const {data, files, appVersion = '', schemaVersion = 4, includeKeys = false, now = Date.now()} = options
+  return {
+    format: BACKUP_FORMAT,
+    version: BACKUP_VERSION,
+    appVersion: String(appVersion || ''),
+    schemaVersion,
+    exportedAt: isoTime(now),
+    options: {includeKeys: includeKeys === true},
+    data: structuredClone(normalizeData(data)),
+    files: normalizeFiles(files),
+  }
+}
+
+export function parseBackup(text, {
+  maxBytes = BACKUP_MAX_BYTES, maxFileBytes = BACKUP_FILE_MAX_BYTES,
+  maxFiles = BACKUP_MAX_FILES, maxSchemaVersion = 4,
+} = {}) {
+  if (typeof text !== 'string' || !text) throw new Error('导出包格式无效')
+  if (Buffer.byteLength(text, 'utf8') > maxBytes) throw new Error('导出包过大')
+  let raw
+  try {
+    raw = JSON.parse(text)
+  } catch {
+    throw new Error('导出包格式无效')
+  }
+  if (!isPlainObject(raw) || raw.format !== BACKUP_FORMAT || !positiveInt(raw.version)) {
+    throw new Error('导出包格式无效')
+  }
+  const {format, version, schemaVersion, exportedAt, appVersion, options} = raw
+  if (version > BACKUP_VERSION) throw new Error('导出包版本过高，请升级 Pharness')
+  if (version !== BACKUP_VERSION) throw new Error('导出包格式无效')
+  if (!positiveInt(schemaVersion)) throw new Error('导出包内容无效')
+  if (schemaVersion > maxSchemaVersion) throw new Error('导出包版本过高，请升级 Pharness')
+  return {
+    format,
+    version,
+    appVersion: typeof appVersion === 'string' ? appVersion : '',
+    schemaVersion,
+    exportedAt: typeof exportedAt === 'string' ? exportedAt : '',
+    options: {includeKeys: isPlainObject(options) && options.includeKeys === true},
+    data: normalizeData(raw.data),
+    files: normalizeFiles(raw.files, maxFileBytes, maxFiles),
+  }
+}
+
+export function analyzeConflicts({backup, current = {}, exists = () => true} = {}) {
+  if (!isPlainObject(current) || !Array.isArray(backup?.files) ||
+      !backup.files.every(isPlainObject) || typeof exists !== 'function') {
+    throw new Error('导出包内容无效')
+  }
+  const data = normalizeData(backup.data)
+  const {projects = [], chats = [], connections = [], entries = [], files = []} = current
+  for (const rows of [projects, chats, connections, entries]) {
+    if (!Array.isArray(rows) || !rows.every(isPlainObject)) throw new Error('导出包内容无效')
+  }
+  if (!Array.isArray(files)) throw new Error('导出包内容无效')
+
+  const conflicts = []
+  const missingPaths = []
+  const counts = {projects: 0, chats: 0, connections: 0, entries: 0, files: 0}
+  function add(kind, key) {
+    conflicts.push({kind, key})
+    counts[kind === 'entry' ? 'entries' : kind + 's']++
+  }
+
+  const paths = new Set(projects.map(row => row.path))
+  const checked = new Set()
+  for (const {path, name} of data.projects) {
+    if (paths.has(path)) add('project', path)
+    if (checked.has(path)) continue
+    checked.add(path)
+    if (exists(path) === false) missingPaths.push({path, name})
+  }
+
+  // 两边的连接 ID 互不关联。先各自解析到 base，再按 base 和模型名匹配。
+  const currentBases = new Map(connections.map(row => [row.id, row.base]))
+  const namesByBase = new Map(connections.map(row => [row.base, new Set()]))
+  for (const {connection, name} of entries) {
+    if (currentBases.has(connection)) namesByBase.get(currentBases.get(connection)).add(name)
+  }
+  const incomingBases = new Map()
+  for (const {id, base} of data.model_connections) {
+    incomingBases.set(id, base)
+    if (namesByBase.has(base)) add('connection', base)
+  }
+  for (const {connection, name} of data.model_entries) {
+    if (!incomingBases.has(connection)) continue
+    const base = incomingBases.get(connection)
+    if (namesByBase.get(base)?.has(name)) add('entry', base + ' / ' + name)
+  }
+
+  const chatIds = new Set(chats.map(row => row.id))
+  for (const {id} of data.chats) {
+    if (chatIds.has(id)) add('chat', String(id))
+  }
+  const filePaths = new Set(files)
+  for (const {path} of backup.files) {
+    if (filePaths.has(path)) add('file', path)
+  }
+  return {conflicts, missingPaths, counts}
+}
+
+export function remapBackup(backup, maps = {}) {
+  if (!isPlainObject(maps)) throw new Error('导入映射无效')
+  // 主键由调用方写入时分配。当前没有引用任务的外键，tasks 只校验映射值。
+  const {projects = {}, chats = {}, tasks = {}, schedules = {}, connections = {}} = maps
+  for (const map of [projects, chats, tasks, schedules, connections]) {
+    if (!isPlainObject(map) || !Object.values(map).every(positiveInt)) throw new Error('导入映射无效')
+  }
+  const result = structuredClone(backup)
+  const {data} = result
+  function rewrite(table, field, map, mode = 'required') {
+    for (const row of data[table]) {
+      const old = row[field]
+      if (mode !== 'required' && old == null) continue
+      if (typeof old !== 'number' && typeof old !== 'string') throw new Error('导入映射无效')
+      if (Object.hasOwn(map, old)) row[field] = map[old]
+      else if (mode === 'setNull') row[field] = null
+      else throw new Error('导入映射无效')
+    }
+  }
+  rewrite('chats', 'project', projects, 'nullable')
+  rewrite('tasks', 'project', projects)
+  rewrite('model_entries', 'connection', connections)
+  for (const table of ['messages', 'chat_grants', 'desktop_grants', 'chat_summaries']) {
+    rewrite(table, 'chat', chats)
+  }
+  for (const table of ['bot_config', 'bot_schedules', 'bot_channels', 'bot_runs']) {
+    rewrite(table, 'bot', chats)
+  }
+  // 已删除的关联记录不阻断导入。
+  rewrite('chat_summaries', 'source', chats, 'setNull')
+  rewrite('bot_runs', 'schedule', schedules, 'setNull')
+  rewrite('tasks', 'chat', chats, 'setNull')
+  rewrite('desktop_audit', 'chat', chats, 'setNull')
+  return result
+}
