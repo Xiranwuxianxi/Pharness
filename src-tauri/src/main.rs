@@ -105,8 +105,42 @@ type Service = Link<ChildStdin>;
 // Keep shutdown independent of a pending request on the stdio stream.
 struct Worker(Mutex<Child>);
 impl Worker {
+    /// Gives Node a short chance to exit after its input is closed so that the
+    /// database closes cleanly, then stops it together with any child processes
+    /// it started (the local assistant CLIs must not outlive the window).
     fn stop(&self) {
         if let Ok(mut child) = self.0.lock() {
+            let pid = child.id();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1000);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => return,
+                    Ok(None) if std::time::Instant::now() < deadline => {
+                        thread::sleep(std::time::Duration::from_millis(15));
+                    }
+                    _ => break,
+                }
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                let pid = pid.to_string();
+                let _ = Command::new("taskkill")
+                    .args(["/PID", &pid, "/T", "/F"])
+                    .creation_flags(0x08000000)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+            #[cfg(unix)]
+            {
+                // Node runs as its own process group leader, so its children can be stopped too.
+                let _ = Command::new("kill")
+                    .args(["-s", "KILL", "--", &format!("-{pid}")])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -154,6 +188,11 @@ impl Service {
         {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
         }
         if smoke_test() {
             let folder = smoke_folder();
@@ -293,12 +332,13 @@ fn main() {
         .expect("Pharness failed to start");
     app.run(|app, event| {
         if let tauri::RunEvent::Exit = event {
-            if let Some(worker) = app.try_state::<Worker>() {
-                worker.stop();
-            }
-            // Node is gone. Release any request still waiting for a reply.
+            // Close Node's input first so it can finish what it is doing and close
+            // the database, then stop the process tree if it is still running.
             if let Some(service) = app.try_state::<Shared>() {
                 service.close();
+            }
+            if let Some(worker) = app.try_state::<Worker>() {
+                worker.stop();
             }
         }
     });
