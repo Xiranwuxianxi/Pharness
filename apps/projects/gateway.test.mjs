@@ -204,6 +204,32 @@ test('same-named models on two providers route to their own connection',async()=
  assert.equal(calls.at(-1).auth,'Bearer ka')
 })
 
+test('同等模型均衡轮换并记住使用次数，重启后继续轮换',async t=>{
+ const root=mkdtempSync(join(TMP_BASE,'pharness-rotate-'))
+ t.after(()=>rmSync(root,{recursive:true,force:true}))
+ const file=join(root,'db.sqlite')
+ const send=async(url,req)=>{
+   if(url.endsWith('/models'))return {ok:true,json:async()=>({data:[{id:'twin-a'},{id:'twin-b'}]})}
+   return {ok:true,json:async()=>({choices:[{message:{content:JSON.parse(req.body).model}}]})}
+ }
+ const vault=fakeVault()
+ const store=openStore(file)
+ const api=gateway(send,{catalog:store.models,secrets:vault.box})
+ await api.connect({endpoint:'https://example.org/v1',key:'k'})
+ for(const m of api.info().models)api.update({id:m.id,cost:0.2,quality:0.5,reasoning:false,vision:false,tools:false})
+ const picks=[]
+ for(let i=0;i<5;i++)picks.push((await api.answer('你好')).text)
+ assert.deepEqual(picks,['twin-a','twin-b','twin-a','twin-b','twin-a'])
+ const usage=store.models.usage()
+ assert.deepEqual(usage.map(u=>u.uses).sort(),[2,3])
+ store.close()
+ // 重开后使用记录仍在：下一位应轮到使用次数较少的 twin-b。
+ const reopened=openStore(file)
+ const api2=gateway(send,{catalog:reopened.models,secrets:vault.box})
+ assert.equal((await api2.answer('你好')).text,'twin-b')
+ reopened.close()
+})
+
 test('legacy databases open without a version error and gain the model tables',t=>{
  const root=mkdtempSync(join(TMP_BASE,'pharness-model-'))
  t.after(()=>rmSync(root,{recursive:true,force:true}))

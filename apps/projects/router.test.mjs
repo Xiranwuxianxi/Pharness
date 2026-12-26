@@ -122,3 +122,18 @@ test('平局按成本再按 id 稳定排序', () => {
   assert.equal(route('证明费马小定理', ms).model, 'a');
   assert.equal(route('证明费马小定理', [...ms].reverse()).model, 'a');
 });
+
+test('prefer 只在完全打平时决定先后，不越过更合适的模型', () => {
+  // 完全等价的候选按 prefer 顺序轮换。
+  const same = [
+    { id: 'a', cost: 0.2, quality: 0.9, reasoning: true },
+    { id: 'b', cost: 0.2, quality: 0.9, reasoning: true },
+  ];
+  assert.equal(route('证明费马小定理', same, { prefer: ['b', 'a'] }).model, 'b');
+  assert.equal(route('证明费马小定理', same, { prefer: ['a', 'b'] }).model, 'a');
+  // 成本或质量有差别时，prefer 不改变按长处/成本的选择。
+  assert.equal(route('你好', MODELS, { prefer: ['top', 'mid', 'tiny'] }).model, 'tiny');
+  assert.equal(route('设计一个分布式共识协议并证明安全性', MODELS, { prefer: ['top', 'mid'] }).model, 'top');
+  // 非法 prefer 不影响结果。
+  assert.equal(route('证明费马小定理', same, { prefer: 'b' }).model, 'a');
+});

@@ -584,7 +584,8 @@ export function modelCatalog(db){
  CREATE TABLE IF NOT EXISTS model_entries(id INTEGER PRIMARY KEY AUTOINCREMENT,connection INTEGER NOT NULL REFERENCES model_connections ON DELETE CASCADE,
  name TEXT NOT NULL,quality REAL NOT NULL,cost REAL NOT NULL,reasoning INTEGER NOT NULL,vision INTEGER NOT NULL,tools INTEGER NOT NULL,
  source TEXT NOT NULL CHECK(source IN ('discovered','manual')),enabled INTEGER NOT NULL DEFAULT 1,edited INTEGER NOT NULL DEFAULT 0,
- created INTEGER NOT NULL,updated INTEGER NOT NULL,UNIQUE(connection,name));`)
+ created INTEGER NOT NULL,updated INTEGER NOT NULL,UNIQUE(connection,name));
+ CREATE TABLE IF NOT EXISTS model_usage(id INTEGER PRIMARY KEY,uses INTEGER NOT NULL DEFAULT 0,last INTEGER NOT NULL DEFAULT 0);`)
  const one=(sql,...a)=>db.prepare(sql).get(...a)
  const all=(sql,...a)=>db.prepare(sql).all(...a)
  const run=(sql,...a)=>db.prepare(sql).run(...a)
@@ -609,6 +610,12 @@ export function modelCatalog(db){
    connections:()=>all('SELECT * FROM model_connections ORDER BY id'),
    byBase:base=>one('SELECT * FROM model_connections WHERE base=?',base),
    models:()=>all(`SELECT e.*,c.label,c.base,c.status FROM model_entries e JOIN model_connections c ON c.id=e.connection ORDER BY c.id,e.name,e.id`),
+   // 同类模型均衡轮换用的使用记录：只保存次数与最近使用时间，不上传、不导出。
+   usage:()=>all('SELECT id,uses,last FROM model_usage ORDER BY id'),
+   recordUse(id){
+     const now=Date.now()
+     run('INSERT INTO model_usage(id,uses,last) VALUES(?,1,?) ON CONFLICT(id) DO UPDATE SET uses=uses+1,last=excluded.last',Number(id)||0,now)
+   },
    // 写入连接并按服务返回的列表对账：消失的自动发现模型删除，手动模型保留。
    save({base,label,secret},list){
      return transact(()=>{
@@ -656,11 +663,16 @@ export function modelCatalog(db){
          run('UPDATE model_entries SET quality=?,cost=?,reasoning=?,vision=?,tools=?,edited=1,updated=? WHERE id=?',...flags({...m,...patch}),now,m.id)
      })
    },
-   remove(id){return run('DELETE FROM model_entries WHERE id=?',Number(id)||0).changes>0},
+   remove(id){
+     const removed=run('DELETE FROM model_entries WHERE id=?',Number(id)||0).changes>0
+     if(removed)run('DELETE FROM model_usage WHERE id=?',Number(id)||0)
+     return removed
+   },
    drop(id){
      return transact(()=>{
        const c=one('SELECT secret FROM model_connections WHERE id=?',Number(id)||0)
        if(!c)return null
+       run('DELETE FROM model_usage WHERE id IN (SELECT id FROM model_entries WHERE connection=?)',Number(id))
        run('DELETE FROM model_connections WHERE id=?',Number(id))
        return c.secret
      })

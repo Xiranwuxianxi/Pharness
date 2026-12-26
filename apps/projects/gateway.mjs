@@ -149,6 +149,23 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    if(!catalog.connections().length)last=undefined
    return info()
  }
+ // 同类模型均衡轮换：优先使用次数少、最近未用过的候选；记录持久化在本地模型目录里。
+ const persistedUse=typeof catalog.usage==='function'&&typeof catalog.recordUse==='function'
+ const useLog=new Map()
+ function usageSnapshot(){
+   const map=new Map()
+   if(persistedUse){
+     try{for(const r of catalog.usage())map.set(r.id,{uses:Number(r.uses)||0,last:Number(r.last)||0})}catch{}
+   }else for(const [id,v] of useLog)map.set(id,v)
+   return map
+ }
+ function markUsed(entry){
+   if(persistedUse){
+     try{catalog.recordUse(entry.id);return}catch{}
+   }
+   const prev=useLog.get(entry.id)||{uses:0,last:0}
+   useLog.set(entry.id,{uses:prev.uses+1,last:Date.now()})
+ }
  // 共享选模：answer 与 complete 都走同一套路由键、回退与错误规则。
  function select(text){
    const connections=new Map(catalog.connections().map(c=>[c.id,c]))
@@ -163,7 +180,12 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
      if(byKey.has(k))k+=' #'+m.id
      byKey.set(k,m)
    }
-   const choice=route(text,[...byKey].map(([id,m])=>({id,quality:m.quality,cost:m.cost,reasoning:!!m.reasoning,vision:!!m.vision,tools:!!m.tools})))
+   const usage=usageSnapshot()
+   const prefer=[...byKey.entries()].sort((a,b)=>{
+     const ua=usage.get(a[1].id)||{uses:0,last:0},ub=usage.get(b[1].id)||{uses:0,last:0}
+     return ua.uses-ub.uses||ua.last-ub.last||(a[0]<b[0]?-1:a[0]>b[0]?1:0)
+   }).map(([id])=>id)
+   const choice=route(text,[...byKey].map(([id,m])=>({id,quality:m.quality,cost:m.cost,reasoning:!!m.reasoning,vision:!!m.vision,tools:!!m.tools})),{prefer})
    const entry=byKey.get(choice.model)
    if(!entry)throw safe('没有合适的文本模型')
    return {entry,c:connections.get(entry.connection),choice}
@@ -184,6 +206,7 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    }
    const value=response?.choices?.[0]?.message?.content
    if(typeof value!=='string'||!value.trim())throw safe('模型没有返回文本')
+   markUsed(entry)
    const u=response.usage||{}
    if(round===generation)last={model:entry.name,provider:c.label,level:choice.level,reason:prefix+choice.reason,limit:body.max_tokens,
     input:u.prompt_tokens??null,output:u.completion_tokens??null,cached:u.prompt_tokens_details?.cached_tokens??u.prompt_cache_hit_tokens??null,ms:Date.now()-start}

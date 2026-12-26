@@ -72,21 +72,24 @@ function normalize(models) {
 
 // 文本平台用不到 tools/vision：同等条件下优先不带这些能力的模型（通常更省）。
 const extras = (m) => (m.tools ? 1 : 0) + (m.vision ? 1 : 0);
-const byCheap = (a, b) => a.cost - b.cost || b.quality - a.quality || extras(a) - extras(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-const byBest = (a, b) => b.quality - a.quality || a.cost - b.cost || extras(a) - extras(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+// ranks（可选）：调用方按“最近使用次数/时间”给出的同类候选优先顺序；只在质量、成本、能力全打平时起作用，
+// 不会让较差的模型越过更合适的模型。
+const rankOf = (m, ranks) => (ranks && ranks.has(m.id) ? ranks.get(m.id) : Number.MAX_SAFE_INTEGER);
+const byCheap = (a, b, ranks) => a.cost - b.cost || b.quality - a.quality || extras(a) - extras(b) || rankOf(a, ranks) - rankOf(b, ranks) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+const byBest = (a, b, ranks) => b.quality - a.quality || a.cost - b.cost || extras(a) - extras(b) || rankOf(a, ranks) - rankOf(b, ranks) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
-function pick(level, list) {
+function pick(level, list, ranks) {
   if (list.length === 0) return { model: null, why: '无可用模型' };
   const minQ = MIN_QUALITY[level];
   const needR = NEED_REASONING[level];
   const ok = list.filter((m) => m.quality >= minQ && (!needR || m.reasoning));
   if (ok.length) {
     // 复杂任务（L3+）选质量最高；简单任务选达标中最便宜。
-    const m = [...ok].sort(level >= 3 ? byBest : byCheap)[0];
+    const m = [...ok].sort((a, b) => (level >= 3 ? byBest(a, b, ranks) : byCheap(a, b, ranks)))[0];
     return { model: m, why: level >= 3 ? `质量优先(≥${minQ}${needR ? '+推理' : ''})` : `成本优先(质量≥${minQ})` };
   }
   // 放宽：无达标模型时退回质量最高者。
-  const m = [...list].sort(byBest)[0];
+  const m = [...list].sort((a, b) => byBest(a, b, ranks))[0];
   return { model: m, why: `无模型满足质量≥${minQ}${needR ? '+推理' : ''}，回退到最高质量` };
 }
 
@@ -106,10 +109,14 @@ function buildSystem(level, model, signals) {
  * @param {{id:string,tools?:boolean,vision?:boolean,reasoning?:boolean,cost:number,quality:number}[]} models
  * @returns {{level:number, model:string|null, maxTokens:number, reason:string, system:string}}
  */
-export function route(text, models) {
+export function route(text, models, options = {}) {
   const { level, signals } = classify(text);
   const list = normalize(models);
-  const { model, why } = pick(level, list);
+  const prefer = Array.isArray(options?.prefer) ? options.prefer : null;
+  const ranks = prefer
+    ? new Map(prefer.filter((id) => typeof id === 'string').map((id, i) => [id, i]))
+    : null;
+  const { model, why } = pick(level, list, ranks);
   const tags = [];
   if (signals.greeting) tags.push('问候');
   if (signals.code) tags.push('代码');
