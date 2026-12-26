@@ -46,7 +46,8 @@
       "../apps/projects/websearch.mjs": "apps/projects/websearch.mjs",
       "../apps/projects/desktop.mjs": "apps/projects/desktop.mjs",
       "../apps/projects/desktop-mcp.mjs": "apps/projects/desktop-mcp.mjs",
-      "../apps/projects/desktop/": "apps/projects/desktop/"
+      "../apps/projects/desktop/": "apps/projects/desktop/",
+      "../apps/projects/updater.mjs": "apps/projects/updater.mjs"
     }
   }
 }

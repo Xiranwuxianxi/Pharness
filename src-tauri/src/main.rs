@@ -184,6 +184,8 @@ impl Service {
                 cmd.arg(repo);
             }
         }
+        // Marks the desktop host: only then does the service check for updates.
+        cmd.arg("--desktop");
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -276,6 +278,89 @@ async fn export_chat(
     .map_err(|e| e.to_string())?
 }
 
+/// Reads `{"result":{"install":{"program":..,"args":[..]}}}` from the service's
+/// `updateExit` reply. Anything else, including an empty or partial plan, means
+/// there is nothing to install.
+fn install_command(reply: &Value) -> Option<(String, Vec<String>)> {
+    let install = reply.get("result")?.get("install")?.as_object()?;
+    let usable = |s: &str| !s.is_empty() && !s.contains('\0');
+    let program = install.get("program")?.as_str().filter(|s| usable(s))?;
+    let args = install.get("args")?.as_array()?;
+    if args.is_empty() {
+        return None;
+    }
+    let args = args
+        .iter()
+        .map(|a| a.as_str().filter(|s| usable(s)).map(str::to_owned))
+        .collect::<Option<Vec<_>>>()?;
+    Some((program.to_owned(), args))
+}
+
+/// The `.app` bundle that contains `exe`, e.g. `/Applications/Pharness.app`.
+fn bundle_of(exe: &Path) -> Option<PathBuf> {
+    exe.ancestors()
+        .filter(|p| p.extension().is_some_and(|e| e == "app"))
+        .last()
+        .map(Path::to_path_buf)
+}
+
+fn app_bundle() -> Option<String> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    bundle_of(&exe).and_then(|p| p.to_str().map(str::to_owned))
+}
+
+/// Starts the update helper so that it outlives this process and its console.
+fn launch_detached(program: &str, args: &[String]) -> io::Result<()> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        cmd.creation_flags(0x08000000 | 0x00000008 | 0x00000200);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    cmd.spawn().map(drop)
+}
+
+/// Asks the service for a staged update and starts its installer helper. Bounded in
+/// time and silent on every failure: quitting must never depend on the updater.
+fn start_pending_update(service: &Shared) {
+    let (done, wait) = mpsc::channel();
+    let link = service.clone();
+    let msg = json!({"op": "updateExit", "appBundle": app_bundle()});
+    if thread::Builder::new()
+        .name("update-exit".into())
+        .spawn(move || {
+            let _ = done.send(link.request(msg));
+        })
+        .is_err()
+    {
+        return;
+    }
+    // A request still waiting is released when the service is closed right after.
+    if let Ok(Ok(reply)) = wait.recv_timeout(std::time::Duration::from_secs(3)) {
+        if let Some((program, args)) = install_command(&reply) {
+            let _ = launch_detached(&program, &args);
+        }
+    }
+}
+
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
 fn smoke_test() -> bool {
     cfg!(debug_assertions)
         && std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke-test"))
@@ -327,7 +412,7 @@ fn main() {
 
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![call, export_chat])
+        .invoke_handler(tauri::generate_handler![call, export_chat, quit_app])
         .build(context)
         .expect("Pharness failed to start");
     app.run(|app, event| {
@@ -335,6 +420,7 @@ fn main() {
             // Close Node's input first so it can finish what it is doing and close
             // the database, then stop the process tree if it is still running.
             if let Some(service) = app.try_state::<Shared>() {
+                start_pending_update(service.inner());
                 service.close();
             }
             if let Some(worker) = app.try_state::<Worker>() {
@@ -465,6 +551,61 @@ mod tests {
                 "missing {name}"
             );
         }
+    }
+
+    #[test]
+    fn install_command_accepts_only_a_complete_plan() {
+        let plan = json!({"result": {"install": {
+            "version": "0.2.0",
+            "program": "/bin/sh",
+            "args": ["/data/updates/0.2.0/apply-update.sh", "42", "/Applications/Pharness.app"]
+        }}});
+        assert_eq!(
+            install_command(&plan),
+            Some((
+                "/bin/sh".to_string(),
+                vec![
+                    "/data/updates/0.2.0/apply-update.sh".to_string(),
+                    "42".to_string(),
+                    "/Applications/Pharness.app".to_string()
+                ]
+            ))
+        );
+        let windows = json!({"result": {"install": {"program": "powershell.exe",
+            "args": ["-NoProfile", "-File", "C:\\Users\\a b\\apply-update.ps1", "-AppPid", "7"]}}});
+        assert_eq!(install_command(&windows).unwrap().1.len(), 5);
+        for bad in [
+            json!(null),
+            json!({"error": "failed"}),
+            json!({"result": null}),
+            json!({"result": {"install": null}}),
+            json!({"result": {"install": "powershell.exe"}}),
+            json!({"result": {"install": {"args": ["x"]}}}),
+            json!({"result": {"install": {"program": "", "args": ["x"]}}}),
+            json!({"result": {"install": {"program": 3, "args": ["x"]}}}),
+            json!({"result": {"install": {"program": "sh"}}}),
+            json!({"result": {"install": {"program": "sh", "args": []}}}),
+            json!({"result": {"install": {"program": "sh", "args": "x"}}}),
+            json!({"result": {"install": {"program": "sh", "args": ["x", 1]}}}),
+            json!({"result": {"install": {"program": "sh", "args": ["x", ""]}}}),
+            json!({"result": {"install": {"program": "sh", "args": ["x\u{0000}y"]}}}),
+            json!({"result": {"install": {"program": "s\u{0000}h", "args": ["x"]}}}),
+        ] {
+            assert_eq!(install_command(&bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn finds_the_outermost_app_bundle() {
+        assert_eq!(
+            bundle_of(Path::new("/Applications/Pharness.app/Contents/MacOS/pharness")),
+            Some(PathBuf::from("/Applications/Pharness.app"))
+        );
+        assert_eq!(
+            bundle_of(Path::new("/A/Outer.app/Contents/Inner.app/Contents/MacOS/x")),
+            Some(PathBuf::from("/A/Outer.app"))
+        );
+        assert_eq!(bundle_of(Path::new("/usr/bin/pharness")), None);
     }
 
     #[test]

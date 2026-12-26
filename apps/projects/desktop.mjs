@@ -561,5 +561,5 @@ export function desktop(store,options={}){
    try{if(JSON.parse(readFileSync(ipcFile,'utf8')).pid===process.pid)rmSync(ipcFile,{force:true})}catch{}
    return new Promise(done=>{old.close(()=>done());old.closeAllConnections()})
  }
- return {handle,call,startIpc,close}
+ return {handle,call,startIpc,close,pendingCount:()=>pending.size}
 }

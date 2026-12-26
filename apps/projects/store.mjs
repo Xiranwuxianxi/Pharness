@@ -362,6 +362,8 @@ export function openStore(file,initial,options={}){
    const p=a.project,c=a.chat,now=Date.now()
    if(Object.hasOwn(desktopOps,a.op))return desktopOps[a.op](a)
    if(a.op==='add')return add(required(a.path,4096))
+   // 供自动更新判断是否仍有运行中的助手任务。
+   if(a.op==='pendingCount')return Number(all('SELECT count(*) AS n FROM pending_jobs')[0].n)
    if(a.op==='setPermission'){
      if(!['full','ask','none'].includes(a.permission))throw Error('全局权限需为 full、ask 或 none')
      prefsSet({permission:a.permission});return

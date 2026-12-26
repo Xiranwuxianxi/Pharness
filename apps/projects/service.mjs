@@ -5,6 +5,7 @@ import {webSearch} from './websearch.mjs'
 import {openStore,storagePath,secretBox,memoryBox} from './store.mjs'
 import {ask,discover} from './cast.mjs'
 import {desktop} from './desktop.mjs'
+import {createUpdater} from './updater.mjs'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {fileURLToPath} from 'node:url'
@@ -42,6 +43,10 @@ export function service(initial,file=storagePath(),options={}){
  }
  const library=learning(file,initial,request,options)
  const desktopApi=options.desktop||desktop(store,{dataDir:dirname(file===':memory:'?storagePath():file),...options.desktopOptions})
+ // 只有 Rust 宿主会传 --desktop；浏览器版 server.mjs 不传，更新器固定 supported:false 且不联网。
+ const desktopHost=options.desktopHost??process.argv.includes('--desktop')
+ const updater=options.updater||createUpdater({dataDir:dirname(file===':memory:'?storagePath():file),desktopHost,
+   busy:()=>store.call({op:'pendingCount'})>0||(desktopApi.pendingCount?.()??0)>0,...options.updaterOptions})
  let closed=false
  async function dispatch(id,{project,chat,agent,text},dir){
    if(closed)return
@@ -61,6 +66,7 @@ export function service(initial,file=storagePath(),options={}){
  }
  return {close(){
    closed=true
+   updater.close()
    // 桌面模块在返回前已同步取消待确认、写完审计并清理 IPC 文件；返回的 Promise 只等端口释放。
    const done=desktopApi.close()
    library.close();store.close()
@@ -68,6 +74,12 @@ export function service(initial,file=storagePath(),options={}){
  },startIpc:()=>desktopApi.startIpc(),callDesktop:(chat,op,args)=>desktopApi.call(chat,op,args),async handle(a){
    if(/^kb|^memory/.test(a.op))return library.handle(a)
    if(a.op==='pick')return pick()
+   if(a.op==='updateStatus')return updater.status()
+   if(a.op==='updateCheck')return updater.check({manual:true})
+   if(a.op==='updateDismiss')return updater.dismiss()
+   if(a.op==='updateSetEnabled')return updater.setEnabled(a.enabled===true)
+   // Rust 在退出时请求；appBundle 只在 macOS 有值，用于定位要替换的 .app。
+   if(a.op==='updateExit')return {install:updater.exitPlan({appBundle:typeof a.appBundle==='string'?a.appBundle:null})}
    if(a.op==='modelInfo')return models.info()
    if(a.op==='modelConnect')return models.connect(a)
    if(a.op==='modelRefresh')return models.refresh(a)
@@ -177,7 +189,8 @@ export async function serve(api,input,output){
  }
 }
 if(process.argv[1]&&fileURLToPath(import.meta.url)===resolve(process.argv[1])){
- const api=service(process.argv[2])
+ // --desktop 是宿主标记，不是数据路径；其余位置参数保持原有含义。
+ const api=service(process.argv.slice(2).filter(x=>x!=='--desktop')[0])
  // 桌面 MCP 的本机入口只由桌面版启动；启动失败不影响其他功能。
  try{await api.startIpc()}catch{}
  await serve(api,process.stdin,process.stdout)

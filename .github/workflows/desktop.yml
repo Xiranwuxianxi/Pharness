@@ -2,6 +2,8 @@ name: Desktop packages
 
 on:
   workflow_dispatch:
+  push:
+    tags: ['v*']
 
 permissions:
   contents: read
@@ -129,3 +131,81 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+
+  # Runs only for a pushed v* tag, after all four installers were built in this run.
+  # The build jobs above never create a Release themselves.
+  release:
+    name: release
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Check the tag against every version file
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs'
+          import assert from 'node:assert/strict'
+          const tag = process.env.GITHUB_REF_NAME
+          const m = /^v(\d+\.\d+\.\d+)$/.exec(tag)
+          assert.ok(m, 'Tag must look like vMAJOR.MINOR.PATCH: ' + tag)
+          const read = path => readFileSync(path, 'utf8')
+          const found = {
+            'package.json': JSON.parse(read('package.json')).version,
+            'src-tauri/tauri.conf.json': JSON.parse(read('src-tauri/tauri.conf.json')).version,
+            'src-tauri/Cargo.toml': /^\[package\][^[]*?^version\s*=\s*"([^"]+)"/m.exec(read('src-tauri/Cargo.toml'))?.[1],
+            'apps/projects/updater.mjs': /^export const VERSION\s*=\s*'([^']+)'/m.exec(read('apps/projects/updater.mjs'))?.[1],
+          }
+          for (const [file, version] of Object.entries(found)) assert.equal(version, m[1], file + ' has version ' + version + ', tag is ' + tag)
+          JS
+
+      - name: Download the installers built in this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --dir artifacts \
+            --pattern "Pharness-*-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          find artifacts -type f | sort
+
+      - name: Generate latest.json
+        run: |
+          NOTES="docs/releases/${GITHUB_REF_NAME}.md"
+          if [ -f "$NOTES" ]; then
+            node scripts/release-manifest.mjs --tag "$GITHUB_REF_NAME" --dir artifacts --out latest.json --notes-file "$NOTES"
+          else
+            node scripts/release-manifest.mjs --tag "$GITHUB_REF_NAME" --dir artifacts --out latest.json
+          fi
+          cat latest.json
+
+      - name: Collect release files
+        run: |
+          mkdir release
+          find artifacts -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' \) -exec cp {} release/ \;
+          cp latest.json release/
+          (cd release && sha256sum -- * > ../SHA256SUMS)
+          mv SHA256SUMS release/
+          ls -l release
+
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          NOTES="docs/releases/${GITHUB_REF_NAME}.md"
+          if [ -f "$NOTES" ]; then set -- --notes-file "$NOTES"; else set -- --generate-notes; fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Pharness $GITHUB_REF_NAME" "$@" release/*
