@@ -4,9 +4,10 @@ import {mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync}
 import {dirname, extname, join, resolve} from 'node:path'
 import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
+import {runInNewContext} from 'node:vm'
 import {DatabaseSync} from 'node:sqlite'
 import {openStore} from './store.mjs'
-import {anyDialogOpen, archivedSectionHtml, backupActions, backupSectionHtml, botActions, botEntryHtml, botHeaderHtml, botOverviewHtml, botSettingsHtml, botTime, chatSearchHtml, chatSearchResultsHtml, contextActions, contextPanelHtml, highlightSnippet, historyHtml, historyToolsHtml, messages, moveFolderHtml, moveFolders, msgMenuHtml, navigationHtml, parseArchivedId, restoreView, saveBackupFile, settingsButtonHtml, settingsHtml, sidebarHtml, standaloneMain, submitContextLimits, thread} from './public/app.js'
+import {QUEUE_DELAY_MS, queueListHtml, langChoiceHtml, agentsButtonHtml, anyDialogOpen, archivedSectionHtml, backupActions, backupSectionHtml, botActions, botEntryHtml, botHeaderHtml, botOverviewHtml, botSettingsHtml, botTime, chatSearchHtml, chatSearchResultsHtml, contextActions, contextPanelHtml, ctxLevel, ctxRingSvg, highlightSnippet, historyHtml, historyToolsHtml, messages, moveFolderHtml, moveFolders, msgMenuHtml, navigationHtml, normalizeQuestions, optAnswers, optPick, optQuestionsHtml, optResultHtml, parseArchivedId, restoreView, saveBackupFile, settingsButtonHtml, settingsHtml, sidebarHtml, standaloneMain, submitContextLimits, thread} from './public/app.js'
 import {knowledgeView} from './public/knowledge.js'
 import {
   DICT, LANGS, applyDocumentLang, getLang, isUnknownOp,
@@ -292,10 +293,367 @@ test('i18n dictionary: en/zh keys and placeholders match, non-empty, LANGS valid
     assert.ok(DICT.en[key].trim().length > 0, `en[${key}] must be non-empty`)
     assert.ok(DICT.zh[key].trim().length > 0, `zh[${key}] must be non-empty`)
     assert.deepEqual(varsOf(DICT.en[key]), varsOf(DICT.zh[key]), `placeholder mismatch for ${key}`)
-    if (key !== 'settings.language') {
+    if (!['settings.language', 'lang.zh'].includes(key)) {
       assert.equal(HAN.test(DICT.en[key]), false, `en[${key}] should not contain Han characters: ${DICT.en[key]}`)
     }
   }
+})
+
+test('queue HTML escapes text, exposes removal and keeps the composer compact in both languages', ctx => {
+  ctx.after(() => setLangValue('en'))
+  assert.equal(QUEUE_DELAY_MS, 3000)
+  assert.equal(queueListHtml([]), '')
+  for (const {id} of LANGS) {
+    setLangValue(id)
+    const html = queueListHtml([{id: 42, text: '<script>"&\'\nnext'}])
+    assert.match(html, /data-go="queueRemove" data-id="42"/)
+    assert.ok(html.includes('aria-label="' + htmlEscape(t('chat.queueRemove')) + '"'))
+    assert.ok(html.includes(htmlEscape(t('chat.queuedNote'))))
+    assert.ok(html.includes('&lt;script&gt;&quot;&amp;&#39;'))
+    assert.doesNotMatch(html, /<script>|chat\.queuedNote|chat\.queueRemove/)
+    assert.match(thread({thread: {id: 1}, messages: []}), /id="message-queue" aria-live="polite"/)
+    assert.doesNotMatch(thread({thread: {id: 1, archived: 1}, messages: []}), /id="message-queue"/)
+  }
+  assert.equal(DICT.zh['chat.waitingNote'], '助手回复中，可继续输入，稍后排队发送')
+  assert.match(DICT.en['chat.waitingNote'], /replying.*typing.*queue/)
+  const css = readFileSync(join(here, 'public/style.css'), 'utf8')
+  assert.match(css, /\.message-queue span\{[^}]*white-space:nowrap[^}]*text-overflow:ellipsis/)
+  assert.match(css, /\.compose \.queue-note\{display:block/)
+})
+
+test('queue wiring shares the send RPC, confirms before enqueue, and resumes after polling and refresh', () => {
+  const app = stripJsComments(readFileSync(join(here, 'public/app.js'), 'utf8'))
+  const save = app.slice(app.indexOf("case 'save':"), app.indexOf("case 'pin':"))
+  assert.match(app, /save\.disabled=busy\s/)
+  assert.doesNotMatch(app, /save\.disabled=busy\|\|waiting/)
+  assert.doesNotMatch(save, /busy\|\|pending\(\)/)
+  assert.ok(save.indexOf('askConfirm(') < save.indexOf('messageQueue.push('))
+  assert.match(save, /messageQueue\.push\(\{\.\.\.context,id:\+\+queueId,text,agent,queuedAt:Date\.now\(\)\}\)/)
+  assert.match(save, /op:'draft',\.\.\.context,text:''/)
+  assert.match(app, /scope:solo\(\)\?'standalone':'project',project:solo\(\)\?undefined:state\.current\?\.id,chat:state\.thread\?\.id/)
+  assert.match(app, /rpc\(\{\.\.\.payload\(agent\?'ask':'message',\{text,agent\}\),scope,project,chat\}\)/)
+  assert.equal((app.match(/payload\(agent\?'ask':'message'/g) || []).length, 1)
+  const flush = app.slice(app.indexOf('function flushQueue()'), app.indexOf('function assistantLabel'))
+  assert.doesNotMatch(flush, /askConfirm/)
+  assert.match(flush, /if\(dispatching\|\|busy\|\|confirmingSend\|\|renderedSeq!==seq/)
+  assert.match(flush, /if\(pending\(\)\|\|anyDialogOpen\(\)\)return/)
+  assert.match(flush, /setTimeout\(flushQueue,delay\)/)
+  assert.match(app, /updateComposer\(\)\s+flushQueue\(\)/)
+  const refresh = app.slice(app.indexOf('async function refresh('), app.indexOf('function card('))
+  assert.match(refresh, /clearTimeout\(queueTimer\)/)
+  assert.match(refresh, /renderedSeq=ticket[\s\S]*flushQueue\(\)/)
+})
+
+// Exercise the real module functions with a small DOM and a controlled clock.
+// Rendering unrelated panels is stubbed; RPC, timers and dialog events remain observable.
+function frontHarness({langChosen = true, language = 'en-GB', rpc: handler, ask = async () => true} = {}) {
+  let now = 10000, timerId = 0
+  const timers = new Map(), nodes = new Map(), calls = [], confirms = []
+  const element = () => ({value: '', disabled: false, textContent: '', innerHTML: '', hidden: true, open: false, focus() {}})
+  for (const id of ['draft', 'saving', 'message-queue', 'toast', 'log', 'desktop-confirm', 'settings']) nodes.set(id, element())
+  const save = element()
+  const events = new Map()
+  const document = {
+    getElementById: id => nodes.get(id),
+    querySelector: selector => selector === '[data-go=save]' ? save : null,
+    body: {appendChild(d) { nodes.set(d.id, d); nodes.set('lang-choice-error', element()) }},
+    createElement() {
+      const listeners = new Map(), controls = [{disabled: false}, {disabled: false}, {disabled: false}]
+      const form = {selected: null, querySelectorAll: () => controls, querySelector: () => ({value: form.selected || (/value="(zh|en)" checked/.exec(d.innerHTML)?.[1])})}
+      const d = {...element(), attrs: {}, form,
+        setAttribute(k, v) { this.attrs[k] = v },
+        querySelector: () => form,
+        addEventListener(type, fn) { listeners.set(type, fn) },
+        showModal() { this.open = true },
+        close() { this.open = false; events.set('closed', true) },
+        async emit(type) {
+          const e = {defaultPrevented: false, preventDefault() { this.defaultPrevented = true }}
+          await listeners.get(type)?.(e)
+          return e
+        },
+      }
+      return d
+    },
+    documentElement: {lang: ''},
+  }
+  const initial = {view: 'project', current: {id: 7}, thread: {id: 11, draft: '', access: {}}, settings: {lang: 'en', langChosen}, messages: [{role: 'pending'}]}
+  const hooks = {painted: 0, onboarded: 0, server: structuredClone(initial),
+    async rpc(msg) {
+      calls.push(structuredClone(msg))
+      if (handler) { const value = await handler(msg); if (value !== undefined) return value }
+      if (msg.op === 'state') return structuredClone(hooks.server)
+      if (msg.op === 'draft') hooks.server.thread.draft = msg.text
+      if (msg.op === 'ask') { hooks.server.messages = [{role: 'pending'}]; hooks.server.thread.draft = '' }
+      if (msg.op === 'message') hooks.server.thread.draft = ''
+      if (msg.op === 'setLang') return {settings: {lang: msg.lang}}
+      return {}
+    },
+    async ask(...args) { confirms.push(args); return ask(...args) },
+  }
+  const sandbox = {document, navigator: {language}, __hooks: hooks, __initial: initial,
+    LANGS, getLang, setLangValue, t, localize, isUnknownOp, localizeRouteReason, localizeReplyNotice,
+    applyDocumentLang: () => { document.documentElement.lang = getLang() === 'zh' ? 'zh-CN' : 'en' },
+    Date: class extends Date { static now() { return now } },
+    setTimeout(fn, ms) { const id = ++timerId; timers.set(id, {fn, at: now + ms}); return id },
+    clearTimeout(id) { timers.delete(id) },
+  }
+  const source = readFileSync(join(here, 'public/app.js'), 'utf8')
+    .replace(/^import .*$/gm, '').replace(/^export /gm, '')
+    .replace("if(typeof document!=='undefined')bindUi()", '')
+  runInNewContext(source + `
+    rpc=__hooks.rpc;askConfirm=__hooks.ask;
+    render=()=>updateComposer();renderGlobalBars=()=>{};renderUpdateBanner=()=>{};renderUpdateSection=()=>{};
+    loadDesktop=()=>{};botUi.prefetch=()=>{};
+    rerenderCurrentView=()=>{__hooks.painted++};openOnboard=()=>{__hooks.onboarded++};
+    state=__initial;view=state.view;mode='chat';renderedSeq=seq;
+    globalThis.ui={perform,flushQueue,schedulePoll,refresh,updateComposer,maybeChooseLanguage,maybeOnboard,anyDialogOpen,
+      get queue(){return messageQueue},get state(){return state},get busy(){return busy},get dispatching(){return dispatching},
+      setAgent(v){selected=v},setPending(v){state.messages=v?[{role:'pending'}]:[]},
+      go(st){state=st;view=st.view;mode='chat';seq++;renderedSeq=seq},
+      onboard(){desktopState={onboarded:false};desktopAvailable=true},
+      page(value){mode=value},stale(){seq++}
+    };
+  `, sandbox)
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  return {ui: sandbox.ui, hooks, nodes, save, calls, confirms, timers, events, document,
+    async advance(ms) {
+      now += ms
+      const due = [...timers].filter(([, timer]) => timer.at <= now).sort((a, b) => a[1].at - b[1].at)
+      for (const [id, timer] of due) if (timers.delete(id)) await timer.fn()
+      await settle()
+    },
+    async input(text, agent = '') { sandbox.ui.setAgent(agent); nodes.get('draft').value = text; await sandbox.ui.perform('save') },
+    settle,
+  }
+}
+
+test('queued sends wait three seconds and pending completion, then send FIFO with captured agents and preserve the next draft', async () => {
+  const h = frontHarness()
+  h.ui.updateComposer()
+  assert.equal(h.save.disabled, false, 'pending leaves Send enabled')
+  await h.input('first', 'codex')
+  await h.input('second', 'pi-direct')
+  assert.deepEqual(Array.from(h.ui.queue, x => x.id), [1, 2])
+  assert.deepEqual(JSON.parse(JSON.stringify(h.ui.queue[0])), {scope: 'project', project: 7, chat: 11, id: 1, text: 'first', agent: 'codex', queuedAt: 10000})
+  assert.equal(h.nodes.get('draft').value, '')
+  assert.equal(h.hooks.server.thread.draft, '')
+  assert.equal(h.calls.filter(c => c.op === 'ask').length, 0)
+  await h.advance(2999)
+  assert.equal(h.calls.filter(c => c.op === 'ask').length, 0)
+  await h.advance(1)
+  assert.equal(h.calls.filter(c => c.op === 'ask').length, 0, 'elapsed delay alone is insufficient')
+  h.nodes.get('draft').value = 'still drafting'
+  h.ui.setAgent('another-agent')
+  h.hooks.server.messages = []
+  h.ui.schedulePoll()
+  await h.advance(2000)
+  assert.deepEqual(h.calls.filter(c => c.op === 'ask'), [{op: 'ask', project: 7, chat: 11, text: 'first', agent: 'codex', scope: 'project'}])
+  assert.equal(h.hooks.server.thread.draft, 'still drafting')
+  assert.equal(h.ui.queue.length, 1, 'next item waits for the new pending reply')
+  h.hooks.server.messages = []
+  await h.advance(2000)
+  assert.deepEqual(h.calls.filter(c => c.op === 'ask').map(c => [c.text, c.agent]), [['first', 'codex'], ['second', 'pi-direct']])
+  assert.equal(h.confirms.length, 2, 'dispatch does not ask again')
+  assert.equal(h.ui.queue.length, 0)
+})
+
+test('queues survive navigation, never dispatch into another scope/project/chat, and resume on refresh', async () => {
+  const h = frontHarness()
+  await h.input('belongs to A')
+  const a = structuredClone(h.hooks.server)
+  for (const other of [
+    {...a, current: {id: 8}},
+    {...a, thread: {...a.thread, id: 12}},
+    {...a, view: 'standalone', current: null},
+  ]) {
+    h.ui.go(other)
+    h.ui.flushQueue()
+    await h.advance(3000)
+    assert.equal(h.calls.filter(c => c.op === 'message').length, 0)
+    assert.equal(h.ui.queue.length, 1)
+  }
+  h.hooks.server = {...a, messages: []}
+  h.ui.go(h.hooks.server)
+  await h.ui.refresh(7, false, 11)
+  await h.settle()
+  const sent = h.calls.find(c => c.op === 'message')
+  assert.deepEqual(sent, {op: 'message', project: 7, chat: 11, text: 'belongs to A', agent: '', scope: 'project'})
+})
+
+test('queue removal, validation, failed dispatch and shared busy lock prevent retries or concurrent sends', async () => {
+  let release, attempts = 0
+  const h = frontHarness({rpc: async msg => {
+    if (msg.op !== 'message') return
+    attempts++
+    if (attempts === 1) throw Error('send failed')
+    await new Promise(resolve => { release = resolve })
+    return {}
+  }})
+  await h.input('remove')
+  await h.ui.perform('queueRemove', 1)
+  assert.equal(h.ui.queue.length, 0)
+  await h.input('   ')
+  await h.input('x'.repeat(16001), 'codex')
+  h.ui.state.thread.access = {dir: 'D:/work', mode: 'ask', decision: 'none'}
+  await h.input('no permission', 'codex')
+  assert.equal(h.ui.queue.length, 0)
+  assert.equal(h.confirms.length, 0)
+  await h.input('fails')
+  await h.input('succeeds')
+  h.hooks.server.messages = []
+  h.ui.setPending(false)
+  await h.advance(3000)
+  assert.equal(attempts, 2)
+  assert.equal(h.nodes.get('toast').textContent, 'send failed')
+  assert.equal(h.ui.busy, true)
+  assert.equal(h.save.disabled, true)
+  h.ui.flushQueue();h.ui.flushQueue()
+  await h.input('concurrent')
+  assert.equal(attempts, 2)
+  release()
+  await h.settle()
+  h.ui.flushQueue()
+  await h.advance(6000)
+  assert.equal(attempts, 2)
+  assert.equal(h.ui.busy, false)
+  assert.equal(h.ui.dispatching, false)
+})
+
+test('reply completion before the delay still waits, and a new message cannot bypass the queue', async () => {
+  const h = frontHarness()
+  await h.input('first')
+  h.ui.setPending(false)
+  h.hooks.server.messages = []
+  await h.ui.refresh(7, false, 11)
+  await h.advance(1000)
+  await h.input('second')
+  assert.equal(h.calls.filter(c => c.op === 'message').length, 0)
+  await h.advance(2000)
+  assert.deepEqual(h.calls.filter(c => c.op === 'message').map(c => c.text), ['first'])
+  await h.advance(999)
+  assert.deepEqual(h.calls.filter(c => c.op === 'message').map(c => c.text), ['first'])
+  await h.advance(1)
+  assert.deepEqual(h.calls.filter(c => c.op === 'message').map(c => c.text), ['first', 'second'])
+  await h.input('direct')
+  assert.deepEqual(h.calls.filter(c => c.op === 'message').map(c => c.text), ['first', 'second', 'direct'])
+})
+
+test('confirmation cannot race automatic dispatch or enqueue after navigating to another conversation', async () => {
+  let confirm
+  const h = frontHarness({ask: () => new Promise(resolve => { confirm = resolve })})
+  await h.input('first')
+  await h.advance(3000)
+  h.ui.setPending(false)
+  h.hooks.server.messages = []
+  const sending = h.input('second', 'codex')
+  await h.settle()
+  h.ui.flushQueue()
+  assert.equal(h.calls.filter(c => c.op === 'message').length, 0, 'confirmation owns its send intent until it resolves')
+  confirm(true)
+  await sending
+  await h.settle()
+  assert.deepEqual(h.calls.filter(c => c.op === 'message').map(c => c.text), ['first'])
+  assert.equal(h.ui.queue[0].text, 'second')
+  const another = h.input('wrong conversation', 'codex')
+  await h.settle()
+  h.ui.go({...h.hooks.server, thread: {id: 99, draft: 'B'}})
+  confirm(true)
+  await another
+  assert.deepEqual(Array.from(h.ui.queue, item => item.text), ['second'])
+  const cancelled = frontHarness({ask: async () => false})
+  await cancelled.input('cancelled', 'codex')
+  assert.equal(cancelled.ui.queue.length, 0)
+  assert.equal(cancelled.nodes.get('draft').value, 'cancelled')
+})
+
+test('new, fork, archive, delete and search-result navigation discard the old queue; Bot and archived chats never enqueue', async () => {
+  for (const [action, id] of [['new'], ['fork', 1], ['archive'], ['delete'], ['newStandalone'], ['openSearchResult', '12:7']]) {
+    const h = frontHarness()
+    await h.input('discard')
+    await h.ui.perform(action, id)
+    assert.equal(h.ui.queue.length, 0, action)
+    await h.advance(3000)
+    assert.equal(h.calls.filter(c => ['ask', 'message'].includes(c.op)).length, 0, action)
+  }
+  for (const extra of [{kind: 'bot'}, {archived: 1}]) {
+    const h = frontHarness()
+    Object.assign(h.ui.state.thread, extra)
+    await h.input('not queued', 'codex')
+    assert.equal(h.ui.queue.length, 0)
+    assert.equal(h.confirms.length, 0)
+  }
+})
+
+test('language choice HTML has explicit native language labels, both preselection states and no skip', ctx => {
+  ctx.after(() => setLangValue('en'))
+  for (const {id} of LANGS) {
+    setLangValue(id)
+    for (const selected of ['zh', 'en']) {
+      const html = langChoiceHtml(selected)
+      assert.deepEqual([...html.matchAll(/value="(zh|en)" checked/g)].map(m => m[1]), [selected])
+      assert.match(html, /<span lang="zh">中文<\/span>/)
+      assert.match(html, /<span lang="en">English<\/span>/)
+      assert.match(html, /<button type="submit" class="primary">/)
+      assert.ok(html.includes(htmlEscape(t('lang.continue'))))
+      assert.doesNotMatch(html, /data-go=|method="dialog"|lang\.\w+|cancel|skip/)
+    }
+  }
+  const app = stripJsComments(readFileSync(join(here, 'public/app.js'), 'utf8'))
+  assert.match(app, /function anyDialogOpen\(\)\{return \[[^\]]*'lang-choice'/)
+  assert.match(app, /document\.addEventListener\('close',\(\)=>\{maybeChooseLanguage\(\);maybeOnboard\(\);flushQueue\(\)\},true\)/)
+  const refresh = app.slice(app.indexOf('async function refresh('), app.indexOf('function card('))
+  assert.match(refresh, /maybeChooseLanguage\(\)/, 'browser and desktop share the prompt trigger')
+})
+
+test('first-run language prompt yields to dialogs, blocks cancel, retries errors and marks choice before onboarding', async ctx => {
+  ctx.after(() => setLangValue('en'))
+  let failOnce = true
+  const h = frontHarness({langChosen: false, language: 'zh-CN', rpc: async msg => {
+    if (msg.op === 'setLang' && failOnce) { failOnce = false; throw Error('offline') }
+  }})
+  h.ui.onboard()
+  h.nodes.get('settings').open = true
+  h.ui.maybeOnboard()
+  assert.equal(h.nodes.has('lang-choice'), false)
+  assert.equal(h.hooks.onboarded, 0)
+  h.nodes.get('settings').open = false
+  h.ui.maybeChooseLanguage()
+  const d = h.nodes.get('lang-choice')
+  assert.equal(h.ui.anyDialogOpen(), true)
+  assert.match(d.innerHTML, /value="zh" checked/)
+  assert.equal(d.attrs.closedby, 'none')
+  assert.equal((await d.emit('cancel')).defaultPrevented, true)
+  assert.equal(d.open, true)
+  h.ui.maybeChooseLanguage()
+  assert.equal(h.nodes.get('lang-choice'), d)
+  await d.emit('submit')
+  assert.equal(d.open, true)
+  assert.equal(h.ui.state.settings.langChosen, false)
+  assert.equal(h.nodes.get('lang-choice-error').textContent, t('lang.error'))
+  assert.equal(h.hooks.onboarded, 0)
+  await d.emit('submit')
+  assert.equal(h.ui.state.settings.langChosen, true)
+  assert.equal(h.ui.state.settings.lang, 'zh')
+  assert.equal(h.document.documentElement.lang, 'zh-CN')
+  assert.equal(d.open, false)
+  assert.equal(h.hooks.painted, 1)
+  assert.equal(h.hooks.onboarded, 1)
+  assert.equal(h.events.get('closed'), true)
+  assert.deepEqual(h.calls.filter(c => c.op === 'setLang'), [{op: 'setLang', lang: 'zh'}, {op: 'setLang', lang: 'zh'}])
+  h.ui.maybeChooseLanguage()
+  assert.equal(d.open, false)
+})
+
+test('language prompt requires explicit langChosen false and defaults non-Chinese locales to English', () => {
+  for (const chosen of [true, undefined, null]) {
+    const h = frontHarness()
+    h.ui.state.settings.langChosen = chosen
+    h.ui.maybeChooseLanguage()
+    assert.equal(h.nodes.has('lang-choice'), false)
+  }
+  const h = frontHarness({langChosen: false, language: 'fr-FR'})
+  h.ui.maybeChooseLanguage()
+  assert.match(h.nodes.get('lang-choice').innerHTML, /value="en" checked/)
 })
 
 // ---- 2. t(), language state, applyDocumentLang() ----
@@ -1385,9 +1743,18 @@ test('chat context panel shows summary, source, included messages, usage, omissi
     setLangValue(id)
     const st = contextState()
     const html = contextPanelHtml(st)
-    assert.match(html, /^<details class="ctx-panel" id="ctx-panel">/)
-    assert.ok(html.includes(htmlEscape(t('ctx.title'))))
-    assert.ok(html.includes(htmlEscape(t('ctx.usage', {used: 900, budget: 1000}))))
+    const usage = htmlEscape(t('ctx.usage', {used: 900, budget: 1000}))
+    // 默认收起；summary 是圆环，用量只在 title/aria-label 与展开正文里，不作为 summary 的可见文字。
+    assert.match(html, /^<details class="ctx-panel" id="ctx-panel"><summary class="ctx-ring ctx-high" /)
+    const summary = html.match(/<summary[^>]*>(.*?)<\/summary>/)
+    assert.ok(summary, 'ring summary present')
+    const label = htmlEscape(t('ctx.title') + ' · ' + t('ctx.usage', {used: 900, budget: 1000}) + ' · ' + t('ctx.levelHigh'))
+    assert.ok(summary[0].includes(`title="${label}"`) && summary[0].includes(`aria-label="${label}"`))
+    assert.match(summary[1], /^<svg class="ctx-ring-svg" viewBox="0 0 20 20" aria-hidden="true"[^>]*><circle class="ctx-ring-track"[^>]*\/><circle class="ctx-ring-bar"[^>]*stroke-dasharray="90 100"[^>]*\/><\/svg>$/)
+    assert.doesNotMatch(summary[1], />[^<]+</, 'no visible text inside the ring')
+    assert.ok(html.includes('<p class="ctx-head"><span>' + htmlEscape(t('ctx.title')) + '</span>'))
+    assert.ok(html.includes('<small class="ctx-usage">' + usage + '</small>'), 'usage line inside the expanded body')
+    assert.ok(html.indexOf('ctx-usage') > html.indexOf('class="ctx-body"'))
     assert.ok(html.includes(htmlEscape(t('ctx.source', {title: 'Old <chat>'}))))
     assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'))
     assert.equal(html.includes('<script>'), false, 'summary must be escaped')
@@ -1426,6 +1793,188 @@ test('chat context panel shows summary, source, included messages, usage, omissi
   assert.equal(contextPanelHtml(contextState({context: null})), '')
   // 没有消息时不提供压缩。
   assert.doesNotMatch(contextPanelHtml(contextState({messages: [], summary: null})), /ctxCompress/)
+})
+
+test('context ring: three colour levels, SVG progress and placement next to the send button', ctx => {
+  ctx.after(() => setLangValue('en'))
+  // 档位阈值：overBudget 或 ratio ≥ 0.9 红；shouldWarn 琥珀；否则正常。
+  assert.equal(ctxLevel({}, 0), 'ok')
+  assert.equal(ctxLevel({shouldWarn: false}, 0.5), 'ok')
+  assert.equal(ctxLevel({shouldWarn: true}, 0.75), 'mid')
+  assert.equal(ctxLevel({shouldWarn: true}, 0.9), 'high')
+  assert.equal(ctxLevel({overBudget: true, shouldWarn: true}, 0.2), 'high')
+  assert.equal(ctxLevel({}, 0.95), 'high')
+  // 进度按 0–100 的 pathLength 写入 dasharray，越界截断；零用量只剩底环。
+  assert.match(ctxRingSvg(0), /class="ctx-ring-track"[^>]*pathLength="100"/)
+  assert.match(ctxRingSvg(0), /stroke-dasharray="0 100"/)
+  assert.match(ctxRingSvg(0.0004), /stroke-dasharray="0 100"/)
+  assert.match(ctxRingSvg(0.256), /stroke-dasharray="25.6 100"/)
+  assert.match(ctxRingSvg(3), /stroke-dasharray="100 100"/)
+  assert.match(ctxRingSvg(NaN), /stroke-dasharray="0 100"/)
+  const withStatus = (status, meta = {}) => {
+    const st = contextState()
+    st.context = {...st.context, meta: {...st.context.meta, ...meta}, status: {...st.context.status, ...status}}
+    return st
+  }
+  for (const {id} of LANGS) {
+    setLangValue(id)
+    const low = contextPanelHtml(withStatus({used: 4, budget: 8000, ratio: 4 / 8000, shouldWarn: false, overBudget: false}, {used: 4, budget: 8000}))
+    assert.match(low, /<summary class="ctx-ring ctx-ok" /)
+    assert.match(low, /stroke-dasharray="0.1 100"/)
+    assert.ok(low.includes(htmlEscape(t('ctx.levelOk'))))
+    assert.doesNotMatch(low, /ctx-flag|ctx-warn/)
+    const mid = contextPanelHtml(withStatus({used: 700, ratio: 0.7, shouldWarn: true}, {used: 700}))
+    assert.match(mid, /<summary class="ctx-ring ctx-mid" /)
+    assert.ok(mid.includes(htmlEscape(t('ctx.nearLimit'))))
+    const over = contextPanelHtml(withStatus({used: 1200, ratio: 1.2, shouldWarn: true, overBudget: true}, {used: 1200}))
+    assert.match(over, /<summary class="ctx-ring ctx-high" /)
+    assert.match(over, /stroke-dasharray="100 100"/)
+    // ratio 缺失时用 used/budget 推算。
+    const derived = contextPanelHtml(withStatus({ratio: undefined, shouldWarn: false}, {used: 250, budget: 1000}))
+    assert.match(derived, /<summary class="ctx-ring ctx-ok" [^>]*>.*stroke-dasharray="25 100"/)
+    for (const html of [low, mid, over]) assert.doesNotMatch(html, /ctx\.\w+/, 'no raw i18n keys')
+  }
+  setLangValue('en')
+  // 圆环在输入框底部按钮行里、紧挨发送按钮之前；消息区上方不再有横幅。
+  const st = contextState()
+  const html = thread(st)
+  const compose = html.slice(html.indexOf('<div class="compose">'))
+  assert.ok(html.indexOf('id="ctx-panel"') > html.indexOf('<div class="compose">'), 'panel lives in the composer')
+  assert.ok(html.indexOf('id="ctx-panel"') > html.indexOf('<div id="log"'), 'no banner above the log')
+  assert.match(compose, /<small id="saving"><\/small><details class="ctx-panel" id="ctx-panel">[\s\S]*?<\/details><button type="button" data-go="save"/)
+  assert.match(html, /<\/header><div id="log" role="log">/)
+  // ctxOpen 默认关闭：首次渲染没有 open。
+  assert.doesNotMatch(html, /id="ctx-panel" open/)
+  // 归档对话没有输入框，也就没有圆环；没有 context 时不渲染圆环。
+  assert.doesNotMatch(thread(contextState({thread: {id: 5, title: 'x', archived: 1}})), /ctx-panel|ctx-ring/)
+  assert.doesNotMatch(thread(contextState({context: null})), /ctx-panel|ctx-ring/)
+  // Bot 长会话同样可用。
+  assert.match(thread({...contextState(), thread: {id: 5, title: 'Bot', archived: 0, kind: 'bot'}, bot: null}), /<details class="ctx-panel" id="ctx-panel"><summary class="ctx-ring/)
+  // 展开状态在重绘后保持（捕获阶段 toggle 监听）；浮层能用 Esc/外部点击收起。
+  const app = stripJsComments(readFileSync(join(here, 'public/app.js'), 'utf8'))
+  assert.ok(app.includes("let activeKb=null,section='projects',lastProject,scopeChange=Promise.resolve(),ctxOpen=false"))
+  assert.ok(app.includes("document.addEventListener('toggle',e=>{if(e.target?.id==='ctx-panel')ctxOpen=e.target.open},true)"))
+  assert.ok(app.includes("contextPanelHtml(st,ctxOpen)+btn('save'"))
+  // 浮层样式：绝对定位、宽高受限、可滚动、不超出输入框宽度；三档颜色。
+  const css = readFileSync(join(here, 'public/style.css'), 'utf8')
+  assert.match(css, /\.compose\{position:relative\}/)
+  assert.match(css, /\.ctx-body\{position:absolute;[^}]*bottom:calc\(100% \+ 6px\);width:min\(400px,100%\);[^}]*max-height:min\(46vh,420px\);overflow:auto/)
+  assert.match(css, /\.ctx-ring-svg\{width:20px;height:20px/)
+  assert.match(css, /\.ctx-ring\{[^}]*color:#5b8def/)
+  assert.match(css, /\.ctx-ring\.ctx-mid\{color:#d99a1e\}/)
+  assert.match(css, /\.ctx-ring\.ctx-high\{color:#d64545\}/)
+  assert.match(css, /\.ctx-ring::-webkit-details-marker\{display:none\}/)
+  assert.doesNotMatch(css, /\.compose small\{display:none\}/, 'narrow screens must not hide the panel body text')
+})
+
+test('composer mode note is a tooltip on the assistant button, not a permanent #saving line', ctx => {
+  ctx.after(() => setLangValue('en'))
+  for (const {id} of LANGS) {
+    setLangValue(id)
+    for (const [sel, key] of [['api-auto', 'chat.autoRouteNote'], ['claude', 'chat.singleInputNote'], ['', 'chat.localSaveNote']]) {
+      const html = agentsButtonHtml(sel)
+      assert.match(html, /^<button type="button" data-go="agents"/)
+      const title = html.match(/ title="([^"]*)"/)[1]
+      assert.ok(title.endsWith(htmlEscape(' · ' + t(key))), `${sel} → ${key}`)
+      assert.ok(html.includes(`aria-label="${title}"`))
+      assert.doesNotMatch(html, /chat\.\w+|assistant\.\w+/)
+    }
+  }
+  setLangValue('en')
+  const html = thread(contextState())
+  assert.ok(html.includes('<small id="saving"></small>'), '#saving starts empty')
+  assert.ok(html.includes(agentsButtonHtml()), 'thread renders the tooltip button')
+  const app = stripJsComments(readFileSync(join(here, 'public/app.js'), 'utf8'))
+  const upd = app.slice(app.indexOf('function updateComposer(){'), app.indexOf('export function agentsButtonHtml'))
+  assert.ok(upd.includes("$('saving').textContent=waiting?t('chat.waitingNote'):''"))
+  assert.doesNotMatch(upd, /autoRouteNote|singleInputNote|localSaveNote/)
+  assert.ok(app.includes('button.outerHTML=agentsButtonHtml(selected)'), 'switching assistants keeps the tooltip')
+  assert.equal((app.match(/btn\('agents'/g) || []).length, 1, 'only agentsButtonHtml builds the assistant button')
+  // 文案短句，适合悬停提示。
+  assert.equal(DICT.zh['chat.autoRouteNote'], '自动路由：附带最近 8 条消息')
+  assert.equal(DICT.en['chat.autoRouteNote'], 'Auto routing · includes up to 8 recent messages')
+  for (const k of ['chat.autoRouteNote', 'chat.singleInputNote', 'chat.localSaveNote']) assert.ok(DICT.zh[k].length <= 16, k)
+})
+
+test('prompt clarify questions render options plus a quiet "your own idea" input, escaped', ctx => {
+  ctx.after(() => setLangValue('en'))
+  // 对象与旧字符串兼容；空问题、非字符串和空白选项被丢弃。
+  assert.deepEqual(normalizeQuestions(['Who reads it?', {text: ' Tone? ', options: [' Formal ', '', 3, 'Casual']}, {text: '  '}, null, {text: 'Length?', options: []}]), [
+    {text: 'Who reads it?', options: []},
+    {text: 'Tone?', options: ['Formal', 'Casual']},
+    {text: 'Length?', options: []},
+  ])
+  assert.deepEqual(normalizeQuestions(undefined), [])
+  for (const {id} of LANGS) {
+    setLangValue(id)
+    const html = optResultHtml({type: 'clarify', questions: [{text: 'Tone <b>?</b>', options: ['Formal & "polite"', "<i>casual</i>"]}, 'Audience <x>?', {text: 'Length?'}]})
+    assert.ok(html.startsWith('<b class="opt-type">'))
+    assert.equal(html.includes('<b>?</b>') || html.includes('<i>casual</i>') || html.includes('<x>'), false, 'question/option text escaped')
+    assert.ok(html.includes('Tone &lt;b&gt;?&lt;/b&gt;') && html.includes('Audience &lt;x&gt;?'))
+    assert.ok(html.includes('>Formal &amp; &quot;polite&quot;</button>') && html.includes('>&lt;i&gt;casual&lt;/i&gt;</button>'))
+    // 选项胶囊：button、type=button、aria-pressed，可键盘操作；不用 primary 堆叠。
+    assert.deepEqual([...html.matchAll(/<button type="button" class="opt-choice" data-qi="(\d)" data-choice="(\d)" aria-pressed="false">/g)].map(m => m[1] + m[2]), ['00', '01'])
+    assert.equal((html.match(/class="primary"/g) || []).length, 1, 'only the continue button is primary')
+    // 有选项的题：一个不显眼的「请输入您的想法」按钮 + 默认隐藏的输入框。
+    assert.equal((html.match(/class="opt-own"/g) || []).length, 1)
+    assert.ok(html.includes('<button type="button" class="opt-own" data-qi="0" data-own="1" aria-expanded="false">' + htmlEscape(t('opt.ownAnswer')) + '</button>'))
+    assert.match(html, /<input class="opt-own-input" data-q="0" [^>]*placeholder="[^"]+" aria-label="Tone &lt;b&gt;\?&lt;\/b&gt;" hidden>/)
+    // 开放问题直接显示输入框。
+    assert.match(html, /<input class="opt-own-input" data-q="1" maxlength="2000" placeholder="[^"]+" aria-label="Audience &lt;x&gt;\?">/)
+    assert.match(html, /<input class="opt-own-input" data-q="2" [^>]*aria-label="Length\?">/)
+    assert.ok(html.includes('placeholder="' + htmlEscape(t('opt.answerPlaceholder')) + '"'))
+    assert.equal(t('opt.answerPlaceholder'), t('opt.ownAnswer'))
+    assert.ok(html.includes('id="opt-continue"'))
+    assert.doesNotMatch(html, /opt\.\w+/, 'no raw i18n keys')
+  }
+  assert.equal(DICT.zh['opt.ownAnswer'], '请输入您的想法')
+  assert.equal(DICT.zh['opt.answerPlaceholder'], '请输入您的想法')
+  // 没有有效问题时不渲染问题区；其它类型不受影响。
+  assert.equal(optQuestionsHtml([{text: ''}]), '')
+  assert.doesNotMatch(optResultHtml({type: 'clarify', questions: []}), /opt-questions/)
+  assert.doesNotMatch(optResultHtml({type: 'one_click', text: 'x', questions: ['Q?']}), /opt-questions/)
+})
+
+test('clarify answers: options and custom input are exclusive and collected as "question：answer"', () => {
+  let p = {choice: null, custom: '', open: false}
+  p = optPick(p, {type: 'own'})
+  assert.deepEqual(p, {choice: null, custom: '', open: true})
+  p = optPick(p, {type: 'input', value: 'my idea'})
+  assert.deepEqual(p, {choice: null, custom: 'my idea', open: true})
+  // 选中选项：清空并收起自定义输入。
+  p = optPick(p, {type: 'choice', value: 1})
+  assert.deepEqual(p, {choice: 1, custom: '', open: false})
+  // 再点同一选项取消选中。
+  assert.deepEqual(optPick(p, {type: 'choice', value: 1}), {choice: null, custom: '', open: false})
+  // 打字取消选项；清空输入不会恢复也不会误清选项。
+  assert.deepEqual(optPick(p, {type: 'input', value: 'x'}), {choice: null, custom: 'x', open: true})
+  assert.deepEqual(optPick(p, {type: 'input', value: ''}), {choice: 1, custom: '', open: true})
+  assert.equal(optPick(p, {type: 'unknown'}), p)
+  const qs = [{text: 'Tone?', options: ['Formal', 'Casual']}, 'Audience?', {text: 'Length?', options: ['Short']}, {text: 'Extra?'}]
+  assert.deepEqual(optAnswers(qs, [{choice: 1, custom: ''}, {choice: null, custom: '  devs  '}, {choice: null, custom: '   '}, {}]), ['Tone?：Casual', 'Audience?：devs'])
+  assert.deepEqual(optAnswers(qs, []), [])
+  // 选项越界时退回自定义输入。
+  assert.deepEqual(optAnswers(qs, [{choice: 5, custom: 'own'}]), ['Tone?：own'])
+  // DOM 接线：按题目顺序收集、空答案提示、Enter 只在回答框内触发继续，合成输入期间不触发。
+  const app = stripJsComments(readFileSync(join(here, 'public/app.js'), 'utf8'))
+  assert.ok(app.includes('const added=optAnswers(qs,picks)'))
+  assert.ok(app.includes("if(!added.length)return status(t('opt.answerRequired'),true)"))
+  assert.ok(app.includes('opt.answers=opt.answers.concat(added)'))
+  assert.ok(app.includes("if(e.key==='Enter'&&!e.isComposing&&e.target.matches?.('[data-q]')){e.preventDefault();$('opt-continue')?.click()}"))
+  assert.ok(app.includes("picks[i]=optPick(picks[i],{type:'choice',value:Number(b.dataset.choice)})"))
+  assert.ok(app.includes("picks[i]=optPick(picks[i],{type:'input',value:input.value})"))
+  assert.ok(app.includes("b.setAttribute('aria-pressed',String(Number(b.dataset.choice)===p.choice))"))
+  // 克制的样式：浅色边框胶囊、选中轻微高亮、可换行；hidden 生效。
+  const css = readFileSync(join(here, 'public/style.css'), 'utf8')
+  assert.match(css, /\.opt-choices\{display:flex;flex-wrap:wrap/)
+  assert.match(css, /\.opt-choice\{border:1px solid var\(--line\)/)
+  assert.match(css, /\.opt-choice\[aria-pressed=true\]\{/)
+  assert.match(css, /\.opt-questions \[hidden\]\{display:none\}/)
+  // 新增键 en/zh 对等。
+  for (const k of ['opt.ownAnswer', 'ctx.levelOk', 'ctx.levelHigh']) {
+    assert.ok(Object.hasOwn(DICT.en, k) && Object.hasOwn(DICT.zh, k), k)
+    assert.equal(HAN.test(DICT.en[k]), false, k)
+  }
 })
 
 test('compress to summary previews in a dialog, saves the edited text and refreshes', async ctx => {

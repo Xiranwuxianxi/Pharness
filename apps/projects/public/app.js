@@ -50,6 +50,61 @@ function payload(op,extra={}){
 }
 let pollTimer,composing=false
 function pending(){return state.messages?.some(m=>m.role==='pending')}
+export const QUEUE_DELAY_MS=3000
+let messageQueue=[],queueId=0,queueTimer,dispatching=false,confirmingSend=false,renderedSeq=0
+const chatContext=()=>({scope:solo()?'standalone':'project',project:solo()?undefined:state.current?.id,chat:state.thread?.id})
+const sameChat=(a,b)=>a.scope===b.scope&&a.project===b.project&&a.chat===b.chat
+const currentQueue=()=>messageQueue.filter(item=>sameChat(item,chatContext()))
+function dropQueue(context=chatContext()){
+ messageQueue=messageQueue.filter(item=>!sameChat(item,context))
+ clearTimeout(queueTimer)
+}
+export function queueListHtml(items){
+ if(!items.length)return ''
+ return '<small class="queue-note">'+escape(t('chat.queuedNote'))+'</small><ul class="message-queue">'+items.map(item=>
+  '<li><span title="'+escape(item.text)+'">'+escape(item.text)+'</span>'+btn('queueRemove','×','','queue-remove',Number(item.id),t('chat.queueRemove'))+'</li>').join('')+'</ul>'
+}
+function flushQueue(){
+ clearTimeout(queueTimer)
+ if(dispatching||busy||confirmingSend||renderedSeq!==seq||activeKb||mode!=='chat'||view!==state.view||!$('draft'))return
+ if(!state.thread||state.thread.archived||state.thread.kind==='bot'){dropQueue();return}
+ const item=currentQueue()[0]
+ if(!item)return
+ const delay=item.queuedAt+QUEUE_DELAY_MS-Date.now()
+ if(delay>0){queueTimer=setTimeout(flushQueue,delay);return}
+ if(pending()||anyDialogOpen())return
+ dispatching=true
+ messageQueue=messageQueue.filter(entry=>entry.id!==item.id)
+ sendMessage(item,true).catch(fail).finally(()=>{dispatching=false;flushQueue()})
+}
+// Both direct sends and queued sends use the captured conversation and assistant.
+async function sendMessage(item,queued=false){
+ const {scope,project,chat,text,agent}=item,ticket=seq
+ const draft=queued?$('draft')?.value:null
+ busy=true
+ $('draft').disabled=true
+ updateComposer()
+ $('saving').textContent=agent?t('chat.dispatching'):t('chat.savingDraft')
+ try{
+  await draftSave
+  await rpc({...payload(agent?'ask':'message',{text,agent}),scope,project,chat})
+  // Sending clears the server draft; retain anything typed after enqueueing.
+  if(queued&&draft!=null)await rpc({op:'draft',scope,project,chat,text:draft})
+  if(sameChat(item,chatContext()))q=''
+ }finally{
+  try{
+   if(ticket===seq&&sameChat(item,chatContext())){
+    renderedSeq=-1
+    await refresh(project,false,chat)
+   }
+  }finally{
+   busy=false
+   updateComposer()
+   if(sameChat(item,chatContext())&&!anyDialogOpen())$('draft')?.focus()
+   flushQueue()
+  }
+ }
+}
 function assistantLabel(id){if(id==='api-auto')return t('assistant.autoRoute');return agents.find(a=>a.id===id)?.label||id}
 function schedulePoll(){
  clearTimeout(pollTimer)
@@ -71,6 +126,7 @@ function schedulePoll(){
     log.innerHTML=messages()
     if(follow)log.scrollTop=log.scrollHeight
     updateComposer()
+    flushQueue()
    }
   }catch(e){if(ticket===seq)fail(e)}
   finally{if(ticket===seq)schedulePoll()}
@@ -79,6 +135,7 @@ function schedulePoll(){
 async function refresh(p=state.current?.id,keep=false,chat){
  const ticket=++seq
  clearTimeout(pollTimer)
+ clearTimeout(queueTimer)
  await draftSave
  if(view==='standalone'&&mode==='board')mode='chat'
  const query=mode==='board'?'':q
@@ -125,6 +182,10 @@ async function refresh(p=state.current?.id,keep=false,chat){
   desktopChat=chatId;desktopQueue=[];desktopShownId=null
   if($('desktop-confirm').open)$('desktop-confirm').close()
  }
+ renderedSeq=ticket
+ if(state.thread?.archived||state.thread?.kind==='bot')dropQueue()
+ maybeChooseLanguage()
+ flushQueue()
  loadDesktop()
 }
 function card(task){
@@ -153,8 +214,18 @@ function updateComposer(){
  if(!$('draft'))return
  const waiting=pending()
  const save=document.querySelector('[data-go=save]')
- save.disabled=busy||waiting
- $('saving').textContent=waiting?t('chat.waitingNote'):(selected==='api-auto'?t('chat.autoRouteNote'):selected?t('chat.singleInputNote'):t('chat.localSaveNote'))
+ save.disabled=busy
+ $('draft').disabled=busy
+ // 模式说明（自动路由/单条/本地）不再常驻 #saving，改作助手按钮的悬停提示（agentsButtonHtml）；这里只显示等待等临时状态。
+ $('saving').textContent=waiting?t('chat.waitingNote'):''
+ const queue=$('message-queue')
+ if(queue)queue.innerHTML=queueListHtml(currentQueue())
+}
+// 助手按钮：可见文字是助手名，title/aria-label 附带当前模式说明。thread() 渲染和切换助手后的 outerHTML 替换共用。
+export function agentsButtonHtml(sel=selected){
+ const label=assistantLabel(sel)||t('assistant.localNote')
+ const note=sel==='api-auto'?t('chat.autoRouteNote'):sel?t('chat.singleInputNote'):t('chat.localSaveNote')
+ return btn('agents',label,'team','','',label+' · '+note)
 }
 // Bot 长会话（thread.kind==='bot'）在头部换成 Bot 标识、名称、状态与快捷操作；普通对话不变。
 export function thread(st=state){
@@ -165,17 +236,32 @@ export function thread(st=state){
  const dir=sa?'<button type="button" class="path thread-dir" data-go="workdir" title="'+escape(t('workspace.workdirHint'))+'">'+icon('folder')+'<span>'+escape(th.workdir||t('workspace.setWorkdir'))+'</span></button>':''
  // 普通对话（非 Bot、未归档）：独立对话可并入项目，项目对话可移出项目。
  const move=bot||th.archived?'':sa?btn('chatToProject',t('move.toProject'),'folder','small move-btn'):btn('chatToStandalone',t('move.toStandalone'),'folder','small move-btn')
- return '<div class="thread'+(bot?' bot-thread':'')+'"><header>'+(bot?botHeaderHtml(st,botUi.bots,botUi.busy):'<strong>'+escape(th.title)+'</strong>')+dir+move+btn('pin',th.pin?t('chat.unpin'):t('chat.pin'))+btn('rename',t('chat.rename'))+btn('archive',t('chat.archive'))+btn('export',t('common.export'))+btn('delete',t('common.delete'),'','danger')+'</header>'+contextPanelHtml(st,ctxOpen)+'<div id="log" role="log">'+messages(st)+'</div>'+
- (th.archived?'':('<div class="compose"><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><header>'+btn('agents',assistantLabel(selected)||t('assistant.localNote'),'team')+btn('optimize',t('chat.optimize'),'wand','','',t('chat.optimizeHint'))+'<small id="saving"></small>'+btn('save',selected?t('chat.ask'):t('common.save'),'send','primary')+'</header></div>'))+'</div>'
+ return '<div class="thread'+(bot?' bot-thread':'')+'"><header>'+(bot?botHeaderHtml(st,botUi.bots,botUi.busy):'<strong>'+escape(th.title)+'</strong>')+dir+move+btn('pin',th.pin?t('chat.unpin'):t('chat.pin'))+btn('rename',t('chat.rename'))+btn('archive',t('chat.archive'))+btn('export',t('common.export'))+btn('delete',t('common.delete'),'','danger')+'</header><div id="log" role="log">'+messages(st)+'</div>'+
+ (th.archived?'':('<div class="compose"><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="message-queue" aria-live="polite"></div><header>'+agentsButtonHtml(selected)+btn('optimize',t('chat.optimize'),'wand','','',t('chat.optimizeHint'))+'<small id="saving"></small>'+contextPanelHtml(st,ctxOpen)+btn('save',selected?t('chat.ask'):t('common.save'),'send','primary')+'</header></div>'))+'</div>'
 }
-// 「本轮上下文」面板：展示摘要、实际带入的最近消息与用量。摘要与消息都按不可信文本转义。
+// 「本轮上下文」：发送按钮旁的小圆环（<summary>），点击展开靠近输入框的浮层（.ctx-body）。
+// 圆环颜色三档：正常 ctx-ok（蓝）、status.shouldWarn 时 ctx-mid（琥珀）、overBudget 或用量比 ≥ 0.9 时 ctx-high（红）。
+// 用量文字不常驻，只放在圆环 title/aria-label 和展开后的面板首行。摘要与消息都按不可信文本转义。
+export function ctxLevel(status={},ratio=0){
+ if(status.overBudget||ratio>=0.9)return 'high'
+ return status.shouldWarn?'mid':'ok'
+}
+export function ctxRingSvg(ratio){
+ const pct=Math.round(Math.min(1,Math.max(0,Number(ratio)||0))*1000)/10
+ return '<svg class="ctx-ring-svg" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><circle class="ctx-ring-track" cx="10" cy="10" r="8" pathLength="100"/>'+
+  '<circle class="ctx-ring-bar" cx="10" cy="10" r="8" pathLength="100" stroke-dasharray="'+pct+' 100" transform="rotate(-90 10 10)"/></svg>'
+}
 const oneLine=(s,max=240)=>{const v=String(s??'').replace(/\s+/g,' ').trim();return v.length>max?v.slice(0,max)+'…':v}
 export function contextPanelHtml(st,open=false){
  const th=st?.thread,ctx=st?.context
  if(!th||!ctx)return ''
  const meta=ctx.meta||{},status=ctx.status||{},sum=st.summary,list=ctx.messages||[]
  const roleLabel=r=>r==='user'?t('chat.role.user'):assistantLabel(r)
- const usage=t('ctx.usage',{used:meta.used??status.used??0,budget:meta.budget??status.budget??0})
+ const used=Number(meta.used??status.used??0)||0,budget=Number(meta.budget??status.budget??0)||0
+ const usage=t('ctx.usage',{used,budget})
+ const ratio=Number.isFinite(status.ratio)?status.ratio:budget>0?used/budget:0
+ const level=ctxLevel(status,ratio)
+ const ringLabel=t('ctx.title')+' · '+usage+' · '+t(level==='high'?'ctx.levelHigh':level==='mid'?'ctx.nearLimit':'ctx.levelOk')
  const flag=status.shouldWarn?'<b class="ctx-flag">'+escape(t('ctx.nearLimit'))+'</b>':''
  const notes=[]
  if(meta.droppedCount>0)notes.push(t('ctx.dropped',{count:meta.droppedCount}))
@@ -188,7 +274,8 @@ export function contextPanelHtml(st,open=false){
  const hasMessages=(st.messages||[]).some(m=>m.role!=='pending'&&m.role!=='error')
  const actions=th.archived?'':(hasMessages?btn('ctxCompress',t('ctx.compress'),'','small','',t('ctx.compressHint')):'')+
   (sum?btn('ctxEdit',t('ctx.editSummary'),'','small')+btn('ctxCarry',t('ctx.carry'),'','small','',t('ctx.carryHint'))+btn('ctxRemove',t('ctx.removeSummary'),'','small danger'):'')
- return '<details class="ctx-panel" id="ctx-panel"'+(open?' open':'')+'><summary><span>'+escape(t('ctx.title'))+'</span>'+flag+'<small>'+escape(usage)+'</small></summary><div class="ctx-body">'+warn+
+ return '<details class="ctx-panel" id="ctx-panel"'+(open?' open':'')+'><summary class="ctx-ring ctx-'+level+'" title="'+escape(ringLabel)+'" aria-label="'+escape(ringLabel)+'">'+ctxRingSvg(ratio)+'</summary>'+
+  '<div class="ctx-body"><p class="ctx-head"><span>'+escape(t('ctx.title'))+'</span>'+flag+'<small class="ctx-usage">'+escape(usage)+'</small></p>'+warn+
   '<section class="ctx-part"><h3>'+escape(t('ctx.summaryHeading'))+'</h3>'+summary+'</section>'+
   '<section class="ctx-part"><h3>'+escape(t('ctx.messagesHeading',{count:list.length}))+'</h3>'+(items?'<ol class="ctx-messages">'+items+'</ol>':'<small>'+escape(t('ctx.noMessages'))+'</small>')+'</section>'+
   (notes.length?'<ul class="ctx-notes">'+notes.map(n=>'<li>'+escape(n)+'</li>').join('')+'</ul>':'')+
@@ -301,6 +388,7 @@ const ctxActions=contextActions({
  rpc,state:()=>state,tell,ask:askConfirm,dialog:summaryDialog,
  refresh:chat=>refresh(state.current?.id,false,chat),
  afterNew:async({chat,standalone})=>{
+  dropQueue()
   if(standalone){section='conversations';view='standalone'}
   mode='chat';q='';composing=false
   await refresh(state.current?.id,false,chat)
@@ -1153,11 +1241,50 @@ function dismissDesktopConfirm(){
  $('desktop-confirm').close()
  showDesktopConfirm()
 }
-export function anyDialogOpen(){return ['dialog','settings','optimize-dialog','desktop-confirm','confirm-dialog','desktop-onboard','summary-dialog','backup-dialog','backup-result','bot-overview','bot-edit','bot-runs','chat-search'].some(id=>$(id)?.open)}
+export function anyDialogOpen(){return ['dialog','settings','optimize-dialog','desktop-confirm','confirm-dialog','desktop-onboard','summary-dialog','backup-dialog','backup-result','bot-overview','bot-edit','bot-runs','chat-search','lang-choice'].some(id=>$(id)?.open)}
+let langPromptShown=false
+export function langChoiceHtml(selected){
+ const lang=selected==='zh'?'zh':'en'
+ return '<form><header><h2 id="lang-choice-title">'+escape(t('lang.title'))+'</h2></header><p>'+escape(t('lang.subtitle'))+'</p><fieldset class="lang-options"><legend>'+escape(t('lang.title'))+'</legend>'+
+  ['zh','en'].map(id=>'<label><input type="radio" name="lang" value="'+id+'"'+(lang===id?' checked':'')+'><span lang="'+id+'">'+escape(t('lang.'+id))+'</span></label>').join('')+
+  '</fieldset><small id="lang-choice-error" class="danger" role="alert"></small><footer><button type="submit" class="primary">'+escape(t('lang.continue'))+'</button></footer></form>'
+}
+function maybeChooseLanguage(){
+ if(state.settings?.langChosen!==false||langPromptShown||anyDialogOpen())return
+ const d=document.createElement('dialog')
+ d.id='lang-choice'
+ d.setAttribute('aria-labelledby','lang-choice-title')
+ d.setAttribute('closedby','none')
+ d.innerHTML=langChoiceHtml(globalThis.navigator?.language?.toLowerCase().startsWith('zh')?'zh':'en')
+ d.addEventListener('cancel',e=>e.preventDefault())
+ d.addEventListener('submit',async e=>{
+  e.preventDefault()
+  const form=d.querySelector('form'),controls=[...form.querySelectorAll('input,button')]
+  if(controls.some(el=>el.disabled))return
+  const lang=form.querySelector('input:checked').value
+  controls.forEach(el=>el.disabled=true)
+  $('lang-choice-error').textContent=''
+  try{
+   const result=await rpc({op:'setLang',lang})
+   setLangValue(result?.settings?.lang??lang)
+   applyDocumentLang()
+   state.settings.lang=getLang()
+   state.settings.langChosen=true
+   rerenderCurrentView()
+   d.close()
+   maybeOnboard()
+  }catch(e){$('lang-choice-error').textContent=t('lang.error')}
+  finally{controls.forEach(el=>el.disabled=false)}
+ })
+ document.body.appendChild(d)
+ d.showModal()
+ langPromptShown=true
+}
 function maybeOnboard(){
+ if(state.settings?.langChosen===false){maybeChooseLanguage();return}
  if(onboardAuto||!desktopAvailable||!desktopState||desktopState.onboarded!==false)return
- onboardAuto=true
  if(anyDialogOpen())return
+ onboardAuto=true
  openOnboard()
 }
 function onboardHtml(){
@@ -1798,7 +1925,7 @@ async function loadAgents(slot){
      selected=desktop?(agents[v.agent-1]?.id||''):''
      const button=document.querySelector('.compose [data-go=agents]')
      if(button){
-       button.outerHTML=btn('agents',assistantLabel(selected)||t('assistant.localNote'),'team')
+       button.outerHTML=agentsButtonHtml(selected)
        document.querySelector('[data-go=save]').outerHTML=btn('save',selected?t('chat.ask'):t('common.save'),'send','primary')
        updateComposer()
      }
@@ -1957,10 +2084,12 @@ async function perform(action,id){
     await refresh(undefined,false,id);break
    }
    await mutate('open',{chat:id});break
- case 'new':case 'fork':await rpc(payload(action,{message:id}));mode='chat';q='';await refresh();$('draft')?.focus();break
+ case 'new':case 'fork':dropQueue();await rpc(payload(action,{message:id}));mode='chat';q='';await refresh();$('draft')?.focus();break
  case 'save':{
-   if(!$('draft')||busy||pending())return
+   if(!$('draft')||busy||confirmingSend||!th||th.archived||(th.kind==='bot'&&pending()))return
    const text=$('draft').value
+   const context=chatContext(),agent=selected,ticket=seq
+   const enqueue=th.kind!=='bot'&&(pending()||currentQueue().length>0)
    if(!text.trim())return
    if(selected&&text.length>16000)return tell(t('chat.tooLong'))
    // 与服务器端校验一致：需要授权且未决定时不能发送，先允许或拒绝。
@@ -1968,19 +2097,35 @@ async function perform(action,id){
    if(local&&ac.dir&&ac.mode==='ask'&&ac.decision==='none')return tell(t('chat.needDirAuth'))
    const dirNote=local&&ac.decision==='allow'?t('chat.sendConfirmDirNote',{dir:ac.dir}):''
    const confirmBody=selected==='api-auto'?t('chat.sendConfirmAuto'):t('chat.sendConfirmLocal',{agent:assistantLabel(selected),dirNote})
-   if(selected&&!await askConfirm(t('chat.sendConfirmTitle'),confirmBody,t('chat.sendConfirmOk')))return
-   busy=true;$('draft').disabled=true;updateComposer();$('saving').textContent=selected?t('chat.dispatching'):t('chat.savingDraft')
-   try{
-     await rpc(payload(selected?'ask':'message',{text,agent:selected}))
-     q=''
-   }finally{busy=false;await refresh(state.current?.id,false,th.id);$('draft')?.focus()}
+   if(selected){
+    confirmingSend=true
+    let confirmed
+    try{confirmed=await askConfirm(t('chat.sendConfirmTitle'),confirmBody,t('chat.sendConfirmOk'))}
+    finally{confirmingSend=false}
+    if(!confirmed){flushQueue();return}
+   }
+   if(busy||ticket!==seq||!sameChat(context,chatContext())){flushQueue();return}
+   if(th.kind==='bot'&&pending())return
+   if(enqueue||(th.kind!=='bot'&&(pending()||currentQueue().length>0))){
+    messageQueue.push({...context,id:++queueId,text,agent,queuedAt:Date.now()})
+    $('draft').value='';th.draft=''
+    const msg={op:'draft',...context,text:''}
+    draftSave=draftSave.then(()=>rpc(msg)).catch(fail)
+    updateComposer()
+    await draftSave
+    flushQueue()
+   }else await sendMessage({...context,text,agent})
    break}
+ case 'queueRemove':
+   messageQueue=messageQueue.filter(item=>item.id!==id||!sameChat(item,chatContext()))
+   updateComposer();flushQueue();break
  case 'pin':await mutate('pin');break
- case 'archive':await rpc(payload('archive'));q='';await refresh();tell(t('chat.archivedToast'));break
+ case 'archive':dropQueue();await rpc(payload('archive'));q='';await refresh();tell(t('chat.archivedToast'));break
  case 'archivedRestore':case 'archivedDelete':{
    const {chat,project:proj}=parseArchivedId(id)
    if(!Number.isFinite(chat))break
    if(action==='archivedDelete'&&!await askConfirm(t('chat.deleteTitle'),t('chat.deleteConfirm'),t('common.delete')))break
+    dropQueue({scope:proj==null?'standalone':'project',project:proj??undefined,chat})
    await rpc({op:action==='archivedRestore'?'archive':'delete',project:proj,chat})
    await refresh()
    await loadArchived()
@@ -1992,6 +2137,7 @@ async function perform(action,id){
    modal(t('move.title'),moveFolderHtml(moveFolders(state)),async v=>{
     const path=String(v.path||'').trim()||String(v.existing||'').trim()
     if(!path)throw Error(t('move.empty'))
+     dropQueue()
     const r=await rpc({op:'chatToProject',chat:chatId,path})
     await switchScope('project',r.project,'projects')
     section='projects';mode='chat';q='';composing=false
@@ -2003,6 +2149,7 @@ async function perform(action,id){
  case 'chatToStandalone':{
    if(!th||th.kind==='bot'||solo()||!state.current)break
    const chatId=th.id
+    dropQueue()
    await rpc({op:'chatToStandalone',project:state.current.id,chat:chatId})
    section='conversations';view='standalone';mode='chat';q='';composing=false
    await rpc({op:'open',chat:chatId}).catch(()=>{})
@@ -2014,6 +2161,7 @@ async function perform(action,id){
  case 'openSearchResult':{
    const {chat,project:proj}=parseArchivedId(id)
    if(!Number.isFinite(chat))break
+    dropQueue()
    chatSearchKeepFocus=true
    $('chat-search')?.close()
    if(proj!=null){
@@ -2028,7 +2176,7 @@ async function perform(action,id){
    $('draft')?.focus()
    break}
  case 'rename':modal(t('chat.renameTitle'),field(t('task.titleField'),'title',th.title),v=>mutate('rename',v));break
- case 'delete':if(await askConfirm(t('chat.deleteTitle'),t('chat.deleteConfirm'),t('common.delete')))await mutate('delete');break
+ case 'delete':if(await askConfirm(t('chat.deleteTitle'),t('chat.deleteConfirm'),t('common.delete'))){dropQueue();await mutate('delete')}break
  case 'export':{
    modal(t('chat.exportTitle'),choice(t('chat.exportFormat'),'format',['Markdown (.md)','JSON (.json)'],0)+'<small>'+escape(t('chat.exportNote'))+(desktop?escape(t('chat.exportDesktopNote')):'')+'</small>',v=>exportChat(v.format==='1'),t('common.export'))
    break}
@@ -2090,7 +2238,7 @@ async function perform(action,id){
  case 'ctxEdit':ctxActions.edit();break
  case 'ctxRemove':await ctxActions.remove();break
  case 'ctxCarry':await ctxActions.carry(document.querySelector('[data-go=ctxCarry]'));break
- case 'newStandalone':await rpc({op:'newStandalone'});section='conversations';view='standalone';mode='chat';q='';await refresh();$('draft')?.focus();break
+ case 'newStandalone':dropQueue();await rpc({op:'newStandalone'});section='conversations';view='standalone';mode='chat';q='';await refresh();$('draft')?.focus();break
  case 'workdir':
    modal(t('workdir.title'),field(t('workdir.field'),'path',th.workdir||'')+btn('pick',t('common.browseFolder'),'folder')+
     '<small>'+escape(t('workdir.note',{boundary:t('perm.boundary')}))+'</small>',async v=>{
@@ -2198,13 +2346,48 @@ async function perform(action,id){
 // 只编辑提示词，不执行原任务；采用到草稿走现有 draft op 的保存逻辑，不自动发送。
 const opt={text:'',context:'',mode:'one_click',answers:[],result:null,confirmed:false,busy:false}
 const optTypeLabel=type=>{const k='opt.label.'+type,v=t(k);return v===k?type:v}
-function optResultHtml(r){
+// 澄清问题统一成 {text, options[]}；兼容老的字符串项，丢掉空问题与空选项。
+export function normalizeQuestions(list){
+ return (Array.isArray(list)?list:[]).map(q=>{
+  const o=typeof q==='string'?{text:q}:q&&typeof q==='object'?q:{}
+  const options=(Array.isArray(o.options)?o.options:[]).map(x=>typeof x==='string'?x.trim():'').filter(Boolean)
+  return {text:String(o.text??'').trim(),options}
+ }).filter(q=>q.text)
+}
+// 单题作答状态：选项与自定义输入互斥。选中选项会清空并收起输入；输入内容会取消选项；再点同一选项取消选中。
+export function optPick(p={choice:null,custom:'',open:false},a={}){
+ if(a.type==='choice')return p.choice===a.value?{...p,choice:null}:{choice:a.value,custom:'',open:false}
+ if(a.type==='own')return {...p,open:true}
+ if(a.type==='input'){const custom=String(a.value??'');return {choice:custom?null:p.choice,custom,open:true}}
+ return p
+}
+// 按题目顺序收集「问题：答案」；有选中项用选项文本，否则用输入内容（trim），空的跳过。
+export function optAnswers(questions,picks=[]){
+ return normalizeQuestions(questions).map((q,i)=>{
+  const p=picks[i]||{}
+  const a=p.choice!=null&&q.options[p.choice]!=null?q.options[p.choice]:String(p.custom??'').trim()
+  return a?q.text+'：'+a:''
+ }).filter(Boolean)
+}
+export function optQuestionsHtml(questions){
+ const qs=normalizeQuestions(questions)
+ if(!qs.length)return ''
+ const own=t('opt.ownAnswer'),ph=t('opt.answerPlaceholder')
+ return '<div class="opt-questions"><strong>'+escape(t('opt.questions'))+'</strong>'+qs.map((q,i)=>{
+  const has=q.options.length>0
+  const choices=has?'<div class="opt-choices">'+q.options.map((o,j)=>'<button type="button" class="opt-choice" data-qi="'+i+'" data-choice="'+j+'" aria-pressed="false">'+escape(o)+'</button>').join('')+
+   '<button type="button" class="opt-own" data-qi="'+i+'" data-own="1" aria-expanded="false">'+escape(own)+'</button></div>':''
+  return '<div class="opt-q" data-qi="'+i+'" role="group" aria-label="'+escape(q.text)+'"><span class="opt-q-text">'+escape(q.text)+'</span>'+choices+
+   '<input class="opt-own-input" data-q="'+i+'" maxlength="2000" placeholder="'+escape(ph)+'" aria-label="'+escape(q.text)+'"'+(has?' hidden':'')+'></div>'
+ }).join('')+'<button type="button" id="opt-continue" class="primary">'+escape(t('opt.continueBtn'))+'</button></div>'
+}
+export function optResultHtml(r){
   const parts=['<b class="opt-type">'+escape(optTypeLabel(r.type))+'</b>']
   if(r.type==='keep')parts.push('<div class="opt-preview">'+escape(opt.text)+'</div><small>'+escape(t('opt.keepNote'))+'</small>')
   else if(r.text)parts.push('<textarea id="opt-out" readonly>'+escape(r.text)+'</textarea>')
   if(r.assumptions?.length)parts.push('<div class="opt-list'+(r.sources?.length?' opt-facts':'')+'"><strong>'+escape(r.sources?.length?t('opt.assumptionsWithSources'):t('opt.assumptions'))+'</strong><ul>'+r.assumptions.map(x=>'<li>'+escape(x)+'</li>').join('')+'</ul></div>')
   if(r.missing?.length)parts.push('<div class="opt-list"><strong>'+escape(t('opt.missing'))+'</strong><ul>'+r.missing.map(x=>'<li>'+escape(x)+'</li>').join('')+'</ul></div>')
-  if(r.type==='clarify'&&r.questions?.length)parts.push('<div class="opt-questions"><strong>'+escape(t('opt.questions'))+'</strong>'+r.questions.map((question,i)=>'<label>'+escape(question)+'<input data-q="'+i+'" maxlength="2000" placeholder="'+escape(t('opt.answerPlaceholder'))+'"></label>').join('')+'<button type="button" id="opt-continue" class="primary">'+escape(t('opt.continueBtn'))+'</button></div>')
+  if(r.type==='clarify'){const qh=optQuestionsHtml(r.questions);if(qh)parts.push(qh)}
   if(r.sources?.length)parts.push('<div class="opt-sources"><strong>'+escape(t('opt.sourcesHeading'))+'</strong><ul>'+r.sources.map(s=>'<li><a href="'+escape(s.url)+'" target="_blank" rel="noopener noreferrer">'+escape(s.title||s.url)+'</a><small>'+escape(s.url)+'</small></li>').join('')+'</ul><label class="opt-confirm"><input type="checkbox" id="opt-confirm"> '+escape(t('opt.sourcesConfirm'))+'</label></div>')
   return parts.join('')
 }
@@ -2242,9 +2425,34 @@ function openOptimizer(){
    $('opt-apply').disabled=!canApply()
    const confirm=$('opt-confirm')
    if(confirm)confirm.onchange=()=>{opt.confirmed=confirm.checked;$('opt-apply').disabled=!canApply()}
+   const qs=r.type==='clarify'?normalizeQuestions(r.questions):[]
+   const picks=qs.map(()=>({choice:null,custom:'',open:false}))
+   const box=$('opt-result')
+   const sync=i=>{
+    const q=box.querySelector('.opt-q[data-qi="'+i+'"]'),p=picks[i]
+    if(!q)return
+    q.querySelectorAll('[data-choice]').forEach(b=>b.setAttribute('aria-pressed',String(Number(b.dataset.choice)===p.choice)))
+    const own=q.querySelector('[data-own]'),input=q.querySelector('[data-q]')
+    if(own){own.setAttribute('aria-expanded',String(p.open));own.hidden=p.open;input.hidden=!p.open}
+    if(input.value!==p.custom)input.value=p.custom
+   }
+   box.onclick=e=>{
+    const b=e.target.closest?.('[data-choice],[data-own]')
+    if(!b||!box.contains(b))return
+    const i=Number(b.dataset.qi)
+    if(!picks[i])return
+    if(b.dataset.own){picks[i]=optPick(picks[i],{type:'own'});sync(i);box.querySelector('[data-q="'+i+'"]')?.focus()}
+    else{picks[i]=optPick(picks[i],{type:'choice',value:Number(b.dataset.choice)});sync(i)}
+   }
+   box.oninput=e=>{
+    const input=e.target.closest?.('[data-q]')
+    const i=Number(input?.dataset.q)
+    if(!input||!picks[i])return
+    picks[i]=optPick(picks[i],{type:'input',value:input.value});sync(i)
+   }
    const cont=$('opt-continue')
    if(cont)cont.onclick=()=>{
-    const added=[...d.querySelectorAll('[data-q]')].map(x=>x.value.trim()).filter(Boolean)
+    const added=optAnswers(qs,picks)
     if(!added.length)return status(t('opt.answerRequired'),true)
     opt.answers=opt.answers.concat(added)
     submit()
@@ -2322,6 +2530,7 @@ function search(input){
 }
 if(typeof document!=='undefined')bindUi()
 function bindUi(){
+document.addEventListener('close',()=>{maybeChooseLanguage();maybeOnboard();flushQueue()},true)
 document.addEventListener('keydown',e=>{
  if(e.key==='Escape'&&$('settings').open&&!document.querySelector('dialog:modal'))closeSettings()
 })
@@ -2359,6 +2568,13 @@ document.addEventListener('submit',e=>{
 })
 // 记住「本轮上下文」面板的展开状态，刷新重绘后保持。toggle 不冒泡，用捕获阶段监听。
 document.addEventListener('toggle',e=>{if(e.target?.id==='ctx-panel')ctxOpen=e.target.open},true)
+// 上下文浮层：点击浮层外或在浮层内按 Esc 收起（对话框打开时不处理，避免和对话框交互冲突）。
+document.addEventListener('click',e=>{const p=$('ctx-panel');if(p?.open&&e.target?.isConnected&&!p.contains(e.target)&&!document.querySelector('dialog[open]'))p.open=false})
+document.addEventListener('keydown',e=>{
+ if(e.key!=='Escape')return
+ const p=e.target?.closest?.('#ctx-panel')
+ if(p?.open){p.open=false;p.querySelector('summary')?.focus()}
+})
 document.addEventListener('compositionstart',e=>{if(e.target.id==='query')composing=true})
 document.addEventListener('compositionend',e=>{
  if(e.target.id!=='query')return
@@ -2384,7 +2600,7 @@ document.addEventListener('change',e=>{
   rpc({op:'setLang',lang:next}).then(r=>{
    setLangValue(r?.settings?.lang??next)
    applyDocumentLang()
-   if(state.settings)state.settings.lang=getLang()
+   if(state.settings){state.settings.lang=getLang();state.settings.langChosen=true}
    rerenderCurrentView()
    if($('settings').open)openSettings(settingsTab)
   }).catch(err=>{el.value=prev;fail(err)})
