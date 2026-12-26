@@ -1,7 +1,8 @@
 // Pharness Linux 桌面操控适配器（应用级后台定向输入版）：
 // - X11：wmctrl/xdotool 只读枚举窗口，ImageMagick import/gnome-screenshot/scrot 后台截图，
-//   AT-SPI 界面树与动作/文本写入，python3 ctypes libX11 XSendEvent 后台点击与滚动，
-//   xdotool --window 定向文本与快捷键。
+//   AT-SPI 界面树、动作/文本写入、按坐标点击与滚动（GTK/Qt 等应用会忽略 XSendEvent 合成事件，
+//   所以优先走 AT-SPI，只有目标没有 AT-SPI 时才回退 python3 ctypes libX11 XSendEvent），
+//   xdotool --window 定向文本与快捷键（部分应用会忽略合成按键，属 X11 后台输入的限制）。
 // - Wayland：grim/gnome-screenshot 全屏截图，仅在 python3 + AT-SPI 可用时提供应用级操作；
 //   不支持的能力如实返回 unsupported，绝不回退物理级模拟。
 // 所有外部命令均通过 execFile(cmd, args) 传参，绝不经 shell 拼接用户输入。
@@ -348,6 +349,50 @@ def walk(win, max_depth, max_nodes, target_idx=None, deadline=None):
     visit(win, None, 0)
     return nodes, found[0]
 
+def collect_all(win, max_depth=8, max_nodes=300, deadline=None):
+    out = []
+    stack = [(win, 0)]
+    while stack and len(out) < max_nodes:
+        if deadline and time.monotonic() > deadline:
+            break
+        acc, depth = stack.pop()
+        out.append(acc)
+        if depth >= max_depth:
+            continue
+        cc = 0
+        try:
+            cc = acc.get_child_count()
+        except Exception:
+            cc = 0
+        for k in range(cc - 1, -1, -1):
+            if len(out) >= max_nodes:
+                break
+            try:
+                ch = acc.get_child_at_index(k)
+                if ch:
+                    stack.append((ch, depth + 1))
+            except Exception:
+                continue
+    return out
+
+def node_action(acc):
+    try:
+        act = acc.get_action_iface()
+        if act and act.get_n_actions() > 0:
+            return act
+    except Exception:
+        pass
+    return None
+
+def grab_focus(acc):
+    try:
+        comp = acc.get_component_iface()
+        if comp and comp.grab_focus():
+            return True
+    except Exception:
+        pass
+    return False
+
 def main():
     req = json.loads(sys.argv[1])
     op = req.get('op')
@@ -433,6 +478,81 @@ def main():
             print(json.dumps({'ok': True, 'method': 'coords', 'x': x + w // 2, 'y': y + h // 2}))
             return
         print(json.dumps({'ok': False, 'code': 'background_unsupported', 'message': '目标元素不支持 AT-SPI 点击且无有效坐标'}))
+        return
+
+    if op == 'click_at':
+        px = float(req.get('x'))
+        py = float(req.get('y'))
+        candidates = []
+        for acc in collect_all(win, 8, 300, deadline):
+            x, y, w, h = get_extents(acc)
+            if w <= 0 or h <= 0:
+                continue
+            if x <= px <= x + w and y <= py <= y + h:
+                candidates.append((w * h, acc))
+        candidates.sort(key=lambda item: item[0])
+        for _, acc in candidates:
+            act = node_action(acc)
+            if act:
+                try:
+                    if act.do_action(0):
+                        print(json.dumps({'ok': True, 'method': 'action'}))
+                        return
+                except Exception:
+                    pass
+        for _, acc in candidates:
+            if grab_focus(acc):
+                print(json.dumps({'ok': True, 'method': 'focus'}))
+                return
+        print(json.dumps({'ok': True, 'method': 'none'}))
+        return
+
+    if op == 'scroll':
+        direction = str(req.get('direction') or '')
+        amount = max(1, min(100, int(req.get('amount') or 1)))
+        want_vertical = direction in ('up', 'down')
+        sign = 1 if direction in ('down', 'right') else -1
+        bars = []
+        for acc in collect_all(win, 8, 300, deadline):
+            try:
+                role = (acc.get_role_name() or '').lower()
+            except Exception:
+                role = ''
+            if 'scroll bar' not in role:
+                continue
+            try:
+                val = acc.get_value_iface()
+            except Exception:
+                val = None
+            if not val:
+                continue
+            x, y, w, h = get_extents(acc)
+            bars.append((val, w, h))
+        picked = [b for b in bars if (b[2] > b[1]) == want_vertical] or bars
+        changed = 0
+        for val, _, _ in picked[:2]:
+            try:
+                cur = float(val.get_current_value())
+                lo = float(val.get_minimum_value())
+                hi = float(val.get_maximum_value())
+                try:
+                    step = float(val.get_minimum_increment())
+                except Exception:
+                    step = 0.0
+                if not (step > 0):
+                    step = max(1.0, (hi - lo) / 10.0)
+                nxt = cur + sign * step * amount
+                if nxt < lo:
+                    nxt = lo
+                if nxt > hi:
+                    nxt = hi
+                if abs(nxt - cur) < 1e-9:
+                    continue
+                if val.set_current_value(nxt):
+                    changed += 1
+            except Exception:
+                continue
+        print(json.dumps({'ok': True, 'method': 'value' if changed else 'none'}))
         return
 
     if op == 'type_ref':
@@ -1354,6 +1474,20 @@ export function createAdapter(options = {}) {
 
     const x = parseFiniteCoord(args?.x, 'x')
     const y = parseFiniteCoord(args?.y, 'y')
+    if (deps.atspi) {
+      try {
+        const win = await findX11Window(deps, windowId)
+        if (win) {
+          const res = await runAtspi(
+            {op: 'click_at', pid: win.pid, title: win.title, x, y, maxDepth: 8, maxNodes: 300},
+            timeoutMs
+          )
+          if (res.ok && (res.method === 'action' || res.method === 'focus')) return {ok: true, via: 'atspi'}
+        }
+      } catch {
+        // 目标没有可用的 AT-SPI 元素时回退 XSendEvent。
+      }
+    }
     if (!deps.python3) {
       throw makeError('unsupported', '缺少 python3，无法通过 XSendEvent 执行 X11 后台坐标点击')
     }
@@ -1508,6 +1642,20 @@ export function createAdapter(options = {}) {
     }
 
     const windowId = parseX11WindowId(args?.windowId, true)
+    if (deps.atspi) {
+      try {
+        const win = await findX11Window(deps, windowId)
+        if (win) {
+          const res = await runAtspi(
+            {op: 'scroll', pid: win.pid, title: win.title, direction: rawDir, amount, x: x ?? null, y: y ?? null, maxDepth: 8, maxNodes: 300},
+            timeoutMs
+          )
+          if (res.ok && res.method === 'value') return {ok: true, via: 'atspi'}
+        }
+      } catch {
+        // 目标没有可用的 AT-SPI 滚动条时回退 XSendEvent。
+      }
+    }
     if (!deps.python3) {
       throw makeError('unsupported', '缺少 python3，无法通过 XSendEvent 执行 X11 后台滚动操作')
     }

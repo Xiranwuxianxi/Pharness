@@ -252,6 +252,8 @@ test('linux.mjs：X11 后台定向输入（--window、XSendEvent、focus 不激�
   const calls = []
   let focusedPwd = false
   let editableFallback = false
+  let atspiClickAt = 'none'
+  let atspiScroll = 'none'
   let tmpPngPath = ''
 
   const adapter = createLinuxAdapter({
@@ -290,6 +292,12 @@ test('linux.mjs：X11 后台定向输入（--window、XSendEvent、focus 不激�
         }
         if (req.op === 'click_ref') {
           return {stdout: JSON.stringify({ok: true, method: 'action'})}
+        }
+        if (req.op === 'click_at') {
+          return {stdout: JSON.stringify({ok: true, method: atspiClickAt})}
+        }
+        if (req.op === 'scroll') {
+          return {stdout: JSON.stringify({ok: true, method: atspiScroll})}
         }
         if (req.op === 'type_ref') {
           if (req.ref === '1') {
@@ -334,16 +342,24 @@ test('linux.mjs：X11 后台定向输入（--window、XSendEvent、focus 不激�
   await assert.rejects(() => adapter.click({x: 10, y: 20}), {code: 'invalid_args'})
   await assert.rejects(() => adapter.type({text: 'hi'}), {code: 'invalid_args'})
 
-  // click: ref -> AT-SPI, coords -> XSendEvent
+  // click: ref -> AT-SPI；坐标优先 AT-SPI 命中元素，目标没有 AT-SPI 时回退 XSendEvent
   assert.deepEqual(await adapter.click({windowId: '62914567', ref: '0'}), {ok: true, via: 'atspi'})
   assert.deepEqual(await adapter.click({windowId: '62914567', x: 120, y: 240}), {ok: true, via: 'xsend'})
   const xsendClick = calls.find(([c, a]) => c === 'python3' && a[1] === DEFAULT_X11_XSEND_SCRIPT)
   assert.deepEqual(JSON.parse(xsendClick[1][2]), {op: 'click', windowId: '62914567', button: 1, amount: 1, x: 120, y: 240})
+  atspiClickAt = 'action'
+  assert.deepEqual(await adapter.click({windowId: '62914567', x: 120, y: 240}), {ok: true, via: 'atspi'})
+  atspiClickAt = 'focus'
+  assert.deepEqual(await adapter.click({windowId: '62914567', x: 15, y: 20}), {ok: true, via: 'atspi'})
+  atspiClickAt = 'none'
 
-  // scroll -> XSendEvent button 5
+  // scroll: 优先 AT-SPI 滚动条数值，没有可用滚动条时回退 XSendEvent button 5
   assert.deepEqual(await adapter.scroll({windowId: '62914567', direction: 'down', amount: 4, x: 300, y: 400}), {ok: true, via: 'xsend'})
   const xsendScroll = calls.filter(([c, a]) => c === 'python3' && a[1] === DEFAULT_X11_XSEND_SCRIPT)[1]
   assert.deepEqual(JSON.parse(xsendScroll[1][2]), {op: 'scroll', windowId: '62914567', button: 5, amount: 4, x: 300, y: 400})
+  atspiScroll = 'value'
+  assert.deepEqual(await adapter.scroll({windowId: '62914567', direction: 'down', amount: 4}), {ok: true, via: 'atspi'})
+  atspiScroll = 'none'
 
   // type: AT-SPI 优先，不支持时回退 xdotool type --window <id>
   assert.deepEqual(await adapter.type({windowId: '62914567', text: 'via-atspi'}), {ok: true, via: 'atspi'})
