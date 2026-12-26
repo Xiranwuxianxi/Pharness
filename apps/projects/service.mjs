@@ -355,6 +355,7 @@ export function service(initial,file=storagePath(),options={}){
    if(a.op==='updateExit')return {install:updater.exitPlan({appBundle:typeof a.appBundle==='string'?a.appBundle:null})}
    if(a.op==='modelInfo')return models.info()
    if(a.op==='modelConnect')return models.connect(a)
+   if(a.op==='modelTest')return models.test(a)
    if(a.op==='modelRefresh')return models.refresh(a)
    if(a.op==='modelAdd')return models.add(a)
    if(a.op==='modelUpdate')return models.update(a)
@@ -485,7 +486,7 @@ async function* lines(input){
  if(rest)yield rest
 }
 // Repeats of these must not overlap: a late connect would undo a disconnect, and two pickers would open at once.
-const lanes={modelConnect:'model',modelDisconnect:'model',agents:'agents',pick:'pick',backupExport:'backup',backupPreview:'backup',backupApply:'backup'}
+const lanes={modelConnect:'model',modelTest:'model',modelDisconnect:'model',agents:'agents',pick:'pick',backupExport:'backup',backupPreview:'backup',backupApply:'backup'}
 export async function serve(api,input,output){
  const active=new Set(),tails=new Map()
  function run(msg){

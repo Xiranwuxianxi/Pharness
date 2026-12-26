@@ -454,15 +454,10 @@ export function openStore(file,initial,options={}){
    owned.clear()
    db.close()
  }
+ // 首次只登记初始项目，不注入任何示例任务。
  if(initial)transact(()=>{
    if(one('SELECT id FROM projects LIMIT 1'))return
-   const p=add(initial)
-   const items=[
-    ['验证自动模型路由','区分简单问答、编码和视觉任务。简单任务不额外调用分类模型。',2],
-    ['接入 Cordis、Skills 和 MCP','验证插件生命周期、按需加载和工具授权。',2],
-    ['验证多 Agent 任务协作','共享预算，隔离上下文，避免重复修改和抢占桌面。',1],
-    ['三平台安装与升级测试','在 Windows、macOS、Linux 分别验证安装、重启和数据迁移。',1]]
-   for(const [title,note,rank] of items)run('INSERT INTO tasks(project,title,note,priority,status) VALUES(?,?,?,?,0)',p,title,note,rank)
+   add(initial)
  })
  // 桌面操控的存取。对话只按编号查找，独立对话与项目对话相同。
  const oneOf=(v,list,message)=>{if(!list.includes(v))throw Error(message);return v}
@@ -680,6 +675,26 @@ export function openStore(file,initial,options={}){
        AND (kind IS NULL OR kind='chat') ORDER BY pin DESC,updated DESC,id DESC LIMIT 1) WHERE id=? AND current=?`,p,p,c)
      show(null,c)
      return {project:null,chat:c}
+   }
+   // 全页历史搜索：标题或消息正文匹配；空关键词按最近更新列出普通对话。
+   if(a.op==='searchChats'){
+     const q=String(a.query??'').trim().slice(0,200)
+     const rows=all(`SELECT c.id,c.title,c.updated,c.pin,c.project,p.name AS projectName,
+       (SELECT body FROM messages m WHERE m.chat=c.id AND instr(lower(m.body),lower(?))>0 ORDER BY m.id LIMIT 1) AS hit
+       FROM chats c LEFT JOIN projects p ON p.id=c.project
+       WHERE c.archived=0 AND (c.kind IS NULL OR c.kind='chat')
+         AND (?='' OR instr(lower(c.title),lower(?)) OR EXISTS(SELECT 1 FROM messages m WHERE m.chat=c.id AND instr(lower(m.body),lower(?))))
+       ORDER BY c.pin DESC,c.updated DESC,c.id DESC LIMIT 100`,q,q,q,q)
+     const clip=body=>{
+       if(!body||!q)return ''
+       const text=String(body).replace(/\s+/g,' ').trim()
+       const at=text.toLowerCase().indexOf(q.toLowerCase())
+       if(at<0)return Array.from(text).length>160?Array.from(text).slice(0,160).join('')+'…':text
+       const start=Math.max(0,at-60),end=Math.min(text.length,at+q.length+80)
+       return (start>0?'…':'')+text.slice(start,end)+(end<text.length?'…':'')
+     }
+     return rows.map(r=>({id:r.id,title:r.title,updated:r.updated,pin:r.pin,project:r.project??null,
+       projectName:r.projectName??null,snippet:clip(r.hit)}))
    }
    if(a.op==='state'){
      const projects=all('SELECT id,path,name,permission,(SELECT count(*) FROM tasks WHERE project=projects.id AND status!=2) AS pending FROM projects ORDER BY id')

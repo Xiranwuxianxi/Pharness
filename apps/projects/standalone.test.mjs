@@ -961,3 +961,59 @@ test('浏览器版可管理独立对话与权限，但不能派发本机助手',
   assert.match((await post({op:'ask',chat,agent:'dsh',text:'问'})).error,/桌面版/)
  }finally{child.kill();await exited}
 })
+
+test('全页搜索跨项目与独立对话匹配标题和正文，排除归档与 Bot，返回项目名与片段',t=>{
+ const f=fixture(t)
+ const p=f.call('add',{path:f.a})
+ const pc=f.call('new',{project:p})
+ f.call('message',{project:p,chat:pc,text:'部署脚本\n检查 Nginx 反向代理的缓存配置'})
+ const sa=f.call('newStandalone')
+ f.call('message',{chat:sa,text:'独立对话\n讨论 SQLite WAL 的事务'})
+ const other=f.call('newStandalone')
+ f.call('message',{chat:other,text:'稍后再看\nnginx 归档内容'})
+ f.call('archive',{chat:other})
+ // 直接插入一条 Bot 对话：Bot 不属于普通对话历史，搜索不返回。
+ const write=new DatabaseSync(f.file)
+ write.prepare("INSERT INTO chats(project,title,updated,kind) VALUES(NULL,'Bot 运行日志',?,'bot')").run(Date.now())
+ write.close()
+ // 标题与正文都参与匹配、ASCII 大小写不敏感；带项目归属。
+ const hits=f.call('searchChats',{query:'NGINX'})
+ assert.deepEqual(hits.map(x=>x.id),[pc])
+ assert.equal(hits[0].title,'部署脚本')
+ assert.equal(hits[0].project,p)
+ assert.equal(hits[0].projectName,'项目目录')
+ assert.match(hits[0].snippet,/检查 Nginx 反向代理的缓存配置/)
+ assert.equal(typeof hits[0].updated,'number')
+ assert.deepEqual(f.call('searchChats',{query:'部署脚本'}).map(x=>x.id),[pc])
+ // 独立对话无项目名，正文命中返回所在片段。
+ const solo=f.call('searchChats',{query:'sqlite'})
+ assert.deepEqual(solo.map(x=>x.id),[sa])
+ assert.equal(solo[0].project,null)
+ assert.equal(solo[0].projectName,null)
+ assert.match(solo[0].snippet,/SQLite WAL/)
+ assert.deepEqual(f.call('searchChats',{query:'nginx 归档'}),[])
+ assert.deepEqual(f.call('searchChats',{query:'Bot 运行'}),[])
+ assert.deepEqual(f.call('searchChats',{query:'完全不存在的词'}),[])
+ // 空关键词按置顶与最近更新列出普通对话，不带片段；前后空白裁剪。
+ f.call('pin',{chat:sa})
+ const all=f.call('searchChats',{query:''})
+ assert.deepEqual(all.map(x=>x.id),[sa,pc])
+ assert.ok(all.every(x=>x.snippet===''))
+ assert.deepEqual(f.call('searchChats',{query:'  sqlite  '}).map(x=>x.id),[sa])
+ // 正文命中在长文本中间时截取片段并在两端加省略号。
+ const long='开头'.repeat(40)+'关键词'+'结尾'.repeat(60)
+ const sc=f.call('newStandalone')
+ f.call('message',{chat:sc,text:'长消息\n'+long})
+ const snip=f.call('searchChats',{query:'关键词'}).find(x=>x.id===sc).snippet
+ assert.ok(snip.startsWith('…')&&snip.endsWith('…'))
+ assert.ok(snip.includes('关键词'))
+ // 只有标题命中时没有片段。
+ const tc=f.call('newStandalone')
+ f.call('message',{chat:tc,text:'普通消息'})
+ f.call('rename',{chat:tc,title:'唯一标题词'})
+ const th=f.call('searchChats',{query:'唯一标题词'})
+ assert.deepEqual(th.map(x=>x.id),[tc])
+ assert.equal(th[0].snippet,'')
+ // 超长关键词按 200 字符截断，不影响查询。
+ assert.deepEqual(f.call('searchChats',{query:'x'.repeat(500)}),[])
+})

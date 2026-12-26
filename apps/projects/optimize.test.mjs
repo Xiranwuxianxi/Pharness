@@ -72,7 +72,7 @@ test('clarify 模式经 service 返回 questions，answers 可累积',async t=>{
   t.after(()=>api.close())
   const first=await api.handle({op:'optimizePrompt',text:'帮我做封面',mode:'clarify'})
   assert.equal(first.type,'clarify')
-  assert.deepEqual(first.questions,['封面的标题或主题是什么？'])
+  assert.deepEqual(first.questions,[{text:'封面的标题或主题是什么？',options:[]}])
   const second=await api.handle({op:'optimizePrompt',text:'帮我做封面',mode:'clarify',answers:['主题是春季新品']})
   assert.equal(second.type,'rewrite')
   assert.match(seen[1],/春季新品/)

@@ -55,16 +55,19 @@ test('Import validates folders, deduplicates canonical paths and separates same-
   assert.equal(state().tasks.length,0)
 })
 
-test('The initial roadmap is seeded only once and never copied to a second project', t => {
-  const {b,add,state,call,restart} = fixture(t, true)
-  const {current,tasks} = state()
-  assert.ok(tasks.length > 0)
-  call('removeTask', {project:current.id, id:tasks[0].id})
-  const other = add(b)
+test('Opening a store with an initial folder registers it once without seeding sample tasks', t => {
+  const {b,add,state,restart} = fixture(t, true)
+  const first = state()
+  assert.equal(first.projects.length,1)
+  assert.equal(first.current.id,first.projects[0].id)
+  assert.deepEqual(first.tasks,[])
+  assert.equal(first.projects[0].pending,0)
   restart()
-  assert.equal(state().current.id,other)
+  assert.equal(state().projects.length,1)
   assert.deepEqual(state().tasks,[])
-  assert.deepEqual(state(current.id).tasks,tasks.slice(1))
+  const other = add(b)
+  assert.deepEqual(state().tasks,[])
+  assert.deepEqual(state(other).tasks,[])
 })
 
 test('Chat reads, writes, agent replies and task references cannot cross project boundaries', t => {

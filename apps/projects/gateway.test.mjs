@@ -341,3 +341,44 @@ test('complete without models, 401 expiry and 404 removal reuse the gateway rule
  assert.equal(api.info().connections[0].status,'expired')
  assert.equal(v.map.size,0)
 })
+
+test('modelTest 探测地址与 Key：返回模型数，不保存连接、模型或密钥，失败不改动已保存内容',async()=>{
+ const s=fakeServer(['embedding','alpha-mini','alpha-pro'])
+ const v=fakeVault()
+ const api=gateway(s.fetch,{secrets:v.box})
+ const r=await api.test({endpoint:'https://example.org/v1/',key:'sk-probe'})
+ assert.deepEqual(r,{ok:true,count:2,total:2,sample:['alpha-mini','alpha-pro']})
+ assert.equal(s.calls.length,1)
+ assert.equal(s.calls[0].url,'https://example.org/v1/models')
+ assert.equal(s.calls[0].req.headers.Authorization,'Bearer sk-probe')
+ assert.equal(api.info().connections.length,0)
+ assert.equal(api.info().models.length,0)
+ assert.equal(v.map.size,0)
+ assert.equal(v.removed.length,0)
+ await api.connect({endpoint:'https://example.org/v1',key:'saved'})
+ const before=api.info()
+ // 401/403 只报错，不让已保存连接过期，也不改动模型列表。
+ s.modelStatus=401
+ await assert.rejects(api.test({endpoint:'https://example.org/v1',key:'wrong'}),e=>e.safe&&e.status===401&&/401/.test(e.message)&&!e.expired&&!/wrong/.test(e.message))
+ assert.deepEqual(api.info(),before)
+ assert.deepEqual([...v.map.values()],['saved'])
+ // Key 栏留空沿用已保存的 Key 测试；输入新 Key 也不写入钥匙串。
+ s.modelStatus=200
+ const reused=await api.test({endpoint:'https://example.org/v1'})
+ assert.equal(reused.ok,true)
+ assert.equal(s.calls.at(-1).req.headers.Authorization,'Bearer saved')
+ await api.test({endpoint:'https://example.org/v1',key:'another'})
+ assert.equal(s.calls.at(-1).req.headers.Authorization,'Bearer another')
+ assert.deepEqual([...v.map.values()],['saved'])
+ // 空模型列表、网络失败与格式校验。
+ s.models=[]
+ await assert.rejects(api.test({endpoint:'https://example.org/v1'}),/未发现可用的文本模型/)
+ s.models=['alpha-mini']
+ s.offline=true
+ await assert.rejects(api.test({endpoint:'https://example.org/v1'}),e=>e.safe&&/无法连接模型服务/.test(e.message))
+ s.offline=false
+ await assert.rejects(api.test({endpoint:'http://example.org/v1'}),/HTTPS 或本机回环地址/)
+ await assert.rejects(api.test({endpoint:'not a url'}),/完整的 API 基础地址/)
+ await assert.rejects(api.test({endpoint:'https://example.org/v1',key:'bad\nkey'}),/API Key 格式不正确/)
+ assert.deepEqual(api.info(),before)
+})

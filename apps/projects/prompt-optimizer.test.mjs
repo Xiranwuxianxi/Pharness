@@ -51,11 +51,36 @@ test('parseResult 容忍代码块、前后说明文字与字符串内的大括�
 
 test('clarify 仅 clarify 模式允许；one_click 拒绝 clarify',()=>{
   const raw='{"type":"clarify","text":"","questions":["主题是什么？"]}'
-  assert.deepEqual(parseResult(raw,{mode:'clarify'}),{type:'clarify',text:'',questions:['主题是什么？']})
+  assert.deepEqual(parseResult(raw,{mode:'clarify'}),{type:'clarify',text:'',questions:[{text:'主题是什么？',options:[]}]})
   assert.throws(()=>parseResult(raw),/不允许 clarify/)
   assert.throws(()=>parseResult('{"type":"clarify","text":"","questions":[]}',{mode:'clarify'}),/questions/)
   // clarify 强制 text 为空
-  assert.deepEqual(parseResult('{"type":"clarify","text":"不应保留","questions":["q"]}',{mode:'clarify'}),{type:'clarify',text:'',questions:['q']})
+  assert.deepEqual(parseResult('{"type":"clarify","text":"不应保留","questions":["q"]}',{mode:'clarify'}),{type:'clarify',text:'',questions:[{text:'q',options:[]}]})
+})
+
+test('clarify 问题可带可选答案：统一为 {text, options}，去重、限量、兼容纯文本',()=>{
+  const raw=JSON.stringify({type:'clarify',text:'',questions:[
+    {text:'准备发布到哪个平台？',options:['公众号',' 小红书 ','公众号','','   ']},
+    '封面的标题或主题是什么？',
+    {question:'面向谁？',options:['新手','专业人士']},
+    {text:'还缺什么？',options:42},
+  ]})
+  assert.throws(()=>parseResult(raw,{mode:'clarify'}),/options 必须是字符串数组/)
+  const ok=JSON.stringify({type:'clarify',text:'',questions:[
+    {text:'准备发布到哪个平台？',options:['公众号',' 小红书 ','公众号','','   ', 'a','b','c','d','e']},
+    '封面的标题或主题是什么？',
+    {question:'面向谁？',options:['新手','专业人士']},
+    {text:'  ',options:['空问题忽略']},
+  ]})
+  assert.deepEqual(parseResult(ok,{mode:'clarify'}),{type:'clarify',text:'',questions:[
+    {text:'准备发布到哪个平台？',options:['公众号','小红书','a','b','c','d']},
+    {text:'封面的标题或主题是什么？',options:[]},
+    {text:'面向谁？',options:['新手','专业人士']},
+  ]})
+  const onlyBlank='{"type":"clarify","text":"","questions":[{"text":"  "}]}'
+  assert.throws(()=>parseResult(onlyBlank,{mode:'clarify'}),/非空 questions/)
+  assert.throws(()=>parseResult('{"type":"clarify","text":"","questions":"q"}',{mode:'clarify'}),/questions 格式无效/)
+  assert.throws(()=>parseResult('{"type":"clarify","text":"","questions":[1]}',{mode:'clarify'}),/questions 格式无效/)
 })
 
 test('search 仅 allowSearch 时接受，queries 1–3 条非空且每条不超过 200 字',()=>{

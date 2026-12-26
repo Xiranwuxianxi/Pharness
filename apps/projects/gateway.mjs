@@ -108,6 +108,22 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    keys.set(result.id,{ref,value:Promise.resolve(use)})
    return {...info(),connection:result.id,added:result.added,removed:result.removed}
  }
+ // 导入前测试：只探测地址与 Key，不保存连接、模型或密钥。
+ async function test({endpoint,key}={}){
+   const base=address(endpoint)
+   const typed=String(key??'').trim()
+   if(/[\r\n]/.test(typed)||typed.length>4096)throw Error('API Key 格式不正确')
+   const old=catalog.byBase(base)
+   const use=typed||(old?.secret?await keyFor(old):'')
+   let list
+   try{list=await discover(base,use)}
+   catch(e){
+     if(denied(e))throw safe('模型服务拒绝了这个 Key（HTTP '+e.status+'），已保存的列表未改动。',{status:e.status})
+     throw e
+   }
+   if(!list.length)throw Error('未发现可用的文本模型，请确认接口兼容 /models；已保存的列表未改动')
+   return {ok:true,count:list.length,total:list.length,sample:list.slice(0,5).map(m=>m.id)}
+ }
  // 手动刷新：失败时不改动本地列表。
  async function refresh({connection}={}){
    const c=only(connection)
@@ -244,5 +260,5 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    const body={model:entry.name,messages:[{role:'system',content:system},...messages.map(m=>({role:m.role,content:m.content}))],max_tokens:tokens}
    return chat(entry,c,body,choice,'提示词优化；')
  }
- return {connect,refresh,add,update,remove,disconnect,answer,complete,info}
+ return {connect,test,refresh,add,update,remove,disconnect,answer,complete,info}
 }
