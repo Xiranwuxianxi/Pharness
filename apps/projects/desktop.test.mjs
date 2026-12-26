@@ -86,7 +86,7 @@ test('v2 数据库升级到 v4 保留设置；中途失败整体回滚；重复�
  build(file)
  for(let i=0;i<2;i++){
    const store=openStore(file)
-   assert.deepEqual(store.call({op:'desktopPrefs'}),{desktop:'ask',risk:'guard',image:'redacted',onboarded:false,grants:[],profile:[]})
+   assert.deepEqual(store.call({op:'desktopPrefs'}),{desktop:'ask',risk:'guard',image:'redacted',onboarded:false,closeAction:'minimize',grants:[],profile:[]})
    assert.equal(store.call({op:'state'}).settings.permission,'full')
    store.close()
  }
@@ -105,11 +105,14 @@ test('v2 数据库升级到 v4 保留设置；中途失败整体回滚；重复�
 test('偏好与引导状态：默认值、逐项更新、非法值不生效',async t=>{
  const s=setup(t)
  assert.equal((await s.rpc('desktopState')).onboarded,false)
- assert.deepEqual(await s.rpc('desktopSetPref',{onboarded:true}),{mode:'ask',risk:'guard',image:'redacted',onboarded:true})
- assert.deepEqual(await s.rpc('desktopSetPref',{risk:'ask',image:'off'}),{mode:'ask',risk:'ask',image:'off',onboarded:true})
- assert.deepEqual(await s.rpc('desktopSetPref'),{mode:'ask',risk:'ask',image:'off',onboarded:true})
+ assert.deepEqual(await s.rpc('desktopSetPref',{onboarded:true}),{mode:'ask',risk:'guard',image:'redacted',onboarded:true,closeAction:'minimize'})
+ assert.deepEqual(await s.rpc('desktopSetPref',{risk:'ask',image:'off'}),{mode:'ask',risk:'ask',image:'off',onboarded:true,closeAction:'minimize'})
+ assert.deepEqual(await s.rpc('desktopSetPref'),{mode:'ask',risk:'ask',image:'off',onboarded:true,closeAction:'minimize'})
  for(const bad of [{onboarded:'yes'},{onboarded:1},{mode:'full'},{risk:null},{image:''},{mode:'read',risk:'x'}])
    await assert.rejects(s.rpc('desktopSetPref',bad),/桌面操控设置无效/)
+ await assert.rejects(s.rpc('desktopSetPref',{closeAction:'hide'}),/关闭行为设置无效/)
+ assert.deepEqual(await s.rpc('desktopSetPref',{closeAction:'quit'}),{mode:'ask',risk:'ask',image:'off',onboarded:true,closeAction:'quit'})
+ assert.equal((await s.rpc('desktopState')).closeAction,'quit')
  assert.equal((await s.rpc('desktopState')).mode,'ask')
 })
 

@@ -113,7 +113,7 @@ export function desktop(store,options={}){
  let stopped=false,closed=false,loading,windowCache=null,statusCache=null,server=null,ipcToken='',queue=Promise.resolve()
 
  const adapter=()=>loading??=options.adapter?Promise.resolve(usable(options.adapter)?options.adapter:unsupported):loadAdapter()
- function prefs(){const p=store.call({op:'desktopPrefs'});return {mode:p.desktop,risk:p.risk,image:p.image,onboarded:p.onboarded}}
+ function prefs(){const p=store.call({op:'desktopPrefs'});return {mode:p.desktop,risk:p.risk,image:p.image,onboarded:p.onboarded,closeAction:p.closeAction}}
  const profileValues=()=>store.call({op:'desktopProfileValues'}).values
  // 对话不存在时由存储层抛出「当前对话不存在」。
  function levelOf(chat,mode){
@@ -463,7 +463,7 @@ export function desktop(store,options={}){
  }
 
  // ---- 前端 RPC：返回 undefined 的 op 由 service 交给 store ----
- const publicPrefs=p=>({mode:p.desktop,risk:p.risk,image:p.image,onboarded:p.onboarded})
+ const publicPrefs=p=>({mode:p.desktop,risk:p.risk,image:p.image,onboarded:p.onboarded,closeAction:p.closeAction})
  const ops={
    async desktopState(a){
      const state=prefs()
@@ -472,7 +472,7 @@ export function desktop(store,options={}){
      const waiting=[...pending.values()].filter(x=>a.chat==null||x.chat===a.chat).length
      return {platform:process.platform,...state,level,stopped,capabilities:await capabilities(),pending:waiting}
    },
-   desktopSetPref:a=>publicPrefs(store.call({op:'desktopSetPref',mode:a.mode,risk:a.risk,image:a.image,onboarded:a.onboarded})),
+   desktopSetPref:a=>publicPrefs(store.call({op:'desktopSetPref',mode:a.mode,risk:a.risk,image:a.image,onboarded:a.onboarded,closeAction:a.closeAction})),
    desktopGrant:a=>store.call({op:'desktopGrantSet',chat:a.chat,level:a.level}),
    desktopStop:stop,
    desktopResume(){stopped=false;return {stopped}},

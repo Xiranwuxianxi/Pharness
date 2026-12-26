@@ -8,7 +8,7 @@ use std::{
     path::{Component, Path, PathBuf, Prefix},
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc, Arc, Mutex, MutexGuard, PoisonError,
     },
     thread,
@@ -398,6 +398,24 @@ fn quit_app(app: tauri::AppHandle) {
     app.exit(0);
 }
 
+/// Window close behavior: minimize to the taskbar (default) or exit the app.
+struct CloseBehavior(AtomicBool);
+
+fn parse_close_action(action: &str) -> Result<bool, String> {
+    match action {
+        "minimize" => Ok(true),
+        "quit" => Ok(false),
+        _ => Err("无效的关闭行为".into()),
+    }
+}
+
+#[tauri::command]
+fn set_close_action(state: tauri::State<CloseBehavior>, action: String) -> Result<(), String> {
+    let minimize = parse_close_action(&action)?;
+    state.0.store(minimize, Ordering::Relaxed);
+    Ok(())
+}
+
 fn smoke_test() -> bool {
     cfg!(debug_assertions)
         && std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke-test"))
@@ -431,7 +449,7 @@ fn main() {
         return;
     }
     let context = tauri::generate_context!();
-    let mut builder = tauri::Builder::default();
+    let mut builder = tauri::Builder::default().manage(CloseBehavior(AtomicBool::new(true)));
     {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(w) = app.get_webview_window("main") {
@@ -441,6 +459,19 @@ fn main() {
         }));
     }
     let app = builder
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let minimize = window
+                    .app_handle()
+                    .try_state::<CloseBehavior>()
+                    .map(|state| state.0.load(Ordering::Relaxed))
+                    .unwrap_or(true);
+                if minimize {
+                    api.prevent_close();
+                    let _ = window.minimize();
+                }
+            }
+        })
         .setup(|app| {
             let root = app.path().resource_dir()?;
             let (service, worker) = Service::start(&root)?;
@@ -449,7 +480,13 @@ fn main() {
 
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![call, export_chat, export_backup, quit_app])
+        .invoke_handler(tauri::generate_handler![
+            call,
+            export_chat,
+            export_backup,
+            set_close_action,
+            quit_app
+        ])
         .build(context)
         .expect("Pharness failed to start");
     app.run(|app, event| {
@@ -684,5 +721,16 @@ mod tests {
             std::fs::remove_file(name).unwrap();
         }
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn close_action_defaults_to_minimize_and_only_accepts_known_values() {
+        assert!(parse_close_action("minimize").unwrap());
+        assert!(!parse_close_action("quit").unwrap());
+        for bad in ["", "hide", "minimize ", "QUIT", "exit"] {
+            assert_eq!(parse_close_action(bad), Err("无效的关闭行为".into()));
+        }
+        let behavior = CloseBehavior(AtomicBool::new(true));
+        assert!(behavior.0.load(Ordering::Relaxed));
     }
 }

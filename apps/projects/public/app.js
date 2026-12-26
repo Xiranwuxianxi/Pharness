@@ -540,6 +540,7 @@ async function loadDesktop(){
   const r=await rpc({op:'desktopState',chat:state.thread?.id})
   if(ticket!==desktopTicket)return
   desktopState=r;desktopAvailable=true;desktopError=''
+  syncCloseAction()
  }catch(e){
   if(ticket!==desktopTicket)return
   desktopMarkUnavailable(e)
@@ -656,11 +657,16 @@ async function finishOnboard(){
  catch(e){fail(e)}
  $('desktop-onboard').close()
 }
+function syncCloseAction(){
+ const action=desktopState?.closeAction==='quit'?'quit':'minimize'
+ if(desktop&&window.__TAURI__?.core?.invoke)window.__TAURI__.core.invoke('set_close_action',{action}).catch(()=>{})
+}
 async function setDesktopPref(patch){
  try{
   const r=await desktopCall('desktopSetPref',patch)
   if(desktopState)Object.assign(desktopState,r)
   if(patch.mode&&$('desktop-mode'))$('desktop-mode').value=r.mode
+  if(patch.closeAction!==undefined)syncCloseAction()
   updateDesktopBar();syncDesktopPolling()
   return true
  }catch(e){fail(e);return false}
@@ -693,6 +699,8 @@ function desktopPanelHtml(){
   '<div class="desktop-section"><label>'+escape(t('desktop.imageLabel'))+'<select id="desktop-image">'+opts(desktopImageOptions(),d.image)+'</select></label>'+
   '<small class="desktop-note">'+escape(t('desktop.imageNote'))+'</small>'+
   '<small class="desktop-warn" id="desktop-full-warn"'+(d.image==='full'?'':' hidden')+'>'+escape(t('desktop.fullWarn'))+'</small></div>'+
+  '<div class="desktop-section"><label>'+escape(t('desktop.closeLabel'))+'<select id="close-action">'+opts([['minimize',t('desktop.close.minimize')],['quit',t('desktop.close.quit')]],d.closeAction==='quit'?'quit':'minimize')+'</select></label>'+
+  '<small class="desktop-note">'+escape(t('desktop.closeNote'))+'</small></div>'+
   '<div class="desktop-section"><h3>'+escape(t('desktop.capHeading'))+'</h3><small>'+escape(t('desktop.capSummary',{platform:d.platform||t('common.unknown'),read:cap(caps.read),control:cap(caps.control),tree:cap(caps.tree)}))+'</small>'+
   (caps.details?.length?'<ul class="desktop-details">'+caps.details.map(x=>'<li>'+escape(localize(x))+'</li>').join('')+'</ul>':'')+'</div>'+
   '<div class="desktop-section"><h3>'+escape(t('desktop.chatGrantHeading'))+'</h3>'+
@@ -1570,6 +1578,7 @@ document.addEventListener('change',e=>{
   const w=$('desktop-full-warn');if(w)w.hidden=el.value!=='full'
   setDesktopPref({image:el.value}).then(ok=>{if(!ok&&desktopState){el.value=desktopState.image;if(w)w.hidden=desktopState.image!=='full'}})
  }
+ else if(el.id==='close-action')setDesktopPref({closeAction:el.value}).then(ok=>{if(!ok&&desktopState)el.value=desktopState.closeAction||'minimize'})
  else if(el.id==='desktop-grant')grantDesktop(el.value)
  else if(el.id==='backup-keys'){const w=$('backup-keys-warn');if(w)w.hidden=!el.checked}
  else if(el.id==='backup-file'){

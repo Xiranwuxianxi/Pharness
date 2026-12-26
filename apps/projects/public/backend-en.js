@@ -543,6 +543,8 @@ export const BACKEND_EN = {
   '无效的导出文件名': 'Invalid export filename.',
   '无效的对话编号或文件格式': 'Invalid conversation ID or file format.',
   '下载目录中的同名文件过多': 'Too many files with the same name in the Downloads folder.',
+  '无效的关闭行为': 'Invalid close behavior.',
+  '关闭行为设置无效': 'Invalid close behavior setting.',
 }
 
 export const BACKEND_PATTERNS = [
