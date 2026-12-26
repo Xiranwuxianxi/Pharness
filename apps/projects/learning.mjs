@@ -1,6 +1,6 @@
-import {join} from 'node:path'
+import {dirname,join} from 'node:path'
 import {readFileSync,writeFileSync,unlinkSync,rmdirSync,mkdtempSync} from 'node:fs'
-import {homedir,tmpdir} from 'node:os'
+import {tmpdir} from 'node:os'
 import {promisify} from 'node:util'
 import {execFile} from 'node:child_process'
 import {knowledge,decodeImage as decodeImageGuard} from './knowledge.mjs'
@@ -28,12 +28,15 @@ export async function recognize(image){
  }finally{try{unlinkSync(path);rmdirSync(dir)}catch{}}
 }
 export function learning(file,initial,request,options={}){
- const personal=file===storagePath()
+ const personal=options.personal??(file===storagePath())
+ const dataDir=personal?(options.dataDir||dirname(storagePath())):null
  const settings=personal&&initial?join(initial,'.local','settings.json'):null
- let defaultRoot=process.env.AGENTS_MEMORY_ROOT
- if(settings&&!defaultRoot){try{defaultRoot=JSON.parse(readFileSync(settings,'utf8')).agentsMemory}catch{}}
- const mem=memory(file,{defaultRoot:options.memoryRoot||(personal?defaultRoot:undefined)})
- const defaultVault=options.defaultVault||(personal?join(homedir(),'Pharness','Vault'):undefined)
+ let legacyRoot=process.env.AGENTS_MEMORY_ROOT
+ if(settings&&!legacyRoot){try{legacyRoot=JSON.parse(readFileSync(settings,'utf8')).agentsMemory}catch{}}
+ // 默认目录在应用数据目录内；旧库已绑定的外部目录和显式传入的目录保持不变。
+ const defaultRoot=options.memoryRoot||(personal?(legacyRoot||join(dataDir,'memory')):undefined)
+ const mem=memory(file,{defaultRoot})
+ const defaultVault=options.defaultVault||(personal?join(dataDir,'notes'):undefined)
  let kb
  try{kb=knowledge(file,{defaultVault})}catch{kb=knowledge(file)}
  const jobs=new Map()

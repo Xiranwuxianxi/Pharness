@@ -151,8 +151,23 @@ export const BACKEND_EN = {
   // memory.mjs
   '请指定本机共享记忆目录': 'Please specify a local shared memory directory.',
   '不支持链接目录': 'Symlink directories are not supported.',
+  '共享记忆不支持链接文件': 'Linked files are not supported in shared memory.',
   '请选择记忆库': 'Please select a memory folder.',
   '无法访问有效的 AgentsMemory 目录': 'Cannot access a valid AgentsMemory directory.',
+  '默认记忆目录不可用，请在共享记忆页面手动选择已有目录。':
+    'Default memory directory is unavailable. Please select an existing folder on the Shared Memory page.',
+  '尚未连接共享记忆目录': 'Shared memory folder is not connected yet.',
+  '记忆文件名不合法': 'Invalid memory file name.',
+  '只能访问共享记忆的约定目录': 'Only the agreed shared memory folders can be accessed.',
+  '只能修改用户记忆和活跃任务文件': 'Only user memory and active task files can be modified.',
+  '共享记忆文件不存在': 'Shared memory file does not exist.',
+  '记忆文件超过 2 MB 限制': 'Memory file exceeds the 2 MB limit.',
+  '共享记忆不能保存密钥、密码或验证码': 'Shared memory cannot store keys, passwords, or verification codes.',
+  '记忆内容不能为空或超过 200000 字': 'Memory content cannot be empty or exceed 200000 characters.',
+  '共享记忆文件写入失败，请检查目录权限和可用空间':
+    'Failed to write the shared memory file. Check folder permissions and free disk space.',
+  '共享记忆文件删除失败，请检查目录权限':
+    'Failed to delete the shared memory file. Check folder permissions.',
 
   // prompt-optimizer.mjs
   '模型没有返回内容': 'Model returned no content.',
