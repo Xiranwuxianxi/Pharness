@@ -85,14 +85,14 @@ test('v1 库迁移到 v2：数据完整、权限默认值正确、id 不冲突�
  const f=fixture(t,buildV1)
  const raw=f.raw()
  try{
-  assert.equal(raw.prepare('PRAGMA user_version').get().user_version,3)
+  assert.equal(raw.prepare('PRAGMA user_version').get().user_version,4)
   assert.deepEqual(raw.prepare('SELECT permission FROM projects').all().map(x=>x.permission),['full','full'])
   assert.deepEqual({...raw.prepare('SELECT permission,view,standalone,active FROM prefs WHERE id=1').get()},
    {permission:'ask',view:'project',standalone:null,active:1})
   assert.deepEqual(raw.prepare('PRAGMA foreign_key_check').all(),[])
   assert.deepEqual({...raw.prepare('SELECT * FROM pending_jobs').get()},{message:3,owner_pid:process.pid,owner_start:null})
   // 迁移后的表结构（列、默认值、索引、外键）与全新数据库一致
-  const shape=db=>['projects','chats','messages','pending_jobs','tasks','prefs','chat_grants'].map(x=>
+  const shape=db=>['projects','chats','messages','pending_jobs','tasks','prefs','chat_grants','chat_summaries','bot_config','bot_schedules','bot_channels','bot_runs'].map(x=>
    ['table_info','foreign_key_list','index_list'].map(k=>db.prepare(`PRAGMA ${k}(${x})`).all().map(r=>JSON.stringify({...r,seq:0})).sort()))
   const freshFile=join(f.root,'fresh.sqlite')
   openStore(freshFile).close()
@@ -129,22 +129,84 @@ test('v1 库迁移到 v2：数据完整、权限默认值正确、id 不冲突�
  f.reopen()
  const again=f.raw()
  try{
-  assert.equal(again.prepare('PRAGMA user_version').get().user_version,3)
+  assert.equal(again.prepare('PRAGMA user_version').get().user_version,4)
   assert.equal(again.prepare('SELECT count(*) AS n FROM chats').get().n,4)
   assert.equal(again.prepare('SELECT count(*) AS n FROM messages').get().n,3)
  }finally{again.close()}
  assert.equal(f.state({project:1}).thread.draft,'草稿内容')
 })
 
-test('版本高于 3 的数据库拒绝打开；新鲜数据库直接建 v3',t=>{
+test('版本高于 4 的数据库拒绝打开；新鲜数据库直接建 v4',t=>{
  const f=fixture(t)
  const raw=f.raw()
- try{assert.equal(raw.prepare('PRAGMA user_version').get().user_version,3)}finally{raw.close()}
+ try{assert.equal(raw.prepare('PRAGMA user_version').get().user_version,4)}finally{raw.close()}
  f.close()
  const bump=new DatabaseSync(f.file)
- bump.exec('PRAGMA user_version=4')
+ bump.exec('PRAGMA user_version=5')
  bump.close()
  assert.throws(()=>openStore(f.file),/数据库版本过高，请升级 Pharness/)
+})
+
+test('v3 库升级到 v4：摘要与 Bot 表建立、旧数据保留、可重复打开',t=>{
+ const root=mkdtempSync(join(TMP_BASE,'pharness-v4-'))
+ t.after(()=>rmSync(root,{recursive:true,force:true}))
+ const file=join(root,'v3.sqlite')
+ const old=new DatabaseSync(file)
+ old.exec(`PRAGMA foreign_keys=ON;
+  CREATE TABLE projects(id INTEGER PRIMARY KEY AUTOINCREMENT,path TEXT NOT NULL UNIQUE,name TEXT NOT NULL,current INTEGER,permission TEXT NOT NULL DEFAULT 'full' CHECK(permission IN ('inherit','full','ask','none')));
+  CREATE TABLE chats(id INTEGER PRIMARY KEY AUTOINCREMENT,project INTEGER REFERENCES projects ON DELETE CASCADE,title TEXT NOT NULL,draft TEXT DEFAULT '',pin INTEGER DEFAULT 0,archived INTEGER DEFAULT 0,updated INTEGER NOT NULL,workdir TEXT,UNIQUE(project,id));
+  CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT,chat INTEGER REFERENCES chats ON DELETE CASCADE NOT NULL,role TEXT NOT NULL,body TEXT NOT NULL,created INTEGER NOT NULL);
+  CREATE TABLE pending_jobs(message INTEGER PRIMARY KEY REFERENCES messages ON DELETE CASCADE,owner_pid INTEGER NOT NULL,owner_start INTEGER);
+  CREATE TABLE tasks(id INTEGER PRIMARY KEY AUTOINCREMENT,project INTEGER REFERENCES projects ON DELETE CASCADE NOT NULL,title TEXT NOT NULL,note TEXT NOT NULL,priority INTEGER NOT NULL CHECK(priority BETWEEN 0 AND 2),status INTEGER NOT NULL CHECK(status BETWEEN 0 AND 2),chat INTEGER REFERENCES chats ON DELETE SET NULL,FOREIGN KEY(project,chat) REFERENCES chats(project,id));
+  CREATE TABLE prefs(id INTEGER PRIMARY KEY,active INTEGER,permission TEXT NOT NULL DEFAULT 'ask',view TEXT NOT NULL DEFAULT 'project',standalone INTEGER,desktop TEXT NOT NULL DEFAULT 'ask' CHECK(desktop IN ('off','ask','read','control')),desktop_risk TEXT NOT NULL DEFAULT 'guard' CHECK(desktop_risk IN ('guard','ask','allow')),desktop_image TEXT NOT NULL DEFAULT 'redacted' CHECK(desktop_image IN ('off','redacted','full')),onboarded INTEGER NOT NULL DEFAULT 0,lang TEXT);
+  CREATE TABLE chat_grants(chat INTEGER NOT NULL REFERENCES chats ON DELETE CASCADE,path TEXT NOT NULL,allowed INTEGER NOT NULL CHECK(allowed IN (0,1)),updated INTEGER NOT NULL,PRIMARY KEY(chat,path));
+  CREATE TABLE desktop_grants(chat INTEGER PRIMARY KEY REFERENCES chats ON DELETE CASCADE,level TEXT NOT NULL CHECK(level IN ('read','control')),updated INTEGER NOT NULL);
+  CREATE TABLE desktop_audit(id INTEGER PRIMARY KEY AUTOINCREMENT,chat INTEGER,ts INTEGER NOT NULL,op TEXT NOT NULL,risk TEXT NOT NULL CHECK(risk IN ('read','control','guard','block')),decision TEXT NOT NULL CHECK(decision IN ('allowed','denied','confirmed','cancelled','blocked','failed')),target TEXT NOT NULL DEFAULT '',detail TEXT NOT NULL DEFAULT '');
+  CREATE TABLE desktop_profile(name TEXT PRIMARY KEY,value TEXT NOT NULL,updated INTEGER NOT NULL);
+  INSERT INTO projects(path,name,current,permission) VALUES('/x','x',1,'full');
+  INSERT INTO chats(project,title,updated) VALUES(1,'旧对话',10);
+  INSERT INTO messages(chat,role,body,created) VALUES(1,'user','旧消息',10);
+  INSERT INTO prefs(id,active,permission,view,lang) VALUES(1,1,'full','project','zh');
+  PRAGMA user_version=3;`)
+ old.close()
+ for(let i=0;i<2;i++){
+  const store=openStore(file)
+  try{
+   const s=store.call({op:'state'})
+   assert.equal(s.settings.lang,'zh')
+   assert.equal(s.thread.title,'旧对话')
+   assert.deepEqual(s.messages.map(m=>m.body),['旧消息'])
+  }finally{store.close()}
+ }
+ const raw=new DatabaseSync(file,{readOnly:true})
+ try{
+  assert.equal(raw.prepare('PRAGMA user_version').get().user_version,4)
+  assert.equal(raw.prepare('SELECT kind FROM chats WHERE id=1').get().kind,null)
+  for(const table of ['chat_summaries','bot_config','bot_schedules','bot_channels','bot_runs'])
+   assert.ok(raw.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table),table)
+  assert.deepEqual(raw.prepare('PRAGMA foreign_key_check').all(),[])
+ }finally{raw.close()}
+})
+
+test('v4：Bot 长会话、摘要、通道与运行记录随对话级联删除，kind 与状态受约束',t=>{
+ const f=fixture(t)
+ const db=new DatabaseSync(f.file)
+ try{
+  db.exec('PRAGMA foreign_keys=ON')
+  const chat=Number(f.call('newStandalone'))
+  assert.throws(()=>db.prepare("UPDATE chats SET kind='weird' WHERE id=?").run(chat),/CHECK/)
+  db.prepare("UPDATE chats SET kind='bot' WHERE id=?").run(chat)
+  db.prepare('INSERT INTO bot_config(bot,name,created) VALUES(?,?,?)').run(chat,'助手',1)
+  const schedule=Number(db.prepare('INSERT INTO bot_schedules(bot,rule,created) VALUES(?,?,?)').run(chat,'daily 09:00',1).lastInsertRowid)
+  db.prepare("INSERT INTO bot_runs(bot,schedule,kind,status,started) VALUES(?,?,'schedule','done',1)").run(chat,schedule)
+  db.prepare("INSERT INTO bot_channels(bot,kind,name,created) VALUES(?,'in_app','local',1)").run(chat)
+  db.prepare("INSERT INTO chat_summaries(chat,summary,updated) VALUES(?,?,1)").run(chat,'摘要')
+  assert.throws(()=>db.prepare("INSERT INTO bot_channels(bot,kind,name,created) VALUES(?,'weird','x',1)").run(chat),/CHECK/)
+  assert.throws(()=>db.prepare("INSERT INTO bot_runs(bot,kind,status,started) VALUES(?,'manual','weird',1)").run(chat),/CHECK/)
+  db.prepare('DELETE FROM chats WHERE id=?').run(chat)
+  for(const table of ['bot_config','bot_schedules','bot_channels','chat_summaries','bot_runs'])
+   assert.equal(db.prepare('SELECT count(*) AS n FROM '+table).get().n,0,table)
+ }finally{db.close()}
 })
 
 test('迁移中途失败会整体回滚，原数据库保持 v1',t=>{

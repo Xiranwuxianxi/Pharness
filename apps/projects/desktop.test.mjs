@@ -69,7 +69,7 @@ async function until(read){
 }
 const pendingItem=s=>until(async()=>(await s.rpc('desktopPending',{chat:s.chat})).items[0])
 
-test('v2 数据库升级到 v3 保留设置；中途失败整体回滚；重复打开不重复迁移',t=>{
+test('v2 数据库升级到 v4 保留设置；中途失败整体回滚；重复打开不重复迁移',t=>{
  const root=mkdtempSync(join(TMP_BASE,'pharness-v3-'))
  t.after(()=>rmSync(root,{recursive:true,force:true}))
  const build=(file,extra='')=>{
@@ -90,7 +90,7 @@ test('v2 数据库升级到 v3 保留设置；中途失败整体回滚；重复�
    assert.equal(store.call({op:'state'}).settings.permission,'full')
    store.close()
  }
- assert.equal(read(file,version),3)
+ assert.equal(read(file,version),4)
  // 同名视图占位，使建表后的建索引失败。
  const broken=join(root,'broken.sqlite')
  build(broken,'CREATE VIEW desktop_audit AS SELECT 1 AS id;')

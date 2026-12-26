@@ -84,7 +84,7 @@ export function openStore(file,initial,options={}){
  if(file!==':memory:')mkdirSync(dirname(file),{recursive:true,mode:0o700})
  const db=new DatabaseSync(file)
  const version=db.prepare('PRAGMA user_version').get().user_version
- if(version>3){db.close();throw Error('数据库版本过高，请升级 Pharness')}
+ if(version>4){db.close();throw Error('数据库版本过高，请升级 Pharness')}
  db.exec('PRAGMA busy_timeout=4000; PRAGMA journal_mode=WAL;')
  // v2：项目带目录权限；对话可不属于项目并自带工作目录；prefs 记录全局权限与当前视图。
  const chatsTable=name=>`CREATE TABLE IF NOT EXISTS ${name}(id INTEGER PRIMARY KEY AUTOINCREMENT,project INTEGER REFERENCES projects ON DELETE CASCADE,
@@ -115,6 +115,22 @@ export function openStore(file,initial,options={}){
  target TEXT NOT NULL DEFAULT '',detail TEXT NOT NULL DEFAULT '');
  CREATE TABLE IF NOT EXISTS desktop_profile(name TEXT PRIMARY KEY,value TEXT NOT NULL,updated INTEGER NOT NULL);
  CREATE INDEX IF NOT EXISTS desktop_audit_time ON desktop_audit(id DESC);`
+ // v4：常驻 Bot、上下文摘要与调度/通道/运行记录；消息仍复用 chats/messages。
+ // chats.kind 为可空列：NULL/'chat' 是普通对话，'bot' 是 Bot 长会话。
+ const botTables=`CREATE TABLE IF NOT EXISTS chat_summaries(chat INTEGER PRIMARY KEY REFERENCES chats ON DELETE CASCADE,
+ summary TEXT NOT NULL,source INTEGER,source_title TEXT NOT NULL DEFAULT '',updated INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS bot_config(bot INTEGER PRIMARY KEY REFERENCES chats ON DELETE CASCADE,
+ name TEXT NOT NULL,instructions TEXT NOT NULL DEFAULT '',model TEXT NOT NULL DEFAULT 'api-auto',paused INTEGER NOT NULL DEFAULT 0,workdir TEXT,created INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS bot_schedules(id INTEGER PRIMARY KEY AUTOINCREMENT,bot INTEGER NOT NULL REFERENCES chats ON DELETE CASCADE,
+ label TEXT NOT NULL DEFAULT '',rule TEXT NOT NULL,timezone TEXT NOT NULL DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1,next_at INTEGER,last_at INTEGER,created INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS bot_channels(id INTEGER PRIMARY KEY AUTOINCREMENT,bot INTEGER NOT NULL REFERENCES chats ON DELETE CASCADE,
+ kind TEXT NOT NULL CHECK(kind IN ('in_app','telegram')),name TEXT NOT NULL,config TEXT NOT NULL DEFAULT '{}',secret TEXT NOT NULL DEFAULT '',enabled INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL,UNIQUE(bot,kind,name));
+ CREATE TABLE IF NOT EXISTS bot_runs(id INTEGER PRIMARY KEY AUTOINCREMENT,bot INTEGER NOT NULL REFERENCES chats ON DELETE CASCADE,
+ schedule INTEGER REFERENCES bot_schedules ON DELETE SET NULL,kind TEXT NOT NULL CHECK(kind IN ('schedule','manual','channel')),
+ status TEXT NOT NULL CHECK(status IN ('running','done','failed','skipped','awaiting_human')),started INTEGER NOT NULL,ended INTEGER,
+ error TEXT NOT NULL DEFAULT '',summary TEXT NOT NULL DEFAULT '');
+ CREATE INDEX IF NOT EXISTS bot_schedules_due ON bot_schedules(enabled,next_at);
+ CREATE INDEX IF NOT EXISTS bot_runs_bot ON bot_runs(bot,id DESC);`
  if(version<2){
    // v1→v2 在单个事务内完成：重建 chats 并保留全部 id，projects/prefs 只增列，不触碰模型表。
    // 每一步都先看实际列，两个进程同时升级时后到的一方不会重复迁移。
@@ -154,7 +170,17 @@ export function openStore(file,initial,options={}){
      db.exec('PRAGMA user_version=3; COMMIT')
    }catch(e){db.exec('ROLLBACK');db.close();throw e}
  }
- db.exec('PRAGMA foreign_keys=ON;'+schema+indexes+desktopTables)
+ if(version<4){
+  // v3→v4 单事务：chats 只增可空列 kind，其余为新表。逐列检查，重复执行或两个进程同时升级都安全。
+  db.exec('BEGIN IMMEDIATE')
+  try{
+   if(!db.prepare('PRAGMA table_info(chats)').all().some(x=>x.name==='kind'))
+    db.exec("ALTER TABLE chats ADD COLUMN kind TEXT CHECK(kind IS NULL OR kind IN ('chat','bot'))")
+   db.exec(botTables)
+   db.exec('PRAGMA user_version=4; COMMIT')
+  }catch(e){db.exec('ROLLBACK');db.close();throw e}
+ }
+ db.exec('PRAGMA foreign_keys=ON;'+schema+indexes+desktopTables+botTables)
  // 向后兼容补列：owner_start 记录所有者进程启动时间（毫秒），prefs.lang 记录界面语言，NULL 表示旧版本写入。
  // 可空列不提升 user_version：旧版本不含此列的 INSERT/SELECT 仍能正常读写。
  // 必须放在所有迁移之后：v1→v2 的 CREATE TABLE IF NOT EXISTS 不会改已有表，这里统一补上。

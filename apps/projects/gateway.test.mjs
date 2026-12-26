@@ -197,7 +197,7 @@ test('legacy databases open without a version error and gain the model tables',t
  store.close()
  const raw=new DatabaseSync(file,{readOnly:true})
  try{
-   assert.equal(raw.prepare('PRAGMA user_version').get().user_version,3)
+   assert.equal(raw.prepare('PRAGMA user_version').get().user_version,4)
    assert.equal(raw.prepare('SELECT count(*) AS n FROM model_entries').get().n,1)
  }finally{raw.close()}
  const reopened=openStore(file)

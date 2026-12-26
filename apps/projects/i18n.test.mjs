@@ -771,7 +771,7 @@ test('setLang: defaults to en, persists across reopen, rejects invalid values, i
   ctx.after(() => rmSync(dir, {recursive: true, force: true}))
   const file = join(dir, 'fresh.sqlite')
 
-  // Fresh store: default en, user_version stays 3
+  // Fresh store: default en, user_version is 4
   let db = openStore(file)
   try {
     assert.equal(db.call({op: 'state'}).settings.lang, 'en')
@@ -793,10 +793,10 @@ test('setLang: defaults to en, persists across reopen, rejects invalid values, i
     db.close()
   }
 
-  // Reopen: zh persisted and user_version remains 3
+  // Reopen: zh persisted and user_version remains 4
   const raw = new DatabaseSync(file, {readOnly: true})
   try {
-    assert.equal(raw.prepare('PRAGMA user_version').get().user_version, 3)
+    assert.equal(raw.prepare('PRAGMA user_version').get().user_version, 4)
   } finally {
     raw.close()
   }
@@ -815,7 +815,7 @@ test('setLang: defaults to en, persists across reopen, rejects invalid values, i
     db.close()
   }
 
-  // Old v3 DB without prefs.lang column: idempotent ALTER TABLE, user_version stays 3, default en
+  // Old v3 DB without prefs.lang column: idempotent ALTER TABLE upgrades to v4, default en
   const legacyFile = join(dir, 'legacy-v3.sqlite')
   openStore(legacyFile).close()
   const rawLegacy = new DatabaseSync(legacyFile)
@@ -848,7 +848,7 @@ test('setLang: defaults to en, persists across reopen, rejects invalid values, i
   }
   const check = new DatabaseSync(legacyFile, {readOnly: true})
   try {
-    assert.equal(check.prepare('PRAGMA user_version').get().user_version, 3)
+    assert.equal(check.prepare('PRAGMA user_version').get().user_version, 4)
     assert.equal(check.prepare('PRAGMA table_info(prefs)').all().some(c => c.name === 'lang'), true)
   } finally {
     check.close()
