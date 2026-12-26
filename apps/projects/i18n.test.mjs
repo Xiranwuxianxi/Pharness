@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
 import {DatabaseSync} from 'node:sqlite'
 import {openStore} from './store.mjs'
-import {anyDialogOpen, backupActions, backupSectionHtml, botActions, botEntryHtml, botHeaderHtml, botOverviewHtml, botSettingsHtml, botTime, contextActions, contextPanelHtml, historyHtml, navigationHtml, restoreView, saveBackupFile, settingsHtml, sidebarHtml, submitContextLimits, thread} from './public/app.js'
+import {anyDialogOpen, archivedSectionHtml, backupActions, backupSectionHtml, botActions, botEntryHtml, botHeaderHtml, botOverviewHtml, botSettingsHtml, botTime, contextActions, contextPanelHtml, historyHtml, moveFolderHtml, moveFolders, navigationHtml, parseArchivedId, restoreView, saveBackupFile, scopeSwitchHtml, settingsButtonHtml, settingsHtml, sidebarHtml, submitContextLimits, thread} from './public/app.js'
 import {knowledgeView} from './public/knowledge.js'
 import {
   DICT, LANGS, applyDocumentLang, getLang, isUnknownOp,
@@ -425,19 +425,35 @@ test('app.js, knowledge.js, and index.html contain zero Han characters outside c
   }
 })
 
-test('navigation exposes just four named icon buttons in both languages', ctx => {
+test('navigation exposes just three named icon buttons in both languages; settings is a bottom-left gear', ctx => {
   ctx.after(() => setLangValue('en'))
   for (const {id} of LANGS) {
     setLangValue(id)
     const html = navigationHtml('knowledge')
     const buttons = [...html.matchAll(/<button [^>]*data-go="([^"]+)"[^>]*>(.*?)<\/button>/g)]
-    assert.deepEqual(buttons.map(m => m[1]), ['conversations', 'projects', 'knowledge', 'settings'])
+    assert.deepEqual(buttons.map(m => m[1]), ['conversations', 'projects', 'knowledge'])
+    assert.doesNotMatch(html, /data-go="settings"/)
     for (const [button] of buttons) {
       assert.match(button, /title="([^"]+)" aria-label="\1"><svg .*<span>\1<\/span>/)
       assert.doesNotMatch(button, /nav\./)
     }
     assert.match(html, /data-go="knowledge"[^>]*aria-current="page"/)
+    const gear = settingsButtonHtml()
+    const label = htmlEscape(t('nav.settings'))
+    assert.equal(label, id === 'zh' ? '设置' : 'Settings')
+    assert.match(gear, /^<button type="button" data-go="settings"[^>]*><svg [^>]*><path [^>]*\/><\/svg><\/button>$/)
+    assert.ok(gear.includes('title="' + label + '"') && gear.includes('aria-label="' + label + '"'))
+    assert.doesNotMatch(gear, /<span|nav\./, 'icon only, no visible text')
+    assert.equal(gear.replace(/<[^>]+>/g, ''), '', 'no visible text content')
   }
+  const app = readFileSync(join(here, 'public/app.js'), 'utf8')
+  assert.ok(app.includes("return sidebarHtml()+'<div class=\"bottom\">'+settingsButtonHtml()"), 'gear sits in the sidebar bottom area')
+  assert.equal((app.match(/innerHTML=sidebarHtml\(\)/g) || []).length, 0, 'every sidebar repaint keeps the gear')
+  assert.ok(app.includes("document.querySelector('[data-go=settings]')?.focus()"), 'closing settings returns focus to the gear')
+  const css = readFileSync(join(here, 'public/style.css'), 'utf8')
+  assert.match(css, /\.settings-gear\{/)
+  assert.doesNotMatch(css, /\.filters/)
+  assert.match(css, /@media\(max-width:740px\)\{[^]*\.brand,\.bottom small,\.nav span\{display:none\}/, 'the gear stays visible on narrow screens')
 })
 
 test('settings groups controls into four tabs and Bot renders the Bot settings container', ctx => {
@@ -451,7 +467,7 @@ test('settings groups controls into four tabs and Bot renders the Bot settings c
       assert.deepEqual([...html.matchAll(/data-tab="(\w+)" aria-pressed="true"/g)].map(m => m[1]), [key])
       assert.ok(Object.hasOwn(DICT[id], 'settings.' + key))
     }
-    assert.match(settingsHtml('general'), /id="lang-select".*id="update-section"/)
+    assert.match(settingsHtml('general'), /id="lang-select".*id="update-section".*id="archived-section".*id="backup-section"/)
     assert.match(settingsHtml('models', true), /id="agent-settings".*id="model-settings"/)
     assert.match(settingsHtml('models', false), /id="agent-settings"/)
     assert.doesNotMatch(settingsHtml('models', false), /id="model-settings"/)
@@ -482,10 +498,11 @@ test('legacy prefs.view selects a workspace without overwriting the remembered c
   assert.deepEqual(restoreView(current), {scope: 'project', section: 'projects', mode: 'board'})
   assert.equal(current.thread.id, chat)
   for (const section of ['projects', 'conversations']) {
-    for (const mode of ['chat', 'archive']) {
+    for (const mode of ['chat', 'archive', 'bogus']) {
       const saved = {scope: 'project', project, section, mode}
-      assert.deepEqual(restoreView(current, saved), {scope: 'project', section, mode})
+      assert.deepEqual(restoreView(current, saved), {scope: 'project', section, mode: 'chat'})
     }
+    assert.deepEqual(restoreView(current, {scope: 'project', project, section, mode: 'board'}), {scope: 'project', section: 'projects', mode: 'board'})
   }
   assert.equal(db.call({op: 'state', scope: 'standalone'}).thread.id, standalone)
 })
@@ -494,23 +511,119 @@ test('restore keeps an empty standalone list and ignores stale project pages', (
   const state = {view: 'project', current: {id: 7}, standaloneChats: []}
   const solo = {scope: 'standalone', project: 7, section: 'conversations', mode: 'archive'}
   const board = {scope: 'project', section: 'projects', mode: 'board'}
-  assert.deepEqual(restoreView(state, solo), {scope: 'standalone', section: 'conversations', mode: 'archive'})
+  // 旧版本保存的 mode:'archive' 一律回到对话列表。
+  assert.deepEqual(restoreView(state, solo), {scope: 'standalone', section: 'conversations', mode: 'chat'})
   assert.deepEqual(restoreView({...state, standaloneChats: [{id: 3}]}, solo), board)
   assert.deepEqual(restoreView(state, {...solo, project: 8, scope: 'project'}), board)
-  assert.deepEqual(restoreView({...state, view: 'standalone'}, solo).mode, 'archive')
+  assert.deepEqual(restoreView({...state, view: 'standalone'}, solo).mode, 'chat')
+  assert.deepEqual(restoreView({...state, view: 'standalone'}, {...solo, mode: 'nonsense'}).mode, 'chat')
 })
 
-test('archive is a history filter for both scopes, with scope-specific new chat actions', () => {
-  const thread = {id: 12, title: 'test <chat>', updated: 1}
+test('history has no archive filter, just the new chat action and the list, for both scopes', () => {
+  const chats = [{id: 12, title: 'test <chat>', updated: 1}, {id: 13, title: 'other', updated: 2}]
   for (const view of ['project', 'standalone']) {
-    for (const mode of ['chat', 'archive']) {
-      const html = historyHtml({view, chats: [thread], thread}, mode)
-      const actions = [...html.matchAll(/data-go="(\w+)"/g)].map(m => m[1])
-      assert.deepEqual(actions, [view === 'standalone' ? 'newStandalone' : 'new', 'chat', 'archiveTab', 'open'])
-      assert.equal(html.match(/data-go="(\w+)" aria-pressed="true"/)[1], mode === 'chat' ? 'chat' : 'archiveTab')
-      assert.match(html, /data-id="12" class="on"><span>test &lt;chat&gt;/)
-    }
+    const html = historyHtml({view, chats, thread: chats[0]})
+    const actions = [...html.matchAll(/data-go="(\w+)"/g)].map(m => m[1])
+    assert.deepEqual(actions, [view === 'standalone' ? 'newStandalone' : 'new', 'open', 'open'])
+    assert.doesNotMatch(html, /aria-pressed|class="filters"|archiveTab/)
+    assert.match(html, /data-id="12" class="on"><span>test &lt;chat&gt;/)
   }
+  const app = stripJsComments(readFileSync(join(here, 'public/app.js'), 'utf8'))
+  assert.doesNotMatch(app, /mode==='archive'|archived:mode|archiveTab|chat-scope/)
+  for (const key of ['nav.scope', 'nav.projectChats', 'nav.active', 'nav.archive', 'nav.archivedStandalone', 'chat.emptyArchive', 'chat.restore']) {
+    assert.equal(Object.hasOwn(DICT.en, key) || Object.hasOwn(DICT.zh, key), false, key + ' is gone')
+    assert.equal(app.includes("'" + key + "'"), false, key + ' is unused')
+  }
+})
+
+test('archived conversations live in Settings → General with restore and delete actions', ctx => {
+  ctx.after(() => setLangValue('en'))
+  for (const {id} of LANGS) {
+    setLangValue(id)
+    const loading = archivedSectionHtml(null)
+    assert.match(loading, /^<div class="archived-section" id="archived-section"><h3>/)
+    assert.ok(loading.includes(htmlEscape(t('archive.heading'))) && loading.includes(htmlEscape(t('common.loading'))))
+    assert.doesNotMatch(loading, /data-go=/)
+    const empty = archivedSectionHtml([])
+    assert.ok(empty.includes(htmlEscape(t('archive.empty'))))
+    assert.doesNotMatch(empty, /data-go=|common\.loading/)
+    const items = [
+      {id: 5, title: 'Plan <A>', updated: 1, project: 7, projectName: 'Demo & co'},
+      {id: 9, title: 'Solo "x"', updated: 2, project: null, projectName: null},
+    ]
+    const html = archivedSectionHtml(items)
+    assert.ok(html.includes('<strong>Plan &lt;A&gt;</strong>') && html.includes('<strong>Solo &quot;x&quot;</strong>'))
+    assert.ok(html.includes('Demo &amp; co') && html.includes(htmlEscape(t('nav.standalone'))))
+    assert.deepEqual([...html.matchAll(/data-go="(archived\w+)" data-id="([^"]*)"/g)].map(m => [m[1], m[2]]),
+      [['archivedRestore', '5:7'], ['archivedDelete', '5:7'], ['archivedRestore', '9:'], ['archivedDelete', '9:']])
+    assert.ok(html.includes('>' + htmlEscape(t('archive.restore')) + '</button>') && html.includes('>' + htmlEscape(t('common.delete')) + '</button>'))
+    assert.doesNotMatch(html, /archive\.\w+|nav\.\w+/)
+    const failed = archivedSectionHtml(null, 'boom <x>')
+    assert.match(failed, /role="alert"/)
+    assert.ok(failed.includes('boom &lt;x&gt;'))
+  }
+  assert.deepEqual(parseArchivedId('5:7'), {chat: 5, project: 7})
+  assert.deepEqual(parseArchivedId('9:'), {chat: 9, project: null})
+  const app = stripJsComments(readFileSync(join(here, 'public/app.js'), 'utf8'))
+  assert.ok(app.includes("rpc({op:'archivedChats'})"))
+  assert.ok(app.includes("rpc({op:action==='archivedRestore'?'archive':'delete',project:proj,chat})"))
+  assert.ok(app.includes("tell(t('chat.archivedToast'))"))
+})
+
+test('ordinary chats get a chat ⇄ project switch; moving into a project picks an existing or any folder', ctx => {
+  ctx.after(() => setLangValue('en'))
+  const messages = [{id: 1, role: 'user', body: 'hi', created: 1}]
+  const solo = {view: 'standalone', current: null, messages, thread: {id: 5, title: 'Solo', archived: 0, draft: '', workdir: 'D:\\work'}, bot: null}
+  const inProject = {view: 'project', current: {id: 7, name: 'Demo'}, messages, thread: {id: 6, title: 'P', archived: 0, draft: ''}, bot: null}
+  for (const {id} of LANGS) {
+    setLangValue(id)
+    const sw = scopeSwitchHtml(true)
+    const left = sw.indexOf('data-go="chatToStandalone"'), right = sw.indexOf('data-go="chatToProject"')
+    assert.ok(left > 0 && right > left, 'chat on the left, project on the right')
+    assert.ok(sw.includes('aria-label="' + htmlEscape(t('move.label')) + '"'))
+    assert.ok(sw.includes('>' + htmlEscape(t('nav.conversations')) + '</button>') && sw.includes('>' + htmlEscape(t('nav.project')) + '</button>'))
+    const a = thread(solo), b = thread(inProject)
+    assert.match(a, /data-go="chatToStandalone" aria-pressed="true" class="small on"/)
+    assert.match(a, /data-go="chatToProject" aria-pressed="false" class="small"/)
+    assert.match(b, /data-go="chatToStandalone" aria-pressed="false" class="small"/)
+    assert.match(b, /data-go="chatToProject" aria-pressed="true" class="small on"/)
+    assert.ok(a.indexOf('chatToStandalone') < a.indexOf('chatToProject'))
+    assert.ok(a.includes('>' + htmlEscape(t('chat.archive')) + '</button>'))
+    assert.doesNotMatch(thread({...solo, thread: {...solo.thread, kind: 'bot'}}), /scope-switch|chatTo/, 'Bot chats have no switch')
+    assert.doesNotMatch(thread({...solo, thread: {...solo.thread, archived: 1}}), /scope-switch/)
+  }
+  setLangValue('en')
+  const folders = moveFolders({
+    projects: [{id: 7, name: 'Demo <p>', path: 'D:\\demo'}],
+    thread: {id: 5, workdir: 'D:\\work\\'},
+    standaloneChats: [{id: 5, workdir: 'D:\\work'}, {id: 6, workdir: 'D:\\demo'}, {id: 8, workdir: ''}, {id: 9, workdir: 'E:\\x "y"'}],
+  })
+  assert.deepEqual(folders, [
+    {path: 'D:\\demo', name: 'Demo <p>', isProject: true},
+    {path: 'D:\\work\\', name: 'work', isProject: false},
+    {path: 'E:\\x "y"', name: 'x "y"', isProject: false},
+  ])
+  for (const {id} of LANGS) {
+    setLangValue(id)
+    const html = moveFolderHtml(folders)
+    assert.deepEqual([...html.matchAll(/name="existing" value="([^"]*)"/g)].map(m => m[1]), ['D:\\demo', 'D:\\work\\', 'E:\\x &quot;y&quot;'])
+    assert.equal((html.match(/ checked/g) || []).length, 1)
+    assert.ok(html.includes('<strong>Demo &lt;p&gt;</strong>') && !html.includes('<p>'))
+    assert.ok(html.includes(htmlEscape(t('move.existing'))) && html.includes(htmlEscape(t('move.note'))))
+    assert.match(html, /<input name="path" maxlength="4096"/)
+    assert.doesNotMatch(html, /name="path"[^>]*required/, 'any folder is optional when an existing one is chosen')
+    assert.match(html, /data-go="pick"[^>]*>.*<\/button>/)
+    assert.ok(html.indexOf('name="existing"') < html.indexOf('name="path"'))
+  }
+  assert.doesNotMatch(moveFolderHtml([]), /fieldset|name="existing"/)
+  const app = stripJsComments(readFileSync(join(here, 'public/app.js'), 'utf8'))
+  assert.ok(app.includes("rpc({op:'chatToProject',chat:chatId,path})"))
+  assert.ok(app.includes("await switchScope('project',r.project,'projects')"))
+  assert.ok(app.includes("await refresh(r.project,false,r.chat)"))
+  assert.ok(app.includes("if(!path)throw Error(t('move.empty'))"))
+  assert.ok(app.includes("rpc({op:'chatToStandalone',project:state.current.id,chat:chatId})"))
+  assert.ok(app.includes("section='conversations';view='standalone';mode='chat';q=''"))
+  assert.ok(app.includes("tell(t('move.backDone'))"))
 })
 
 test('knowledge and shared memory switch inside the same view', async () => {
@@ -1342,7 +1455,7 @@ test('settings general tab renders the backup section with export, file input an
   for (const {id} of LANGS) {
     setLangValue(id)
     const html = settingsHtml('general', false, {settings: {context: {budget: 8000, maxMessages: 8}}})
-    assert.match(html, /id="context-form".*id="update-section".*id="backup-section"/)
+    assert.match(html, /id="context-form".*id="update-section".*id="archived-section".*id="backup-section"/)
     assert.ok(html.includes(backupSectionHtml()))
     assert.match(html, /<input type="checkbox" id="backup-keys">/, 'keys option must be unchecked by default')
     assert.match(html, /id="backup-keys-warn" role="alert" hidden>/)
@@ -1971,7 +2084,9 @@ test('sidebar shows a Bot entry above the lists and the overview dialog lists Bo
     setLangValue(id)
     const html = sidebarHtml(st, 'conversations', 'chat', botFixtures())
     const nav = html.slice(html.indexOf('<nav>'), html.indexOf('</nav>') + 6)
-    assert.deepEqual([...nav.matchAll(/data-go="([^"]+)"/g)].map(m => m[1]), ['conversations', 'projects', 'knowledge', 'settings'])
+    assert.deepEqual([...nav.matchAll(/data-go="([^"]+)"/g)].map(m => m[1]), ['conversations', 'projects', 'knowledge'])
+    assert.doesNotMatch(html, /chat-scope|<select|optgroup/, 'no chat scope dropdown')
+    assert.match(html, /class="history"><button data-go="open" data-id="3" class=""><span>Hello/)
     assert.equal((html.match(/data-go="openBots"/g) || []).length, 1)
     const entry = html.indexOf('data-go="openBots"')
     assert.ok(entry > html.indexOf('</nav>') && entry < html.indexOf('toggle-list') && entry < html.indexOf('class="history"'), 'entry sits above the lists')
