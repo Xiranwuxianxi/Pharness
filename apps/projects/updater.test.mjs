@@ -423,6 +423,18 @@ test('network and HTTP errors are recorded, never thrown; checks are single-flig
     assert.equal(gh.calls.filter(c => c.url === RELEASE).length, 1)
     u.close()
   } finally { rmSync(dir, {recursive: true, force: true}) }
+
+  // No release published yet: GitHub answers releases/latest with 404, which means "nothing new", not a failure.
+  const fresh = temp()
+  try {
+    const unreleased = make(fresh, github({routes: {[RELEASE]: () => new Response('{"message":"Not Found"}', {status: 404})}}))
+    const s = await unreleased.check({manual: true})
+    assert.equal(s.phase, 'idle')
+    assert.equal(s.error, null)
+    assert.equal(s.latest, null)
+    assert.equal(s.lastChecked, 1000)
+    unreleased.close()
+  } finally { rmSync(fresh, {recursive: true, force: true}) }
 })
 
 test('state survives restarts: ready stays ready, success is cleaned up, a failed install is not retried', async () => {

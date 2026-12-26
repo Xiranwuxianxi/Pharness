@@ -259,7 +259,7 @@ export function createUpdater(options={}){
    let res
    try{res=await fetchImpl(url,{headers:{Accept:accept,'User-Agent':agent},signal:timed,redirect:'follow'})}
    catch{throw networkError()}
-   if(!res||!res.ok)fail('http')
+   if(!res||!res.ok){const e=new UpdateError('http');e.status=res?.status??0;throw e}
    return readBody(res,limit,timed)
  }
  const json=text=>{try{return JSON.parse(text)}catch{fail('manifest')}}
@@ -340,7 +340,17 @@ export function createUpdater(options={}){
    phase='checking';error=null
    let release,entry,url
    try{
-     const info=json(await get(releaseUrl,'application/vnd.github+json',MAX_RELEASE,ctl.signal))
+     let info
+     try{
+       info=json(await get(releaseUrl,'application/vnd.github+json',MAX_RELEASE,ctl.signal))
+     }catch(e){
+       // 已经发布过版本之前，GitHub 的 releases/latest 返回 404；这不是故障，按“暂无更新”处理。
+       if(e instanceof UpdateError&&e.updateCode==='http'&&e.status===404){
+         latest=null;phase='idle'
+         return
+       }
+       throw e
+     }
      if(!info||!Array.isArray(info.assets))fail('manifest')
      const urls=new Map()
      for(const a of info.assets)
