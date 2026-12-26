@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
 import {DatabaseSync} from 'node:sqlite'
 import {openStore} from './store.mjs'
-import {anyDialogOpen, archivedSectionHtml, backupActions, backupSectionHtml, botActions, botEntryHtml, botHeaderHtml, botOverviewHtml, botSettingsHtml, botTime, contextActions, contextPanelHtml, historyHtml, moveFolderHtml, moveFolders, navigationHtml, parseArchivedId, restoreView, saveBackupFile, scopeSwitchHtml, settingsButtonHtml, settingsHtml, sidebarHtml, submitContextLimits, thread} from './public/app.js'
+import {anyDialogOpen, archivedSectionHtml, backupActions, backupSectionHtml, botActions, botEntryHtml, botHeaderHtml, botOverviewHtml, botSettingsHtml, botTime, chatSearchHtml, chatSearchResultsHtml, contextActions, contextPanelHtml, highlightSnippet, historyHtml, historyToolsHtml, messages, moveFolderHtml, moveFolders, msgMenuHtml, navigationHtml, parseArchivedId, restoreView, saveBackupFile, settingsButtonHtml, settingsHtml, sidebarHtml, standaloneMain, submitContextLimits, thread} from './public/app.js'
 import {knowledgeView} from './public/knowledge.js'
 import {
   DICT, LANGS, applyDocumentLang, getLang, isUnknownOp,
@@ -519,14 +519,39 @@ test('restore keeps an empty standalone list and ignores stale project pages', (
   assert.deepEqual(restoreView({...state, view: 'standalone'}, {...solo, mode: 'nonsense'}).mode, 'chat')
 })
 
-test('history has no archive filter, just the new chat action and the list, for both scopes', () => {
+test('history is just the list: no heading, no archive filter, for both scopes', ctx => {
+  ctx.after(() => setLangValue('en'))
   const chats = [{id: 12, title: 'test <chat>', updated: 1}, {id: 13, title: 'other', updated: 2}]
   for (const view of ['project', 'standalone']) {
     const html = historyHtml({view, chats, thread: chats[0]})
     const actions = [...html.matchAll(/data-go="(\w+)"/g)].map(m => m[1])
-    assert.deepEqual(actions, [view === 'standalone' ? 'newStandalone' : 'new', 'open', 'open'])
-    assert.doesNotMatch(html, /aria-pressed|class="filters"|archiveTab/)
+    assert.deepEqual(actions, ['open', 'open'])
+    assert.match(html, /^<div class="history">/)
+    assert.doesNotMatch(html, /class="section"|aria-pressed|class="filters"|archiveTab/)
     assert.match(html, /data-id="12" class="on"><span>test &lt;chat&gt;/)
+  }
+  for (const {id} of LANGS) {
+    setLangValue(id)
+    const st = {projects: [{id: 7, name: 'Demo', path: 'D:\\demo', pending: 0}], current: {id: 7, name: 'Demo'}, view: 'standalone', chats, thread: chats[0]}
+    const side = sidebarHtml(st, 'conversations', 'chat', [])
+    assert.doesNotMatch(side, /class="section"|new-standalone/, 'no heading and no full-width new chat button')
+    const tools = historyToolsHtml()
+    assert.ok(side.includes(tools), 'the compact tools row sits in the sidebar')
+    assert.deepEqual([...tools.matchAll(/data-go="(\w+)"/g)].map(m => m[1]), ['newStandalone', 'openChatSearch'])
+    assert.match(tools, /^<div class="history-tools"><button [^>]*data-go="newStandalone"[^>]*class="small"[^>]*title="[^"]+"/)
+    assert.ok(tools.includes('<span>' + htmlEscape(t('search.short')) + '</span>'))
+    assert.ok(side.indexOf('history-tools') < side.indexOf('class="history"'))
+    const project = sidebarHtml({...st, view: 'project', chats}, 'projects', 'chat', [])
+    assert.doesNotMatch(project, /class="section">[^<]*(Chat history|对话历史)|history-tools/)
+    assert.match(project, /class="history"><button data-go="open"/)
+    // 独立对话页：没有面包屑、页面标题和搜索栏，直接是对话。
+    const page = standaloneMain({view: 'standalone', current: null, messages: [], thread: {id: 12, title: 'test <chat>', archived: 0, draft: ''}, bot: null})
+    assert.match(page, /^<div class="workspace chat-page"><div class="thread"><header><strong>test &lt;chat&gt;<\/strong>/)
+    assert.doesNotMatch(page, /class="crumb"|<h1|class="bar"|id="query"/)
+    assert.ok(!page.includes(htmlEscape(t('nav.standalone'))), 'no "standalone chats" label')
+    const empty = standaloneMain({view: 'standalone', current: null, messages: [], thread: null})
+    assert.match(empty, /^<div class="workspace chat-page"><div class="blank">/)
+    assert.match(empty, /data-go="newStandalone"/)
   }
   const app = stripJsComments(readFileSync(join(here, 'public/app.js'), 'utf8'))
   assert.doesNotMatch(app, /mode==='archive'|archived:mode|archiveTab|chat-scope/)
@@ -570,27 +595,26 @@ test('archived conversations live in Settings → General with restore and delet
   assert.ok(app.includes("tell(t('chat.archivedToast'))"))
 })
 
-test('ordinary chats get a chat ⇄ project switch; moving into a project picks an existing or any folder', ctx => {
+test('ordinary chats get one move button; moving into a project uses a compact folder select', ctx => {
   ctx.after(() => setLangValue('en'))
   const messages = [{id: 1, role: 'user', body: 'hi', created: 1}]
   const solo = {view: 'standalone', current: null, messages, thread: {id: 5, title: 'Solo', archived: 0, draft: '', workdir: 'D:\\work'}, bot: null}
   const inProject = {view: 'project', current: {id: 7, name: 'Demo'}, messages, thread: {id: 6, title: 'P', archived: 0, draft: ''}, bot: null}
   for (const {id} of LANGS) {
     setLangValue(id)
-    const sw = scopeSwitchHtml(true)
-    const left = sw.indexOf('data-go="chatToStandalone"'), right = sw.indexOf('data-go="chatToProject"')
-    assert.ok(left > 0 && right > left, 'chat on the left, project on the right')
-    assert.ok(sw.includes('aria-label="' + htmlEscape(t('move.label')) + '"'))
-    assert.ok(sw.includes('>' + htmlEscape(t('nav.conversations')) + '</button>') && sw.includes('>' + htmlEscape(t('nav.project')) + '</button>'))
     const a = thread(solo), b = thread(inProject)
-    assert.match(a, /data-go="chatToStandalone" aria-pressed="true" class="small on"/)
-    assert.match(a, /data-go="chatToProject" aria-pressed="false" class="small"/)
-    assert.match(b, /data-go="chatToStandalone" aria-pressed="false" class="small"/)
-    assert.match(b, /data-go="chatToProject" aria-pressed="true" class="small on"/)
-    assert.ok(a.indexOf('chatToStandalone') < a.indexOf('chatToProject'))
+    assert.match(a, new RegExp(`data-go="chatToProject" data-id="" class="small move-btn" title="${htmlEscape(t('move.toProject'))}"[^>]*><svg [^>]*>.*?</svg>${htmlEscape(t('move.toProject'))}</button>`))
+    assert.doesNotMatch(a, /chatToStandalone/)
+    assert.match(b, new RegExp(`data-go="chatToStandalone"[^>]*>(<svg [^>]*>.*?</svg>)${htmlEscape(t('move.toStandalone'))}</button>`))
+    assert.doesNotMatch(b, /chatToProject/)
+    for (const html of [a, b]) assert.doesNotMatch(html, /scope-switch|aria-pressed/, 'no chat/project segmented switch')
     assert.ok(a.includes('>' + htmlEscape(t('chat.archive')) + '</button>'))
-    assert.doesNotMatch(thread({...solo, thread: {...solo.thread, kind: 'bot'}}), /scope-switch|chatTo/, 'Bot chats have no switch')
-    assert.doesNotMatch(thread({...solo, thread: {...solo.thread, archived: 1}}), /scope-switch/)
+    // 独立对话的工作目录入口仍在（原在页面标题区）。
+    assert.match(a, /class="path thread-dir" data-go="workdir"[^>]*>.*<span>D:\\work<\/span><\/button>/)
+    assert.doesNotMatch(b, /data-go="workdir"/)
+    assert.doesNotMatch(thread({...solo, thread: {...solo.thread, kind: 'bot'}}), /chatTo/, 'Bot chats have no move button')
+    assert.doesNotMatch(thread({...solo, thread: {...solo.thread, archived: 1}}), /chatTo/)
+    assert.doesNotMatch(thread({...inProject, thread: {...inProject.thread, archived: 1}}), /chatTo/)
   }
   setLangValue('en')
   const folders = moveFolders({
@@ -606,17 +630,23 @@ test('ordinary chats get a chat ⇄ project switch; moving into a project picks 
   for (const {id} of LANGS) {
     setLangValue(id)
     const html = moveFolderHtml(folders)
-    assert.deepEqual([...html.matchAll(/name="existing" value="([^"]*)"/g)].map(m => m[1]), ['D:\\demo', 'D:\\work\\', 'E:\\x &quot;y&quot;'])
-    assert.equal((html.match(/ checked/g) || []).length, 1)
-    assert.ok(html.includes('<strong>Demo &lt;p&gt;</strong>') && !html.includes('<p>'))
+    assert.doesNotMatch(html, /<fieldset|type="radio"|move-option/, 'no tall radio list')
+    assert.match(html, /^<label>[^<]+<select name="existing"><option value="">/)
+    assert.deepEqual([...html.matchAll(/<option value="([^"]*)"/g)].map(m => m[1]), ['', 'D:\\demo', 'D:\\work\\', 'E:\\x &quot;y&quot;'])
+    assert.ok(html.includes('<option value="">' + htmlEscape(t('move.existingNone')) + '</option>'), 'nothing is preselected')
+    assert.doesNotMatch(html, / selected| checked/)
+    assert.ok(html.includes('Demo &lt;p&gt; · ' + htmlEscape(t('nav.project'))) && !html.includes('<p>'))
     assert.ok(html.includes(htmlEscape(t('move.existing'))) && html.includes(htmlEscape(t('move.note'))))
     assert.match(html, /<input name="path" maxlength="4096"/)
     assert.doesNotMatch(html, /name="path"[^>]*required/, 'any folder is optional when an existing one is chosen')
     assert.match(html, /data-go="pick"[^>]*>.*<\/button>/)
     assert.ok(html.indexOf('name="existing"') < html.indexOf('name="path"'))
   }
-  assert.doesNotMatch(moveFolderHtml([]), /fieldset|name="existing"/)
+  assert.doesNotMatch(moveFolderHtml([]), /<select|name="existing"/)
   const app = stripJsComments(readFileSync(join(here, 'public/app.js'), 'utf8'))
+  assert.equal(app.includes('scopeSwitchHtml'), false, 'the segmented switch is gone')
+  assert.equal(Object.hasOwn(DICT.en, 'move.label'), false)
+  assert.ok(app.includes("const path=String(v.path||'').trim()||String(v.existing||'').trim()"), 'path first, then the selected folder')
   assert.ok(app.includes("rpc({op:'chatToProject',chat:chatId,path})"))
   assert.ok(app.includes("await switchScope('project',r.project,'projects')"))
   assert.ok(app.includes("await refresh(r.project,false,r.chat)"))
@@ -624,6 +654,122 @@ test('ordinary chats get a chat ⇄ project switch; moving into a project picks 
   assert.ok(app.includes("rpc({op:'chatToStandalone',project:state.current.id,chat:chatId})"))
   assert.ok(app.includes("section='conversations';view='standalone';mode='chat';q=''"))
   assert.ok(app.includes("tell(t('move.backDone'))"))
+  const css = readFileSync(join(here, 'public/style.css'), 'utf8')
+  assert.doesNotMatch(css, /scope-switch|move-option|move-folders|new-standalone/)
+})
+
+test('chat history search opens a full-page dialog that searches titles and messages', ctx => {
+  ctx.after(() => setLangValue('en'))
+  for (const {id} of LANGS) {
+    setLangValue(id)
+    const page = chatSearchHtml()
+    assert.match(page, /<input id="chat-search-input" type="search"[^>]*placeholder="([^"]+)" aria-label="\1"/)
+    assert.ok(page.includes('placeholder="' + htmlEscape(t('search.placeholder')) + '"'))
+    assert.match(page, /data-go="closeChatSearch"/)
+    assert.match(page, /<div id="chat-search-results" class="search-results"[^>]*><\/div>$/)
+    assert.ok(chatSearchResultsHtml(null).includes(htmlEscape(t('search.loading'))))
+    assert.ok(chatSearchResultsHtml([]).includes(htmlEscape(t('search.empty'))))
+    const failed = chatSearchResultsHtml([], 'x', 'boom <b>')
+    assert.match(failed, /role="alert"/)
+    assert.ok(failed.includes('boom &lt;b&gt;'))
+    const items = [
+      {id: 5, title: 'Plan <A> plan', updated: 1, pin: 1, project: 7, projectName: 'Demo & co', snippet: 'we <b>plan</b> it'},
+      {id: 9, title: 'Solo', updated: 2, pin: 0, project: null, projectName: null, snippet: null},
+    ]
+    const html = chatSearchResultsHtml(items, 'plan')
+    assert.deepEqual([...html.matchAll(/data-go="openSearchResult" data-id="([^"]*)"/g)].map(m => m[1]), ['5:7', '9:'])
+    assert.ok(html.includes('★ <mark>Plan</mark> &lt;A&gt; <mark>plan</mark>'), 'title is escaped and highlighted')
+    assert.ok(html.includes('Demo &amp; co') && html.includes(htmlEscape(t('nav.standalone'))))
+    assert.ok(html.includes('<span class="search-snippet">we &lt;b&gt;<mark>plan</mark>&lt;/b&gt; it</span>'), 'snippet is escaped and highlighted')
+    assert.equal((html.match(/search-snippet/g) || []).length, 1, 'no snippet row when the backend sends none')
+    assert.doesNotMatch(html, /<b>|search\.\w+|nav\.\w+/)
+  }
+  // 高亮：多个词、不区分大小写、重叠合并，转义后再包 <mark>。
+  assert.equal(highlightSnippet('a<b>&B', 'b'), 'a&lt;<mark>b</mark>&gt;&amp;<mark>B</mark>')
+  assert.equal(highlightSnippet('Hello world', 'world hello'), '<mark>Hello</mark> <mark>world</mark>')
+  assert.equal(highlightSnippet('abcabc', 'abc bc'), '<mark>abc</mark><mark>abc</mark>')
+  assert.equal(highlightSnippet('搜索对话正文', '对话'), '搜索<mark>对话</mark>正文')
+  assert.equal(highlightSnippet('<x>', ''), '&lt;x&gt;')
+  assert.equal(highlightSnippet('plain', '<mark>'), 'plain', 'query text is never injected')
+  assert.equal(highlightSnippet(null, 'a'), '')
+  const app = stripJsComments(readFileSync(join(here, 'public/app.js'), 'utf8'))
+  assert.match(app, /function anyDialogOpen\(\)\{return \[[^\]]*'chat-search'[^\]]*\]/)
+  assert.ok(app.includes("rpc({op:'searchChats',query:String(query).trim()})"))
+  assert.ok(app.includes("runChatSearch('')"), 'opening shows recent chats first')
+  assert.ok(app.includes('setTimeout(()=>runChatSearch('), 'typing is debounced')
+  assert.ok(app.includes('if(ticket!==chatSearchTicket||!now)return'), 'stale responses are dropped')
+  assert.ok(app.includes("e.target.id==='chat-search-input'&&!e.isComposing"), 'IME composition is respected')
+  assert.ok(app.includes('d.showModal()'))
+  assert.ok(app.includes("['archivedRestore','archivedDelete','openSearchResult'].includes(b.dataset.go)"), 'result ids stay raw strings')
+  assert.ok(app.includes("await rpc({op:'open',project:proj,chat})") && app.includes("section='projects';view='project';mode='chat';q='';composing=false;activeKb=null") && app.includes('await refresh(proj,false,chat)'))
+  assert.ok(app.includes("await rpc({op:'open',chat})") && app.includes("section='conversations';view='standalone';mode='chat';q='';composing=false;activeKb=null") && app.includes('await refresh(undefined,false,chat)'))
+  // 项目对话模式也没有「对话 + 搜索框」那条栏；看板模式保留任务搜索。
+  assert.equal(Object.hasOwn(DICT.en, 'workspace.searchChats'), false)
+  assert.ok(app.includes("(chat?thread():'<div class=\"bar\">'"))
+  const css = readFileSync(join(here, 'public/style.css'), 'utf8')
+  assert.match(css, /dialog\.chat-search-page\{width:100vw;[^}]*height:100dvh;[^}]*border-radius:0/)
+  assert.match(css, /\.search-results\{[^}]*overflow:auto/)
+  assert.match(css, /\.history-tools\{/)
+  const html = readFileSync(join(here, 'public/index.html'), 'utf8')
+  assert.doesNotMatch(html, /chat-search/, 'the dialog is created on demand')
+})
+
+test('messages read like a chat: user right, model left, no per-message buttons, branch from a context menu', ctx => {
+  ctx.after(() => setLangValue('en'))
+  const st = {messages: [
+    {id: 1, role: 'user', body: 'hi <there>', created: 1},
+    {id: 2, role: 'codex', body: 'hello', created: 2},
+    {id: 3, role: 'error', body: 'boom', created: 3},
+    {id: 4, role: 'pending', body: 'codex', created: 4},
+  ]}
+  for (const {id} of LANGS) {
+    setLangValue(id)
+    const html = messages(st)
+    assert.deepEqual([...html.matchAll(/<article class="([^"]+)" data-msg="(\d+)">/g)].map(m => [m[1], m[2]]),
+      [['msg me', '1'], ['msg ai', '2'], ['msg ai failed', '3'], ['msg ai waiting', '4']])
+    assert.match(html, /<article class="msg me" data-msg="1"><small class="msg-meta">[^<]+ · [^<]+<\/small><div class="msg-body">hi &lt;there&gt;<\/div><\/article>/)
+    assert.doesNotMatch(html, /<button|data-go=|<p>/, 'no fork/collect buttons on messages')
+    assert.ok(messages({messages: []}).includes(htmlEscape(t('chat.emptyLog'))))
+    const menu = msgMenuHtml(2)
+    assert.match(menu, /^<div class="msg-menu" id="msg-menu" role="menu" aria-label="[^"]+"><button type="button" role="menuitem" data-go="fork" data-id="2">([^<]+)<\/button><\/div>$/)
+    assert.ok(menu.includes('>' + htmlEscape(t('chat.fork')) + '<'))
+  }
+  assert.equal(Object.hasOwn(DICT.en, 'chat.collect') || Object.hasOwn(DICT.zh, 'chat.collect'), false)
+  assert.equal(DICT.zh['chat.fork'], '从此处分叉')
+  const app = stripJsComments(readFileSync(join(here, 'public/app.js'), 'utf8'))
+  assert.equal(app.includes("'chat.collect'"), false)
+  assert.ok(app.includes("document.addEventListener('contextmenu',"))
+  assert.ok(app.includes("e.target.closest?.('#log article.msg[data-msg]')"))
+  assert.ok(app.includes("a.classList.contains('waiting')||!state.thread||state.thread.archived"), 'no menu on pending messages or archived chats')
+  assert.ok(app.includes("if(e.key==='Escape'&&$('msg-menu'))"), 'Esc closes the menu')
+  assert.ok(app.includes("document.addEventListener('scroll',()=>closeMsgMenu(),true)"), 'scrolling closes the menu')
+  assert.doesNotMatch(app, /__TAURI__\.menu|plugin:menu|new Menu\(/, 'no native menu API')
+  const css = readFileSync(join(here, 'public/style.css'), 'utf8')
+  assert.match(css, /#log\{[^}]*display:flex;flex-direction:column;gap:/)
+  assert.match(css, /\.msg\{[^}]*max-width:76%/)
+  assert.match(css, /\.msg\.me\{align-self:flex-end/)
+  assert.match(css, /\.msg-body\{[^}]*background:#f4f5f9/)
+  assert.doesNotMatch(css, /\.msg\.(me|ai) \.msg-body\{[^}]*background/, 'both roles share one background')
+  assert.match(css, /@media\(max-width:740px\)\{\.msg\{max-width:92%\}/)
+  assert.match(css, /\.msg-menu\{position:fixed/)
+  assert.doesNotMatch(css, /(^|\})article p\{/, 'old message paragraph style no longer leaks into chat')
+})
+
+test('model import has a Test button that calls modelTest without submitting the form', ctx => {
+  ctx.after(() => setLangValue('en'))
+  const app = stripJsComments(readFileSync(join(here, 'public/app.js'), 'utf8'))
+  assert.ok(app.includes("btn('modelTest',t('models.testBtn'))+'<small id=\"model-test-result\" role=\"status\"></small>"))
+  assert.ok(app.includes("case 'modelTest':{"))
+  assert.ok(app.includes("rpc({op:'modelTest',endpoint,key,label})"))
+  assert.ok(app.includes("button.textContent=t('models.testing')"))
+  assert.ok(app.includes("t('models.testOk',{count:r?.count??0,sample:names?t('models.testSample',{names}):''})"))
+  assert.ok(app.includes('.slice(0,3)'), 'at most three sample names')
+  for (const {id} of LANGS) {
+    setLangValue(id)
+    const ok = t('models.testOk', {count: 3, sample: t('models.testSample', {names: 'a, b'})})
+    assert.ok(ok.includes('3') && ok.includes('a, b'))
+    assert.doesNotMatch(t('models.testOk', {count: 0, sample: ''}), /\{|\}/)
+  }
 })
 
 test('knowledge and shared memory switch inside the same view', async () => {
@@ -820,7 +966,6 @@ const ALLOW = new Map([
   ['[已隐藏]', 'cast-output.mjs: internal CLI stderr redaction token'],
   ['[邮箱]', 'cast-output.mjs: internal CLI stderr redaction token'],
   ['[路径]', 'cast-output.mjs: internal CLI stderr redaction token'],
-  ['没找到登记过', 'cast.mjs: internal agent-cast CLI stderr substring check'],
   ['\n参考图片保存在工作目录之外的临时文件 ', 'cast.mjs: internal prompt instruction sent to CLI assistant'],
   [' ，仅供只读参考。', 'cast.mjs: internal prompt instruction sent to CLI assistant'],
   ['\n仅可读取工作目录的 ', 'cast.mjs: internal prompt instruction sent to CLI assistant'],
@@ -918,15 +1063,7 @@ const ALLOW = new Map([
   ['推理', 'router.mjs: route reason tag translated by localizeRouteReason'],
   ['说明类', 'router.mjs: route reason tag translated by localizeRouteReason'],
 
-  // store.mjs: seeded sample task data & SQL / default chat title data
-  ['验证自动模型路由', 'store.mjs: initial seeded sample task data'],
-  ['区分简单问答、编码和视觉任务。简单任务不额外调用分类模型。', 'store.mjs: initial seeded sample task data'],
-  ['接入 Cordis、Skills 和 MCP', 'store.mjs: initial seeded sample task data'],
-  ['验证插件生命周期、按需加载和工具授权。', 'store.mjs: initial seeded sample task data'],
-  ['验证多 Agent 任务协作', 'store.mjs: initial seeded sample task data'],
-  ['共享预算，隔离上下文，避免重复修改和抢占桌面。', 'store.mjs: initial seeded sample task data'],
-  ['三平台安装与升级测试', 'store.mjs: initial seeded sample task data'],
-  ['在 Windows、macOS、Linux 分别验证安装、重启和数据迁移。', 'store.mjs: initial seeded sample task data'],
+  // store.mjs: SQL / default chat title data
   ["INSERT INTO chats(project,title,updated) VALUES(NULL,'新对话',?)", 'store.mjs: SQL insert with default chat title data'],
   ['新对话', 'store.mjs: default chat title data'],
   ['分支 · ', 'store.mjs: forked chat title prefix data'],
@@ -1048,7 +1185,6 @@ test('backend & main.rs Chinese user-facing literals are all covered by BACKEND_
     'x 坐标必须是有效数字',
     'amount 必须是 1..100 之间的整数',
     '找不到系统命令 xdotool',
-    'questions 必须是字符串数组',
     'type 必须是 keep、rewrite 之一',
     'anchor 必须是有限的毫秒时间戳数字或有效的 Date 对象',
     '间隔超出范围：“every 31d”，必须在 1 分钟到 30 天之间',

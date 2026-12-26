@@ -138,10 +138,16 @@ function board(){
    return '<section data-col="'+i+'"><header><i class="dot d'+i+'"></i>'+escape(s)+'<b>'+items.length+'</b>'+plus('createTask',t('task.addColHint',{status:s}),i)+'</header>'+items.map(card).join('')+(items.length?'':'<div class="empty">'+escape(q?t('task.emptySearch'):t('task.empty'))+'</div>')+'</section>'
  }).join('')+'</div>'
 }
-function messages(st=state){
+// 常规聊天布局：用户消息靠右（me），模型与系统消息靠左（ai），两侧同底色，只靠位置区分角色。
+// 消息上不放常驻按钮；「从此处分叉」走右键菜单（msgMenuHtml）。
+export function messages(st=state){
  const roleLabel=r=>r==='user'?t('chat.role.user'):r==='pending'?t('chat.role.pending'):r==='error'?t('chat.role.error'):assistantLabel(r)
  const bodyText=m=>m.role==='pending'?t('chat.thinking',{name:assistantLabel(m.body)}):m.role==='error'?localize(m.body):localizeReplyNotice(m.body)
- return st.messages.map(m=>'<article class="'+(m.role==='pending'?'waiting':m.role==='error'?'failed':'')+'"><small>'+escape(roleLabel(m.role))+' · '+fmt(m.created)+'</small><p>'+escape(bodyText(m))+'</p>'+(m.role==='pending'?'':btn('fork',t('chat.fork'),'','muted',m.id)+btn('collect',t('chat.collect'),'','muted',m.id))+'</article>').join('')||'<div class="empty">'+escape(t('chat.emptyLog'))+'</div>'
+ return (st.messages||[]).map(m=>'<article class="msg '+(m.role==='user'?'me':'ai')+(m.role==='pending'?' waiting':m.role==='error'?' failed':'')+'" data-msg="'+escape(m.id)+'"><small class="msg-meta">'+escape(roleLabel(m.role))+' · '+fmt(m.created)+'</small><div class="msg-body">'+escape(bodyText(m))+'</div></article>').join('')||'<div class="empty">'+escape(t('chat.emptyLog'))+'</div>'
+}
+// 消息右键菜单：只有一个「从此处分叉」菜单项，复用 data-go="fork" 的点击分发。
+export function msgMenuHtml(id){
+ return '<div class="msg-menu" id="msg-menu" role="menu" aria-label="'+escape(t('chat.msgMenu'))+'"><button type="button" role="menuitem" data-go="fork" data-id="'+escape(id)+'">'+escape(t('chat.fork'))+'</button></div>'
 }
 function updateComposer(){
  if(!$('draft'))return
@@ -154,14 +160,13 @@ function updateComposer(){
 export function thread(st=state){
  const th=st.thread
  if(!th)return '<div class="blank">'+icon('chat')+'<h2>'+escape(q?t('chat.emptySearch'):t('chat.emptyNone'))+'</h2>'+btn(st.view==='standalone'?'newStandalone':'new',t('nav.newChat'),'plus','primary')+'</div>'
- const bot=th.kind==='bot'
- return '<div class="thread'+(bot?' bot-thread':'')+'"><header>'+(bot?botHeaderHtml(st,botUi.bots,botUi.busy):'<strong>'+escape(th.title)+'</strong>'+(th.archived?'':scopeSwitchHtml(st.view==='standalone')))+btn('pin',th.pin?t('chat.unpin'):t('chat.pin'))+btn('rename',t('chat.rename'))+btn('archive',t('chat.archive'))+btn('export',t('common.export'))+btn('delete',t('common.delete'),'','danger')+'</header>'+contextPanelHtml(st,ctxOpen)+'<div id="log" role="log">'+messages(st)+'</div>'+
+ const bot=th.kind==='bot',sa=st.view==='standalone'
+ // 独立对话的工作目录入口放在标题旁（原先在已删除的页面标题区）。
+ const dir=sa?'<button type="button" class="path thread-dir" data-go="workdir" title="'+escape(t('workspace.workdirHint'))+'">'+icon('folder')+'<span>'+escape(th.workdir||t('workspace.setWorkdir'))+'</span></button>':''
+ // 普通对话（非 Bot、未归档）：独立对话可并入项目，项目对话可移出项目。
+ const move=bot||th.archived?'':sa?btn('chatToProject',t('move.toProject'),'folder','small move-btn'):btn('chatToStandalone',t('move.toStandalone'),'folder','small move-btn')
+ return '<div class="thread'+(bot?' bot-thread':'')+'"><header>'+(bot?botHeaderHtml(st,botUi.bots,botUi.busy):'<strong>'+escape(th.title)+'</strong>')+dir+move+btn('pin',th.pin?t('chat.unpin'):t('chat.pin'))+btn('rename',t('chat.rename'))+btn('archive',t('chat.archive'))+btn('export',t('common.export'))+btn('delete',t('common.delete'),'','danger')+'</header>'+contextPanelHtml(st,ctxOpen)+'<div id="log" role="log">'+messages(st)+'</div>'+
  (th.archived?'':('<div class="compose"><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><header>'+btn('agents',assistantLabel(selected)||t('assistant.localNote'),'team')+btn('optimize',t('chat.optimize'),'wand','','',t('chat.optimizeHint'))+'<small id="saving"></small>'+btn('save',selected?t('chat.ask'):t('common.save'),'send','primary')+'</header></div>'))+'</div>'
-}
-// 普通对话头部的「对话 ⇄ 项目」分段切换：左「对话」右「项目」，aria-pressed 标明当前所在一侧。
-export function scopeSwitchHtml(standalone){
- const seg=(action,label,on)=>'<button type="button" data-go="'+action+'" aria-pressed="'+on+'" class="small'+(on?' on':'')+'">'+escape(label)+'</button>'
- return '<span class="scope-switch" role="group" aria-label="'+escape(t('move.label'))+'">'+seg('chatToStandalone',t('nav.conversations'),!!standalone)+seg('chatToProject',t('nav.project'),!standalone)+'</span>'
 }
 // 「本轮上下文」面板：展示摘要、实际带入的最近消息与用量。摘要与消息都按不可信文本转义。
 const oneLine=(s,max=240)=>{const v=String(s??'').replace(/\s+/g,' ').trim();return v.length>max?v.slice(0,max)+'…':v}
@@ -1148,7 +1153,7 @@ function dismissDesktopConfirm(){
  $('desktop-confirm').close()
  showDesktopConfirm()
 }
-export function anyDialogOpen(){return ['dialog','settings','optimize-dialog','desktop-confirm','confirm-dialog','desktop-onboard','summary-dialog','backup-dialog','backup-result','bot-overview','bot-edit','bot-runs'].some(id=>$(id)?.open)}
+export function anyDialogOpen(){return ['dialog','settings','optimize-dialog','desktop-confirm','confirm-dialog','desktop-onboard','summary-dialog','backup-dialog','backup-result','bot-overview','bot-edit','bot-runs','chat-search'].some(id=>$(id)?.open)}
 function maybeOnboard(){
  if(onboardAuto||!desktopAvailable||!desktopState||desktopState.onboarded!==false)return
  onboardAuto=true
@@ -1323,9 +1328,15 @@ export function settingsButtonHtml(){
  const label=escape(t('nav.settings'))
  return '<button type="button" data-go="settings" class="settings-gear" aria-haspopup="dialog" title="'+label+'" aria-label="'+label+'">'+icon('gear')+'</button>'
 }
-export function historyHtml({chats,thread,view}){
- return '<div class="section">'+escape(t('nav.history'))+plus(view==='standalone'?'newStandalone':'new',t('nav.newChat'))+'</div>'+
-  '<div class="history">'+(chats.map(c=>'<button data-go="open" data-id="'+c.id+'" class="'+(thread?.id===c.id?'on':'')+'"><span>'+escape((c.pin?'★ ':'')+c.title)+'</span><small>'+fmt(c.updated)+'</small></button>').join('')||'<small>'+escape(t('nav.noMatchingRecords'))+'</small>')+'</div>'
+// 只渲染对话列表本身；新建与搜索入口在侧栏的 historyToolsHtml 工具行。
+export function historyHtml({chats,thread}){
+ return '<div class="history">'+(chats.map(c=>'<button data-go="open" data-id="'+c.id+'" class="'+(thread?.id===c.id?'on':'')+'"><span>'+escape((c.pin?'★ ':'')+c.title)+'</span><small>'+fmt(c.updated)+'</small></button>').join('')||'<small>'+escape(t('nav.noMatchingRecords'))+'</small>')+'</div>'
+}
+// 「对话」板块的紧凑工具行：左边新建对话（加号），右边像搜索框的按钮，点开全页搜索（openChatSearch）。
+export function historyToolsHtml(){
+ const label=escape(t('search.placeholder'))
+ return '<div class="history-tools">'+plus('newStandalone',t('nav.newStandalone'))+
+  '<button type="button" data-go="openChatSearch" class="search-entry" aria-haspopup="dialog" title="'+label+'" aria-label="'+label+'">'+icon('search')+'<span>'+escape(t('search.short'))+'</span></button></div>'
 }
 // 侧栏：参数默认取当前界面状态；对话/项目作用域顶部放 Bot 入口（不占用三个命名导航位）。
 // 「对话」板块直接列独立对话历史（仅未归档）；项目板块列项目，非看板时附项目内对话历史。
@@ -1341,8 +1352,8 @@ export function sidebarHtml(st=state,sec=section,md=mode,bots=botUi.bots){
   // 侧栏对话板块只放独立对话；项目内对话仍在项目板块里。当前若停在项目视图，列表来自 standaloneChats。
   const solo=st.view==='standalone'
   const chats=solo?st.chats||[]:st.standaloneChats||[]
-  const list=historyHtml({chats,thread:solo?st.thread:null,view:'standalone'})+(solo?'':btn('newStandalone',t('nav.newStandalone'),'plus','new-standalone'))
-  return nav+'<div class="context">'+botEntryHtml(bots)+toggle+'<div class="lists">'+list+'</div></div>'
+  const list=historyHtml({chats,thread:solo?st.thread:null})
+  return nav+'<div class="context">'+botEntryHtml(bots)+historyToolsHtml()+toggle+'<div class="lists">'+list+'</div></div>'
  }
  return nav+'<div class="context">'+botEntryHtml(bots)+toggle+'<div class="lists">'+projects+(md==='board'?'':historyHtml(st))+'</div></div>'
 }
@@ -1351,6 +1362,7 @@ function asideHtml(){
  return sidebarHtml()+'<div class="bottom">'+settingsButtonHtml()+'<small><i class="dot d2"></i>'+escape(t('nav.localWorkspace'))+'</small></div>'
 }
 function render(keepSearch=false){
+ closeMsgMenu()
  const search=keepSearch?$('query'):null
  const cursor=search&&search===document.activeElement?[search.selectionStart,search.selectionEnd]:null
  const p=state.current,chat=mode!=='board',sa=solo()
@@ -1359,21 +1371,19 @@ function render(keepSearch=false){
  const expanded=keepSearch&&!!document.querySelector('.context.expanded')
  $('app').innerHTML='<aside>'+asideHtml()+'</aside><main>'+
  (sa?standaloneMain():!p?'<div class="blank">'+icon('folder')+'<h1>'+escape(t('workspace.emptyTitle'))+'</h1><div class="group">'+btn('add',t('workspace.selectFolder'),'plus','primary')+btn('newStandalone',t('nav.newStandalone'),'chat')+'</div></div>':
- '<div class="crumb">'+icon('folder')+'<span>'+escape(p.name)+'</span>'+projectTabs+'</div><div class="workspace"><div class="top"><div><h1>'+escape(p.name)+'</h1><button class="path" title="'+escape(t('workspace.relinkTitle'))+'" data-go="relink">'+escape(p.path)+icon('edit')+'</button></div><div class="group top-actions">'+btn('projectPermission',t('workspace.dirPermission'),'lock')+btn(chat?'new':'createTask',chat?t('nav.newChat'):t('workspace.newTask'),'plus','primary')+'</div></div>'+
- '<div class="bar">'+(chat?'<strong>'+escape(titles[mode])+'</strong>':btn('grid',t('workspace.boardTab'),'board',!list?'tab chosen':'tab')+btn('list',t('workspace.listTab'),'list',list?'tab chosen':'tab'))+
- '<label class="search">'+icon('search')+'<input id="query" placeholder="'+escape(chat?t('workspace.searchChats'):t('workspace.searchTasks'))+'" value="'+escape(q)+'"></label></div>'+(chat?thread():board())+'</div>')+'</main>'
+ '<div class="crumb">'+icon('folder')+'<span>'+escape(p.name)+'</span>'+projectTabs+'</div><div class="workspace'+(chat?' chat-page':'')+'"><div class="top"><div><h1>'+escape(p.name)+'</h1><button class="path" title="'+escape(t('workspace.relinkTitle'))+'" data-go="relink">'+escape(p.path)+icon('edit')+'</button></div><div class="group top-actions">'+btn('projectPermission',t('workspace.dirPermission'),'lock')+btn(chat?'new':'createTask',chat?t('nav.newChat'):t('workspace.newTask'),'plus','primary')+'</div></div>'+
+ // 对话模式不再有「对话 + 搜索框」那条栏（搜索走全页对话搜索）；看板模式保留网格/列表与任务搜索。
+ (chat?thread():'<div class="bar">'+btn('grid',t('workspace.boardTab'),'board',!list?'tab chosen':'tab')+btn('list',t('workspace.listTab'),'list',list?'tab chosen':'tab')+
+ '<label class="search">'+icon('search')+'<input id="query" placeholder="'+escape(t('workspace.searchTasks'))+'" value="'+escape(q)+'"></label></div>'+board())+'</div>')+'</main>'
  if(expanded)document.querySelector('.context')?.classList.add('expanded')
  document.querySelector('.toggle-list')?.setAttribute('aria-expanded',String(!!expanded))
  if($('log'))$('log').scrollTop=$('log').scrollHeight
  if($('draft')){$('draft').value=state.thread.draft||'';updateComposer()}
  if(cursor&&$('query')){$('query').focus();$('query').setSelectionRange(...cursor)}
 }
-function standaloneMain(){
- const th=state.thread,label=t('nav.chat')
- return '<div class="crumb">'+icon('chat')+'<span>'+escape(t('nav.standalone'))+'</span> / '+escape(label)+'</div><div class="workspace"><div class="top"><div><h1>'+escape(t('nav.standalone'))+'</h1>'+
- (th?'<button class="path" title="'+escape(t('workspace.workdirHint'))+'" data-go="workdir">'+(th.workdir?escape(th.workdir):escape(t('workspace.setWorkdir')))+icon('edit')+'</button>':'')+'</div>'+
- btn('newStandalone',t('nav.newChat'),'plus','primary')+'</div>'+
- '<div class="bar"><strong>'+escape(label)+'</strong><label class="search">'+icon('search')+'<input id="query" placeholder="'+escape(t('workspace.searchChats'))+'" value="'+escape(q)+'"></label></div>'+thread()+'</div>'
+// 独立对话：进来就是对话本身，没有面包屑、页面标题和搜索栏；无对话时 thread() 自带空态与新建按钮。
+export function standaloneMain(st=state){
+ return '<div class="workspace chat-page">'+thread(st)+'</div>'
 }
 function field(label,name,val='',type='input'){
  return '<label>'+escape(label)+(type==='input'?'<input name="'+name+'" required maxlength="'+(name==='path'?4096:120)+'" value="'+escape(val)+'">':'<textarea name="'+name+'" maxlength="6000">'+escape(val)+'</textarea>')+'</label>'
@@ -1567,11 +1577,108 @@ export function moveFolders(st=state){
  for(const c of st?.standaloneChats||[])push(c?.workdir,'',false)
  return out
 }
+// 紧凑弹窗：已有文件夹用一个下拉框（默认不选），其下是任意路径输入与浏览按钮；提交时路径优先，其次已选文件夹。
 export function moveFolderHtml(folders=[]){
- const options=folders.map((x,i)=>'<label class="move-option"><input type="radio" name="existing" value="'+escape(x.path)+'"'+(i===0?' checked':'')+'><span><strong>'+escape(x.name)+'</strong><code>'+escape(x.path)+'</code></span>'+(x.isProject?'<b class="move-tag">'+escape(t('nav.project'))+'</b>':'')+'</label>').join('')
- return (options?'<fieldset class="move-folders"><legend>'+escape(t('move.existing'))+'</legend>'+options+'</fieldset>':'')+
-  '<label>'+escape(t('move.pathField'))+'<input name="path" maxlength="4096" autocomplete="off"></label>'+btn('pick',t('common.browseFolder'),'folder')+
+ const options=folders.map(x=>'<option value="'+escape(x.path)+'" title="'+escape(x.path)+'">'+escape(x.name+(x.isProject?' · '+t('nav.project'):'')+' — '+x.path)+'</option>').join('')
+ return (options?'<label>'+escape(t('move.existing'))+'<select name="existing"><option value="">'+escape(t('move.existingNone'))+'</option>'+options+'</select></label>':'')+
+  '<div class="move-path"><label>'+escape(t('move.pathField'))+'<input name="path" maxlength="4096" autocomplete="off"></label>'+btn('pick',t('common.browseFolder'),'folder')+'</div>'+
   '<small>'+escape(t('move.note'))+'</small>'
+}
+// ===== 全页对话搜索：标题与正文，结果按最近更新排序（后端 searchChats） =====
+// 命中词高亮：先在原文上定位（不区分大小写），再分别转义每一段，<mark> 之外不拼接任何未转义文本。
+export function highlightSnippet(text,query){
+ const s=String(text??''),terms=[...new Set(String(query??'').trim().split(/\s+/).filter(Boolean))]
+ if(!s||!terms.length)return escape(s)
+ const fold=s.toLowerCase(),same=fold.length===s.length,hay=same?fold:s
+ const ranges=[]
+ for(const term of terms){
+  const needle=same?term.toLowerCase():term
+  for(let i=hay.indexOf(needle);i!==-1&&needle;i=hay.indexOf(needle,i+needle.length))ranges.push([i,i+needle.length])
+ }
+ if(!ranges.length)return escape(s)
+ ranges.sort((a,b)=>a[0]-b[0]||b[1]-a[1])
+ let out='',at=0
+ for(const [a,b] of ranges){
+  if(b<=at)continue
+  const from=Math.max(a,at)
+  out+=escape(s.slice(at,from))+'<mark>'+escape(s.slice(from,b))+'</mark>'
+  at=b
+ }
+ return out+escape(s.slice(at))
+}
+export function chatSearchHtml(){
+ const ph=escape(t('search.placeholder'))
+ return '<div class="chat-search-head">'+icon('search')+'<input id="chat-search-input" type="search" autocomplete="off" spellcheck="false" maxlength="200" placeholder="'+ph+'" aria-label="'+ph+'" aria-controls="chat-search-results">'+
+  btn('closeChatSearch','','close','small','',t('common.close'))+'</div><div id="chat-search-results" class="search-results" aria-live="polite"></div>'
+}
+// items===null 为加载中；data-id 与已归档列表一致：「对话id:项目id」，独立对话的项目 id 为空。
+export function chatSearchResultsHtml(items=null,query='',error=''){
+ if(error)return '<p class="search-status danger" role="alert">'+escape(error)+'</p>'
+ if(items===null)return '<p class="search-status">'+escape(t('search.loading'))+'</p>'
+ if(!items.length)return '<p class="search-status">'+escape(t('search.empty'))+'</p>'
+ return '<ul class="search-list">'+items.map(c=>{
+  const key=escape(String(c?.id??'')+':'+String(c?.project??''))
+  const owner=c?.project!=null?(c.projectName||t('nav.project')):t('nav.standalone')
+  const meta=escape(owner)+(c?.updated?' · '+escape(fmt(c.updated)):'')
+  const snippet=c?.snippet?'<span class="search-snippet">'+highlightSnippet(oneLine(c.snippet,320),query)+'</span>':''
+  return '<li><button type="button" data-go="openSearchResult" data-id="'+key+'" class="search-item"><strong>'+(c?.pin?'★ ':'')+highlightSnippet(c?.title,query)+'</strong><small>'+meta+'</small>'+snippet+'</button></li>'
+ }).join('')+'</ul>'
+}
+let chatSearchTicket=0,chatSearchTimer,chatSearchTrigger,chatSearchKeepFocus=false
+function chatSearchDialog(){
+ let d=$('chat-search')
+ if(d)return d
+ d=document.createElement('dialog')
+ d.id='chat-search';d.className='chat-search-page'
+ document.body.append(d)
+ d.addEventListener('close',()=>{
+  clearTimeout(chatSearchTimer);chatSearchTicket++
+  d.replaceChildren()
+  if(chatSearchKeepFocus){chatSearchKeepFocus=false;return}
+  if(chatSearchTrigger?.isConnected)chatSearchTrigger.focus()
+  else document.querySelector('[data-go=openChatSearch]')?.focus()
+ })
+ // 中文输入法合成期间不查询，合成结束再查。
+ d.addEventListener('input',e=>{if(e.target.id==='chat-search-input'&&!e.isComposing)scheduleChatSearch()})
+ d.addEventListener('compositionend',e=>{if(e.target.id==='chat-search-input')scheduleChatSearch()})
+ d.addEventListener('keydown',e=>{
+  if(e.target.id!=='chat-search-input'||e.isComposing)return
+  const first=d.querySelector('.search-item')
+  if(e.key==='Enter'&&first){e.preventDefault();first.click()}
+  else if(e.key==='ArrowDown'&&first){e.preventDefault();first.focus()}
+ })
+ return d
+}
+function openChatSearch(){
+ const d=chatSearchDialog()
+ if(d.open)return
+ chatSearchTrigger=document.activeElement
+ d.setAttribute('aria-label',t('search.placeholder'))
+ d.innerHTML=chatSearchHtml()
+ d.showModal()
+ $('chat-search-input')?.focus()
+ runChatSearch('')
+}
+function scheduleChatSearch(){
+ clearTimeout(chatSearchTimer)
+ chatSearchTimer=setTimeout(()=>runChatSearch($('chat-search-input')?.value??''),200)
+}
+async function runChatSearch(query){
+ const ticket=++chatSearchTicket
+ const slot=$('chat-search-results')
+ if(!slot)return
+ // 首次显示加载中；之后保留旧结果，只标记忙碌，避免每次输入都闪烁。
+ if(slot.querySelector('.search-list'))slot.setAttribute('aria-busy','true')
+ else slot.innerHTML=chatSearchResultsHtml(null)
+ let html
+ try{
+  const items=await rpc({op:'searchChats',query:String(query).trim()})
+  html=chatSearchResultsHtml(Array.isArray(items)?items:[],query)
+ }catch(e){html=chatSearchResultsHtml([],query,localize(e?.message||String(e)))}
+ const now=$('chat-search-results')
+ if(ticket!==chatSearchTicket||!now)return
+ now.innerHTML=html
+ now.removeAttribute('aria-busy')
 }
 const SETTINGS_TABS=['general','models','bot','security']
 let settingsTab='general',settingsTrigger
@@ -1711,6 +1818,8 @@ async function loadModels(slot){
     '<h3>'+escape(t('models.importHeading'))+'</h3>'+field(t('models.endpointField'),'endpoint',info.endpoint||'https://api.openai.com/v1')+
     '<label>'+escape(t('models.labelField'))+'<input name="label" maxlength="80" autocomplete="off" placeholder="'+escape(t('models.labelPlaceholder'))+'"></label>'+
     '<label>'+escape(t('models.keyField'))+'<input type="password" autocomplete="off" name="key"></label>'+
+    // 测试只验证这组地址与 Key 能否列出模型，不改动已保存连接；type=button，不触发表单提交。
+    '<div class="model-test">'+btn('modelTest',t('models.testBtn'))+'<small id="model-test-result" role="status"></small></div>'+
     submitRow(t('models.importBtn'),info.connections.length?btn('disconnect',t('models.deleteAllBtn'),'','danger'):'')+'</form>'
    settingsForm(slot.querySelector('form'),async v=>{
      const r=await rpc({op:'modelConnect',...v})
@@ -1830,7 +1939,7 @@ async function perform(action,id){
    modal(action==='add'?t('project.addTitle'):t('project.relinkTitle'),field(t('project.pathField'),'path',action==='add'?'':state.current.path)+btn('pick',t('common.browseFolder'),'folder')+'<small>'+escape(t('project.pathNote'))+'</small>',async v=>{
     const p=await rpc(payload(action,{path:v.path}));section='projects';view='project';q='';mode='board';await refresh(p||state.current?.id)
    });break}
- case 'pick':{const p=await rpc({op:'pick'});if(p)$('dialog').querySelector('[name=path]').value=p;break}
+ case 'pick':{const p=await rpc({op:'pick'});if(p){const d=$('dialog');d.querySelector('[name=path]').value=p;const ex=d.querySelector('[name=existing]');if(ex)ex.value=''}break}
  case 'select':selected='';await switchScope('project',id,'projects');break
  case 'grid':case 'list':list=action==='list';render();break
  case 'task':case 'createTask':{
@@ -1900,6 +2009,24 @@ async function perform(action,id){
    await refresh(undefined,false,chatId)
    tell(t('move.backDone'))
    break}
+ case 'openChatSearch':openChatSearch();break
+ case 'closeChatSearch':$('chat-search')?.close();break
+ case 'openSearchResult':{
+   const {chat,project:proj}=parseArchivedId(id)
+   if(!Number.isFinite(chat))break
+   chatSearchKeepFocus=true
+   $('chat-search')?.close()
+   if(proj!=null){
+    await rpc({op:'open',project:proj,chat})
+    section='projects';view='project';mode='chat';q='';composing=false;activeKb=null
+    await refresh(proj,false,chat)
+   }else{
+    await rpc({op:'open',chat})
+    section='conversations';view='standalone';mode='chat';q='';composing=false;activeKb=null
+    await refresh(undefined,false,chat)
+   }
+   $('draft')?.focus()
+   break}
  case 'rename':modal(t('chat.renameTitle'),field(t('task.titleField'),'title',th.title),v=>mutate('rename',v));break
  case 'delete':if(await askConfirm(t('chat.deleteTitle'),t('chat.deleteConfirm'),t('common.delete')))await mutate('delete');break
  case 'export':{
@@ -1929,6 +2056,27 @@ async function perform(action,id){
  case 'modelToggle':{
    const m=modelInfo?.models.find(x=>x.id===id)
    if(m)await showModels(await rpc({op:'modelUpdate',id,enabled:!m.enabled}))
+   break}
+ case 'modelTest':{
+   const button=document.querySelector('[data-go=modelTest]'),form=button?.closest('form')
+   if(!form||button.disabled)break
+   const val=k=>form.elements[k]?.value??''
+   const endpoint=val('endpoint'),key=val('key'),label=val('label')
+   const show=(msg,ok)=>{const out=$('model-test-result');if(!out)return;out.textContent=msg;out.classList.toggle('ok',ok);out.classList.toggle('danger',!ok)}
+   button.disabled=true;button.textContent=t('models.testing');show('',true)
+   try{
+     const r=await rpc({op:'modelTest',endpoint,key,label})
+     const names=(Array.isArray(r?.sample)?r.sample:[]).slice(0,3).map(String).filter(Boolean).join(', ')
+     const msg=t('models.testOk',{count:r?.count??0,sample:names?t('models.testSample',{names}):''})
+     show(msg,true);tell(msg)
+   }catch(e){
+     const msg=localize(e?.message||String(e))
+     show(msg,false);tell(msg)
+   }finally{
+     // 设置页可能已重绘：重新取节点再恢复按钮。
+     const b=document.querySelector('[data-go=modelTest]')
+     if(b){b.disabled=false;b.textContent=t('models.testBtn')}
+   }
    break}
  case 'modelAdd':{
    const val=k=>$(k)?.value.trim()??''
@@ -2153,6 +2301,20 @@ function openOptimizer(){
   if(!opt.text.trim())status(t('opt.draftFirst'))
   else $('opt-text').focus()
 }
+// ===== 消息右键菜单：命中 #log 里的消息时显示「从此处分叉」，不用原生菜单 API =====
+function closeMsgMenu(){$('msg-menu')?.remove()}
+function openMsgMenu(id,x,y){
+ closeMsgMenu()
+ const box=document.createElement('div')
+ box.innerHTML=msgMenuHtml(id)
+ const menu=box.firstElementChild
+ menu.style.left='0px';menu.style.top='0px'
+ document.body.append(menu)
+ const r=menu.getBoundingClientRect()
+ menu.style.left=Math.max(4,Math.min(x,innerWidth-r.width-4))+'px'
+ menu.style.top=Math.max(4,Math.min(y,innerHeight-r.height-4))+'px'
+ menu.querySelector('[role=menuitem]')?.focus()
+}
 function search(input){
  if(input.value===q)return
  q=input.value
@@ -2163,11 +2325,28 @@ function bindUi(){
 document.addEventListener('keydown',e=>{
  if(e.key==='Escape'&&$('settings').open&&!document.querySelector('dialog:modal'))closeSettings()
 })
+document.addEventListener('contextmenu',e=>{
+ const a=e.target.closest?.('#log article.msg[data-msg]')
+ if(!a||a.classList.contains('waiting')||!state.thread||state.thread.archived)return
+ // 已选中文字时保留浏览器自带菜单，方便复制。
+ if(String(getSelection?.()??'').trim())return
+ e.preventDefault()
+ // 键盘触发（菜单键 / Shift+F10）时坐标为 0，改用消息自身位置。
+ let x=e.clientX,y=e.clientY
+ if(!x&&!y){const r=a.getBoundingClientRect();x=r.left+12;y=r.top+12}
+ openMsgMenu(a.dataset.msg,x,y)
+})
+// 点别处、按 Esc、滚动或窗口变化都关闭消息菜单；点菜单项时先由 data-go 分发再关闭。
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('msg-menu')){e.preventDefault();closeMsgMenu()}})
+document.addEventListener('scroll',()=>closeMsgMenu(),true)
+window.addEventListener('resize',()=>closeMsgMenu())
+window.addEventListener('blur',()=>closeMsgMenu())
 document.addEventListener('click',e=>{
  const b=e.target.closest('[data-go]');if(!b)return
- const raw=b.dataset.id,keepRaw=b.dataset.go==='archivedRestore'||b.dataset.go==='archivedDelete'
+ const raw=b.dataset.id,keepRaw=['archivedRestore','archivedDelete','openSearchResult'].includes(b.dataset.go)
  perform(b.dataset.go,raw?(keepRaw?raw:Number(raw)):undefined).catch(fail)
 })
+document.addEventListener('click',()=>closeMsgMenu())
 // Bot 面板、概览弹窗与 Bot 会话头部的按钮（data-bot）和添加定时规则表单（data-bot-form）。
 document.addEventListener('click',e=>{
  const b=e.target.closest?.('[data-bot]');if(!b||b.disabled)return
@@ -2199,7 +2378,8 @@ document.addEventListener('keydown',e=>{if(e.target.id==='draft'&&!e.isComposing
 // 语言设置与桌面操控设置项：改动即生效，失败时回滚下拉显示。
 document.addEventListener('change',e=>{
  const el=e.target
- if(el.id==='lang-select'){
+ if(el.name==='existing'&&el.closest?.('.move-dialog')){const p=el.form?.elements.path;if(p&&el.value)p.value=''}
+ else if(el.id==='lang-select'){
   const prev=getLang(),next=el.value
   rpc({op:'setLang',lang:next}).then(r=>{
    setLangValue(r?.settings?.lang??next)
