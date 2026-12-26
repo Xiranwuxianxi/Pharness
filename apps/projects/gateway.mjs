@@ -1,42 +1,170 @@
 import {route} from './router.mjs'
+import {DatabaseSync} from 'node:sqlite'
+import {modelCatalog,modelName,memoryBox} from './store.mjs'
 
-function profile({id,capabilities={}}){
- if(typeof id!=='string'||!id.trim()||/embed|rerank|moderation|whisper|tts|image-gen|dall-e|^sora|transcri|audio|realtime/i.test(id))return []
+const NON_TEXT=/embed|rerank|moderation|whisper|tts|image-gen|dall-e|^sora|transcri|audio|realtime/i
+// 按模型名估计路由属性；手动添加的模型也用它补全缺省值。
+export function estimate(id,capabilities={}){
  const fast=/mini|flash|nano|haiku|lite|small|instant|[1-8]b\b/i.test(id)
  const deep=/reason|opus|pro\b|thinking|o[134]\b|deepseek-r|[7-9]\db\b/i.test(id)
- return [{id,reasoning:!!capabilities.reasoning||deep,vision:!!capabilities.vision||/vision|gpt-4o|gemini/i.test(id),tools:!!capabilities.tools||/gpt|claude|gemini|qwen|deepseek/i.test(id),
-   quality:fast ? 0.48:deep ? 0.96:0.73,cost:fast ? 0.12:deep ? 0.9:0.46}]
+ return {id,reasoning:!!capabilities.reasoning||deep,vision:!!capabilities.vision||/vision|gpt-4o|gemini/i.test(id),tools:!!capabilities.tools||/gpt|claude|gemini|qwen|deepseek/i.test(id),
+   quality:fast ? 0.48:deep ? 0.96:0.73,cost:fast ? 0.12:deep ? 0.9:0.46}
+}
+function profile({id,capabilities={}}){
+ if(typeof id!=='string'||!id.trim()||id.length>200||NON_TEXT.test(id))return []
+ return [estimate(id.trim(),capabilities)]
 }
 
 function address(input){
- const url=new URL(input)
+ let url
+ try{url=new URL(String(input??'').trim())}catch{throw Error('请输入完整的 API 基础地址')}
  const loop=['127.0.0.1','localhost','[::1]'].includes(url.hostname)
  if(url.protocol!=='https:'&&!(loop&&url.protocol==='http:'))throw Error('请使用 HTTPS 或本机回环地址')
  if(url.password||url.username||url.search||url.hash)throw Error('请将凭据单独放在密钥栏')
  return url.href.replace(/\/+$/,'').replace(/\/(models|chat\/completions)$/,'')
 }
-export function gateway(send=fetch){
- let config,last
- const info=()=>({endpoint:config?.base||'',count:config?.models.length||0,last})
- async function http({base,key},path,body){
-   const response=await send(base+path,{method:body?'POST':'GET',headers:{...(key?{Authorization:'Bearer '+key}:{}),'Content-Type':'application/json'},
-     redirect:'error',signal:AbortSignal.timeout(body?90000:12000),body:body?JSON.stringify(body):undefined})
-   if(!response.ok)throw Error('模型服务 HTTP '+response.status)
-   return response.json()
+const named=base=>{const u=new URL(base);return (u.host+u.pathname).replace(/\/+$/,'')}
+// safe=true 的错误信息不含密钥与原始响应，可直接展示或写入对话历史。
+const safe=(message,extra={})=>Object.assign(Error(message),{safe:true},extra)
+const denied=e=>e?.status===401||e?.status===403
+const gone=e=>e?.status===404||e?.status===410
+const optional=v=>v===''||v==null?undefined:v
+
+export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memory:')),secrets=memoryBox()}={}){
+ let last,generation=0
+ const keys=new Map()
+ async function http(base,key,path,body){
+   let response
+   try{
+     response=await send(base+path,{method:body?'POST':'GET',headers:{...(key?{Authorization:'Bearer '+key}:{}),'Content-Type':'application/json'},
+       redirect:'error',signal:AbortSignal.timeout(body?90000:12000),body:body?JSON.stringify(body):undefined})
+   }catch(e){throw safe(e?.name==='TimeoutError'?'模型服务响应超时，已保留本地列表。':'无法连接模型服务，请检查网络或地址；已保留本地列表。',{network:true})}
+   if(!response.ok)throw safe('模型服务 HTTP '+response.status,{status:response.status})
+   try{return await response.json()}catch{throw safe('模型服务返回了无法解析的内容')}
  }
- async function connect({endpoint,key}){
-   const next={base:address(endpoint),key:String(key||'').trim()}
-   const result=await http(next,'/models')
-   next.models=(result?.data||[]).flatMap(profile)
-   if(!next.models.length)throw Error('未发现可用的文本模型，请确认接口兼容 /models')
-   config=next;last=undefined
+ // 解密后的 Key 只缓存在内存；引用变化（重新导入/过期）后失效。
+ async function keyFor(c){
+   if(!c.secret)return ''
+   const hit=keys.get(c.id)
+   if(hit?.ref===c.secret)return hit.value
+   const value=secrets.open(c.secret)
+   keys.set(c.id,{ref:c.secret,value})
+   try{return await value}catch{
+     keys.delete(c.id)
+     throw await expire(c,null)
+   }
+ }
+ async function expire(c,status){
+   const ref=catalog.expire(c.id)
+   keys.delete(c.id)
+   await secrets.remove(ref)
+   return safe(status?'模型服务拒绝了保存的凭据（HTTP '+status+'），「'+c.label+'」已标记为过期并停止使用，请在「模型路由」重新导入 Key。'
+     :'无法读取「'+c.label+'」保存的密钥，连接已标记为过期，请在「模型路由」重新导入 Key。',{status,expired:true})
+ }
+ async function discover(base,key){
+   const result=await http(base,key,'/models')
+   const names=new Set()
+   return (Array.isArray(result?.data)?result.data:[]).flatMap(profile).filter(m=>!names.has(m.id)&&names.add(m.id))
+ }
+ function info(){
+   const connections=catalog.connections().map(c=>({id:c.id,base:c.base,label:c.label,status:c.status,updated:c.updated,hasKey:!!c.secret,count:0}))
+   const index=new Map(connections.map(c=>[c.id,c]))
+   const models=catalog.models().map(m=>{
+     index.get(m.connection).count++
+     return {id:m.id,connection:m.connection,name:m.name,label:m.label,status:m.status,quality:m.quality,cost:m.cost,
+       reasoning:!!m.reasoning,vision:!!m.vision,tools:!!m.tools,source:m.source,enabled:!!m.enabled,updated:m.updated}
+   })
+   const count=models.filter(m=>m.enabled&&m.status==='active').length
+   return {endpoint:connections.find(c=>c.status==='active')?.base||'',connections,models,count,total:models.length,last}
+ }
+ function only(id){
+   if(id!=null&&id!=='')return catalog.connection(id)
+   const list=catalog.connections()
+   if(list.length!==1)throw Error('请选择模型连接')
+   return list[0]
+ }
+ async function connect({endpoint,key,label}){
+   const base=address(endpoint)
+   const typed=String(key??'').trim()
+   if(/[\r\n]/.test(typed)||typed.length>4096)throw Error('API Key 格式不正确')
+   const old=catalog.byBase(base)
+   const name=String(label??'').trim().slice(0,80)||old?.label||named(base)
+   const use=typed||(old?.secret?await keyFor(old):'')
+   let list
+   try{list=await discover(base,use)}
+   catch(e){
+     if(denied(e)&&!typed&&old?.secret)throw await expire(old,e.status)
+     if(denied(e))throw safe('模型服务拒绝了这个 Key（HTTP '+e.status+'），已保存的列表未改动。',{status:e.status})
+     throw e
+   }
+   if(!list.length)throw Error('未发现可用的文本模型，请确认接口兼容 /models；已保存的列表未改动')
+   const ref=typed?await secrets.seal(typed):old?.secret||''
+   let result
+   try{result=catalog.save({base,label:name,secret:ref},list)}
+   catch(e){if(typed)await secrets.remove(ref);throw e}
+   if(typed&&old?.secret&&old.secret!==ref)await secrets.remove(old.secret)
+   keys.set(result.id,{ref,value:Promise.resolve(use)})
+   return {...info(),connection:result.id,added:result.added,removed:result.removed}
+ }
+ // 手动刷新：失败时不改动本地列表。
+ async function refresh({connection}={}){
+   const c=only(connection)
+   if(c.status==='expired')throw safe('「'+c.label+'」的凭据已过期，请重新导入 Key 后再刷新。')
+   const key=await keyFor(c)
+   let list
+   try{list=await discover(c.base,key)}
+   catch(e){if(denied(e))throw await expire(c,e.status);throw e}
+   if(!list.length)throw safe('服务没有返回文本模型，已保留本地列表。')
+   const now=catalog.byBase(c.base)
+   if(!now||now.id!==c.id||now.secret!==c.secret||now.status!=='active')throw safe('连接已变更，请重新刷新。')
+   const result=catalog.save({base:c.base,label:c.label,secret:c.secret},list)
+   return {...info(),connection:c.id,added:result.added,removed:result.removed}
+ }
+ function add({connection,name,quality,cost,reasoning,vision,tools}){
+   const c=only(connection)
+   const guess=estimate(modelName(name))
+   const id=catalog.add(c.id,{name,quality:optional(quality)??guess.quality,cost:optional(cost)??guess.cost,
+     reasoning:optional(reasoning)??guess.reasoning,vision:optional(vision)??guess.vision,tools:optional(tools)??guess.tools})
+   return {...info(),model:id}
+ }
+ function update({id,enabled,quality,cost,reasoning,vision,tools}){
+   catalog.update(id,{enabled:optional(enabled),quality:optional(quality),cost:optional(cost),reasoning:optional(reasoning),vision:optional(vision),tools:optional(tools)})
+   return info()
+ }
+ function remove({id}){
+   if(!catalog.remove(id))throw Error('模型不存在')
+   return info()
+ }
+ // 不带 connection 时删除全部连接、模型与保存的密钥。
+ async function disconnect({connection}={}){
+   const ids=connection!=null&&connection!==''?[catalog.connection(connection).id]:catalog.connections().map(c=>c.id)
+   for(const id of ids){
+     const ref=catalog.drop(id)
+     keys.delete(id)
+     await secrets.remove(ref)
+   }
+   generation++
+   if(!catalog.connections().length)last=undefined
    return info()
  }
  async function answer(text,history=[]){
-   const target=config
-   if(!target)throw Error('请先连接模型服务')
-   const choice=route(text,target.models)
-   if(!target.models.some(m=>m.id===choice.model))throw Error('没有合适的文本模型')
+   const connections=new Map(catalog.connections().map(c=>[c.id,c]))
+   const rows=catalog.models().filter(m=>m.enabled&&m.status==='active')
+   if(!rows.length)throw safe([...connections.values()].some(c=>c.status==='expired')?'模型连接凭据已过期，请在「模型路由」重新导入 Key。':'请先在「模型路由」连接模型服务。')
+   // 同名模型可能来自不同服务商：路由键带上服务商标签，保证解析回正确连接。
+   const counts=new Map()
+   for(const m of rows)counts.set(m.name,(counts.get(m.name)||0)+1)
+   const byKey=new Map()
+   for(const m of rows){
+     let k=counts.get(m.name)>1?m.name+' @'+m.label:m.name
+     if(byKey.has(k))k+=' #'+m.id
+     byKey.set(k,m)
+   }
+   const choice=route(text,[...byKey].map(([id,m])=>({id,quality:m.quality,cost:m.cost,reasoning:!!m.reasoning,vision:!!m.vision,tools:!!m.tools})))
+   const entry=byKey.get(choice.model)
+   if(!entry)throw safe('没有合适的文本模型')
+   const c=connections.get(entry.connection)
+   const key=await keyFor(c)
    const context=[]
    let left=8000
    for(const m of history.slice(-8).reverse()){
@@ -44,14 +172,24 @@ export function gateway(send=fetch){
      if(m.body.length>left)break
      context.unshift({role:m.role==='user'?'user':'assistant',content:m.body});left-=m.body.length
    }
-   const body={model:choice.model,messages:[{role:'system',content:choice.system+' 仅回答文本。不要声称已执行任何未执行的操作。'},...context,{role:'user',content:text}],max_tokens:choice.maxTokens}
-   const start=Date.now(),response=await http(target,'/chat/completions',body)
+   const body={model:entry.name,messages:[{role:'system',content:choice.system+' 仅回答文本。不要声称已执行任何未执行的操作。'},...context,{role:'user',content:text}],max_tokens:choice.maxTokens}
+   const start=Date.now(),round=generation
+   let response
+   try{response=await http(c.base,key,'/chat/completions',body)}
+   catch(e){
+     if(denied(e))throw await expire(c,e.status)
+     if(gone(e)){
+       catalog.remove(entry.id)
+       throw safe('模型 '+entry.name+' 已不存在（HTTP '+e.status+'），已从本地列表移除，请重试。',{status:e.status})
+     }
+     throw e
+   }
    const value=response?.choices?.[0]?.message?.content
-   if(typeof value!=='string'||!value.trim())throw Error('模型没有返回文本')
+   if(typeof value!=='string'||!value.trim())throw safe('模型没有返回文本')
    const u=response.usage||{}
-   if(target===config)last={model:choice.model,level:choice.level,reason:choice.reason,limit:choice.maxTokens,
+   if(round===generation)last={model:entry.name,provider:c.label,level:choice.level,reason:choice.reason,limit:choice.maxTokens,
     input:u.prompt_tokens??null,output:u.completion_tokens??null,cached:u.prompt_tokens_details?.cached_tokens??u.prompt_cache_hit_tokens??null,ms:Date.now()-start}
-   return {model:choice.model,text:value}
+   return {model:entry.name,text:value}
  }
- return {connect,answer,info,disconnect(){config=undefined;last=undefined}}
+ return {connect,refresh,add,update,remove,disconnect,answer,info}
 }

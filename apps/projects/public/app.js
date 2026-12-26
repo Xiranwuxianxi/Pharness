@@ -123,12 +123,33 @@ function choice(label,name,choices,v){return '<label>'+label+'<select name="'+na
 function modal(title,body,submit,ok='保存',extra=''){
  const d=$('dialog')
  if(d.open)return
+ d.className=''
  d.innerHTML='<form><header><h2>'+escape(title)+'</h2>'+btn('close','','close','small','','关闭')+'</header>'+body+'<footer>'+extra+btn('close','取消')+'<button class="primary" type="submit">'+ok+'</button></footer></form>'
  d.querySelector('form').onsubmit=async e=>{e.preventDefault();const form=e.currentTarget
    try{form.querySelector('[type=submit]').disabled=true;await submit(Object.fromEntries(new FormData(form)));d.close()}
    catch(err){const warning=form.querySelector('[role=alert]')||form.insertBefore(document.createElement('small'),form.querySelector('footer'));warning.setAttribute('role','alert');warning.className='danger';warning.textContent=err.message||String(err)}finally{form.querySelector('[type=submit]').disabled=false}
  }
  d.showModal()
+}
+let modelInfo
+const score=v=>Math.round(Number(v)*100)
+function connOptions(info){return info.connections.map(c=>'<option value="'+c.id+'">'+escape(c.label)+(c.status==='active'?'':'（已过期）')+'</option>').join('')}
+function modelPanel(info){
+ const conns=info.connections.map(c=>'<li class="mrow"><span class="mname">'+escape(c.label)+'<small>'+escape(c.base)+'</small></span><b class="'+(c.status==='active'?'ok':'bad')+'">'+(c.status==='active'?'正常':'已过期')+'</b><small>'+c.count+' 个模型 · '+(c.hasKey?'已保存 Key':c.status==='active'?'无 Key':'Key 已清除，请重新导入')+'</small>'+
+   btn('modelRefresh','刷新','','small',c.id,'刷新 '+c.label+' 的模型列表')+btn('modelDrop','删除','','small danger',c.id,'删除连接、模型和保存的 Key')+'</li>').join('')
+ const models=info.models.map(m=>'<li class="mrow'+(m.enabled&&m.status==='active'?'':' off')+'"><span class="mname">'+escape(m.name)+'<small>'+escape(m.label)+(m.status==='active'?'':' · 连接已过期')+'</small></span><b>'+(m.source==='manual'?'手动':'自动')+'</b><small>质量 '+score(m.quality)+' · 成本 '+score(m.cost)+(m.reasoning?' · 推理':'')+(m.vision?' · 视觉':'')+'</small>'+
+   btn('modelToggle',m.enabled?'停用':'启用','','small',m.id,(m.enabled?'停用 ':'启用 ')+m.name)+btn('modelRemove','删除','','small danger',m.id,'删除模型 '+m.name)+'</li>').join('')
+ const l=info.last
+ const metrics=l?'<small>上次选择 '+escape(l.reason)+(l.provider?' · '+escape(l.provider):'')+'<br>输入 '+escape(l.input??'未知')+' · 输出 '+escape(l.output??'未知')+' · 命中缓存 '+escape(l.cached??'未知')+' · '+escape(l.ms)+' ms</small>':''
+ return '<h3>连接</h3><ul class="mlist">'+(conns||'<li class="empty">尚未保存连接，请在下方导入地址和 Key。</li>')+'</ul>'+
+  '<h3>模型 · 可路由 '+info.count+' / '+info.total+'</h3><ul class="mlist">'+(models||'<li class="empty">列表为空</li>')+'</ul>'+metrics
+}
+async function showModels(info){
+ modelInfo=info
+ if($('model-panel'))$('model-panel').innerHTML=modelPanel(info)
+ if($('m-conn'))$('m-conn').innerHTML=connOptions(info)
+ if(!info.count&&selected==='api-auto')selected=''
+ await refresh()
 }
 async function mutate(op,data={}){await rpc(payload(op,data));await refresh()}
 async function perform(action,id){
@@ -185,16 +206,55 @@ async function perform(action,id){
    modal('导出对话',choice('文件格式','format',['Markdown (.md)','JSON (.json)'],0)+'<small>仅包含本次对话的标题和已保存消息，不包含草稿。'+(desktop?'文件将保存到下载目录。':'')+'</small>',v=>exportChat(v.format==='1'),'导出')
    break}
  case 'models':{
-   const info=await rpc({op:'modelInfo'})
-   const metrics=info.last?'<small>上次选择 '+escape(info.last.reason)+'<br>输入 '+(info.last.input??'未知')+' · 输出 '+(info.last.output??'未知')+' · 命中缓存 '+(info.last.cached??'未知')+' · '+info.last.ms+' ms</small>':''
-   modal('模型自动路由','<small>兼容 OpenAI Chat Completions 的文本服务。连接后按任务难度选择模型，质量与费用按名称估计。密钥只保留到退出。</small>'+field('API 基础地址','endpoint',info.endpoint||'https://api.openai.com/v1')+'<label>API Key（本机服务可留空）<input type="password" autocomplete="off" name="key"></label><small>已连接 '+info.count+' 个候选模型。只连接可信地址。</small>'+metrics,async v=>{
+   const info=modelInfo=await rpc({op:'modelInfo'})
+   modal('模型自动路由','<small>兼容 OpenAI Chat Completions 的文本服务。导入一次地址和 Key，连接与模型列表保存在本机，重启后直接用于自动路由。Key 交由系统加密或钥匙串保存，不写入数据库明文。只连接可信地址。</small>'+
+    '<div id="model-panel">'+modelPanel(info)+'</div>'+
+    '<details class="madd"><summary>手动添加模型</summary><div class="group"><label>所属连接<select id="m-conn">'+connOptions(info)+'</select></label><label>模型名<input id="m-name" maxlength="200" autocomplete="off"></label></div>'+
+    '<div class="group"><label>质量 0–1<input id="m-quality" type="number" min="0" max="1" step="0.01" placeholder="自动估计"></label><label>成本 0–1<input id="m-cost" type="number" min="0" max="1" step="0.01" placeholder="自动估计"></label><label>推理<select id="m-reason"><option value="">自动估计</option><option value="1">支持</option><option value="0">不支持</option></select></label></div>'+
+    btn('modelAdd','添加到列表','plus')+'</details>'+
+    '<h3>导入或更新连接</h3>'+field('API 基础地址','endpoint',info.endpoint||'https://api.openai.com/v1')+
+    '<label>名称（可选）<input name="label" maxlength="80" autocomplete="off" placeholder="默认使用域名"></label>'+
+    '<label>API Key（留空沿用该地址已保存的 Key；本机服务可留空）<input type="password" autocomplete="off" name="key"></label>',async v=>{
      const r=await rpc({op:'modelConnect',...v})
-     selected='api-auto'
-     tell('已连接 '+r.count+' 个候选模型，已在当前项目启用')
+     if(r.count)selected='api-auto'
+     tell('已保存 '+r.total+' 个模型（新增 '+r.added+'，移除 '+r.removed+'），可路由 '+r.count+' 个'+(r.count?'，已在当前项目启用':''))
      await refresh()
-   },'连接并启用',info.count?btn('disconnect','断开','','danger'):'')
+   },'导入并启用',info.connections.length?btn('disconnect','全部删除','','danger'):'')
+   $('dialog').classList.add('wide')
    break}
- case 'disconnect':await rpc({op:'modelDisconnect'});selected='';$('dialog').close();await refresh();break
+ case 'disconnect':
+   if(!confirm('删除全部模型连接、模型列表和保存的 Key？'))break
+   await rpc({op:'modelDisconnect'});selected='';$('dialog').close();await refresh();break
+ case 'modelRefresh':{
+   tell('正在刷新模型列表…')
+   let r
+   try{r=await rpc({op:'modelRefresh',connection:id})}
+   catch(e){await showModels(await rpc({op:'modelInfo'}));throw e}
+   await showModels(r)
+   tell('已刷新：新增 '+r.added+'，移除 '+r.removed+'，共 '+r.total+' 个模型')
+   break}
+ case 'modelDrop':{
+   const c=modelInfo?.connections.find(x=>x.id===id)
+   if(!c||!confirm('删除连接「'+c.label+'」、它的 '+c.count+' 个模型和保存的 Key？'))break
+   await showModels(await rpc({op:'modelDisconnect',connection:id}))
+   break}
+ case 'modelRemove':{
+   const m=modelInfo?.models.find(x=>x.id===id)
+   if(!m||!confirm('删除模型 '+m.name+'？'+(m.source==='discovered'?'服务仍提供时，下次刷新会重新加入；想长期排除请使用“停用”。':'')))break
+   await showModels(await rpc({op:'modelRemove',id}))
+   break}
+ case 'modelToggle':{
+   const m=modelInfo?.models.find(x=>x.id===id)
+   if(m)await showModels(await rpc({op:'modelUpdate',id,enabled:!m.enabled}))
+   break}
+ case 'modelAdd':{
+   const val=k=>$(k)?.value.trim()??''
+   if(!val('m-name'))return tell('请输入模型名')
+   const reason=val('m-reason')
+   await showModels(await rpc({op:'modelAdd',connection:Number(val('m-conn'))||undefined,name:val('m-name'),quality:val('m-quality'),cost:val('m-cost'),reasoning:reason===''?undefined:reason==='1'}))
+   for(const k of ['m-name','m-quality','m-cost'])$(k).value=''
+   tell('已添加手动模型')
+   break}
  case 'agents':{
    tell('正在发现本机助手…')
    const ticket=seq
@@ -240,6 +300,7 @@ document.addEventListener('input',e=>{
   draftSave=draftSave.then(()=>rpc(msg)).catch(fail)
  }
 })
+document.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing&&e.target.closest?.('.madd')&&e.target.tagName==='INPUT'){e.preventDefault();perform('modelAdd').catch(fail)}})
 document.addEventListener('keydown',e=>{if(e.target.id==='draft'&&!e.isComposing&&(e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();perform('save').catch(fail)}})
 document.addEventListener('dragstart',e=>{const b=e.target.closest('.card');if(b)e.dataTransfer.setData('text/plain',b.dataset.id)})
 document.addEventListener('dragover',e=>{if(e.target.closest('[data-col]'))e.preventDefault()})

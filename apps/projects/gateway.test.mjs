@@ -1,24 +1,227 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
+import {mkdtempSync,rmSync,statSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join,resolve} from 'node:path'
+import {DatabaseSync} from 'node:sqlite'
 import {gateway} from './gateway.mjs'
-test('model discovery, bounded context, cache accounting and memory-only key',async()=>{
- const calls=[]
- const api=gateway(async(url,req)=>{
-   calls.push({url,req})
-   return {ok:true,json:async()=>url.endsWith('/models')?{data:[{id:'embedding'},{id:'alpha-mini'},{id:'alpha-pro'}]}:
-    {choices:[{message:{content:'ok'}}],usage:{prompt_tokens:40,completion_tokens:5,prompt_tokens_details:{cached_tokens:32}}}}
- })
+import {openStore,fileBox,secretBox,dpapiBox} from './store.mjs'
+
+// 模拟钥匙串：引用与明文分开保存，记录删除。
+function fakeVault(){
+ const map=new Map(),removed=[]
+ let n=0
+ return {map,removed,box:{
+   async seal(plain){const ref='fake:'+(++n);map.set(ref,plain);return ref},
+   async open(ref){if(!map.has(ref))throw Error('missing');return map.get(ref)},
+   async remove(ref){if(ref){removed.push(ref);map.delete(ref)}}
+ }}
+}
+// 模拟兼容 OpenAI 的服务：可随时修改模型列表和返回状态。
+function fakeServer(models=['alpha-mini','alpha-pro']){
+ const s={models,calls:[],modelStatus:200,chatStatus:200,offline:false}
+ s.fetch=async(url,req)=>{
+   if(s.offline)throw Error('getaddrinfo ENOTFOUND')
+   s.calls.push({url,req,body:req.body?JSON.parse(req.body):null})
+   if(url.endsWith('/models'))return {ok:s.modelStatus===200,status:s.modelStatus,json:async()=>({data:s.models.map(id=>({id}))})}
+   return {ok:s.chatStatus===200,status:s.chatStatus,json:async()=>({choices:[{message:{content:'ok'}}],usage:{prompt_tokens:40,completion_tokens:5,prompt_tokens_details:{cached_tokens:32}}})}
+ }
+ return s
+}
+const names=info=>info.models.map(m=>m.name).sort()
+
+test('model discovery, bounded context, cache accounting and no key in info',async()=>{
+ const s=fakeServer(['embedding','alpha-mini','alpha-pro'])
+ const v=fakeVault()
+ const api=gateway(s.fetch,{secrets:v.box})
  await assert.rejects(api.connect({endpoint:'http://example.org/v1'}))
  await api.connect({endpoint:'https://example.org/v1/',key:'test-secret'})
  assert.equal(api.info().count,2)
  const result=await api.answer('帮我解释递归函数',Array.from({length:30},(_,i)=>({role:'user',body:'record '+i})))
  assert.equal(result.text,'ok')
- assert.equal(calls.length,2)
- assert.equal(calls[1].url,'https://example.org/v1/chat/completions')
- assert.equal(calls[1].req.redirect,'error')
- assert.equal(calls[1].req.headers.Authorization,'Bearer test-secret')
- assert.equal(JSON.parse(calls[1].req.body).messages.length,10)
+ assert.equal(s.calls.length,2)
+ assert.equal(s.calls[1].url,'https://example.org/v1/chat/completions')
+ assert.equal(s.calls[1].req.redirect,'error')
+ assert.equal(s.calls[1].req.headers.Authorization,'Bearer test-secret')
+ assert.equal(s.calls[1].body.messages.length,10)
  assert.equal(api.info().last.cached,32)
  assert.ok(!JSON.stringify(api.info()).includes('test-secret'))
- api.disconnect();await assert.rejects(api.answer('hi'))
+ await api.disconnect()
+ assert.equal(api.info().connections.length,0)
+ assert.equal(v.map.size,0)
+ await assert.rejects(api.answer('hi'),/连接模型服务/)
+})
+
+test('refresh reconciles discovered models, keeps manual ones and survives offline failures',async()=>{
+ const s=fakeServer(['alpha-mini','alpha-pro'])
+ const api=gateway(s.fetch,{secrets:fakeVault().box})
+ await api.connect({endpoint:'https://example.org/v1',key:'k1'})
+ const manual=api.add({name:'custom-x',quality:'0.8',reasoning:true})
+ assert.deepEqual(names(manual),['alpha-mini','alpha-pro','custom-x'])
+ const custom=manual.models.find(m=>m.name==='custom-x')
+ assert.equal(custom.source,'manual')
+ assert.equal(custom.quality,0.8)
+ assert.throws(()=>api.add({name:'custom-x'}),/同名/)
+ assert.throws(()=>api.add({name:'bad',quality:2}),/0 到 1/)
+ s.models=['alpha-mini','beta-flash']
+ const r=await api.refresh()
+ assert.equal(r.added,1)
+ assert.equal(r.removed,1)
+ assert.deepEqual(names(api.info()),['alpha-mini','beta-flash','custom-x'])
+ assert.equal(api.info().models.find(m=>m.name==='beta-flash').source,'discovered')
+ s.offline=true
+ await assert.rejects(api.refresh(),e=>e.safe&&/保留本地列表/.test(e.message))
+ await assert.rejects(api.connect({endpoint:'https://example.org/v1',key:'k2'}),/无法连接/)
+ s.offline=false
+ s.modelStatus=500
+ await assert.rejects(api.refresh(),/HTTP 500/)
+ assert.deepEqual(names(api.info()),['alpha-mini','beta-flash','custom-x'])
+ s.modelStatus=200
+ s.models=[]
+ await assert.rejects(api.refresh(),/保留本地列表/)
+ assert.equal(api.info().total,3)
+ // 手动删除与停用
+ const after=api.remove({id:custom.id})
+ assert.deepEqual(names(after),['alpha-mini','beta-flash'])
+ assert.throws(()=>api.remove({id:custom.id}),/不存在/)
+ const mini=after.models.find(m=>m.name==='alpha-mini')
+ api.update({id:mini.id,enabled:false})
+ s.calls.length=0
+ await api.answer('你好')
+ assert.equal(s.calls[0].body.model,'beta-flash')
+ assert.equal(api.info().count,1)
+})
+
+test('401/403 expires the connection, clears the key and stops routing; 404 drops the model',async()=>{
+ const s=fakeServer(['alpha-mini','alpha-pro'])
+ const v=fakeVault()
+ const api=gateway(s.fetch,{secrets:v.box})
+ await api.connect({endpoint:'https://example.org/v1',key:'sk-very-secret'})
+ s.chatStatus=404
+ await assert.rejects(api.answer('你好'),e=>e.safe&&/alpha-mini.*已从本地列表移除/.test(e.message))
+ assert.deepEqual(names(api.info()),['alpha-pro'])
+ s.chatStatus=401
+ await assert.rejects(api.answer('你好'),e=>{
+   assert.ok(e.safe&&e.expired)
+   assert.match(e.message,/过期/)
+   assert.doesNotMatch(e.message,/sk-very-secret/)
+   return true
+ })
+ const info=api.info()
+ assert.equal(info.connections[0].status,'expired')
+ assert.equal(info.connections[0].hasKey,false)
+ assert.equal(info.count,0)
+ assert.equal(info.total,1)
+ assert.equal(v.map.size,0)
+ assert.deepEqual(v.removed,['fake:1'])
+ const before=s.calls.length
+ await assert.rejects(api.answer('你好'),/过期/)
+ await assert.rejects(api.refresh(),/过期/)
+ assert.equal(s.calls.length,before)
+ // 重新导入 Key 后恢复
+ s.chatStatus=200
+ await api.connect({endpoint:'https://example.org/v1',key:'sk-new'})
+ assert.equal(api.info().connections[0].status,'active')
+ assert.equal(api.info().count,2)
+ await api.answer('你好')
+ assert.equal(s.calls.at(-1).req.headers.Authorization,'Bearer sk-new')
+ // 403 刷新同样过期
+ s.modelStatus=403
+ await assert.rejects(api.refresh(),/HTTP 403/)
+ assert.equal(api.info().connections[0].status,'expired')
+})
+
+test('a rejected new key or failed import never discards the saved list',async()=>{
+ const s=fakeServer(['alpha-mini'])
+ const v=fakeVault()
+ const api=gateway(s.fetch,{secrets:v.box})
+ await api.connect({endpoint:'https://example.org/v1',key:'good'})
+ s.modelStatus=401
+ await assert.rejects(api.connect({endpoint:'https://example.org/v1',key:'wrong'}),/未改动/)
+ assert.equal(api.info().connections[0].status,'active')
+ assert.deepEqual([...v.map.values()],['good'])
+ s.modelStatus=200
+ // 留空 Key 沿用已保存的
+ s.models=['alpha-mini','alpha-pro']
+ await api.connect({endpoint:'https://example.org/v1/models'})
+ assert.equal(s.calls.at(-1).req.headers.Authorization,'Bearer good')
+ assert.equal(api.info().total,2)
+ assert.equal(api.info().connections.length,1)
+})
+
+test('same-named models on two providers route to their own connection',async()=>{
+ const calls=[]
+ const send=async(url,req)=>{
+   calls.push({url,auth:req.headers.Authorization,body:req.body&&JSON.parse(req.body)})
+   const a=url.startsWith('https://a.example')
+   if(url.endsWith('/models'))return {ok:true,json:async()=>({data:a?[{id:'shared-pro'}]:[{id:'shared-pro'},{id:'cheap-mini'}]})}
+   return {ok:true,json:async()=>({choices:[{message:{content:a?'A':'B'}}]})}
+ }
+ const api=gateway(send,{secrets:fakeVault().box})
+ await api.connect({endpoint:'https://a.example/v1',key:'ka'})
+ await api.connect({endpoint:'https://b.example/v1',key:'kb'})
+ const info=api.info()
+ assert.equal(info.connections.length,2)
+ assert.equal(info.models.filter(m=>m.name==='shared-pro').length,2)
+ const b=info.connections.find(c=>c.base.includes('b.example'))
+ api.update({id:info.models.find(m=>m.name==='cheap-mini').id,enabled:false})
+ api.update({id:info.models.find(m=>m.name==='shared-pro'&&m.connection===b.id).id,quality:0.99})
+ const r=await api.answer('请证明这个算法的复杂度，并深入分析权衡')
+ assert.equal(r.text,'B')
+ assert.equal(calls.at(-1).auth,'Bearer kb')
+ assert.equal(calls.at(-1).body.model,'shared-pro')
+ assert.match(api.info().last.reason,/@b\.example/)
+ await api.disconnect({connection:b.id})
+ assert.deepEqual(api.info().connections.map(c=>c.label),['a.example/v1'])
+ const again=await api.answer('请证明这个算法的复杂度，并深入分析权衡')
+ assert.equal(again.text,'A')
+ assert.equal(calls.at(-1).auth,'Bearer ka')
+})
+
+test('legacy databases open without a version error and gain the model tables',t=>{
+ const root=mkdtempSync(join(resolve(tmpdir()),'pharness-model-'))
+ t.after(()=>rmSync(root,{recursive:true,force:true}))
+ const file=join(root,'old.sqlite')
+ const old=new DatabaseSync(file)
+ old.exec(`CREATE TABLE projects(id INTEGER PRIMARY KEY AUTOINCREMENT,path TEXT NOT NULL UNIQUE,name TEXT NOT NULL,current INTEGER);
+   INSERT INTO projects(path,name) VALUES('/x','x'); PRAGMA user_version=1;`)
+ old.close()
+ const store=openStore(file)
+ store.models.save({base:'https://example.org/v1',label:'example',secret:'fake:1'},[{id:'alpha-mini',quality:0.5,cost:0.1}])
+ assert.equal(store.call({op:'state'}).projects.length,1)
+ store.close()
+ const raw=new DatabaseSync(file,{readOnly:true})
+ try{
+   assert.equal(raw.prepare('PRAGMA user_version').get().user_version,1)
+   assert.equal(raw.prepare('SELECT count(*) AS n FROM model_entries').get().n,1)
+ }finally{raw.close()}
+ const reopened=openStore(file)
+ assert.equal(reopened.models.models()[0].name,'alpha-mini')
+ reopened.models.drop(reopened.models.connections()[0].id)
+ assert.equal(reopened.models.models().length,0)
+ reopened.close()
+})
+
+test('file fallback stores keys outside SQLite with owner-only permissions',async t=>{
+ const root=mkdtempSync(join(resolve(tmpdir()),'pharness-keys-'))
+ t.after(()=>rmSync(root,{recursive:true,force:true}))
+ const box=fileBox(join(root,'keys'))
+ const ref=await box.seal('密钥-测试')
+ assert.match(ref,/^file:[0-9a-f-]{36}$/)
+ assert.equal(await box.open(ref),'密钥-测试')
+ if(process.platform!=='win32')assert.equal(statSync(join(root,'keys',ref.slice(5))).mode&0o777,0o600)
+ await box.remove(ref)
+ await assert.rejects(box.open(ref))
+ await assert.rejects(box.open('file:../../etc/passwd'),/无效/)
+ const fallback=secretBox({dir:join(root,'keys'),platform:'sunos'})
+ const kind=await fallback.kind()
+ assert.ok(['file','secret-tool'].includes(kind))
+})
+
+test('Windows DPAPI protects keys for the current user',{skip:process.platform!=='win32'},async()=>{
+ const box=dpapiBox()
+ const ref=await box.seal('sk-测试"$密钥')
+ assert.match(ref,/^dpapi:/)
+ assert.ok(!ref.includes('sk-'))
+ assert.equal(await box.open(ref),'sk-测试"$密钥')
 })

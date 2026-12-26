@@ -1,12 +1,12 @@
 import {gateway} from './gateway.mjs'
 import {learning} from './learning.mjs'
-import {openStore,storagePath} from './store.mjs'
+import {openStore,storagePath,secretBox,memoryBox} from './store.mjs'
 import {ask,discover} from './cast.mjs'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {createInterface} from 'node:readline'
 import {fileURLToPath} from 'node:url'
-import {resolve} from 'node:path'
+import {resolve,dirname,join} from 'node:path'
 
 async function pick(){
  const [cmd,args]=process.platform==='win32'?['powershell.exe',['-NoProfile','-STA','-Command',
@@ -26,13 +26,15 @@ function failure(e){
  return '助手未返回有效结果，请检查本机助手状态。'
 }
 export function service(initial,file=storagePath(),options={}){
- const models=gateway(options.fetch)
+ const store=openStore(file,initial)
+ // 启动时不联网、不解密：连接与模型直接从 SQLite 读取，Key 在首次调用时才解密。
+ const secrets=options.secrets||(file===':memory:'?memoryBox():secretBox({dir:join(dirname(file),'model-keys')}))
+ const models=gateway(options.fetch,{catalog:store.models,secrets})
  const request=async (id,text,image)=>{
    if(id!=='api-auto')return (options.ask||ask)(id,text,image)
    if(image)throw Error('自动路由目前只处理文字')
    return (await models.answer(text)).text
  }
- const store=openStore(file,initial)
  const library=learning(file,initial,request,options)
  let closed=false
  async function dispatch(id,{project,chat,agent,text}){
@@ -48,7 +50,7 @@ export function service(initial,file=storagePath(),options={}){
        role=result.model;reply=result.text
      }else reply=await request(agent,text)
      if(typeof reply!=='string'||!reply.trim())throw Error('empty')
-   }catch(e){role='error';reply=failure(e)}
+   }catch(e){role='error';reply=e?.safe?e.message:failure(e)}
    if(!closed)store.finish(project,chat,id,role,reply)
  }
  return {close(){closed=true;library.close();store.close()},async handle(a){
@@ -56,7 +58,11 @@ export function service(initial,file=storagePath(),options={}){
    if(a.op==='pick')return pick()
    if(a.op==='modelInfo')return models.info()
    if(a.op==='modelConnect')return models.connect(a)
-   if(a.op==='modelDisconnect')return models.disconnect()
+   if(a.op==='modelRefresh')return models.refresh(a)
+   if(a.op==='modelAdd')return models.add(a)
+   if(a.op==='modelUpdate')return models.update(a)
+   if(a.op==='modelRemove')return models.remove(a)
+   if(a.op==='modelDisconnect')return models.disconnect(a)
    if(a.op==='agents'){
      const result=await discover()
      const list=result.agents.slice()

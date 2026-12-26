@@ -1,7 +1,9 @@
 import { DatabaseSync } from 'node:sqlite'
-import { mkdirSync,realpathSync,statSync } from 'node:fs'
+import { mkdirSync,realpathSync,statSync,writeFileSync,readFileSync,rmSync,chmodSync } from 'node:fs'
 import { join,isAbsolute,basename,dirname } from 'node:path'
 import { homedir } from 'node:os'
+import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 
 export function storagePath(){
  const base=process.platform==='win32'?process.env.LOCALAPPDATA||join(homedir(),'AppData','Local')
@@ -38,6 +40,8 @@ export function openStore(file,initial){
  CREATE INDEX IF NOT EXISTS tasks_project ON tasks(project,status);
  CREATE INDEX IF NOT EXISTS chats_project ON chats(project,archived,pin,updated);
  PRAGMA user_version=1;`)
+ // 模型目录只新增表，不提升 user_version：旧版仍可打开同一数据库并忽略这些表。
+ const models=modelCatalog(db)
  const one=(sql,...a)=>db.prepare(sql).get(...a)
  const all=(sql,...a)=>db.prepare(sql).all(...a)
  const run=(sql,...a)=>db.prepare(sql).run(...a)
@@ -179,5 +183,241 @@ export function openStore(file,initial){
      default:throw Error('未知命令')
    }
  }
- return {begin,finish,close,record:(p,c,role,text)=>transact(()=>{chat(p,c);const now=Date.now();run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,role,text,now);run('UPDATE chats SET updated=? WHERE id=?',now,c)}),call:a=>a.op==='state'?call(a):transact(()=>call(a))}
+ return {models,begin,finish,close,record:(p,c,role,text)=>transact(()=>{chat(p,c);const now=Date.now();run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,role,text,now);run('UPDATE chats SET updated=? WHERE id=?',now,c)}),call:a=>a.op==='state'?call(a):transact(()=>call(a))}
+}
+
+const unit=(v,name)=>{
+ const n=Number(v)
+ if(!Number.isFinite(n)||n<0||n>1)throw Error(name+'需在 0 到 1 之间')
+ return Math.round(n*1000)/1000
+}
+export function modelName(v){
+ if(typeof v!=='string'||!v.trim()||v.trim().length>200||/[\u0000-\u001f\u007f]/.test(v))throw Error('模型名需为 1 至 200 个字符')
+ return v.trim()
+}
+// 连接与模型目录。secret 列只保存本文件末尾密钥保护部分生成的密文或钥匙串引用。
+export function modelCatalog(db){
+ db.exec(`PRAGMA foreign_keys=ON;
+ CREATE TABLE IF NOT EXISTS model_connections(id INTEGER PRIMARY KEY AUTOINCREMENT,base TEXT NOT NULL UNIQUE,label TEXT NOT NULL,
+ secret TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','expired')),updated INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS model_entries(id INTEGER PRIMARY KEY AUTOINCREMENT,connection INTEGER NOT NULL REFERENCES model_connections ON DELETE CASCADE,
+ name TEXT NOT NULL,quality REAL NOT NULL,cost REAL NOT NULL,reasoning INTEGER NOT NULL,vision INTEGER NOT NULL,tools INTEGER NOT NULL,
+ source TEXT NOT NULL CHECK(source IN ('discovered','manual')),enabled INTEGER NOT NULL DEFAULT 1,edited INTEGER NOT NULL DEFAULT 0,
+ created INTEGER NOT NULL,updated INTEGER NOT NULL,UNIQUE(connection,name));`)
+ const one=(sql,...a)=>db.prepare(sql).get(...a)
+ const all=(sql,...a)=>db.prepare(sql).all(...a)
+ const run=(sql,...a)=>db.prepare(sql).run(...a)
+ function transact(fn){
+   if(db.isTransaction)return fn()
+   db.exec('BEGIN IMMEDIATE')
+   try{const result=fn();db.exec('COMMIT');return result}catch(e){db.exec('ROLLBACK');throw e}
+ }
+ const flags=m=>[unit(m.quality,'质量'),unit(m.cost,'成本'),+!!m.reasoning,+!!m.vision,+!!m.tools]
+ function connection(id){
+   const c=one('SELECT * FROM model_connections WHERE id=?',Number(id)||0)
+   if(!c)throw Error('模型连接不存在')
+   return c
+ }
+ function model(id){
+   const m=one('SELECT * FROM model_entries WHERE id=?',Number(id)||0)
+   if(!m)throw Error('模型不存在')
+   return m
+ }
+ return {
+   connection,model,
+   connections:()=>all('SELECT * FROM model_connections ORDER BY id'),
+   byBase:base=>one('SELECT * FROM model_connections WHERE base=?',base),
+   models:()=>all(`SELECT e.*,c.label,c.base,c.status FROM model_entries e JOIN model_connections c ON c.id=e.connection ORDER BY c.id,e.name,e.id`),
+   // 写入连接并按服务返回的列表对账：消失的自动发现模型删除，手动模型保留。
+   save({base,label,secret},list){
+     return transact(()=>{
+       const now=Date.now(),old=one('SELECT * FROM model_connections WHERE base=?',base)
+       const id=old?old.id:run("INSERT INTO model_connections(base,label,secret,status,updated) VALUES(?,?,?,'active',?)",base,label,secret,now).lastInsertRowid
+       if(old)run("UPDATE model_connections SET label=?,secret=?,status='active',updated=? WHERE id=?",label,secret,now,id)
+       const seen=new Map(list.map(m=>[m.id,m]))
+       let added=0,removed=0,updated=0
+       for(const row of all('SELECT * FROM model_entries WHERE connection=?',id)){
+         const next=seen.get(row.name)
+         seen.delete(row.name)
+         if(!next){if(row.source==='discovered'){run('DELETE FROM model_entries WHERE id=?',row.id);removed++}continue}
+         if(row.source==='discovered'&&!row.edited){run('UPDATE model_entries SET quality=?,cost=?,reasoning=?,vision=?,tools=?,updated=? WHERE id=?',...flags(next),now,row.id);updated++}
+       }
+       for(const m of seen.values()){
+         run("INSERT INTO model_entries(connection,name,quality,cost,reasoning,vision,tools,source,created,updated) VALUES(?,?,?,?,?,?,?,'discovered',?,?)",id,m.id,...flags(m),now,now)
+         added++
+       }
+       return {id:Number(id),added,removed,updated}
+     })
+   },
+   // 凭据失效：标记过期并清空密钥引用，返回旧引用供调用方删除钥匙串条目。
+   expire(id){
+     return transact(()=>{
+       const c=one('SELECT secret FROM model_connections WHERE id=?',id)
+       run("UPDATE model_connections SET status='expired',secret='',updated=? WHERE id=?",Date.now(),id)
+       return c?.secret||''
+     })
+   },
+   add(conn,m){
+     return transact(()=>{
+       connection(conn)
+       const name=modelName(m.name)
+       if(one('SELECT 1 FROM model_entries WHERE connection=? AND name=?',conn,name))throw Error('该连接已有同名模型')
+       const now=Date.now()
+       return Number(run("INSERT INTO model_entries(connection,name,quality,cost,reasoning,vision,tools,source,edited,created,updated) VALUES(?,?,?,?,?,?,?,'manual',1,?,?)",conn,name,...flags(m),now,now).lastInsertRowid)
+     })
+   },
+   update(id,patch){
+     return transact(()=>{
+       const m=model(id),now=Date.now()
+       patch=Object.fromEntries(Object.entries(patch).filter(([,v])=>v!==undefined))
+       if(patch.enabled!==undefined)run('UPDATE model_entries SET enabled=?,updated=? WHERE id=?',+!!patch.enabled,now,m.id)
+       if(['quality','cost','reasoning','vision','tools'].some(k=>patch[k]!==undefined))
+         run('UPDATE model_entries SET quality=?,cost=?,reasoning=?,vision=?,tools=?,edited=1,updated=? WHERE id=?',...flags({...m,...patch}),now,m.id)
+     })
+   },
+   remove(id){return run('DELETE FROM model_entries WHERE id=?',Number(id)||0).changes>0},
+   drop(id){
+     return transact(()=>{
+       const c=one('SELECT secret FROM model_connections WHERE id=?',Number(id)||0)
+       if(!c)return null
+       run('DELETE FROM model_connections WHERE id=?',Number(id))
+       return c.secret
+     })
+   }
+ }
+}
+
+// ---- API Key 保护（放在本文件中，桌面安装包已包含 store.mjs）----
+// API Key 保护。数据库只保存密文或系统钥匙串中的引用，从不保存明文。
+// 引用格式：dpapi:<base64> | keychain:<account> | secret-tool:<account> | file:<account> | memory:<account>
+
+const SERVICE='Pharness model key'
+const ACCOUNT=/^[0-9a-f-]{36}$/
+
+// 秘密只经 stdin 传入子进程，不出现在命令行参数或环境变量中。
+function run(cmd,args,input='',timeout=20000){
+ return new Promise((resolve,reject)=>{
+   let child
+   try{child=spawn(cmd,args,{windowsHide:true,stdio:['pipe','pipe','pipe']})}catch(e){reject(e);return}
+   const out=[],timer=setTimeout(()=>{child.kill();reject(Error('密钥存储超时'))},timeout)
+   child.stdout.on('data',d=>out.push(d))
+   child.stderr.resume()
+   child.on('error',e=>{clearTimeout(timer);reject(e)})
+   child.on('close',code=>{clearTimeout(timer);code===0?resolve(Buffer.concat(out).toString('utf8')):reject(Object.assign(Error('密钥存储命令失败'),{code}))})
+   child.stdin.on('error',()=>{})
+   child.stdin.end(input)
+ })
+}
+
+// Windows DPAPI，当前用户范围。输入输出均为 Base64，避开控制台代码页对中文的影响。
+const DPAPI=mode=>'$ErrorActionPreference="Stop";Add-Type -AssemblyName System.Security;'+
+ '$x=[Convert]::FromBase64String([Console]::In.ReadToEnd().Trim());'+
+ '$e=[Text.Encoding]::UTF8.GetBytes("Pharness.model-key.v1");'+
+ '$y=[Security.Cryptography.ProtectedData]::'+mode+'($x,$e,[Security.Cryptography.DataProtectionScope]::CurrentUser);'+
+ '[Console]::Out.Write([Convert]::ToBase64String($y))'
+const powershell=(mode,b64)=>run('powershell.exe',['-NoProfile','-NonInteractive','-Command',DPAPI(mode)],b64)
+
+export function dpapiBox(){
+ return {
+   kind:'dpapi',
+   async seal(plain){return 'dpapi:'+(await powershell('Protect',Buffer.from(plain,'utf8').toString('base64'))).trim()},
+   async open(ref){return Buffer.from((await powershell('Unprotect',ref.slice(6))).trim(),'base64').toString('utf8')},
+   async remove(){}
+ }
+}
+
+// macOS：security -i 从 stdin 读取命令，避免密钥出现在进程列表。
+const quote=s=>'"'+s.replace(/["\\]/g,'\\$&')+'"'
+export function keychainBox(){
+ return {
+   kind:'keychain',
+   async seal(plain){
+     if(/[\r\n]/.test(plain))throw Error('密钥包含换行')
+     const account=randomUUID()
+     await run('security',['-i'],'add-generic-password -U -a '+account+' -s '+quote(SERVICE)+' -w '+quote(plain)+'\n')
+     return 'keychain:'+account
+   },
+   async open(ref){return (await run('security',['find-generic-password','-a',account(ref),'-s',SERVICE,'-w'])).replace(/\n$/,'')},
+   async remove(ref){await run('security',['delete-generic-password','-a',account(ref),'-s',SERVICE]).catch(()=>{})}
+ }
+}
+
+// Linux：libsecret 的 secret-tool 从 stdin 读取密钥。
+export function secretToolBox(){
+ const attrs=ref=>['service','pharness-model-key','account',account(ref)]
+ return {
+   kind:'secret-tool',
+   async seal(plain){
+     const ref='secret-tool:'+randomUUID()
+     await run('secret-tool',['store','--label='+SERVICE,...attrs(ref)],plain)
+     return ref
+   },
+   async open(ref){return run('secret-tool',['lookup',...attrs(ref)])},
+   async remove(ref){await run('secret-tool',['clear',...attrs(ref)]).catch(()=>{})}
+ }
+}
+
+// 退化方案：仅当前用户可读（0600）的明文文件。不是加密，见 README 的限制说明。
+export function fileBox(dir){
+ const path=ref=>join(dir,account(ref))
+ return {
+   kind:'file',
+   async seal(plain){
+     mkdirSync(dir,{recursive:true,mode:0o700})
+     const ref='file:'+randomUUID()
+     writeFileSync(path(ref),plain,{mode:0o600,flag:'wx'})
+     try{chmodSync(path(ref),0o600)}catch{}
+     return ref
+   },
+   async open(ref){return readFileSync(path(ref),'utf8')},
+   async remove(ref){rmSync(path(ref),{force:true})}
+ }
+}
+
+// 进程内存储：用于 :memory: 数据库与测试，退出即丢失。
+export function memoryBox(){
+ const map=new Map()
+ return {
+   kind:'memory',
+   async seal(plain){const ref='memory:'+randomUUID();map.set(ref,plain);return ref},
+   async open(ref){if(!map.has(ref))throw Error('密钥不存在');return map.get(ref)},
+   async remove(ref){map.delete(ref)}
+ }
+}
+
+function account(ref){
+ const id=String(ref).slice(String(ref).indexOf(':')+1)
+ if(!ACCOUNT.test(id))throw Error('无效的密钥引用')
+ return id
+}
+
+async function available(cmd,args){try{await run(cmd,args,'',5000);return true}catch{return false}}
+
+// 按平台选择；macOS/Linux 首次保存时探测钥匙串命令，不可用则退化为 0600 文件。
+// 读取与删除按引用前缀分派，因此切换方案后旧引用仍可读取或清理。
+export function secretBox({dir,platform=process.platform}={}){
+ const boxes={file:dir?fileBox(dir):null,memory:memoryBox()}
+ let preferred
+ async function pick(){
+   if(preferred)return preferred
+   if(platform==='win32')boxes.dpapi=preferred=dpapiBox()
+   else if(platform==='darwin'&&await available('security',['help']))boxes.keychain=preferred=keychainBox()
+   else if(platform!=='darwin'&&await available('secret-tool',['--version']))boxes['secret-tool']=preferred=secretToolBox()
+   else preferred=boxes.file||boxes.memory
+   return preferred
+ }
+ function owner(ref){
+   const kind=String(ref).split(':')[0]
+   if(!boxes[kind]&&kind==='dpapi')boxes.dpapi=dpapiBox()
+   if(!boxes[kind]&&kind==='keychain')boxes.keychain=keychainBox()
+   if(!boxes[kind]&&kind==='secret-tool')boxes['secret-tool']=secretToolBox()
+   if(!boxes[kind])throw Error('无法识别保存的密钥格式')
+   return boxes[kind]
+ }
+ return {
+   async seal(plain){return (await pick()).seal(plain)},
+   async open(ref){return owner(ref).open(ref)},
+   async remove(ref){if(ref)try{await owner(ref).remove(ref)}catch{}},
+   async kind(){return (await pick()).kind}
+ }
 }

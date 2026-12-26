@@ -54,3 +54,62 @@ test('Full capture, OCR, classification, verification and independent vault pers
    assert.equal(state.items[0].status,'published')
  }finally{second.close()}
 })
+
+test('Saved connections and models survive a restart, route immediately and never store the key in SQLite',async t=>{
+ const parent=resolve(process.env.PH_TEST_TMP||'.local')
+ mkdirSync(parent,{recursive:true})
+ const root=mkdtempSync(join(parent,'pharness-models-'))
+ t.after(()=>rmSync(root,{recursive:true,force:true}))
+ const db=join(root,'project.db')
+ // 模拟系统钥匙串：跨“重启”共享，保存后数据库只出现引用。
+ const vault=new Map()
+ const secrets={async seal(p){const r='fake:'+(vault.size+1);vault.set(r,p);return r},async open(r){return vault.get(r)},async remove(r){vault.delete(r)}}
+ const server={models:['alpha-mini','alpha-pro'],chat:200,calls:[]}
+ const fetch=async(url,init)=>{
+   server.calls.push({url,auth:init.headers.Authorization,body:init.body&&JSON.parse(init.body)})
+   if(url.endsWith('/models'))return {ok:true,json:async()=>({data:server.models.map(id=>({id}))})}
+   return {ok:server.chat===200,status:server.chat,json:async()=>({choices:[{message:{content:'持久化回复'}}]})}
+ }
+ const first=service(undefined,db,{fetch,secrets})
+ try{
+   const r=await first.handle({op:'modelConnect',endpoint:'https://example.org/v1',key:'sk-persist-secret'})
+   assert.equal(r.count,2)
+   await first.handle({op:'modelAdd',name:'my-custom'})
+ }finally{first.close()}
+ const raw=readFileSync(db).toString('latin1')+(()=>{try{return readFileSync(db+'-wal').toString('latin1')}catch{return ''}})()
+ assert.doesNotMatch(raw,/sk-persist-secret/)
+ server.calls.length=0
+ const second=service(undefined,db,{fetch,secrets})
+ try{
+ const info=await second.handle({op:'modelInfo'})
+ assert.equal(server.calls.length,0)
+ assert.deepEqual(info.models.map(m=>m.name).sort(),['alpha-mini','alpha-pro','my-custom'])
+ assert.equal(info.models.find(m=>m.name==='my-custom').source,'manual')
+ assert.equal(info.connections[0].hasKey,true)
+ assert.doesNotMatch(JSON.stringify(info),/sk-persist-secret|fake:/)
+ const project=await second.handle({op:'add',path:resolve('.')})
+ const chat=await second.handle({op:'new',project})
+ await second.handle({op:'ask',agent:'api-auto',project,chat,text:'你好'})
+ for(let i=0;i<50&&(await second.handle({op:'state',project,chat})).messages.at(-1).role==='pending';i++)await wait(10)
+ assert.equal((await second.handle({op:'state',project,chat})).messages.at(-1).body,'持久化回复')
+ assert.equal(server.calls.at(-1).auth,'Bearer sk-persist-secret')
+ // 刷新：消失的自动发现模型删除，手动模型保留
+ server.models=['alpha-mini']
+ const refreshed=await second.handle({op:'modelRefresh'})
+ assert.deepEqual(refreshed.models.map(m=>m.name).sort(),['alpha-mini','my-custom'])
+ // 401：对话里写入脱敏错误，连接过期且密钥被删除
+ server.chat=401
+ await second.handle({op:'ask',agent:'api-auto',project,chat,text:'再问一次'})
+ for(let i=0;i<50&&(await second.handle({op:'state',project,chat})).messages.at(-1).role==='pending';i++)await wait(10)
+ const failed=(await second.handle({op:'state',project,chat})).messages.at(-1)
+ assert.equal(failed.role,'error')
+ assert.match(failed.body,/过期/)
+ assert.doesNotMatch(failed.body,/sk-persist-secret/)
+ const expired=await second.handle({op:'modelInfo'})
+ assert.equal(expired.connections[0].status,'expired')
+ assert.equal(expired.count,0)
+ assert.equal(vault.size,0)
+ await second.handle({op:'modelDisconnect'})
+ assert.equal((await second.handle({op:'modelInfo'})).total,0)
+ }finally{second.close()}
+})
