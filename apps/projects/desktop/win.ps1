@@ -335,10 +335,25 @@ public static class Desk {
             PostKey(hwnd, code, true, alt);
             PostKey(hwnd, code, false, alt);
             for (int i = held.Count - 1; i >= 0; i--) PostKey(hwnd, held[i], false, false);
-            // 等对方处理完再恢复。
-            Thread.Sleep(120);
+            // 等对方把队列里的按键消息处理完再恢复键盘状态。固定睡一小段时间在慢机器上不够：
+            // 恢复之后才处理的按键读不到修饰键，Ctrl+A 会退化成输入字母 a。
+            Drain(pid, hwnd);
         }
         finally { SetKeyboardState(before); AttachThreadInput(me, thread, false); }
+    }
+    // 对方处理完队列里的消息后消息循环会进入等待输入的空闲状态，WaitForInputIdle 此时返回；
+    // 消息入队时系统会清掉空闲状态，所以不会把刚投递的消息误判为已处理。
+    // 有些窗口用 PeekMessage 循环或暂时繁忙，等不到空闲时退回短暂等待，再同步确认窗口线程仍在取消息。
+    static void Drain(uint pid, IntPtr hwnd) {
+        bool idle = false;
+        try { using (Process p = Process.GetProcessById((int)pid)) idle = p.WaitForInputIdle(1000); } catch { }
+        if (!idle) Thread.Sleep(180);
+        IntPtr result;
+        if (SendMessageTimeoutW(hwnd, 0, IntPtr.Zero, IntPtr.Zero, 2, 1000, out result) == IntPtr.Zero) {
+            int error = Marshal.GetLastWin32Error();
+            if (error == 5) throw new DeskError("permission", "系统拒绝了后台输入，目标程序可能以管理员身份运行");
+            throw new DeskError("timeout", "目标窗口没有响应");
+        }
     }
 }
 '@
