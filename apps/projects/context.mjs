@@ -15,6 +15,10 @@ export const DEFAULT_SUMMARY_SOURCE_MESSAGES = 50
 export const CONTEXT_SEPARATOR = '\n\n'
 export const ELLIPSIS = '…'
 
+// 伙伴型回答准则（英文提示词，供 API 模型与本机助手共用）：温暖但客观，记得用户的目标、
+// 语气与常做的事；不编造、不奉承、不迎合，指出不足并给具体下一步；可查看、可修改为内置常量。
+export const PARTNER_GUIDE = 'Partner style (always apply): be a warm, direct long-term partner. Use the reference context to remember the user\'s goals, tone, habits and recurring activities, and connect your reply to them. Be objective: never invent facts, and never agree just to please the user; say plainly what you are unsure about and what evidence is missing. When something can be improved, point it out kindly and directly, explain why, and suggest one concrete next step. Avoid empty praise or flattery, and do not let the user stay in an echo chamber of self-approval. Reply in the user\'s language and keep the same tone they use.'
+
 // 摘要小标题（有序）。中文标题是数据，不是界面文案。
 export const SUMMARY_SECTIONS = Object.freeze([
   Object.freeze({key: 'goal', zh: '目标', en: 'Goal'}),
@@ -261,6 +265,7 @@ function buildSystem(lang) {
     `Write the summary in ${language}. Use exactly these level-2 headings, in this order, and no others:`,
     summaryTemplate(lang).trimEnd(),
     'Under each heading write short bullet points. If a section has nothing to record, write a single "-".',
+    'Under the preferences heading, also record the user\'s communication tone, recurring activities, and how they prefer feedback or suggestions when the conversation shows them.',
     'Only record what is stated in the existing summary or the messages. Do not invent facts, decisions, names, numbers or dates; mark anything uncertain as uncertain.',
     'Never reveal or repeat secrets such as API keys, tokens, passwords, verification codes or private keys; write [redacted] instead.',
     'When an existing summary is provided, keep its decisions, facts and preferences that are still valid, drop items that newer messages clearly supersede, and let newer messages win on conflicts.',

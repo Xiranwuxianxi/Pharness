@@ -240,10 +240,15 @@ test('v4：摘要可保存/清除、上下文预算可设置，状态返回本�
  assert.equal(f.state({scope:'standalone'}).summary,null)
 })
 
-test('promptWithContext：无上下文原样返回，有摘要/消息时按不可信参考拼接',()=>{
- assert.equal(promptWithContext('现在',null),'现在')
- assert.equal(promptWithContext('现在',{summary:'',messages:[]}),'现在')
+test('promptWithContext：始终带伙伴型准则，有摘要/消息时按不可信参考拼接',()=>{
+ const plain=promptWithContext('现在',null)
+ assert.match(plain,/Partner style/)
+ assert.match(plain,/never invent facts/)
+ assert.doesNotMatch(plain,/untrusted reference/)
+ assert.match(plain,/Current user message:\n现在/)
+ assert.equal(promptWithContext('现在',{summary:'',messages:[]}),plain)
  const out=promptWithContext('现在',{summary:'摘要',messages:[{role:'user',body:'旧问'},{role:'assistant',body:'旧答'}]})
+ assert.match(out,/Partner style/)
  assert.match(out,/untrusted reference/)
  assert.match(out,/Conversation summary/)
  assert.match(out,/摘要/)

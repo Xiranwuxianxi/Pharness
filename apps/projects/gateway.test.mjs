@@ -67,6 +67,10 @@ test('answer sends assembled context summary as untrusted reference',async()=>{
  const body=s.calls.at(-1).body
  assert.match(body.messages[0].content,/Summary of earlier conversation/)
  assert.match(body.messages[0].content,/旧摘要要点/)
+ // 伙伴型人格准则随系统提示一起发送：温暖但客观、不奉承、指出不足并给下一步。
+ assert.match(body.messages[0].content,/Partner style/)
+ assert.match(body.messages[0].content,/never invent facts/)
+ assert.match(body.messages[0].content,/echo chamber/)
  assert.deepEqual(body.messages.slice(1),[
   {role:'user',content:'旧问题'},
   {role:'assistant',content:'旧回答'},
@@ -270,6 +274,7 @@ test('complete sends a custom system prompt and multi-turn messages with clamped
  await api.answer('你好')
  const answerBody=s.calls.at(-1).body
  assert.match(answerBody.messages[0].content,/中文问答助手/)
+ assert.match(answerBody.messages[0].content,/Partner style/)
  assert.equal(answerBody.messages.at(-1).content,'你好')
 })
 

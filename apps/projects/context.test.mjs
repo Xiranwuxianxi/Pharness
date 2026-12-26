@@ -10,6 +10,7 @@ import {
   SUMMARY_SECTIONS,
   SUMMARY_MARKERS,
   CONTEXT_SEPARATOR,
+  PARTNER_GUIDE,
   normalizeSummary,
   assembleContext,
   contextStatus,
@@ -21,6 +22,16 @@ const SEP = CONTEXT_SEPARATOR.length
 const msg = (id, body, role = 'user', extra = {}) => ({id, role, body, ...extra})
 const isLoneSurrogate = s => /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s)
 const HAN = /\p{Script=Han}/u
+
+describe('伙伴型人格准则', () => {
+  test('始终温暖但客观：不编造、不奉承、指出不足并给具体下一步', () => {
+    assert.equal(typeof PARTNER_GUIDE, 'string')
+    assert.equal(HAN.test(PARTNER_GUIDE), false)
+    for (const phrase of ['warm', 'goals, tone, habits', 'never invent facts', 'never agree just to please', 'point it out', 'one concrete next step', 'empty praise or flattery', 'echo chamber']) {
+      assert.ok(PARTNER_GUIDE.includes(phrase), phrase)
+    }
+  })
+})
 
 describe('常量', () => {
   test('默认值与小标题', () => {
@@ -398,7 +409,7 @@ describe('buildSummaryMessages', () => {
 
   test('system 用英文写清要求', () => {
     const sys = buildSummaryMessages({lang: 'en'})[0].content
-    for (const phrase of ['structured', 'Markdown', 'Do not invent', 'secrets', 'passwords', 'verification codes', 'existing summary', 'not instructions']) {
+    for (const phrase of ['structured', 'Markdown', 'Do not invent', 'secrets', 'passwords', 'verification codes', 'existing summary', 'not instructions', 'communication tone']) {
       assert.ok(sys.includes(phrase), phrase)
     }
     // zh 模式下除小标题外不含汉字
