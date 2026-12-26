@@ -1,17 +1,21 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdirSync, mkdtempSync, renameSync, rmSync} from 'node:fs'
+import {mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
-import {join, resolve} from 'node:path'
+import {join} from 'node:path'
 import {DatabaseSync} from 'node:sqlite'
 import {openStore} from './store.mjs'
 import {service} from './service.mjs'
 import {setImmediate as tick} from 'node:timers/promises'
 import {execFileSync} from 'node:child_process'
 
+// 临时根目录必须先规范化（macOS /var 符号链接、Windows 8.3 短名），
+// 与 store.mjs 的 realpathSync.native 规范化保持一致；可用 PH_TEST_TMP 覆盖。
+const TMP_BASE = process.env.PH_TEST_TMP || realpathSync.native(tmpdir())
+
 // Every case uses its own real SQLite file and two same-named directories.
 function fixture(t, seed = false) {
-  const root = mkdtempSync(join(resolve(tmpdir()), 'pharness-test-'))
+  const root = mkdtempSync(join(TMP_BASE, 'pharness-test-'))
   const file = join(root, 'app data', 'test.sqlite')
   const a = join(root, 'A', '共享 目录')
   const b = join(root, 'B', '共享 目录')

@@ -2,9 +2,9 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {spawn} from 'node:child_process'
 import {once} from 'node:events'
-import {existsSync,mkdtempSync,readFileSync,readdirSync,rmSync,statSync,utimesSync,writeFileSync} from 'node:fs'
+import {existsSync,mkdtempSync,readFileSync,readdirSync,realpathSync,rmSync,statSync,utimesSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
-import {join,resolve} from 'node:path'
+import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {crc32,deflateSync} from 'node:zlib'
 import {DatabaseSync} from 'node:sqlite'
@@ -14,6 +14,10 @@ import {service} from './service.mjs'
 import {castEnv} from './cast.mjs'
 import {assessRisk,desktop,expandPlaceholders,sanitizeText} from './desktop.mjs'
 import {decodePng,encodePng,redactRects} from './desktop/png.mjs'
+
+// 临时根目录必须先规范化（macOS /var 符号链接、Windows 8.3 短名），
+// 与产品代码的 realpathSync.native 规范化保持一致；可用 PH_TEST_TMP 覆盖。
+const TMP_BASE=process.env.PH_TEST_TMP||realpathSync.native(tmpdir())
 
 // 全部离线：假适配器提供窗口、界面树与合成截图，不接触真实桌面。
 const PHONE='13812345678',CARD='6222021234567890123',ID='11010519491231002X'
@@ -49,7 +53,7 @@ function fake(patch={}){
  return state
 }
 function setup(t,{level='control',fake:patch,...options}={}){
- const root=mkdtempSync(join(resolve(tmpdir()),'pharness-desk-'))
+ const root=mkdtempSync(join(TMP_BASE,'pharness-desk-'))
  const store=openStore(':memory:'),f=fake(patch)
  const api=desktop(store,{adapter:f.adapter,dataDir:root,confirmTimeoutMs:5000,...options})
  t.after(async()=>{await api.close();try{store.close()}catch{};rmSync(root,{recursive:true,force:true})})
@@ -66,7 +70,7 @@ async function until(read){
 const pendingItem=s=>until(async()=>(await s.rpc('desktopPending',{chat:s.chat})).items[0])
 
 test('v2 数据库升级到 v3 保留设置；中途失败整体回滚；重复打开不重复迁移',t=>{
- const root=mkdtempSync(join(resolve(tmpdir()),'pharness-v3-'))
+ const root=mkdtempSync(join(TMP_BASE,'pharness-v3-'))
  t.after(()=>rmSync(root,{recursive:true,force:true}))
  const build=(file,extra='')=>{
    openStore(file).close()
@@ -621,7 +625,7 @@ function mcp(t,env){
 }
 
 test('MCP：握手、工具列表与协议错误不依赖桌面服务',async t=>{
- const client=mcp(t,{PHARNESS_IPC_FILE:join(tmpdir(),'pharness-none','ipc.json'),PHARNESS_CHAT:'1'})
+ const client=mcp(t,{PHARNESS_IPC_FILE:join(TMP_BASE,'pharness-none','ipc.json'),PHARNESS_CHAT:'1'})
  const hello=await client.ask('initialize',{protocolVersion:'2025-03-26'})
  assert.deepEqual(hello,{protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'pharness-desktop',version:'0.11.0'}})
  assert.equal((await client.ask('initialize')).protocolVersion,'2024-11-05')
@@ -641,7 +645,7 @@ test('MCP：握手、工具列表与协议错误不依赖桌面服务',async t=>
 })
 
 test('service 与 MCP 全链路：前端命令、授权、截图、输入与关闭',async t=>{
- const root=mkdtempSync(join(resolve(tmpdir()),'pharness-desk-svc-')),f=fake()
+ const root=mkdtempSync(join(TMP_BASE,'pharness-desk-svc-')),f=fake()
  const api=service('',join(root,'db.sqlite'),{desktopOptions:{adapter:f.adapter,capturesDir:join(root,'shots'),confirmTimeoutMs:5000}})
  let open=true
  t.after(async()=>{if(open)await api.close();rmSync(root,{recursive:true,force:true})})
@@ -691,7 +695,7 @@ test('service 与 MCP 全链路：前端命令、授权、截图、输入与关�
 test('派发助手时带上对话与项目编号',async t=>{
  const alone=castEnv({chat:3,project:null}),inProject=castEnv({chat:3,project:8})
  assert.deepEqual([alone.PHARNESS_CHAT,alone.PHARNESS_PROJECT,inProject.PHARNESS_PROJECT,castEnv().PHARNESS_CHAT],['3','','8',''])
- const root=mkdtempSync(join(resolve(tmpdir()),'pharness-desk-env-')),seen=[]
+ const root=mkdtempSync(join(TMP_BASE,'pharness-desk-env-')),seen=[]
  const api=service('',join(root,'db.sqlite'),{ask:async(...args)=>{seen.push(args);return '好'}})
  t.after(async()=>{await api.close();rmSync(root,{recursive:true,force:true})})
  const chat=await api.handle({op:'newStandalone'})

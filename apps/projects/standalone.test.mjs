@@ -1,19 +1,23 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs'
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,realpathSync,rmSync,writeFileSync} from 'node:fs'
 import {spawn} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
 import {tmpdir} from 'node:os'
-import {join,resolve} from 'node:path'
+import {join} from 'node:path'
 import {DatabaseSync} from 'node:sqlite'
 import {setTimeout as wait} from 'node:timers/promises'
 import {openStore} from './store.mjs'
 import {service} from './service.mjs'
 import {ask,flaggedAnswer,prepare,realWorkspace} from './cast.mjs'
 
+// 临时根目录必须先规范化（macOS /var 符号链接、Windows 8.3 短名），
+// 否则 store.mjs 规范化后的目录与测试里的原始路径比较失败；可用 PH_TEST_TMP 覆盖。
+const TMP_BASE=process.env.PH_TEST_TMP||realpathSync.native(tmpdir())
+
 // 每个用例独立的临时目录与真实 SQLite 文件。
 function fixture(t,before){
- const root=mkdtempSync(join(resolve(tmpdir()),'pharness-sa-'))
+ const root=mkdtempSync(join(TMP_BASE,'pharness-sa-'))
  const file=join(root,'data','test.sqlite')
  const a=join(root,'A','项目目录')
  const b=join(root,'B','工作目录')
@@ -393,7 +397,7 @@ test('access 决策矩阵：项目四档 × 全局三档，独立对话有/无�
 // ---- 4. service 权限执行 ----
 
 function svcFixture(t,askStub,fetchStub){
- const root=mkdtempSync(join(resolve(tmpdir()),'pharness-svc-'))
+ const root=mkdtempSync(join(TMP_BASE,'pharness-svc-'))
  const file=join(root,'data','test.sqlite')
  const a=join(root,'A','项目目录')
  const b=join(root,'B','工作目录')

@@ -1,11 +1,15 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtempSync,rmSync,statSync} from 'node:fs'
+import {mkdtempSync,realpathSync,rmSync,statSync} from 'node:fs'
 import {tmpdir} from 'node:os'
-import {join,resolve} from 'node:path'
+import {join} from 'node:path'
 import {DatabaseSync} from 'node:sqlite'
 import {gateway} from './gateway.mjs'
 import {openStore,fileBox,secretBox,dpapiBox} from './store.mjs'
+
+// 临时根目录必须先规范化（macOS /var 符号链接、Windows 8.3 短名），
+// 与产品代码的 realpathSync.native 规范化保持一致；可用 PH_TEST_TMP 覆盖。
+const TMP_BASE=process.env.PH_TEST_TMP||realpathSync.native(tmpdir())
 
 // 模拟钥匙串：引用与明文分开保存，记录删除。
 function fakeVault(){
@@ -180,7 +184,7 @@ test('same-named models on two providers route to their own connection',async()=
 })
 
 test('legacy databases open without a version error and gain the model tables',t=>{
- const root=mkdtempSync(join(resolve(tmpdir()),'pharness-model-'))
+ const root=mkdtempSync(join(TMP_BASE,'pharness-model-'))
  t.after(()=>rmSync(root,{recursive:true,force:true}))
  const file=join(root,'old.sqlite')
  const old=new DatabaseSync(file)
@@ -204,7 +208,7 @@ test('legacy databases open without a version error and gain the model tables',t
 })
 
 test('file fallback stores keys outside SQLite with owner-only permissions',async t=>{
- const root=mkdtempSync(join(resolve(tmpdir()),'pharness-keys-'))
+ const root=mkdtempSync(join(TMP_BASE,'pharness-keys-'))
  t.after(()=>rmSync(root,{recursive:true,force:true}))
  const box=fileBox(join(root,'keys'))
  const ref=await box.seal('密钥-测试')

@@ -1,6 +1,6 @@
 import {test, afterEach} from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync, existsSync, renameSync, rmSync} from 'node:fs'
+import {mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, realpathSync, statSync, existsSync, renameSync, rmSync} from 'node:fs'
 import {join, relative, isAbsolute} from 'node:path'
 import {tmpdir} from 'node:os'
 import {knowledge, decodeImage} from './knowledge.mjs'
@@ -47,7 +47,9 @@ function setup() {
 }
 // 源码要求 Vault 的每一级上层目录都可 lstat；受限沙箱里系统临时目录可能不满足，此时跳过依赖 Vault 写入的用例。
 // 可用 PH_TEST_TMP 指定一个所有上层目录都可访问的临时根目录。
-const TMP_BASE = process.env.PH_TEST_TMP || tmpdir()
+// 临时根目录必须先规范化：macOS 的 /var 是符号链接，Windows CI 的 tmpdir() 可能是 8.3 短名，
+// 否则 kbBind/memoryBind 会拒绝目录，或与产品代码规范化后的路径比较失败。
+const TMP_BASE = process.env.PH_TEST_TMP || realpathSync.native(tmpdir())
 const needVault = (() => {
   const dir = mkdtempSync(join(TMP_BASE, 'ph-probe-'))
   const kb = knowledge(':memory:')

@@ -1,6 +1,6 @@
 import {test, afterEach} from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
+import {mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {knowledge} from './knowledge.mjs'
@@ -13,7 +13,9 @@ afterEach(() => {
     try { fn() } catch {}
   }
 })
-const TMP_BASE = process.env.PH_TEST_TMP || tmpdir()
+// 临时根目录必须先规范化：macOS 的 /var 是指向 private/var 的符号链接，Windows CI 的 tmpdir()
+// 可能是 8.3 短名；产品代码要求 Vault 路径每一级都是真实路径，并与规范化后的路径做比较。
+const TMP_BASE = process.env.PH_TEST_TMP || realpathSync.native(tmpdir())
 function tmp() {
   const dir = mkdtempSync(join(TMP_BASE, 'ph-kb-evidence-'))
   cleanup.push(() => rmSync(dir, {recursive: true, force: true, maxRetries: 5, retryDelay: 50}))
