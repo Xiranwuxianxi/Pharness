@@ -115,7 +115,7 @@ v0.11 让本机助手可以在你授权的对话里操作桌面：查看窗口�
 
 #### 独立虚拟键鼠：后台操作，不占用你的键鼠与界面
 
-- **只用应用级定向输入**：Windows 用 UI Automation 动作（`InvokePattern`/`ValuePattern` 等）与窗口消息（`PostMessage` 的鼠标/键盘/滚轮消息）；macOS 用辅助功能动作（`AXPress`/`AXValue`）与 `CGEventPostToPid` 定向到目标进程的事件；Linux X11 用 AT-SPI 动作/文本与发往目标窗口的 `XSendEvent`（或 `xdotool --window <id>`）；Linux Wayland 仅支持 AT-SPI 应用级操作。
+- **只用应用级定向输入**：Windows 用 UI Automation 动作（`InvokePattern`/`ValuePattern` 等）与窗口消息（`PostMessage` 的鼠标/键盘/滚轮消息）；macOS 用辅助功能动作（`AXPress`/`AXValue`）与 `CGEventPostToPid` 定向到目标进程的事件；Linux X11 用 AT-SPI 动作/文本、按坐标点击并聚焦元素、滚动条数值滚动，目标没有 AT-SPI 元素时才用发往目标窗口的 `XSendEvent`，快捷键用 `xdotool --window <id>`；Linux Wayland 仅支持 AT-SPI 应用级操作。
 - **不占用你的键鼠**：不使用 `SendInput`、`SetCursorPos`、`mouse_event`、`SetForegroundWindow`、`AXRaise`、`frontmost`、剪贴板粘贴、`xdotool windowactivate`、XTEST、`ydotool`/`wtype`（uinput 虚拟设备）等物理级或抢焦点的方式，不移动真实光标、不抢键盘焦点。
 - **不占用你的界面**：不切换前台、不置顶、不弹窗、不显示悬浮球；截图用 `PrintWindow` / `screencapture -l` / 窗口抓图，不把后台窗口提到前面。Pharness 自己的状态条和确认弹窗只在 Pharness 窗口内。
 - **只有一套虚拟输入**：所有操作类动作经桌面层同一条串行队列执行，同一时刻最多一个动作。目标窗口由工具参数里的 `windowId` 指定，或由 `focus_window` 记住的「虚拟目标窗口」定向；`focus_window` 只是定向，不做任何系统级窗口激活。
@@ -128,7 +128,7 @@ v0.11 让本机助手可以在你授权的对话里操作桌面：查看窗口�
 | **Linux X11** | `wmctrl`/`xdotool` 列表、AT-SPI 界面树（需 `python3-gi` + `gir1.2-atspi-2.0`）、`import`/`scrot`/`gnome-screenshot` 截图 | AT-SPI 动作/文本、按坐标点击并聚焦元素、滚动条数值滚动；目标没有 AT-SPI 元素时回退 `XSendEvent`；快捷键用 `xdotool --window <id>`（部分应用会忽略合成按键） | `wmctrl`、`xdotool`、ImageMagick `import`（或 `scrot`/`gnome-screenshot`）、可选 `python3-gi` + `gir1.2-atspi-2.0`；缺哪个 `status` 明确列出 |
 | **Linux Wayland** | 仅 `grim` / `gnome-screenshot` 全屏截图 | 仅 AT-SPI 应用级点击/输入（需 `python3-gi`） | 不支持全局按键/滚动、窗口枚举、界面树、定向窗口；`status` 如实说明，建议改用 X11 会话 |
 
-> 平台说明：Windows 适配器已在本仓库开发机上实测（窗口枚举、界面树、截图、后台输入且真实光标与前台窗口不变）；macOS 与 Linux 适配器已按上述系统能力实现并通过离线模拟自测，**尚未在对应桌面实测**，可在对应系统运行 `node scripts/desktop-check.mjs` 自检。Linux X11 的 AT-SPI 和 Wayland 的输入能力受桌面环境与依赖安装情况影响，不可用时会明确报错而不是假装成功。
+> 平台说明：Windows 适配器已在本仓库开发机上实测（窗口枚举、界面树、截图、后台输入且真实光标与前台窗口不变）；Linux X11 适配器已在 GitHub Actions 的 Xvfb + openbox 会话里用 GTK3 测试窗口实测（界面树、脱敏、策略拦截、AT-SPI 输入与坐标点击、滚动、截图，且前台窗口和光标不变，见 `.github/workflows/desktop-smoke.yml`），但尚未在实体 Linux 桌面验收；macOS 适配器按上述系统能力实现并通过离线模拟自测，CI 上验证了能力报告、窗口枚举与只读路径的容错，**尚未在真实 macOS 桌面实测**。可在对应系统运行 `node scripts/desktop-check.mjs` 自检。Linux X11 的 AT-SPI 和 Wayland 的输入能力受桌面环境与依赖安装情况影响，不可用时会明确报错而不是假装成功。
 
 #### 授权与安全策略（方便优先，harness 内部兜底）
 
