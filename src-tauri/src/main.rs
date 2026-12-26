@@ -227,17 +227,9 @@ async fn call(msg: Value, state: tauri::State<'_, Shared>) -> Result<Value, Stri
         .map_err(|e| e.to_string())?
 }
 
-// The renderer only supplies a numeric conversation ID and format, never a path.
-fn write_export(dir: &Path, filename: &str, content: &[u8]) -> Result<PathBuf, String> {
+// Writes a new file without overwriting existing downloads; the stem must already be validated.
+fn write_unique(dir: &Path, filename: &str, content: &[u8]) -> Result<PathBuf, String> {
     let (stem, ext) = filename.rsplit_once('.').ok_or("缺少文件扩展名")?;
-    let id = stem.strip_prefix("Pharness-").ok_or("无效的导出文件名")?;
-    if !matches!(ext, "md" | "json")
-        || id.is_empty()
-        || id.len() > 20
-        || !id.bytes().all(|b| b.is_ascii_digit())
-    {
-        return Err("无效的对话编号或文件格式".into());
-    }
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -264,6 +256,37 @@ fn write_export(dir: &Path, filename: &str, content: &[u8]) -> Result<PathBuf, S
     Err("下载目录中的同名文件过多".into())
 }
 
+// The renderer only supplies a numeric conversation ID and format, never a path.
+fn write_export(dir: &Path, filename: &str, content: &[u8]) -> Result<PathBuf, String> {
+    let (stem, ext) = filename.rsplit_once('.').ok_or("缺少文件扩展名")?;
+    let id = stem.strip_prefix("Pharness-").ok_or("无效的导出文件名")?;
+    if !matches!(ext, "md" | "json")
+        || id.is_empty()
+        || id.len() > 20
+        || !id.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err("无效的对话编号或文件格式".into());
+    }
+    write_unique(dir, filename, content)
+}
+
+// Backup exports use Pharness-backup-YYYYMMDD-HHMMSS.json; the renderer never supplies a path.
+fn write_backup(dir: &Path, filename: &str, content: &[u8]) -> Result<PathBuf, String> {
+    let (stem, ext) = filename.rsplit_once('.').ok_or("缺少文件扩展名")?;
+    let stamp = stem.strip_prefix("Pharness-backup-").ok_or("无效的导出文件名")?;
+    if ext != "json"
+        || stamp.len() != 15
+        || stamp.as_bytes()[8] != b'-'
+        || !stamp
+            .bytes()
+            .enumerate()
+            .all(|(i, b)| i == 8 || b.is_ascii_digit())
+    {
+        return Err("无效的导出文件名".into());
+    }
+    write_unique(dir, filename, content)
+}
+
 #[tauri::command]
 async fn export_chat(
     app: tauri::AppHandle,
@@ -273,6 +296,20 @@ async fn export_chat(
     let dir = app.path().download_dir().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
         write_export(&dir, &filename, content.as_bytes()).map(|path| path.display().to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn export_backup(
+    app: tauri::AppHandle,
+    filename: String,
+    content: String,
+) -> Result<String, String> {
+    let dir = app.path().download_dir().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        write_backup(&dir, &filename, content.as_bytes()).map(|path| path.display().to_string())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -412,7 +449,7 @@ fn main() {
 
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![call, export_chat, quit_app])
+        .invoke_handler(tauri::generate_handler![call, export_chat, export_backup, quit_app])
         .build(context)
         .expect("Pharness failed to start");
     app.run(|app, event| {
@@ -627,6 +664,23 @@ mod tests {
         assert_ne!(first, other);
         assert_eq!(std::fs::read_to_string(&first).unwrap(), "保留");
         for name in [first, other, json] {
+            std::fs::remove_file(name).unwrap();
+        }
+        for bad in [
+            "../Pharness-backup-20261227-010203.json",
+            "Pharness-backup-20261227-010203.txt",
+            "Pharness-backup-2026122-010203.json",
+            "Pharness-backup-20261227-010203:0.json",
+            "Pharness-backup-abcdefgh-ijklmn.json",
+            "Pharness-backup-20261227-010203.md",
+        ] {
+            assert!(write_backup(&dir, bad, b"x").is_err());
+        }
+        let b1 = write_backup(&dir, "Pharness-backup-20261227-010203.json", "{}".as_bytes()).unwrap();
+        let b2 = write_backup(&dir, "Pharness-backup-20261227-010203.json", b"{}").unwrap();
+        assert_ne!(b1, b2);
+        assert!(b1.ends_with("Pharness-backup-20261227-010203.json"));
+        for name in [b1, b2] {
             std::fs::remove_file(name).unwrap();
         }
         std::fs::remove_dir(dir).unwrap();
