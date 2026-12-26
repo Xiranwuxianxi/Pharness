@@ -57,7 +57,7 @@ export async function knowledgeView(root,{rpc,escape:e,tell,desktop,seed,tab='li
      '<label class="verify"><input id="k-verified" type="checkbox">我已对照出处核实原文及补充内容</label><footer>'+act('update','保存草稿')+act('publish','写入 Obsidian','primary')+'</footer>')+'</div>')
  }
  async function update(){
-   item=await rpc({op:'kbUpdate',id:item.id,title:value('title'),source:value('source'),topic:value('category'),summary:value('summary')})
+   item=await rpc({op:'kbUpdate',id:item.id,title:value('title'),source:value('source'),topic:value('category'),summary:value('summary'),evidence:value('evidence')})
  }
  async function showMemory(){
    const id=++serial;view='memory'

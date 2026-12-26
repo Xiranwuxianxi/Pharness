@@ -19,7 +19,7 @@
 
 数据库默认保存在当前账户的应用数据目录下 Pharness/projects.sqlite。Windows 使用 LOCALAPPDATA，macOS 使用 Library/Application Support，Linux 使用 XDG_DATA_HOME 或 ~/.local/share。数据库、个人笔记和助手凭据不属于源码。删除工作目录不会清除这些数据。
 
-默认 Obsidian 目录为当前用户主目录下的 Pharness/Vault。第一次使用时，在 Obsidian 中选择“打开本地仓库”，选这个目录。也可在知识库页面绑定已有目录。用户确认后，Markdown 与附件会保存到 Pharness/主题/。发布后请直接在 Obsidian 中维护笔记；当前不做双向同步。
+默认 Obsidian 目录为当前用户主目录下的 Pharness/Vault，首次启动会自动创建默认目录。第一次使用时，在 Obsidian 中选择“打开本地仓库”，选这个目录。也可在知识库页面绑定已有目录。用户确认后，Markdown 与附件会保存到 Pharness/主题/。发布后请直接在 Obsidian 中维护笔记；当前不做双向同步。
 
 项目开发版可在 Git 忽略的 .local/settings.json 中设置 agentsMemory 字段指向本机记忆库，也可在界面中绑定。初次绑定后以数据库记录为准。用户数据不写入安装包。应用层目前不提供静态加密。
 

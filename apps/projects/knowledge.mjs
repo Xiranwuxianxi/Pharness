@@ -165,8 +165,8 @@ export function knowledge(file,options={}){
     }
     if(a.op==='kbUpdate'){
       const row=get(a.id)
-      const changed=db.prepare(`UPDATE kb_items SET title=?,topic=?,summary=?,source=? WHERE id=? AND status='inbox'`)
-        .run(field(a.title??row.title,120,true),topicName(a.topic??row.topic),field(a.summary??row.summary,20000),field(a.source??row.source,2048),a.id)
+      const changed=db.prepare(`UPDATE kb_items SET title=?,topic=?,summary=?,source=?,evidence=? WHERE id=? AND status='inbox'`)
+        .run(field(a.title??row.title,120,true),topicName(a.topic??row.topic),field(a.summary??row.summary,20000),field(a.source??row.source,2048),field(a.evidence??row.evidence,4000),a.id)
       if(!changed.changes)throw Error('已发布的笔记不可修改')
       return get(a.id)
     }

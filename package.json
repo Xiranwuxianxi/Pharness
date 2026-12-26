@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "node apps/projects/server.mjs --open",
-    "test": "node --test apps/projects/test.mjs apps/projects/cast-output.test.mjs apps/projects/learning.test.mjs apps/projects/router.test.mjs apps/projects/gateway.test.mjs apps/projects/integration.test.mjs",
+    "test": "node --test apps/projects/test.mjs apps/projects/cast-output.test.mjs apps/projects/learning.test.mjs apps/projects/router.test.mjs apps/projects/gateway.test.mjs apps/projects/integration.test.mjs apps/projects/knowledge.test.mjs apps/projects/packaging.test.mjs",
     "agents": "node scripts/assistants.mjs",
     "desktop": "node scripts/prepare.mjs && cargo run --locked --manifest-path src-tauri/Cargo.toml"
   }

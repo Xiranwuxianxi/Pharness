@@ -57,7 +57,7 @@ jobs:
         env:
           EXPECTED_ARCH: ${{ matrix.arch }}
         run: |
-          TOOLCHAIN=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
+          TOOLCHAIN=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml | tr -d '\r')
           test -n "$TOOLCHAIN"
           rustup toolchain install "$TOOLCHAIN" --profile minimal --no-self-update
           rustup default "$TOOLCHAIN"

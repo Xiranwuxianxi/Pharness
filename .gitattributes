@@ -1,0 +1,22 @@
+# 文本文件统一以 LF 提交与检出，避免 Windows 检出 CRLF 后破坏 CI 的工具链解析等场景。
+* text=auto eol=lf
+
+# 关键配置与脚本显式强制 LF（与上面的通用规则互为保险）。
+rust-toolchain.toml text eol=lf
+.github/workflows/*.yml text eol=lf
+*.sh text eol=lf
+
+# 二进制文件不做任何换行符转换。
+*.png binary
+*.ico binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
+*.exe binary
+*.dll binary
+*.so binary
+*.dylib binary
+*.woff binary
+*.woff2 binary
+*.pdf binary

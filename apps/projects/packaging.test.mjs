@@ -1,0 +1,94 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {existsSync, readFileSync} from 'node:fs'
+import {dirname, isAbsolute, join, relative, resolve, sep} from 'node:path'
+import {fileURLToPath} from 'node:url'
+
+// 离线、只读的打包完整性检查：从 service.mjs 递归收集相对导入的本地模块与资源，
+// 逐项核对 src-tauri/tauri.conf.json 的 bundle.resources，防止漏配导致安装后“服务已退出”。
+const here = dirname(fileURLToPath(import.meta.url))
+const root = resolve(here, '../..')
+const confPath = join(root, 'src-tauri', 'tauri.conf.json')
+const conf = JSON.parse(readFileSync(confPath, 'utf8'))
+const resources = conf.bundle?.resources
+const tauriDir = dirname(confPath)
+const toPosix = p => p.split(sep).join('/')
+
+function specifiers(source) {
+  const out = []
+  const patterns = [
+    /\bfrom\s*['"](\.[^'"]+)['"]/g, // import / export ... from './x.mjs'
+    /\bimport\s*\(\s*['"](\.[^'"]+)['"]\s*\)/g, // 动态 import('./x.mjs')
+    /\bnew\s+URL\s*\(\s*['"](\.[^'"]+)['"]\s*,\s*import\.meta\.url\s*\)/g, // new URL('./ocr.ps1', import.meta.url)
+  ]
+  for (const re of patterns) for (const m of source.matchAll(re)) out.push(m[1])
+  return out
+}
+
+function collect(entry) {
+  const required = new Set()
+  const seen = new Set()
+  const queue = [entry]
+  while (queue.length) {
+    const file = queue.pop()
+    if (seen.has(file)) continue
+    seen.add(file)
+    required.add(file)
+    if (!/\.(mjs|cjs|js)$/.test(file)) continue // 非模块资源（如 ocr.ps1）只要求存在并被打包
+    const source = readFileSync(file, 'utf8')
+    for (const spec of specifiers(source)) queue.push(resolve(dirname(file), spec))
+  }
+  return required
+}
+
+// 运行时按 resource_dir 下与仓库一致的相对布局取文件（见 src-tauri/src/main.rs），
+// 因此要求每条资源的源文件存在，且目标路径等于其仓库相对路径。
+function covered(file) {
+  const rel = toPosix(relative(root, file))
+  for (const [src, dst] of Object.entries(resources)) {
+    const srcAbs = resolve(tauriDir, src)
+    if (src.endsWith('/')) {
+      const inside = relative(srcAbs, file)
+      if (inside.startsWith('..') || isAbsolute(inside)) continue
+      const target = (dst.endsWith('/') ? dst : dst + '/') + toPosix(inside)
+      if (target === rel) return true
+    } else if (srcAbs === file && dst === rel) {
+      return true
+    }
+  }
+  return false
+}
+
+test('service.mjs 递归依赖的所有本地模块与资源都在 bundle.resources 中', () => {
+  assert.ok(resources && typeof resources === 'object' && !Array.isArray(resources), 'bundle.resources 必须是路径映射对象')
+  const required = collect(join(here, 'service.mjs'))
+  assert.ok(required.size >= 8, '依赖收集异常：数量过少')
+  for (const file of required) {
+    const rel = toPosix(relative(root, file))
+    assert.ok(existsSync(file), '缺少源文件: ' + rel)
+    assert.ok(covered(file), 'bundle.resources 缺少服务端必需文件: ' + rel)
+  }
+  // 抽查关键依赖确实被收集到，避免解析正则失效时测试空转。
+  for (const name of ['gateway.mjs', 'router.mjs', 'learning.mjs', 'knowledge.mjs', 'memory.mjs',
+    'store.mjs', 'cast.mjs', 'cast-output.mjs', 'ocr.ps1']) {
+    assert.ok(required.has(join(here, name)), '未收集到依赖: ' + name)
+  }
+})
+
+test('vendor/agent-cast/cast.py 存在且随 vendor 目录打包', () => {
+  const castPy = join(root, 'vendor', 'agent-cast', 'cast.py')
+  assert.ok(existsSync(castPy), '缺少 vendor/agent-cast/cast.py')
+  assert.ok(covered(castPy), 'bundle.resources 未覆盖 vendor/agent-cast/cast.py')
+})
+
+test('bundle.resources 的每条映射都指向真实文件，目标路径不越界', () => {
+  const stagedRuntime = join(tauriDir, 'runtime')
+  for (const [src, dst] of Object.entries(resources)) {
+    const srcAbs = resolve(tauriDir, src)
+    // runtime/ 由 scripts/prepare.mjs 在构建时暂存，源码仓库中允许不存在。
+    if (srcAbs === stagedRuntime || srcAbs.startsWith(stagedRuntime + sep)) continue
+    assert.ok(existsSync(srcAbs), '资源映射指向不存在的源: ' + src)
+    assert.ok(typeof dst === 'string' && dst && !isAbsolute(dst) && !dst.split('/').includes('..'),
+      '资源目标路径不合法: ' + dst)
+  }
+})
