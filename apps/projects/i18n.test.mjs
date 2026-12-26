@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
 import {DatabaseSync} from 'node:sqlite'
 import {openStore} from './store.mjs'
-import {contextActions, contextPanelHtml, historyHtml, navigationHtml, restoreView, settingsHtml, submitContextLimits} from './public/app.js'
+import {backupActions, backupSectionHtml, contextActions, contextPanelHtml, historyHtml, navigationHtml, restoreView, saveBackupFile, settingsHtml, submitContextLimits} from './public/app.js'
 import {knowledgeView} from './public/knowledge.js'
 import {
   DICT, LANGS, applyDocumentLang, getLang, isUnknownOp,
@@ -1330,4 +1330,296 @@ test('settings general tab edits the context budget and submits setContextLimits
     await assert.rejects(submitContextLimits(v, {rpc}), {message: t(key)})
   }
   assert.equal(calls.length, 1, 'invalid values never reach the backend')
+})
+
+// ---- 9. Data backup & migration (settings general tab) ----
+
+test('settings general tab renders the backup section with export, file input and an unchecked keys option', ctx => {
+  ctx.after(() => setLangValue('en'))
+  for (const {id} of LANGS) {
+    setLangValue(id)
+    const html = settingsHtml('general', false, {settings: {context: {budget: 8000, maxMessages: 8}}})
+    assert.match(html, /id="context-form".*id="update-section".*id="backup-section"/)
+    assert.ok(html.includes(backupSectionHtml()))
+    assert.match(html, /<input type="checkbox" id="backup-keys">/, 'keys option must be unchecked by default')
+    assert.match(html, /id="backup-keys-warn" role="alert" hidden>/)
+    assert.match(html, /data-go="backupExport"/)
+    assert.match(html, /data-go="backupPick"/)
+    assert.match(html, /<input type="file" id="backup-file" accept="\.json,application\/json" hidden>/)
+    for (const key of ['backup.heading', 'backup.includeKeys', 'backup.keysWarn', 'backup.export', 'backup.pick']) {
+      assert.ok(html.includes(htmlEscape(t(key))), `${id}: missing ${key}`)
+    }
+  }
+  setLangValue('zh')
+  assert.ok(settingsHtml('general').includes('数据备份与迁移'))
+  assert.ok(settingsHtml('general').includes('包含模型 API Key 与通道密钥（明文）'))
+  assert.ok(settingsHtml('general').includes('导出整包'))
+  setLangValue('en')
+  assert.ok(settingsHtml('general').includes('Data Backup &amp; Migration'))
+  assert.ok(settingsHtml('general').includes('Include model API keys and channel secrets (plain text)'))
+  assert.ok(settingsHtml('general').includes('Export Everything'))
+  // Other tabs stay untouched.
+  assert.doesNotMatch(settingsHtml('security'), /backup-section/)
+})
+
+// <dialog> 替身：data-bk 按钮与 select 可通过 querySelectorAll 返回，用于验证禁用状态。
+function fakeBackupDialog(id) {
+  const status = {textContent: ''}, alert = {textContent: '', hidden: true}
+  const apply = {textContent: 'Start Import', disabled: false, dataset: {bk: 'apply'}}
+  const cancel = {textContent: 'Cancel', disabled: false, dataset: {bk: 'cancel'}}
+  const fields = {'[role=status]': status, '[role=alert].danger': alert, '[data-bk=apply]': apply}
+  return {
+    id, open: false, innerHTML: '', className: '', status, alert, apply, cancel,
+    showModal() { this.open = true },
+    close() { this.open = false },
+    querySelector: sel => fields[sel] || null,
+    querySelectorAll: sel => sel === '[data-bk]' ? [apply, cancel] : [],
+    act(dataset) { return this.onclick({target: {closest: () => ({dataset})}}) },
+    pick(key, value) { return this.onchange({target: {dataset: {key}, value}}) },
+  }
+}
+
+function backupHarness(handlers = {}) {
+  const calls = [], told = [], asked = [], dialogs = [], saved = []
+  let refreshed = 0
+  const rpc = async msg => {
+    calls.push(msg)
+    if (handlers[msg.op]) return handlers[msg.op](msg)
+    throw Error('unexpected ' + msg.op)
+  }
+  const ui = backupActions({
+    rpc, tell: m => told.push(m),
+    ask: async (...a) => { asked.push(a); return handlers.ask ? handlers.ask(...a) : true },
+    dialog: id => { if (dialogs.some(d => d.id === id && d.open)) return null; const d = fakeBackupDialog(id); dialogs.push(d); return d },
+    refresh: async () => { refreshed++ },
+    save: handlers.save || (async r => { saved.push(r); return {download: r.filename} }),
+  })
+  return {ui, calls, told, asked, dialogs, saved, refreshed: () => refreshed}
+}
+
+test('export calls backupExport with the keys choice, saves the file and keeps the button usable', async ctx => {
+  ctx.after(() => setLangValue('en'))
+  setLangValue('en')
+  const out = {filename: 'Pharness-backup-20261226-101500.json', text: '{"format":"pharness-backup"}'}
+  const h = backupHarness({backupExport: () => out})
+  const button = {disabled: false, textContent: 'Export Everything'}
+  const pending = h.ui.exportAll(false, button)
+  assert.equal(button.disabled, true)
+  assert.equal(button.textContent, t('backup.exporting'))
+  assert.deepEqual(await pending, {download: out.filename})
+  assert.deepEqual(button, {disabled: false, textContent: 'Export Everything'})
+  await h.ui.exportAll(true)
+  assert.deepEqual(h.calls, [{op: 'backupExport', includeKeys: false}, {op: 'backupExport', includeKeys: true}])
+  assert.deepEqual(h.saved, [out, out])
+  assert.equal(h.told.at(-1), t('backup.downloadStarted', {filename: out.filename}))
+
+  // Desktop save reports the saved path; a cancelled save stays quiet; errors are shown.
+  const desk = backupHarness({backupExport: () => out, save: async () => ({path: 'C:\\b\\x.json'})})
+  await desk.ui.exportAll(false)
+  assert.deepEqual(desk.told, [t('chat.exportSaved', {path: 'C:\\b\\x.json'})])
+  const cancelled = backupHarness({backupExport: () => out, save: async () => null})
+  await cancelled.ui.exportAll(false)
+  assert.deepEqual(cancelled.told, [])
+  const broken = backupHarness({backupExport: () => { throw Error('Disk full') }})
+  const b2 = {disabled: false, textContent: 'x'}
+  assert.equal(await broken.ui.exportAll(false, b2), null)
+  assert.deepEqual(broken.told, ['Disk full'])
+  assert.equal(b2.disabled, false)
+
+  // Browser branch: <a download> with a JSON Blob; desktop branch invokes export_backup.
+  const clicks = [], revoked = [], deferred = []
+  let blob
+  const doc = {createElement: tag => { assert.equal(tag, 'a'); return {click() { clicks.push({download: this.download, href: this.href}) }} }}
+  const url = {createObjectURL: b => { blob = b; return 'blob:1' }, revokeObjectURL: u => revoked.push(u)}
+  assert.deepEqual(await saveBackupFile(out, {isDesktop: false, doc, url, defer: fn => deferred.push(fn)}), {download: out.filename})
+  assert.deepEqual(clicks, [{download: out.filename, href: 'blob:1'}])
+  assert.equal(blob.type, 'application/json')
+  assert.equal(await blob.text(), out.text)
+  deferred.forEach(fn => fn())
+  assert.deepEqual(revoked, ['blob:1'])
+  const invoked = []
+  const invoke = async (cmd, args) => { invoked.push([cmd, args]); return 'D:\\saved.json' }
+  assert.deepEqual(await saveBackupFile(out, {isDesktop: true, invoke}), {path: 'D:\\saved.json'})
+  assert.deepEqual(invoked, [['export_backup', {filename: out.filename, content: out.text}]])
+  assert.equal(await saveBackupFile(out, {isDesktop: true, invoke: async () => null}), null)
+})
+
+function previewResult() {
+  return {
+    summary: {tables: {projects: 2, chats: 3, messages: 0, model_entries: 1}, files: 4, includeKeys: true, exportedAt: '2026-12-01T08:00:00.000Z', appVersion: '0.14.<b>1</b>'},
+    conflicts: [
+      {kind: 'project', key: 'D:\\work\\<demo>'},
+      {kind: 'file', key: 'notes/a&b.md'},
+      {kind: 'file', key: 'memory/x.md'},
+      {kind: 'entry', key: 'https://api.example.com/v1 / gpt"x'},
+      {kind: 'project', key: 'D:\\work\\<demo>'},
+    ],
+    missingPaths: [{path: 'E:\\gone\\<p>', name: 'Old <proj>'}],
+    counts: {projects: 2, chats: 0, connections: 0, entries: 1, files: 2},
+    empty: false,
+  }
+}
+
+const backupFile = text => ({size: text.length, text: async () => text})
+
+test('backup preview escapes content, flags missing paths and keys, and sends per-item conflict decisions', async ctx => {
+  ctx.after(() => setLangValue('en'))
+  setLangValue('en')
+  const applied = {preImportBackup: 'C:\\data\\pre.json', imported: {projects: 1}, updated: {}, skipped: {}, remapped: false, files: {written: 0, overwritten: 0, skipped: 0}, missingPaths: [], warnings: []}
+  const h = backupHarness({backupPreview: () => previewResult(), backupApply: () => applied})
+  const button = {disabled: false, textContent: 'Choose'}
+  const d = await h.ui.preview(backupFile('{"x":1}'), button)
+  assert.deepEqual(h.calls, [{op: 'backupPreview', text: '{"x":1}'}])
+  assert.deepEqual(button, {disabled: false, textContent: 'Choose'})
+  assert.equal(d.id, 'backup-dialog')
+  assert.equal(d.open, true)
+  const html = d.innerHTML
+  // Every backup-provided string is escaped.
+  for (const raw of ['0.14.<b>1</b>', 'D:\\work\\<demo>', 'notes/a&b.md', 'https://api.example.com/v1 / gpt"x', 'E:\\gone\\<p>', 'Old <proj>']) {
+    assert.ok(html.includes(htmlEscape(raw)), 'escaped: ' + raw)
+  }
+  assert.doesNotMatch(html, /<demo>|<proj>|\\<p>|0\.14\.<b>/)
+  assert.ok(html.includes(htmlEscape(t('backup.keysIncludedWarn'))))
+  assert.ok(html.includes(htmlEscape(t('backup.targetNotEmpty'))))
+  assert.ok(html.includes(htmlEscape(t('backup.filesCount', {count: 4}))))
+  assert.match(html, /<code>projects<\/code><b>2<\/b>.*<code>chats<\/code><b>3<\/b>.*<code>model_entries<\/code><b>1<\/b>/)
+  assert.doesNotMatch(html, /<code>messages<\/code>/)
+  assert.ok(html.includes(htmlEscape(t('backup.missingHeading', {count: 1}))))
+  assert.ok(html.includes(t('backup.missingNote')))
+  // Groups in fixed kind order, duplicates removed, defaults to keep.
+  assert.ok(html.includes(htmlEscape(t('backup.conflictsHeading', {count: 4}))))
+  const groups = [...html.matchAll(/data-bk="kind" data-kind="(\w+)" data-value="overwrite"/g)].map(m => m[1])
+  assert.deepEqual(groups, ['project', 'entry', 'file'])
+  assert.match(html, /data-bk="all" data-value="overwrite">Overwrite All<.*data-bk="all" data-value="keep">Keep All</)
+  assert.equal([...html.matchAll(/<select data-key=/g)].length, 4)
+  assert.equal([...html.matchAll(/<option value="keep" selected>/g)].length, 4)
+  assert.ok(html.includes('data-key="' + htmlEscape('file:notes/a&b.md') + '"'))
+  assert.match(html, /data-bk="cancel".*data-bk="apply"/)
+  assert.equal(h.calls.length, 1, 'preview never applies')
+
+  d.act({bk: 'all', value: 'overwrite'})
+  d.act({bk: 'kind', kind: 'file', value: 'keep'})
+  d.pick('file:memory/x.md', 'skip')
+  d.pick('entry:https://api.example.com/v1 / gpt"x', 'bogus')
+  d.pick('chat:404', 'overwrite')
+  await d.act({bk: 'apply'})
+  assert.deepEqual(h.calls[1], {op: 'backupApply', text: '{"x":1}', decisions: {
+    'project:D:\\work\\<demo>': 'overwrite',
+    'file:notes/a&b.md': 'keep',
+    'file:memory/x.md': 'skip',
+    'entry:https://api.example.com/v1 / gpt"x': 'overwrite',
+  }})
+  assert.equal(h.asked[0][0], t('backup.confirmTitle'))
+  assert.equal(h.asked[0][1], t('backup.confirmBodyConflicts', {count: 4}))
+
+  // Without conflicts all is added; the confirm text says so and decisions are empty.
+  setLangValue('zh')
+  const empty = backupHarness({backupPreview: () => ({summary: {tables: {}, files: 0, includeKeys: false, exportedAt: '', appVersion: ''}, conflicts: [], missingPaths: [], counts: {}, empty: true}), backupApply: () => applied})
+  const d2 = await empty.ui.preview(backupFile('{}'))
+  assert.ok(d2.innerHTML.includes(t('backup.targetEmpty')))
+  assert.ok(d2.innerHTML.includes(t('backup.noConflicts')))
+  assert.ok(d2.innerHTML.includes(t('backup.keysExcluded')))
+  assert.doesNotMatch(d2.innerHTML, /backup-alert|data-bk="all"/)
+  await d2.act({bk: 'apply'})
+  assert.equal(empty.asked[0][1], '导入前会自动备份当前数据。')
+  assert.deepEqual(empty.calls[1].decisions, {})
+})
+
+test('backup preview errors are shown without a dialog; cancelling the confirm or the dialog imports nothing', async () => {
+  const bad = backupHarness({backupPreview: () => { throw Error('Backup file format is invalid') }})
+  assert.equal(await bad.ui.preview(backupFile('nope')), null)
+  assert.deepEqual(bad.told, ['Backup file format is invalid'])
+  assert.equal(bad.dialogs.length, 0)
+  const big = backupHarness({})
+  assert.equal(await big.ui.preview({size: 300 * 1024 * 1024, text: async () => { throw Error('read') }}), null)
+  assert.deepEqual(big.told, [t('backup.tooLarge')])
+  assert.equal(big.calls.length, 0)
+
+  const h = backupHarness({backupPreview: () => previewResult(), ask: () => false})
+  const d = await h.ui.preview(backupFile('{}'))
+  await d.act({bk: 'apply'})
+  assert.equal(h.calls.length, 1, 'declined confirm must not call backupApply')
+  assert.equal(d.open, true)
+  await d.act({bk: 'cancel'})
+  assert.equal(d.open, false)
+  assert.equal(h.calls.length, 1)
+})
+
+test('confirmed import shows the result, refreshes and closes the preview; failures keep it open', async ctx => {
+  ctx.after(() => setLangValue('en'))
+  setLangValue('en')
+  const result = {
+    preImportBackup: 'C:\\Users\\me\\Pharness\\backups\\pre-<1>.json',
+    imported: {projects: 2, chats: 3}, updated: {projects: 1}, skipped: {chats: 1, model_entries: 0},
+    remapped: true, files: {written: 4, overwritten: 1, skipped: 2},
+    missingPaths: [{path: 'E:\\gone', name: 'Gone <x>'}],
+    warnings: ['Channel <token> was not imported'],
+  }
+  let release
+  const h = backupHarness({backupPreview: () => previewResult(), backupApply: () => new Promise(r => { release = () => r(result) })})
+  const d = await h.ui.preview(backupFile('{"x":2}'))
+  const pending = d.act({bk: 'apply'})
+  await new Promise(r => setImmediate(r))
+  assert.equal(d.apply.disabled, true)
+  assert.equal(d.cancel.disabled, true)
+  assert.equal(d.apply.textContent, t('backup.importing'))
+  assert.equal(d.status.textContent, t('backup.importing'))
+  // Clicks and Esc are ignored while importing.
+  await d.act({bk: 'cancel'})
+  let prevented = false
+  d.oncancel({preventDefault() { prevented = true }})
+  assert.equal(prevented, true)
+  assert.equal(d.open, true)
+  release()
+  const out = await pending
+  assert.equal(h.calls[1].op, 'backupApply')
+  assert.equal(d.open, false, 'preview closes after success')
+  assert.equal(h.refreshed(), 1)
+  assert.equal(out.id, 'backup-result')
+  assert.equal(out.open, true)
+  const html = out.innerHTML
+  assert.ok(html.includes(htmlEscape(t('backup.resultTotals', {imported: 5, updated: 1, skipped: 1}))))
+  assert.match(html, /<td><code>projects<\/code><\/td><td>2<\/td><td>1<\/td><td>0<\/td>/)
+  assert.match(html, /<td><code>chats<\/code><\/td><td>3<\/td><td>0<\/td><td>1<\/td>/)
+  assert.doesNotMatch(html, /model_entries/)
+  assert.ok(html.includes(htmlEscape(t('backup.resultFiles', {written: 4, overwritten: 1, skipped: 2}))))
+  assert.ok(html.includes(htmlEscape(t('backup.remapped'))))
+  assert.ok(html.includes(htmlEscape(result.preImportBackup)))
+  assert.ok(html.includes('Gone &lt;x&gt;') && html.includes(htmlEscape(t('backup.missingNote'))))
+  assert.ok(html.includes('Channel &lt;token&gt; was not imported'))
+  assert.doesNotMatch(html, /<token>|<x>|pre-<1>/)
+  assert.equal(h.told.at(-1), t('backup.importDone'))
+  out.onclick({target: {closest: sel => sel === '[data-bk=close]' ? {} : null}})
+  assert.equal(out.open, false)
+
+  const failing = backupHarness({backupPreview: () => previewResult(), backupApply: () => { throw Error('Backup is too large') }})
+  const d2 = await failing.ui.preview(backupFile('{}'))
+  assert.equal(await d2.act({bk: 'apply'}), null)
+  assert.equal(d2.open, true, 'preview stays open on failure')
+  assert.equal(d2.alert.textContent, 'Backup is too large')
+  assert.equal(d2.alert.hidden, false)
+  assert.equal(d2.status.textContent, '')
+  assert.equal(d2.apply.disabled, false)
+  assert.equal(d2.apply.textContent, 'Start Import')
+  assert.deepEqual(failing.told, ['Backup is too large'])
+  assert.equal(failing.refreshed(), 0)
+  assert.equal(failing.dialogs.length, 1, 'no result dialog on failure')
+  // A retry still works after a failure.
+  d2.act({bk: 'cancel'})
+  assert.equal(d2.open, false)
+})
+
+test('backup UI keeps native dialogs out, registers its dialogs and adds no external resources', () => {
+  const app = stripJsComments(readFileSync(join(here, 'public/app.js'), 'utf8'))
+  assert.equal(/(?<![.\w$])(confirm|alert|prompt)\s*\(/.test(app), false)
+  assert.match(app, /function anyDialogOpen\(\)\{return \[[^\]]*'backup-dialog','backup-result'[^\]]*\]/)
+  for (const op of ['backupExport', 'backupPreview', 'backupApply']) assert.ok(app.includes(`op:'${op}'`), op)
+  assert.ok(app.includes("'export_backup'"))
+  assert.equal(/^\s*import\s/m.test(app.replace(/^import \{knowledgeView\} from '\.\/knowledge\.js'\nimport \{[^}]*\} from '\.\/i18n\.js'\n/, '')), false, 'no new imports')
+  const css = readFileSync(join(here, 'public/style.css'), 'utf8')
+  assert.doesNotMatch(css, /@import|url\(\s*['"]?https?:/i)
+  const block = app.slice(app.indexOf('const BACKUP_CHOICES'), app.indexOf('const LEVEL_KEYS'))
+  assert.ok(block.length > 1000, 'backup block found')
+  assert.doesNotMatch(block, /https?:|<script|<link|<img|<iframe|fetch\(|import\(/i, 'backup UI must not load external resources')
+  for (const key of Object.keys(DICT.en).filter(k => k.startsWith('backup.'))) assert.ok(Object.hasOwn(DICT.zh, key), key)
 })

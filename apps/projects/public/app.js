@@ -292,6 +292,209 @@ const ctxActions=contextActions({
   await refresh(state.current?.id,false,chat)
  }
 })
+// ===== 数据备份与迁移：设置「常规」里的导出整包、选择备份文件、预览冲突后导入 =====
+const BACKUP_CHOICES=['overwrite','keep','skip']
+const BACKUP_KIND_ORDER=['project','chat','connection','entry','file']
+const BACKUP_FILE_MAX=200*1024*1024
+const holdButton=(button,label)=>{
+ if(!button)return ()=>{}
+ const prev=button.textContent
+ button.disabled=true
+ if(label)button.textContent=label
+ return ()=>{button.disabled=false;if(label)button.textContent=prev}
+}
+const backupKindLabel=k=>{const key='backup.kind.'+k,v=t(key);return v===key?String(k):v}
+const backupNum=v=>Number.isFinite(Number(v))?Number(v):0
+const backupTime=s=>{const d=new Date(s);return s&&!Number.isNaN(d.getTime())?d.toLocaleString(localeTag()):String(s||t('common.unknown'))}
+export function backupSectionHtml(){
+ return '<div class="backup-section" id="backup-section"><h3>'+escape(t('backup.heading'))+'</h3><small>'+escape(t('backup.intro'))+'</small>'+
+  '<div class="backup-row"><label class="backup-check"><input type="checkbox" id="backup-keys"> <span>'+escape(t('backup.includeKeys'))+'</span></label>'+
+  '<small class="desktop-warn backup-warn" id="backup-keys-warn" role="alert" hidden>'+escape(t('backup.keysWarn'))+'</small></div>'+
+  '<div class="group backup-actions">'+btn('backupExport',t('backup.export'),'','primary')+btn('backupPick',t('backup.pick'))+
+  '<input type="file" id="backup-file" accept=".json,application/json" hidden></div>'+
+  '<small>'+escape(t('backup.importNote'))+'</small></div>'
+}
+// 保存导出文件：桌面端交给 Tauri 另存（取消返回空），浏览器端用 <a download> 下载。返回 {path} / {download} / null。
+export async function saveBackupFile({filename,text},{isDesktop=desktop,invoke=(cmd,args)=>window.__TAURI__.core.invoke(cmd,args),doc=globalThis.document,url=globalThis.URL,defer=setTimeout}={}){
+ if(isDesktop){
+  const path=await invoke('export_backup',{filename,content:text})
+  return path?{path}:null
+ }
+ const a=doc.createElement('a')
+ a.download=filename
+ a.href=url.createObjectURL(new Blob([text],{type:'application/json'}))
+ a.click()
+ defer(()=>url.revokeObjectURL(a.href),3000)
+ return {download:filename}
+}
+function backupMissingHtml(list){
+ if(!list?.length)return ''
+ return '<section class="backup-part"><h3>'+escape(t('backup.missingHeading',{count:list.length}))+'</h3><ul class="backup-missing">'+
+  list.map(m=>'<li><strong>'+escape(m?.name)+'</strong><code>'+escape(m?.path)+'</code><small class="backup-warn">'+escape(t('backup.missingNote'))+'</small></li>').join('')+'</ul></section>'
+}
+function backupChoiceSelect(id,key,value){
+ return '<select data-key="'+escape(id)+'" aria-label="'+escape(t('backup.choiceLabel',{key}))+'">'+
+  BACKUP_CHOICES.map(c=>'<option value="'+c+'"'+(c===value?' selected':'')+'>'+escape(t('backup.choice.'+c))+'</option>').join('')+'</select>'
+}
+function backupPreviewHtml(p,conflicts){
+ const s=p?.summary||{}
+ const rows=Object.entries(s.tables||{}).filter(([,n])=>backupNum(n)>0)
+ const tables=rows.length?'<ul class="backup-tables">'+rows.map(([name,n])=>'<li><code>'+escape(name)+'</code><b>'+backupNum(n)+'</b></li>').join('')+'</ul>':'<small>'+escape(t('backup.noRows'))+'</small>'
+ const summary='<section class="backup-part"><h3>'+escape(t('backup.summaryHeading'))+'</h3><ul class="backup-facts">'+
+  '<li>'+escape(t('backup.exportedAt',{time:backupTime(s.exportedAt)}))+'</li>'+
+  '<li>'+escape(t('backup.appVersion',{version:s.appVersion||t('common.unknown')}))+'</li>'+
+  '<li>'+escape(t(s.includeKeys?'backup.keysIncluded':'backup.keysExcluded'))+'</li>'+
+  '<li>'+escape(t('backup.filesCount',{count:backupNum(s.files)}))+'</li>'+
+  '<li>'+escape(t(p?.empty?'backup.targetEmpty':'backup.targetNotEmpty'))+'</li></ul>'+
+  (s.includeKeys?'<p class="backup-alert" role="alert">'+escape(t('backup.keysIncludedWarn'))+'</p>':'')+tables+'</section>'
+ const kinds=[...new Set(conflicts.map(c=>c.kind))].sort((a,b)=>{
+  const ia=BACKUP_KIND_ORDER.indexOf(a),ib=BACKUP_KIND_ORDER.indexOf(b)
+  return (ia<0?99:ia)-(ib<0?99:ib)||String(a).localeCompare(String(b))
+ })
+ const groups=kinds.map(kind=>{
+  const items=conflicts.filter(c=>c.kind===kind)
+  return '<div class="backup-group"><header><strong>'+escape(t('backup.group',{label:backupKindLabel(kind),count:items.length}))+'</strong>'+
+   '<button type="button" class="small" data-bk="kind" data-kind="'+escape(kind)+'" data-value="overwrite">'+escape(t('backup.kindOverwrite'))+'</button>'+
+   '<button type="button" class="small" data-bk="kind" data-kind="'+escape(kind)+'" data-value="keep">'+escape(t('backup.kindKeep'))+'</button></header>'+
+   '<ul>'+items.map(c=>'<li><code>'+escape(c.key)+'</code>'+backupChoiceSelect(c.id,c.key,'keep')+'</li>').join('')+'</ul></div>'
+ }).join('')
+ const conflictPart='<section class="backup-part"><h3>'+escape(t('backup.conflictsHeading',{count:conflicts.length}))+'</h3>'+
+  (conflicts.length?'<div class="backup-bulk"><button type="button" class="small" data-bk="all" data-value="overwrite">'+escape(t('backup.allOverwrite'))+'</button><button type="button" class="small" data-bk="all" data-value="keep">'+escape(t('backup.allKeep'))+'</button></div>'+groups:'<small>'+escape(t('backup.noConflicts'))+'</small>')+'</section>'
+ return '<div class="backup-body"><header><h2>'+escape(t('backup.previewTitle'))+'</h2></header>'+summary+backupMissingHtml(p?.missingPaths)+conflictPart+
+  '<small class="backup-status" role="status"></small><small class="danger" role="alert" hidden></small>'+
+  '<footer><button type="button" data-bk="cancel">'+escape(t('common.cancel'))+'</button><button type="button" data-bk="apply" class="primary">'+escape(t('backup.start'))+'</button></footer></div>'
+}
+function backupResultHtml(r){
+ const imported=r?.imported||{},updated=r?.updated||{},skipped=r?.skipped||{}
+ const names=[...new Set([...Object.keys(imported),...Object.keys(updated),...Object.keys(skipped)])]
+ const sum=o=>Object.values(o).reduce((a,n)=>a+backupNum(n),0)
+ const rows=names.filter(n=>backupNum(imported[n])||backupNum(updated[n])||backupNum(skipped[n])).map(n=>'<tr><td><code>'+escape(n)+'</code></td><td>'+backupNum(imported[n])+'</td><td>'+backupNum(updated[n])+'</td><td>'+backupNum(skipped[n])+'</td></tr>').join('')
+ const files=r?.files||{}
+ const warnings=Array.isArray(r?.warnings)?r.warnings:[]
+ return '<div class="backup-body"><header><h2>'+escape(t('backup.resultTitle'))+'</h2></header>'+
+  '<p class="backup-totals">'+escape(t('backup.resultTotals',{imported:sum(imported),updated:sum(updated),skipped:sum(skipped)}))+'</p>'+
+  (rows?'<table class="backup-table"><thead><tr><th>'+escape(t('backup.colTable'))+'</th><th>'+escape(t('backup.colImported'))+'</th><th>'+escape(t('backup.colUpdated'))+'</th><th>'+escape(t('backup.colSkipped'))+'</th></tr></thead><tbody>'+rows+'</tbody></table>':'')+
+  '<p>'+escape(t('backup.resultFiles',{written:backupNum(files.written),overwritten:backupNum(files.overwritten),skipped:backupNum(files.skipped)}))+'</p>'+
+  (r?.remapped?'<small>'+escape(t('backup.remapped'))+'</small>':'')+
+  (r?.preImportBackup?'<p class="backup-path">'+escape(t('backup.preBackup'))+' <code>'+escape(r.preImportBackup)+'</code></p>':'')+
+  backupMissingHtml(r?.missingPaths)+
+  (warnings.length?'<section class="backup-part"><h3>'+escape(t('backup.warningsHeading'))+'</h3><ul class="backup-warnings">'+warnings.map(w=>'<li>'+escape(localize(String(w??'')))+'</li>').join('')+'</ul></section>':'')+
+  '<footer><button type="button" data-bk="close" class="primary">'+escape(t('common.close'))+'</button></footer></div>'
+}
+// 导出、预览、导入的流程。依赖由调用方注入：dialog(id) 返回新的 <dialog>（已有同 id 打开时返回 null），
+// save(result) 保存导出文件，ask(title,message,ok) 为页内确认，refresh() 在导入成功后刷新状态。
+export function backupActions({rpc,tell,ask,dialog,refresh,save}){
+ const message=e=>localize(e?.message||String(e))
+ async function exportAll(includeKeys,button){
+  const release=holdButton(button,t('backup.exporting'))
+  try{
+   const r=await rpc({op:'backupExport',includeKeys:!!includeKeys})
+   const saved=await save(r)
+   if(saved?.path)tell(t('chat.exportSaved',{path:saved.path}))
+   else if(saved?.download)tell(t('backup.downloadStarted',{filename:saved.download}))
+   return saved
+  }catch(e){tell(message(e));return null}
+  finally{release()}
+ }
+ async function preview(file,button){
+  if(!file)return null
+  if(backupNum(file.size)>BACKUP_FILE_MAX){tell(t('backup.tooLarge'));return null}
+  const release=holdButton(button,t('backup.reading'))
+  let text,p
+  try{
+   text=await file.text()
+   p=await rpc({op:'backupPreview',text})
+  }catch(e){tell(message(e));return null}
+  finally{release()}
+  return open(text,p||{})
+ }
+ function open(text,p){
+  const d=dialog('backup-dialog')
+  if(!d){tell(t('backup.dialogBusy'));return null}
+  // 同一项冲突只出现一次；decisions 默认全部「保留」。
+  const conflicts=[],decisions={}
+  for(const c of Array.isArray(p.conflicts)?p.conflicts:[]){
+   const id=String(c?.kind)+':'+String(c?.key)
+   if(Object.hasOwn(decisions,id))continue
+   decisions[id]='keep'
+   conflicts.push({kind:String(c?.kind),key:String(c?.key),id})
+  }
+  d.className='backup-dialog'
+  d.innerHTML=backupPreviewHtml(p,conflicts)
+  let applying=false
+  const buttons=()=>[...(d.querySelectorAll?.('[data-bk]')||[])]
+  const status=msg=>{const el=d.querySelector('[role=status]');if(el)el.textContent=msg}
+  const showError=msg=>{const el=d.querySelector('[role=alert].danger')||d.querySelector('[role=alert]');if(el){el.textContent=msg;el.hidden=!msg}}
+  const sync=()=>{for(const s of d.querySelectorAll?.('select[data-key]')||[])if(Object.hasOwn(decisions,s.dataset.key))s.value=decisions[s.dataset.key]}
+  const setAll=(kind,value)=>{
+   if(!BACKUP_CHOICES.includes(value))return
+   for(const c of conflicts)if(kind==null||c.kind===kind)decisions[c.id]=value
+   sync()
+  }
+  async function apply(){
+   applying=true
+   const ok=await ask(t('backup.confirmTitle'),conflicts.length?t('backup.confirmBodyConflicts',{count:conflicts.length}):t('backup.confirmBody'),t('backup.start'))
+   if(!ok){applying=false;return null}
+   const locked=buttons()
+   for(const b of locked)b.disabled=true
+   const release=holdButton(d.querySelector('[data-bk=apply]'),t('backup.importing'))
+   for(const s of d.querySelectorAll?.('select[data-key]')||[])s.disabled=true
+   showError('');status(t('backup.importing'))
+   let r
+   try{r=await rpc({op:'backupApply',text,decisions:{...decisions}})}
+   catch(e){
+    applying=false
+    release()
+    for(const b of locked)b.disabled=false
+    for(const s of d.querySelectorAll?.('select[data-key]')||[])s.disabled=false
+    status('');showError(message(e));tell(message(e))
+    return null
+   }
+   applying=false
+   d.close()
+   const out=dialog('backup-result')
+   if(out){
+    out.className='backup-dialog'
+    out.innerHTML=backupResultHtml(r||{})
+    out.onclick=ev=>{if(ev.target?.closest?.('[data-bk=close]'))out.close()}
+    out.showModal()
+   }
+   tell(t('backup.importDone'))
+   try{await refresh()}catch(e){tell(message(e))}
+   return out
+  }
+  d.onchange=ev=>{
+   const el=ev.target,id=el?.dataset?.key
+   if(id!=null&&Object.hasOwn(decisions,id)&&BACKUP_CHOICES.includes(el.value))decisions[id]=el.value
+  }
+  d.oncancel=ev=>{if(applying)ev.preventDefault?.()}
+  d.onclick=ev=>{
+   const b=ev.target?.closest?.('[data-bk]')
+   if(!b||applying)return
+   const act=b.dataset.bk
+   if(act==='cancel')return d.close()
+   if(act==='all')return setAll(null,b.dataset.value)
+   if(act==='kind')return setAll(b.dataset.kind,b.dataset.value)
+   if(act==='apply')return apply()
+  }
+  d.showModal()
+  return d
+ }
+ return {exportAll,preview,open}
+}
+function backupDialog(id){
+ if($(id))return null
+ const d=document.createElement('dialog')
+ d.id=id
+ document.body.append(d)
+ d.addEventListener('close',()=>d.remove())
+ return d
+}
+const backupUi=backupActions({
+ rpc,tell,ask:askConfirm,dialog:backupDialog,save:r=>saveBackupFile(r||{}),
+ // 导入可能改变语言、上下文设置等，刷新后重绘仍打开的设置面板。
+ refresh:async()=>{await refresh();if($('settings').open)openSettings(settingsTab)}
+})
 const LEVEL_KEYS=['full','ask','none']
 const levelLabel=k=>t('perm.level.'+k)
 // 对话内的目录权限状态。授权按目录记录在对话上，可撤销。
@@ -418,7 +621,7 @@ function dismissDesktopConfirm(){
  $('desktop-confirm').close()
  showDesktopConfirm()
 }
-function anyDialogOpen(){return ['dialog','settings','optimize-dialog','desktop-confirm','confirm-dialog','desktop-onboard','summary-dialog'].some(id=>$(id)?.open)}
+function anyDialogOpen(){return ['dialog','settings','optimize-dialog','desktop-confirm','confirm-dialog','desktop-onboard','summary-dialog','backup-dialog','backup-result'].some(id=>$(id)?.open)}
 function maybeOnboard(){
  if(onboardAuto||!desktopAvailable||!desktopState||desktopState.onboarded!==false)return
  onboardAuto=true
@@ -792,7 +995,7 @@ function settingsBody(tab,isDesktop,st){
  }
  const langOpts=LANGS.map(l=>'<option value="'+l.id+'"'+(getLang()===l.id?' selected':'')+'>'+escape(l.label)+'</option>').join('')
  return '<label>'+escape(t('settings.language'))+'<select id="lang-select">'+langOpts+'</select></label>'+
-  '<small>'+escape(t('settings.languageNote'))+'</small>'+contextLimitsHtml(st?.settings?.context)+'<div id="update-section"></div>'
+  '<small>'+escape(t('settings.languageNote'))+'</small>'+contextLimitsHtml(st?.settings?.context)+'<div id="update-section"></div>'+backupSectionHtml()
 }
 // 上下文预算设置：与后端 setContextLimits 校验范围一致，先在前端拦下明显错误。
 function contextLimitsHtml(lim={}){
@@ -1014,6 +1217,8 @@ async function perform(action,id){
  case 'agents':openSettings('models');break
  case 'settingsTab':if(SETTINGS_TABS[id]!==settingsTab)openSettings(SETTINGS_TABS[id]);break
  case 'settingsClose':closeSettings();break
+ case 'backupExport':await backupUi.exportAll(!!$('backup-keys')?.checked,document.querySelector('[data-go=backupExport]'));break
+ case 'backupPick':$('backup-file')?.click();break
  case 'close':$('dialog').close();break
  case 'optimize':openOptimizer();break
  case 'add':case 'relink':{
@@ -1366,6 +1571,12 @@ document.addEventListener('change',e=>{
   setDesktopPref({image:el.value}).then(ok=>{if(!ok&&desktopState){el.value=desktopState.image;if(w)w.hidden=desktopState.image!=='full'}})
  }
  else if(el.id==='desktop-grant')grantDesktop(el.value)
+ else if(el.id==='backup-keys'){const w=$('backup-keys-warn');if(w)w.hidden=!el.checked}
+ else if(el.id==='backup-file'){
+  const file=el.files?.[0]
+  el.value=''
+  if(file)backupUi.preview(file,document.querySelector('[data-go=backupPick]')).catch(fail)
+ }
  else if(el.id==='onboard-mode')setDesktopPref({mode:el.value})
  else if(el.id==='onboard-grant')grantDesktop(el.value)
 })
