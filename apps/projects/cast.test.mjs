@@ -86,7 +86,9 @@ setInterval(()=>{},1000)
 `
 
 async function fixture(t, members = {}) {
-  const root = realpathSync.native(mkdtempSync(join(resolve(here, '../../.local'), 'cast-test-')))
+  const parent = resolve(here, '../../.local')
+  mkdirSync(parent, {recursive:true})
+  const root = realpathSync.native(mkdtempSync(join(parent, 'cast-test-')))
   const previous = {...process.env}
   for (const key of ['LOCALAPPDATA','APPDATA','HOME','USERPROFILE','XDG_DATA_HOME']) process.env[key] = root
   process.env.PATH = root
