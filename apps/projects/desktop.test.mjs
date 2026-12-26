@@ -716,3 +716,300 @@ test('Windows 脚本带 BOM 且使用 LF，否则中文消息在 PowerShell 5.1 
  assert.equal(bytes.subarray(0,3).toString('hex'),'efbbbf')
  assert.ok(!bytes.includes('\r'))
 })
+
+test('脱敏细则：多敏感串同句掩码、证件/卡号/手机/邮箱边界与资料夹值规则',()=>{
+ // 具体形式与边界：手机号前 3 后 4、身份证（含小写 x 与纯数字）只留后 4、16-19 位银行卡只留后 4、邮箱首字符+•••
+ assert.equal(sanitizeText('手机 13812345678 / 19900001111'),'手机 138••••5678 / 199••••1111')
+ assert.equal(sanitizeText('非手机 12812345678 与 138123456789'),'非手机 12812345678 与 138123456789')
+ assert.equal(sanitizeText('证件 11010519491231002x 与 110105199001011234'),'证件 ••••••••••••••002x 与 ••••••••••••••1234')
+ assert.equal(sanitizeText('卡号 6222021234567890 / 62220212345678901 / 6222 0212 3456 7890 123'),'卡号 ••••7890 / ••••8901 / ••••0123')
+ assert.equal(sanitizeText('十五位 123456789012345 不误伤'),'十五位 123456789012345 不误伤')
+ assert.equal(sanitizeText('联系 alice+tag@sub.example.co 与 b@x.cn'),'联系 a•••@sub.example.co 与 b•••@x.cn')
+ // 同一段文本包含多个敏感串与资料夹值时全部掩码，不残留原值。
+ const mixed='电话13812345678和19987654321，证件11010519491231002x，卡6222-0212-3456-7890，邮箱foo.bar@a.cn与bob@b.org，密语AlphaSecret'
+ const masked=sanitizeText(mixed,['AlphaSecret'])
+ assert.equal(masked,'电话138••••5678和199••••4321，证件••••••••••••••002x，卡••••7890，邮箱f•••@a.cn与b•••@b.org，密语•••')
+ for(const raw of ['13812345678','19987654321','11010519491231002x','6222-0212-3456-7890','foo.bar@a.cn','bob@b.org','AlphaSecret'])
+   assert.ok(!masked.includes(raw),raw)
+ // 资料夹值：完全相等、包含、区分大小写、带首尾空白时原串与去空白串都掩码；空值/纯空白/单字/非字符串不误伤正常文字。
+ assert.equal(sanitizeText('AlphaSecret',['AlphaSecret']),'•••')
+ assert.equal(sanitizeText('前缀AlphaSecret后缀',['AlphaSecret']),'前缀•••后缀')
+ assert.equal(sanitizeText('AlphaSecret alphasecret',['AlphaSecret']),'••• alphasecret')
+ assert.equal(sanitizeText('住址：幸福路9号 /  幸福路9号  ',['  幸福路9号  ']),'住址：••• /•••')
+ assert.equal(sanitizeText('a 的 正常文本 123',['','   ','a','的','  a  ',null,undefined,123]),'a 的 正常文本 123')
+})
+
+test('窗口标题与界面树全类型脱敏：证件、卡号、手机号、邮箱与资料夹值',async t=>{
+ const email='user.name@corp.test',secret='机密代号9527'
+ const richWin={...WIN,title:`财务 ${PHONE} ${ID} ${CARD} ${email} ${secret}`}
+ const richNodes=[
+   node('0','Window',richWin.title,'',100,50,80,60),
+   node('1','Edit','密码框','raw-pwd-999',110,60,20,8,{password:true}),
+   node('2','Text',`联系 ${email} ${secret}`,`卡 ${CARD} 证 ${ID}`,140,60,20,8),
+   node('3','Edit','电话',`主号 ${PHONE} 备号 19911112222`,110,80,20,8)]
+ const s=setup(t,{level:'read',fake:{windows:[richWin],nodes:richNodes}})
+ await s.rpc('desktopProfileSet',{name:'code',value:secret})
+ const {windows}=await s.run('listWindows')
+ const {nodes}=await s.run('getTree',{windowId:7})
+ assert.equal(windows[0].title,'财务 138••••5678 ••••••••••••••002X ••••0123 u•••@corp.test •••')
+ assert.deepEqual([nodes[1].password,nodes[1].value],[true,''])
+ assert.equal(nodes[2].name,'联系 u•••@corp.test •••')
+ assert.equal(nodes[2].value,'卡 ••••0123 证 ••••••••••••••002X')
+ assert.equal(nodes[3].value,'主号 138••••5678 备号 199••••2222')
+ const dump=JSON.stringify([windows,nodes,s.audits()])
+ for(const raw of [PHONE,'19911112222',ID,CARD,email,secret,'raw-pwd-999'])assert.ok(!dump.includes(raw),raw)
+})
+
+test('口令框与自身窗口防护：放行高危时仍阻止且不留痕，普通输入框与点击不受影响',async t=>{
+ const pharnessWin={...WIN,id:9,title:'Pharness',app:'pharness.exe',active:false}
+ const s=setup(t,{fake:{windows:[{...WIN},pharnessWin]}})
+ await s.rpc('desktopProfileSet',{name:'pwd',value:'MyRealPass!99'})
+ s.f.nodes[1].value='适配器自带密码'
+ const {nodes}=await s.run('getTree',{windowId:7})
+ assert.deepEqual([nodes[1].password,nodes[1].value],[true,''])
+ // desktop_risk=allow 下向口令框输入（普通文本与占位符）仍被阻止，适配器不调用，审计不留原文或展开值。
+ await s.rpc('desktopSetPref',{risk:'allow'})
+ for(const text of ['plain-secret','{{pwd}}']){
+   await assert.rejects(s.run('type',{windowId:7,ref:'1',text}),/密码框不允许自动输入/)
+   assert.deepEqual([s.last().risk,s.last().decision,s.last().detail],['block','blocked',''])
+ }
+ assert.equal(s.f.did('type').length,0)
+ // Pharness 自身窗口在 allow 档同样被阻止，且输入内容不入审计。
+ await assert.rejects(s.run('click',{windowId:9,ref:'6'}),/不能操作 Pharness 自己的窗口/)
+ assert.deepEqual([s.last().risk,s.last().decision],['block','blocked'])
+ await assert.rejects(s.run('type',{windowId:9,ref:'5',text:'self-secret'}),/不能操作 Pharness 自己的窗口/)
+ assert.deepEqual([s.last().risk,s.last().decision,s.last().detail],['block','blocked',''])
+ assert.equal(s.f.did('click').length,0)
+ assert.equal(s.f.did('type').length,0)
+ // 口令框之外的普通输入框（按 ref 点击/输入、按坐标点击）不受影响。
+ assert.deepEqual(await s.run('click',{windowId:7,ref:'5'}),{ok:true})
+ assert.deepEqual(await s.run('click',{windowId:7,x:115,y:98}),{ok:true})
+ assert.deepEqual(await s.run('type',{windowId:7,ref:'5',text:'正常备注'}),{ok:true})
+ assert.equal(s.f.did('click').length,2)
+ assert.equal(s.f.last('type').text,'正常备注')
+ assert.deepEqual([s.last().risk,s.last().decision],['control','allowed'])
+ const auditDump=JSON.stringify(s.audits())
+ for(const hidden of ['plain-secret','MyRealPass!99','self-secret','适配器自带密码'])assert.ok(!auditDump.includes(hidden),hidden)
+})
+
+test('风险策略三档矩阵：四类高危操作在 guard/ask/allow 下的行为与审计结论',async t=>{
+ const riskyWin={...WIN,id:8,title:'Windows 设置',active:false}
+ const s=setup(t,{confirmTimeoutMs:150,fake:{windows:[{...WIN},riskyWin]}})
+ const cases=[
+   ['click',{windowId:7,ref:'7'}],
+   ['type',{windowId:7,ref:'5',text:'验证码是 8848'}],
+   ['key',{windowId:7,key:'backspace'}],
+   ['key',{windowId:7,key:'s',modifiers:['ctrl']}],
+   ['click',{windowId:8,ref:'6'}]]
+ // 1. guard：全部拦截，不挂起、不调用适配器、审计为 blocked。
+ for(const [op,args] of cases){
+   await assert.rejects(s.run(op,args),GUARDED)
+   assert.deepEqual([s.last().op,s.last().risk,s.last().decision],[op,'guard','blocked'])
+   assert.deepEqual((await s.rpc('desktopPending',{chat:s.chat})).items,[])
+ }
+ for(const op of ['click','type','key'])assert.equal(s.f.did(op).length,0)
+ // 2. ask：普通控制动作不挂起；四类高危动作挂起且未决前不写审计，允许写 confirmed，拒绝与超时写 cancelled。
+ await s.rpc('desktopSetPref',{risk:'ask'})
+ assert.deepEqual(await s.run('click',{windowId:7,ref:'6'}),{ok:true})
+ assert.deepEqual([s.last().risk,s.last().decision],['control','allowed'])
+ assert.deepEqual(await s.run('key',{windowId:7,key:'tab',modifiers:['alt']}),{ok:true})
+ assert.deepEqual([s.last().risk,s.last().decision],['control','allowed'])
+ for(const [op,args] of cases){
+   const beforeAudits=s.audits().length,beforeCalls=s.f.did(op).length
+   const job=s.run(op,args),item=await pendingItem(s)
+   assert.equal(item.op,op)
+   assert.equal(s.audits().length,beforeAudits)
+   assert.equal(s.f.did(op).length,beforeCalls)
+   await s.rpc('desktopDecide',{id:item.id,allow:true})
+   assert.deepEqual(await job,{ok:true})
+   assert.equal(s.f.did(op).length,beforeCalls+1)
+   assert.deepEqual([s.last().op,s.last().risk,s.last().decision],[op,'guard','confirmed'])
+ }
+ // ask 下拒绝与超时分别写 cancelled，且适配器不被调用。
+ const denyCalls=s.f.did('key').length
+ const deniedJob=s.run('key',{windowId:7,key:'backspace'});deniedJob.catch(()=>{})
+ await s.rpc('desktopDecide',{id:(await pendingItem(s)).id,allow:false})
+ await assert.rejects(deniedJob,CANCELLED)
+ assert.deepEqual([s.last().op,s.last().risk,s.last().decision],['key','guard','cancelled'])
+ await assert.rejects(s.run('click',{windowId:8,ref:'6'}),CANCELLED)
+ assert.deepEqual([s.last().op,s.last().risk,s.last().decision],['click','guard','cancelled'])
+ assert.equal(s.f.did('key').length,denyCalls)
+ // 3. allow：四类高危动作全部直接执行，不挂起，每条审计均为 guard/allowed。
+ await s.rpc('desktopSetPref',{risk:'allow'})
+ for(const [op,args] of cases){
+   const beforeCalls=s.f.did(op).length
+   assert.deepEqual(await s.run(op,args),{ok:true})
+   assert.equal(s.f.did(op).length,beforeCalls+1)
+   assert.deepEqual([s.last().op,s.last().risk,s.last().decision],[op,'guard','allowed'])
+ }
+ assert.deepEqual((await s.rpc('desktopPending',{chat:s.chat})).items,[])
+})
+
+test('审计与待确认预览脱敏：敏感文本只留前 40 字、占位符不展开、资料夹列表只返字段名',async t=>{
+ const s=setup(t),real='绝密卡号99887766'
+ await s.rpc('desktopProfileSet',{name:'secret',value:real})
+ const list=await s.rpc('desktopProfileList')
+ assert.deepEqual(Object.keys(list),['names'])
+ assert.deepEqual(list,{names:['secret']})
+ assert.deepEqual(await s.run('profileList'),{names:['secret']})
+ const longSensitive='验证码通知：'+'甲'.repeat(45)+'TAIL_LEAK'
+ const longTemplate='请支付给 {{secret}}，说明：'+'乙'.repeat(45)+'TAIL_HIDE'
+ // ask 模式下：待确认的 textPreview、detail 与落库审计都只保留前 40 字加省略号，占位符不展开。
+ await s.rpc('desktopSetPref',{risk:'ask'})
+ for(const [text,expectedSent] of [[longSensitive,longSensitive],[longTemplate,longTemplate.replace('{{secret}}',real)]]){
+   const job=s.run('type',{windowId:7,ref:'5',text}),item=await pendingItem(s)
+   const head=Array.from(text).slice(0,40).join('')+'…'
+   assert.equal(item.textPreview,head)
+   assert.equal(item.detail,head)
+   await s.rpc('desktopDecide',{id:item.id,allow:true})
+   await job
+   assert.equal(s.f.last('type').text,expectedSent)
+   assert.equal(s.last().detail,head)
+ }
+ // allow 模式下敏感文本审计同样只留前 40 字，占位符仍保留原文。
+ await s.rpc('desktopSetPref',{risk:'allow'})
+ await s.run('type',{windowId:7,ref:'5',text:longTemplate})
+ assert.equal(s.last().detail,Array.from(longTemplate).slice(0,40).join('')+'…')
+ assert.equal(s.f.last('type').text,longTemplate.replace('{{secret}}',real))
+ const leaked=JSON.stringify([s.audits(),list,await s.rpc('desktopState'),s.store.call({op:'desktopPrefs'})])
+ for(const hidden of [real,'TAIL_LEAK','TAIL_HIDE'])assert.ok(!leaked.includes(hidden),hidden)
+})
+
+test('截图涂黑边界：多区域与区外保原色、越界裁剪、零/负尺寸忽略、非 PNG 与非法坐标不发图',async t=>{
+ // 在原始 PNG 中注入 tEXt 元数据，确认涂黑重编码后不会泄露附加块。
+ const basePng=encodePng(picture())
+ const textBody=Buffer.from('Comment\0PNG_META_SECRET')
+ const textHead=Buffer.alloc(8),textTail=Buffer.alloc(4)
+ textHead.writeUInt32BE(textBody.length,0);textHead.write('tEXt',4,'latin1')
+ textTail.writeUInt32BE(crc32(Buffer.concat([Buffer.from('tEXt'),textBody])),0)
+ const pngWithMeta=Buffer.concat([basePng.subarray(0,-12),textHead,textBody,textTail,basePng.subarray(-12)])
+ const multiNodes=[
+   node('0','Window','窗','',100,50,80,60),
+   node('1','Edit','密码','',105,55,10,8,{password:true}),
+   node('2','Text','邮箱 u@a.cn','',96,48,10,8), // 部分越界：裁剪为 (0..6, 0..6)
+   node('3','TextField','表单','已填值',130,65,12,8),
+   node('4','Document','文档','正文',150,80,10,8),
+   node('5','Edit','宽为零','有值',120,90,0,8),
+   node('6','Edit','高为零','有值',120,90,8,0),
+   node('7','Edit','负尺寸','有值',120,90,-5,8),
+   node('8','Edit','完全越界','有值',300,300,10,10)]
+ const s=setup(t,{level:'read',redactPad:0,fake:{nodes:multiNodes,png:pngWithMeta}})
+ const shot=await s.run('screenshot',{windowId:7})
+ assert.deepEqual([shot.sent,shot.redacted,shot.redactions],[true,true,4])
+ const outBuf=Buffer.from(shot.image.data,'base64')
+ assert.ok(!outBuf.includes('PNG_META_SECRET'))
+ const orig=decodePng(pngWithMeta),out=decodePng(outBuf)
+ const covered=(x,y)=>(x>=5&&x<15&&y>=5&&y<13)||(x>=0&&x<6&&y>=0&&y<6)||(x>=30&&x<42&&y>=15&&y<23)||(x>=50&&x<60&&y>=30&&y<38)
+ for(let y=0;y<60;y++)for(let x=0;x<80;x++){
+   const at=(y*80+x)*4
+   assert.equal(out.data.readUInt32BE(at),covered(x,y)?0x000000ff:orig.data.readUInt32BE(at),x+','+y)
+ }
+ // 非 PNG 数据、非法坐标（NaN/Infinity）、窗口零尺寸均不发图。
+ for(const [patch,note] of [
+   [{png:Buffer.from('NOT_A_PNG_PAYLOAD')},/格式无法脱敏/],
+   [{nodes:[multiNodes[0],{...multiNodes[1],x:Number.NaN}]},/无法定位/],
+   [{nodes:[multiNodes[0],{...multiNodes[1],y:Number.POSITIVE_INFINITY}]},/无法定位/],
+   [{windows:[{...WIN,w:0}]},/无法定位/]]){
+   const old={windows:s.f.windows,nodes:s.f.nodes,png:s.f.png}
+   Object.assign(s.f,patch)
+   const bad=await s.run('screenshot',{windowId:7})
+   assert.deepEqual([bad.sent,bad.redacted,'image' in bad],[false,false,false])
+   assert.match(bad.note,note)
+   Object.assign(s.f,old)
+ }
+ // 本地落盘的非 PNG 截图读取时返回安全中文错误。
+ const badShot=await s.run('screenshot',{windowId:7})
+ writeFileSync(join(s.captures,badShot.captureId+'.png'),Buffer.from('corrupted'))
+ await assert.rejects(s.rpc('desktopCapture',{id:badShot.captureId}),/截图文件已损坏/)
+})
+
+test('MCP 安全边界：工具顺序与严格 schema、未授权返回中文错误不崩溃、令牌错误拒绝、未发图无 image 块',async t=>{
+ const root=mkdtempSync(join(TMP_BASE,'pharness-desk-mcp-')),f=fake()
+ const api=service('',join(root,'db.sqlite'),{desktopOptions:{adapter:f.adapter,capturesDir:join(root,'shots')}})
+ t.after(async()=>{await api.close();rmSync(root,{recursive:true,force:true})})
+ const rpc=(op,args={})=>api.handle({op,...args}),chat=Number(await rpc('newStandalone'))
+ await api.startIpc()
+ const ipcFile=join(root,'desktop','ipc.json')
+ const client=mcp(t,{PHARNESS_IPC_FILE:ipcFile,PHARNESS_CHAT:String(chat)})
+ // 工具列表顺序固定，且每个工具 schema 禁用额外属性。
+ const {tools}=await client.ask('tools/list')
+ assert.deepEqual(tools.map(x=>x.name),['desktop_status','list_windows','get_ui_tree','screenshot','profile_fields','focus_window','click','type_text','press_key','scroll','stop_desktop'])
+ for(const spec of tools)assert.equal(spec.inputSchema.additionalProperties,false,spec.name)
+ // 未授权对话调用读写工具均返回 isError+中文消息，不抛 JSON-RPC 异常，进程保持可用。
+ for(const [name,args] of [
+   ['desktop_status',{}],['list_windows',{}],['get_ui_tree',{windowId:7}],['screenshot',{windowId:7}],['profile_fields',{}],
+   ['focus_window',{windowId:7}],['click',{windowId:7,ref:'6'}],['type_text',{windowId:7,ref:'5',text:'hi'}],
+   ['press_key',{windowId:7,key:'a'}],['scroll',{windowId:7,direction:'down',amount:1}]]){
+   const res=await client.tool(name,args)
+   assert.equal(res.isError,true,name)
+   assert.match(res.content[0].text,UNAUTHORIZED,name)
+ }
+ assert.equal(f.calls.length,0)
+ assert.deepEqual(await client.ask('ping'),{})
+ // 畸形非通知包返回 -32600，响应包忽略，不影响后续调用。
+ assert.equal((await client.ask(undefined)).error.code,-32600)
+ client.send('{"jsonrpc":"2.0","id":999,"result":{}}')
+ assert.deepEqual(await client.ask('ping'),{})
+ // IPC token 不匹配时返回中文校验失败错误，不调用适配器，MCP 进程不退出。
+ const forged=join(root,'forged.json')
+ writeFileSync(forged,JSON.stringify({...JSON.parse(readFileSync(ipcFile,'utf8')),token:'f'.repeat(48)}))
+ const badClient=mcp(t,{PHARNESS_IPC_FILE:forged,PHARNESS_CHAT:String(chat)})
+ await rpc('desktopGrant',{chat,level:'read'})
+ const rejected=await badClient.tool('list_windows')
+ assert.deepEqual(rejected,{isError:true,content:[{type:'text',text:'桌面服务校验失败'}]})
+ assert.equal(f.calls.length,0)
+ assert.deepEqual(await badClient.ask('ping'),{})
+ // 截图未发送图像（image=off）时只返回文本元数据，不附带 image 块。
+ await rpc('desktopSetPref',{image:'off'})
+ const noImg=await client.tool('screenshot',{windowId:7})
+ assert.equal(noImg.isError,undefined)
+ assert.equal(noImg.content.length,1)
+ assert.equal(JSON.parse(noImg.content[0].text).sent,false)
+})
+
+test('只读/停止/恢复与删对话清理：停止后读写全拒、恢复后复通、删对话清授权并取消待确认而保留审计',async t=>{
+ const s=setup(t,{level:'read'})
+ // 只读级别下五类只读操作全部可用，五类操作类 op 全部被拒并写入 denied 审计、不调适配器。
+ assert.equal((await s.run('status')).level,'read')
+ assert.equal((await s.run('listWindows')).windows.length,1)
+ assert.equal((await s.run('getTree',{windowId:7})).nodes.length,NODES.length)
+ assert.equal((await s.run('screenshot',{windowId:7})).sent,true)
+ assert.deepEqual(await s.run('profileList'),{names:[]})
+ const controlOps=[['focus',{windowId:7}],['click',{windowId:7,ref:'6'}],['type',{windowId:7,ref:'5',text:'hi'}],
+   ['key',{windowId:7,key:'a'}],['scroll',{windowId:7,direction:'down',amount:1}]]
+ for(const [op,args] of controlOps){
+   await assert.rejects(s.run(op,args),/只有只读权限/)
+   assert.deepEqual([s.last().op,s.last().decision],[op,'denied'])
+ }
+ for(const [op] of controlOps)assert.equal(s.f.did(op).length,0)
+ // 提权后调用 desktopStop：全部只读与控制操作均被拒绝且不调适配器；恢复后读写均恢复正常。
+ await s.rpc('desktopGrant',{chat:s.chat,level:'control'})
+ await s.rpc('desktopStop')
+ const callsBeforeStop=s.f.calls.length
+ const readOps=[['status',{}],['listWindows',{}],['getTree',{windowId:7}],['screenshot',{windowId:7}],['profileList',{}]]
+ for(const [op,args] of [...readOps,...controlOps]){
+   await assert.rejects(s.run(op,args),STOPPED,op)
+   assert.deepEqual([s.last().op,s.last().decision],[op,'denied'])
+ }
+ assert.equal(s.f.calls.length,callsBeforeStop)
+ await s.rpc('desktopResume')
+ assert.equal((await s.run('listWindows')).windows.length,1)
+ assert.deepEqual(await s.run('click',{windowId:7,ref:'6'}),{ok:true})
+ assert.deepEqual(await s.run('type',{windowId:7,ref:'5',text:'ok'}),{ok:true})
+ // 删除对话：级联删除 desktop_grants，取消该对话挂起的待确认操作（即使点击允许也不执行），审计记录按表结构保留直至手动清空。
+ const chat2=Number(s.store.call({op:'newStandalone'}))
+ await s.rpc('desktopGrant',{chat:chat2,level:'control'})
+ await s.run('listWindows',{},chat2)
+ await s.rpc('desktopSetPref',{risk:'ask'})
+ const pendingJob=s.run('key',{windowId:7,key:'enter'},chat2);pendingJob.catch(()=>{})
+ const item=await until(async()=>(await s.rpc('desktopPending',{chat:chat2})).items[0])
+ s.store.call({op:'delete',chat:chat2})
+ assert.ok(!s.store.call({op:'desktopPrefs'}).grants.some(g=>g.chat===chat2))
+ await assert.rejects(s.rpc('desktopPending',{chat:chat2}),/当前对话不存在/)
+ await s.rpc('desktopDecide',{id:item.id,allow:true})
+ await assert.rejects(pendingJob,CANCELLED)
+ assert.equal(s.f.did('key').length,0)
+ assert.ok(s.audits().some(x=>x.chat===chat2))
+ assert.ok((await s.rpc('desktopAuditClear')).cleared>0)
+ assert.deepEqual((await s.rpc('desktopAudit')).items,[])
+})
