@@ -93,7 +93,7 @@ jobs:
       - name: Build native installer
         env:
           BUNDLES: ${{ matrix.bundles }}
-        run: npm exec --yes --package=@tauri-apps/cli@2 -- tauri build --ci --bundles "$BUNDLES" -- --locked
+        run: npm exec --yes --package=@tauri-apps/cli@2.13.1 -- tauri build --ci --bundles "$BUNDLES" -- --locked
 
       - name: Verify every requested installer and generate checksums
         env:

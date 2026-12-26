@@ -4,7 +4,6 @@ import {openStore,storagePath,secretBox,memoryBox} from './store.mjs'
 import {ask,discover} from './cast.mjs'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
-import {createInterface} from 'node:readline'
 import {fileURLToPath} from 'node:url'
 import {resolve,dirname,join} from 'node:path'
 
@@ -78,12 +77,76 @@ export function service(initial,file=storagePath(),options={}){
    return store.call(a)
  }}
 }
+// Line-delimited JSON for the desktop host. Requests run concurrently and replies may arrive out of order.
+// {"id":1,"msg":{...}} is answered with the same id. A bare {"op":...} keeps the earlier reply shape.
+// This lives here because the desktop bundle lists every script by name in tauri.conf.json.
+const failures={ENOENT:'找不到指定的文件或目录',ENOTDIR:'请选择有效的文件夹',EACCES:'没有访问所需文件的权限',EPERM:'没有访问所需文件的权限',
+ ERR_INVALID_URL:'地址格式不正确',ERR_SQLITE_ERROR:'本地数据库操作失败，请重试'}
+// Pass on messages written for the user. Runtime errors may embed paths, credentials or CLI output.
+export function publicError(e){
+ const msg=String(e?.message??'')
+ // Checked first because an abort error also has a numeric code.
+ if(e?.name==='TimeoutError'||e?.name==='AbortError')return '等待服务响应超时，请重试'
+ if(e?.code)return Object.hasOwn(failures,e.code)?failures[e.code]:'操作未完成，请重试'
+ if(msg==='fetch failed')return '无法连接服务，请检查地址和网络'
+ const internal=/[\r\n]|(?<![a-z])[a-z]:[\\/]|\\\\|\/(users|home|root|tmp|var|private|opt|etc|mnt)\/|\bsk-[\w-]{8,}|bearer\s+\S/i
+ return /\p{Script=Han}/u.test(msg)&&msg.length<=300&&!internal.test(msg)?msg:'操作未完成，请重试'
+}
+// node:readline also splits on U+2028 and U+2029, which JSON leaves unescaped inside strings.
+async function* lines(input){
+ input.setEncoding('utf8')
+ let rest=''
+ for await(const chunk of input){
+   let from=0,end
+   while((end=chunk.indexOf('\n',from))>=0){yield rest+chunk.slice(from,end);rest='';from=end+1}
+   rest+=chunk.slice(from)
+ }
+ if(rest)yield rest
+}
+// Repeats of these must not overlap: a late connect would undo a disconnect, and two pickers would open at once.
+const lanes={modelConnect:'model',modelDisconnect:'model',agents:'agents',pick:'pick'}
+export async function serve(api,input,output){
+ const active=new Set(),tails=new Map()
+ function run(msg){
+   const lane=Object.hasOwn(lanes,msg.op)?lanes[msg.op]:null
+   if(!lane)return api.handle(msg)
+   const before=tails.get(lane)
+   const job=before?before.then(()=>api.handle(msg)):Promise.resolve(api.handle(msg))
+   const tail=job.then(()=>{},()=>{}).then(()=>{if(tails.get(lane)===tail)tails.delete(lane)})
+   tails.set(lane,tail)
+   return job
+ }
+ async function answer(line){
+   const head={}
+   let reply
+   try{
+     let msg
+     try{msg=JSON.parse(line)}catch{throw Error('请求格式无效')}
+     if(msg&&typeof msg==='object'&&Object.hasOwn(msg,'msg')&&!Object.hasOwn(msg,'op')){
+       head.id=Number.isSafeInteger(msg.id)||typeof msg.id==='string'?msg.id:null
+       if(head.id===null)throw Error('请求格式无效')
+       msg=msg.msg
+     }
+     if(typeof msg?.op!=='string')throw Error('请求格式无效')
+     // No await before this call, so synchronous storage operations keep their arrival order.
+     reply=JSON.stringify({...head,result:await run(msg)??null})
+   }catch(e){reply=JSON.stringify({...head,error:publicError(e)})}
+   // One write per reply keeps lines whole. The callback also fires when the host has gone away.
+   await new Promise(done=>output.write(reply+'\n',()=>done()))
+ }
+ output.on('error',()=>{})
+ try{
+   for await(const line of lines(input)){
+     const job=answer(line)
+     active.add(job)
+     job.then(()=>active.delete(job))
+   }
+ }finally{
+   await Promise.all(active)
+   api.close()
+ }
+}
 if(process.argv[1]&&fileURLToPath(import.meta.url)===resolve(process.argv[1])){
  const api=service(process.argv[2])
- const reader=createInterface({input:process.stdin,crlfDelay:Infinity})
- for await(const line of reader){
-   try{const result=await api.handle(JSON.parse(line));console.log(JSON.stringify({result:result??null}))}
-   catch(e){console.log(JSON.stringify({error:e.message}))}
- }
- api.close()
+ await serve(api,process.stdin,process.stdout)
 }

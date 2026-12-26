@@ -5,16 +5,19 @@ import {execFile} from 'node:child_process'
 import {service} from './service.mjs'
 const initial=fileURLToPath(new URL('../../',import.meta.url))
 const api=service(initial,process.env.PHARNESS_TEST_DB||undefined)
-const mime={'/':'text/html','/style.css':'text/css','/app.js':'text/javascript','/knowledge.js':'text/javascript'}
+// The page set is fixed and small, so read it once. Restart to pick up edits.
+const pages=new Map([['/','index.html','text/html'],['/style.css','style.css','text/css'],['/app.js','app.js','text/javascript'],
+ ['/knowledge.js','knowledge.js','text/javascript']].map(([url,name,type])=>[url,{type:type+'; charset=utf-8',body:readFileSync(new URL('./public/'+name,import.meta.url))}]))
 const server=createServer(async(req,res)=>{
  const host='127.0.0.1:'+server.address().port
  res.setHeader('Content-Security-Policy',"default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
  res.setHeader('Cache-Control','no-store')
  res.setHeader('X-Content-Type-Options','nosniff')
  if(req.headers.host!==host){res.writeHead(403).end();return}
- if(req.method==='GET'&&Object.hasOwn(mime,req.url)){
-   res.setHeader('Content-Type',mime[req.url]+'; charset=utf-8')
-   return res.end(readFileSync(new URL('./public'+(req.url==='/'?'/index.html':req.url),import.meta.url)))
+ const page=req.method==='GET'&&pages.get(req.url)
+ if(page){
+   res.setHeader('Content-Type',page.type)
+   return res.end(page.body)
  }
  if(req.method!=='POST'||req.url!=='/api'||req.headers.origin!=='http://'+host||req.headers['content-type']!=='application/json'){
    res.writeHead(403).end();return

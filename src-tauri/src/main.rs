@@ -1,19 +1,106 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     fs::OpenOptions,
     io::{self, BufRead, BufReader, Write},
-    path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    path::{Component, Path, PathBuf, Prefix},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc, Arc, Mutex, MutexGuard, PoisonError,
+    },
+    thread,
 };
 use tauri::Manager;
 
-struct Service {
-    input: std::process::ChildStdin,
-    out: BufReader<std::process::ChildStdout>,
+const GONE: &str = "服务已退出，请检查运行环境";
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
+
+/// Multiplexes concurrent requests over one line-delimited JSON stream.
+/// Requests go out as {"id":n,"msg":...}. Replies carry the same id, in any order.
+struct Link<W> {
+    // Held only while writing one request, never while waiting for its reply.
+    input: Mutex<Option<W>>,
+    // None once the stream has ended. Dropping a sender wakes its waiting request.
+    waiters: Mutex<Option<HashMap<u64, mpsc::Sender<Value>>>>,
+    next: AtomicU64,
+}
+
+impl<W: Write> Link<W> {
+    fn new(input: W) -> Self {
+        Self {
+            input: Mutex::new(Some(input)),
+            waiters: Mutex::new(Some(HashMap::new())),
+            next: AtomicU64::new(1),
+        }
+    }
+
+    /// Blocks until the matching reply arrives or the service goes away.
+    fn request(&self, msg: Value) -> Result<Value, String> {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let (reply, wait) = mpsc::channel();
+        // Register first: the reply can arrive before the write call returns.
+        lock(&self.waiters).as_mut().ok_or(GONE)?.insert(id, reply);
+        if self.send(&json!({"id": id, "msg": msg})).is_err() {
+            if let Some(waiters) = lock(&self.waiters).as_mut() {
+                waiters.remove(&id);
+            }
+        }
+        wait.recv().map_err(|_| GONE.to_string())
+    }
+
+    fn send(&self, msg: &Value) -> io::Result<()> {
+        let line = format!("{msg}\n");
+        let mut input = lock(&self.input);
+        let result = match input.as_mut() {
+            Some(out) => out.write_all(line.as_bytes()).and_then(|()| out.flush()),
+            None => Err(io::ErrorKind::BrokenPipe.into()),
+        };
+        if result.is_err() {
+            // A partial line would corrupt whatever is written next.
+            *input = None;
+        }
+        result
+    }
+
+    /// Hands one reply to its waiter. Returns false if the line breaks the protocol.
+    fn deliver(&self, line: &str) -> bool {
+        let Ok(Value::Object(mut reply)) = serde_json::from_str(line) else {
+            return false;
+        };
+        let Some(id) = reply.remove("id").and_then(|id| id.as_u64()) else {
+            return false;
+        };
+        let waiter = lock(&self.waiters).as_mut().and_then(|w| w.remove(&id));
+        if let Some(waiter) = waiter {
+            let _ = waiter.send(Value::Object(reply));
+        }
+        true
+    }
+
+    /// Runs on the reader thread until the stream ends, fails or breaks the protocol.
+    fn read(&self, out: impl BufRead) {
+        for line in out.lines() {
+            if !line.is_ok_and(|line| self.deliver(&line)) {
+                break;
+            }
+        }
+        self.close();
+    }
+
+    /// Fails pending and later requests, then closes stdin so that Node can finish.
+    fn close(&self) {
+        drop(lock(&self.waiters).take());
+        drop(lock(&self.input).take());
+    }
+}
+
+type Service = Link<ChildStdin>;
 
 // Keep shutdown independent of a pending request on the stdio stream.
 struct Worker(Mutex<Child>);
@@ -31,8 +118,21 @@ impl Drop for Worker {
     }
 }
 
+/// Tauri canonicalizes the resource directory, which on Windows gives a \\?\C:\ path.
+/// Node cannot resolve an entry script through that prefix and exits at startup.
+fn node_path(path: &Path) -> PathBuf {
+    let mut parts = path.components();
+    if let Some(Component::Prefix(prefix)) = parts.next() {
+        if let Prefix::VerbatimDisk(disk) = prefix.kind() {
+            return PathBuf::from(format!("{}:", disk as char)).join(parts.as_path());
+        }
+    }
+    path.to_path_buf()
+}
+
 impl Service {
-    fn start(root: &Path) -> io::Result<(Self, Worker)> {
+    fn start(root: &Path) -> io::Result<(Arc<Self>, Worker)> {
+        let root = &node_path(root);
         let mut cmd = Command::new(root.join(if cfg!(windows) {
             "runtime/node.exe"
         } else {
@@ -65,34 +165,25 @@ impl Service {
         let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let out = BufReader::new(child.stdout.take().expect("piped stdout"));
         let input = child.stdin.take().expect("piped stdin");
-        Ok((Self { input, out }, Worker(Mutex::new(child))))
-    }
-
-    fn request(&mut self, msg: Value) -> Result<Value, String> {
-        writeln!(self.input, "{}", msg).map_err(|e| e.to_string())?;
-        let mut line = String::new();
-        if self.out.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
-            return Err("服务已退出，请检查运行环境".into());
-        }
-        serde_json::from_str(&line).map_err(|e| e.to_string())
+        // From here on, an early return drops the worker and stops Node.
+        let worker = Worker(Mutex::new(child));
+        let service = Arc::new(Self::new(input));
+        let reader = service.clone();
+        thread::Builder::new()
+            .name("service-replies".into())
+            .spawn(move || reader.read(out))?;
+        Ok((service, worker))
     }
 }
 
-type Shared = Arc<Mutex<Service>>;
+type Shared = Arc<Service>;
 
 #[tauri::command]
 async fn call(msg: Value, state: tauri::State<'_, Shared>) -> Result<Value, String> {
-    let shared = state.inner().clone();
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        shared
-            .lock()
-            .map_err(|_| "服务不可用".to_string())?
-            .request(msg)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-
-    Ok(result)
+    let service = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || service.request(msg))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 // The renderer only supplies a numeric conversation ID and format, never a path.
@@ -164,7 +255,7 @@ fn main() {
             .parent()
             .unwrap()
             .to_path_buf();
-        let (mut service, worker) = Service::start(&root).expect("start project service");
+        let (service, worker) = Service::start(&root).expect("start project service");
         let projects = service.request(serde_json::json!({"op":"state"})).unwrap();
         let kb = service
             .request(serde_json::json!({"op":"kbState"}))
@@ -193,7 +284,7 @@ fn main() {
             let root = app.path().resource_dir()?;
             let (service, worker) = Service::start(&root)?;
             app.manage(worker);
-            app.manage(Arc::new(Mutex::new(service)));
+            app.manage::<Shared>(service);
 
             Ok(())
         })
@@ -205,6 +296,10 @@ fn main() {
             if let Some(worker) = app.try_state::<Worker>() {
                 worker.stop();
             }
+            // Node is gone. Release any request still waiting for a reply.
+            if let Some(service) = app.try_state::<Shared>() {
+                service.close();
+            }
         }
     });
 }
@@ -212,6 +307,105 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    type Requests = io::Lines<BufReader<io::PipeReader>>;
+
+    /// A link wired to in-memory pipes, plus the service's ends of both.
+    fn link() -> (Arc<Link<io::PipeWriter>>, Requests, io::PipeWriter) {
+        let (requests, input) = io::pipe().unwrap();
+        let (out, replies) = io::pipe().unwrap();
+        let link = Arc::new(Link::new(input));
+        let reader = link.clone();
+        thread::spawn(move || reader.read(BufReader::new(out)));
+        (link, BufReader::new(requests).lines(), replies)
+    }
+
+    fn ask(
+        link: &Arc<Link<io::PipeWriter>>,
+        op: &str,
+    ) -> thread::JoinHandle<Result<Value, String>> {
+        let (link, msg) = (link.clone(), json!({ "op": op }));
+        thread::spawn(move || link.request(msg))
+    }
+
+    fn next(requests: &mut Requests) -> Value {
+        serde_json::from_str(&requests.next().unwrap().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn slow_request_does_not_block_others() {
+        let (link, mut requests, mut replies) = link();
+        let slow = ask(&link, "pick");
+        let first = next(&mut requests);
+        assert_eq!(first["msg"]["op"], "pick");
+        for i in 0..20 {
+            let quick = ask(&link, "state");
+            let sent = next(&mut requests);
+            assert_ne!(sent["id"], first["id"]);
+            writeln!(replies, "{}", json!({"id": sent["id"], "result": i})).unwrap();
+            // The id stays inside the host. The renderer sees the same shape as before.
+            assert_eq!(quick.join().unwrap().unwrap(), json!({ "result": i }));
+        }
+        assert!(!slow.is_finished());
+        writeln!(replies, "{}", json!({"id": first["id"], "error": "已取消"})).unwrap();
+        assert_eq!(slow.join().unwrap().unwrap(), json!({"error": "已取消"}));
+        assert!(lock(&link.waiters).as_ref().unwrap().is_empty());
+    }
+
+    #[test]
+    fn lost_service_fails_pending_and_later_requests() {
+        // An empty string stands for a clean end of the stream.
+        for ending in ["", "not json\n", "{\"result\":1}\n", "[1]\n"] {
+            let (link, mut requests, mut replies) = link();
+            let pending = [ask(&link, "pick"), ask(&link, "agents")];
+            for _ in &pending {
+                next(&mut requests);
+            }
+            replies.write_all(ending.as_bytes()).unwrap();
+            if ending.is_empty() {
+                drop(replies);
+            }
+            for request in pending {
+                assert_eq!(request.join().unwrap(), Err(GONE.to_string()));
+            }
+            assert_eq!(link.request(json!({"op": "state"})), Err(GONE.to_string()));
+            // Closing stdin is what lets a surviving Node process exit.
+            assert!(requests.next().is_none());
+        }
+    }
+
+    #[test]
+    fn failed_write_does_not_wait_for_a_reply() {
+        let (link, requests, _replies) = link();
+        drop(requests);
+        for _ in 0..2 {
+            assert_eq!(link.request(json!({"op": "state"})), Err(GONE.to_string()));
+        }
+        assert!(lock(&link.waiters).as_ref().unwrap().is_empty());
+    }
+
+    #[test]
+    fn unknown_reply_id_is_ignored() {
+        let (link, mut requests, mut replies) = link();
+        let request = ask(&link, "state");
+        let id = next(&mut requests)["id"].clone();
+        writeln!(replies, "{}", json!({"id": 999, "result": "stray"})).unwrap();
+        writeln!(replies, "{}", json!({"id": id, "result": null})).unwrap();
+        assert_eq!(request.join().unwrap().unwrap(), json!({ "result": null }));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn node_gets_plain_drive_paths() {
+        for (path, expected) in [
+            (r"\\?\C:\Program Files\Pharness", r"C:\Program Files\Pharness"),
+            (r"D:\应用\Pharness", r"D:\应用\Pharness"),
+            (r"\\?\UNC\server\share", r"\\?\UNC\server\share"),
+        ] {
+            assert_eq!(node_path(Path::new(path)).as_os_str(), expected);
+        }
+    }
+
     #[test]
     fn embedded_frontend() {
         let ctx: tauri::Context<tauri::Wry> = tauri::generate_context!();
