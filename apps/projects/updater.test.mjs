@@ -250,6 +250,43 @@ test('automatic checks respect enabled and skippedVersion; a manual check ignore
   } finally { rmSync(dir, {recursive: true, force: true}) }
 })
 
+test('explicit Update now downloads and approves install even when auto-update is off', async () => {
+  const dir = temp()
+  try {
+    const gh = github()
+    const u = make(dir, gh)
+    u.setEnabled(false)
+    let s = await u.check({manual: true})
+    assert.equal(s.phase, 'idle')
+    assert.equal(s.approved, null)
+    assert.equal(u.exitPlan(), null)
+    s = await u.check({manual: true, install: true})
+    await u.idle()
+    s = u.status()
+    assert.equal(s.phase, 'ready')
+    assert.equal(s.approved, '0.2.0', 'explicit install is approved while enabled stays false')
+    assert.equal(s.enabled, false)
+    assert.ok(u.exitPlan(), 'approved version installs on quit even with auto-update off')
+    // Dismissing clears the approval and removes the staged files.
+    s = u.dismiss()
+    assert.equal(s.approved, null)
+    assert.equal(s.phase, 'idle')
+    assert.equal(u.exitPlan(), null)
+    // Toggling auto-update off clears a pending approval; toggling on keeps normal behavior.
+    await u.check({manual: true, install: true}); await u.idle()
+    assert.equal(u.status().approved, '0.2.0')
+    u.setEnabled(true); u.setEnabled(false)
+    assert.equal(u.status().approved, null)
+    assert.equal(u.exitPlan(), null)
+    // An explicit install of an already staged version re-approves without downloading again.
+    const before = gh.downloads()
+    await u.check({manual: true, install: true}); await u.idle()
+    assert.equal(u.status().approved, '0.2.0')
+    assert.equal(gh.downloads(), before)
+    u.close()
+  } finally { rmSync(dir, {recursive: true, force: true}) }
+})
+
 test('busy is passed through and a failing busy callback reads as idle', () => {
   const dir = temp()
   try {
@@ -521,6 +558,7 @@ test('service: browser build reports unsupported without network; commands reach
   const api = service(undefined, ':memory:', {updater: fake})
   assert.deepEqual(await api.handle({op: 'updateStatus'}), {phase: 'idle'})
   assert.deepEqual(await api.handle({op: 'updateCheck'}), {phase: 'checking'})
+  assert.deepEqual(await api.handle({op: 'updateNow'}), {phase: 'checking'})
   await api.handle({op: 'updateDismiss'})
   await api.handle({op: 'updateSetEnabled', enabled: false})
   await api.handle({op: 'updateSetEnabled', enabled: 'yes'})
@@ -528,7 +566,7 @@ test('service: browser build reports unsupported without network; commands reach
     {install: {version: '0.2.0', program: 'p', args: ['a']}})
   await api.handle({op: 'updateExit', appBundle: 7})
   await api.close()
-  assert.deepEqual(seen, [['check', {manual: true}], ['dismiss'], ['enabled', false], ['enabled', false],
+  assert.deepEqual(seen, [['check', {manual: true}], ['check', {manual: true, install: true}], ['dismiss'], ['enabled', false], ['enabled', false],
     ['exit', {appBundle: '/Applications/Pharness.app'}], ['exit', {appBundle: null}], ['close']])
 
   // With --desktop the real updater is created and busy reflects the store and desktop module.

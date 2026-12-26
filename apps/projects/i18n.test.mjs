@@ -7,7 +7,7 @@ import {fileURLToPath} from 'node:url'
 import {runInNewContext} from 'node:vm'
 import {DatabaseSync} from 'node:sqlite'
 import {openStore} from './store.mjs'
-import {QUEUE_DELAY_MS, queueListHtml, langChoiceHtml, agentsButtonHtml, anyDialogOpen, archivedSectionHtml, backupActions, backupSectionHtml, botActions, botEntryHtml, botHeaderHtml, botOverviewHtml, botSettingsHtml, botTime, chatSearchHtml, chatSearchResultsHtml, contextActions, contextPanelHtml, ctxLevel, ctxRingSvg, highlightSnippet, historyHtml, historyToolsHtml, messages, moveFolderHtml, moveFolders, msgMenuHtml, navigationHtml, normalizeQuestions, optAnswers, optPick, optQuestionsHtml, optResultHtml, parseArchivedId, restoreView, saveBackupFile, settingsButtonHtml, settingsHtml, sidebarHtml, standaloneMain, submitContextLimits, thread} from './public/app.js'
+import {QUEUE_DELAY_MS, queueListHtml, langChoiceHtml, agentsButtonHtml, anyDialogOpen, archivedSectionHtml, backupActions, backupSectionHtml, botActions, botAvatarSrc, botAvatarValue, botEntryHtml, botHeaderHtml, botOverviewHtml, botSettingsHtml, botSidebarHtml, botTime, chatSearchHtml, chatSearchResultsHtml, contextActions, contextPanelHtml, ctxLevel, ctxRingSvg, folderChip, folderDialogHtml, folderState, highlightSnippet, historyHtml, historyToolsHtml, messages, moveFolderHtml, moveFolders, msgMenuHtml, navigationHtml, normalizeQuestions, optAnswers, optPick, optQuestionsHtml, optResultHtml, parseArchivedId, restoreView, saveBackupFile, settingsButtonHtml, settingsHtml, sidebarHtml, standaloneMain, submitContextLimits, thread} from './public/app.js'
 import {knowledgeView} from './public/knowledge.js'
 import {
   DICT, LANGS, applyDocumentLang, getLang, isUnknownOp,
@@ -953,26 +953,47 @@ test('archived conversations live in Settings → General with restore and delet
   assert.ok(app.includes("tell(t('chat.archivedToast'))"))
 })
 
-test('ordinary chats get one move button; moving into a project uses a compact folder select', ctx => {
+test('composer folder chip opens the folder dialog; project folders attach the chat as a project, others set the working folder', ctx => {
   ctx.after(() => setLangValue('en'))
   const messages = [{id: 1, role: 'user', body: 'hi', created: 1}]
-  const solo = {view: 'standalone', current: null, messages, thread: {id: 5, title: 'Solo', archived: 0, draft: '', workdir: 'D:\\work'}, bot: null}
-  const inProject = {view: 'project', current: {id: 7, name: 'Demo'}, messages, thread: {id: 6, title: 'P', archived: 0, draft: ''}, bot: null}
+  const projects = [{id: 7, name: 'Demo <p>', path: 'D:\\demo'}]
+  const solo = {view: 'standalone', current: null, projects, messages, thread: {id: 5, title: 'Solo', archived: 0, draft: '', workdir: 'D:\\work', access: {dir: 'D:\\work', mode: 'ask', decision: 'none'}}, bot: null}
+  const inProject = {view: 'project', current: {id: 7, name: 'Demo'}, projects, messages, thread: {id: 6, title: 'P', archived: 0, draft: '', workdir: null, access: {dir: 'D:\\demo', mode: 'full', decision: 'allow'}}, bot: null}
+  const noFolder = {view: 'standalone', current: null, projects, messages, thread: {id: 8, title: 'New', archived: 0, draft: '', workdir: null, access: {dir: null, mode: 'ask', decision: 'none'}}, bot: null}
+  assert.deepEqual(folderState(solo), {dir: 'D:\\work', mode: 'ask', decision: 'none', tone: 'ask'})
+  assert.equal(folderState(inProject).tone, 'ok')
+  assert.equal(folderState(noFolder).dir, '')
   for (const {id} of LANGS) {
     setLangValue(id)
-    const a = thread(solo), b = thread(inProject)
-    assert.match(a, new RegExp(`data-go="chatToProject" data-id="" class="small move-btn" title="${htmlEscape(t('move.toProject'))}"[^>]*><svg [^>]*>.*?</svg>${htmlEscape(t('move.toProject'))}</button>`))
-    assert.doesNotMatch(a, /chatToStandalone/)
-    assert.match(b, new RegExp(`data-go="chatToStandalone"[^>]*>(<svg [^>]*>.*?</svg>)${htmlEscape(t('move.toStandalone'))}</button>`))
-    assert.doesNotMatch(b, /chatToProject/)
-    for (const html of [a, b]) assert.doesNotMatch(html, /scope-switch|aria-pressed/, 'no chat/project segmented switch')
+    const a = thread(solo), b = thread(inProject), n = thread(noFolder)
+    // 文件夹入口在输入框工具行；对话头部不再放目录、迁入/迁出按钮，顶部也不再有常驻权限横幅。
+    assert.doesNotMatch(a, /thread-dir|move-btn|chatToProject|chatToStandalone/)
+    assert.doesNotMatch(b, /thread-dir|move-btn|chatToProject|chatToStandalone/)
+    assert.match(a, /<div class="compose">.*<header>.*data-go="folder" class="folder-chip ask"[^>]*>.*<span>work<\/span><i class="folder-dot"/)
+    assert.match(b, /<div class="compose">.*data-go="folder" class="folder-chip ok"[^>]*>.*<span>demo<\/span>/)
+    assert.match(n, new RegExp(`data-go="folder" class="folder-chip"[^>]*>.*<span>${htmlEscape(t('folder.choose'))}</span>`))
+    for (const html of [a, b, n]) assert.doesNotMatch(html, /scope-switch|aria-pressed/, 'no chat/project segmented switch')
     assert.ok(a.includes('>' + htmlEscape(t('chat.archive')) + '</button>'))
-    // 独立对话的工作目录入口仍在（原在页面标题区）。
-    assert.match(a, /class="path thread-dir" data-go="workdir"[^>]*>.*<span>D:\\work<\/span><\/button>/)
-    assert.doesNotMatch(b, /data-go="workdir"/)
-    assert.doesNotMatch(thread({...solo, thread: {...solo.thread, kind: 'bot'}}), /chatTo/, 'Bot chats have no move button')
-    assert.doesNotMatch(thread({...solo, thread: {...solo.thread, archived: 1}}), /chatTo/)
-    assert.doesNotMatch(thread({...inProject, thread: {...inProject.thread, archived: 1}}), /chatTo/)
+    assert.doesNotMatch(thread({...solo, thread: {...solo.thread, kind: 'bot'}}), /data-go="folder"/, 'Bot chats keep their own working folder setting')
+    assert.doesNotMatch(thread({...solo, thread: {...solo.thread, archived: 1}}), /data-go="folder"/)
+    // 独立对话：已有项目文件夹作为候选，当前文件夹填在路径框里，权限行可允许/拒绝。
+    const d = folderDialogHtml(solo)
+    assert.match(d, /class="permission ask".*data-go="allowDir".*data-go="denyDir"/)
+    assert.match(d, /<select name="existing">.*D:\\demo.*<\/select>/)
+    assert.doesNotMatch(d, /<option value="D:\\work"/, 'the current folder is not repeated in the list')
+    assert.match(d, /<input name="path"[^>]*value="D:\\work"/)
+    assert.ok(d.includes(htmlEscape(t('move.note'))))
+    // 还没有文件夹：不显示权限行，直接选择。
+    const nd = folderDialogHtml(noFolder)
+    assert.doesNotMatch(nd, /class="permission/)
+    assert.match(nd, /<input name="path"[^>]*value=""/)
+    // 项目对话：显示项目目录的权限状态，只可移出项目，不能在原地改目录。
+    const pd = folderDialogHtml(inProject)
+    assert.match(pd, /class="permission allow"/)
+    assert.ok(pd.includes(htmlEscape(t('folder.projectNote'))))
+    assert.doesNotMatch(pd, /name="existing"|name="path"/)
+    // 待授权状态的颜色提示在按钮上，完整权限控件只出现在弹窗。
+    assert.doesNotMatch(a, /class="permission/)
   }
   setLangValue('en')
   const folders = moveFolders({
@@ -1000,20 +1021,32 @@ test('ordinary chats get one move button; moving into a project uses a compact f
     assert.match(html, /data-go="pick"[^>]*>.*<\/button>/)
     assert.ok(html.indexOf('name="existing"') < html.indexOf('name="path"'))
   }
+  assert.ok(moveFolderHtml(folders, 'D:\\work').includes('value="D:\\work"'))
   assert.doesNotMatch(moveFolderHtml([]), /<select|name="existing"/)
   const app = stripJsComments(readFileSync(join(here, 'public/app.js'), 'utf8'))
   assert.equal(app.includes('scopeSwitchHtml'), false, 'the segmented switch is gone')
+  assert.equal(app.includes('accessBar'), false, 'the global permission bar is gone')
+  assert.equal(app.includes('chat-context'), false)
+  assert.equal(app.includes("t('nav.currentChat'"), false)
   assert.equal(Object.hasOwn(DICT.en, 'move.label'), false)
+  assert.equal(Object.hasOwn(DICT.en, 'move.title'), false)
+  assert.equal(Object.hasOwn(DICT.en, 'move.toProject'), false)
+  assert.equal(Object.hasOwn(DICT.en, 'perm.barNone'), false)
+  assert.equal(Object.hasOwn(DICT.en, 'nav.currentChat'), false)
   assert.ok(app.includes("const path=String(v.path||'').trim()||String(v.existing||'').trim()"), 'path first, then the selected folder')
-  assert.ok(app.includes("rpc({op:'chatToProject',chat:chatId,path})"))
+  assert.ok(app.includes('const target=(state.projects||[]).find(p=>folderKey(p.path)===folderKey(path))'))
+  assert.ok(app.includes("rpc({op:'chatToProject',chat:chatId,project:target.id})"))
   assert.ok(app.includes("await switchScope('project',r.project,'projects')"))
   assert.ok(app.includes("await refresh(r.project,false,r.chat)"))
   assert.ok(app.includes("if(!path)throw Error(t('move.empty'))"))
+  assert.ok(app.includes("rpc({op:'setWorkdir',chat:chatId,path})"))
+  assert.ok(app.includes("if(folderKey(path)!==folderKey(workdir))"))
   assert.ok(app.includes("rpc({op:'chatToStandalone',project:state.current.id,chat:chatId})"))
   assert.ok(app.includes("section='conversations';view='standalone';mode='chat';q=''"))
   assert.ok(app.includes("tell(t('move.backDone'))"))
   const css = readFileSync(join(here, 'public/style.css'), 'utf8')
-  assert.doesNotMatch(css, /scope-switch|move-option|move-folders|new-standalone/)
+  assert.doesNotMatch(css, /scope-switch|move-option|move-folders|new-standalone|chat-context|#access-slot|thread-dir/)
+  assert.match(css, /\.folder-chip/)
 })
 
 test('chat history search opens a full-page dialog that searches titles and messages', ctx => {
@@ -1212,9 +1245,10 @@ test('shared memory lists folders and edits markdown files through memory ops', 
 
 test('global permission, desktop and update controls are outside the settings dialog and workspace', () => {
   const html = readFileSync(join(here, 'public/index.html'), 'utf8')
-  for (const id of ['access-slot', 'desktop-slot', 'update-banner']) {
+  for (const id of ['desktop-slot', 'update-banner']) {
     assert.ok(html.split('<div id="shell">')[0].includes('id="' + id + '"'))
   }
+  assert.equal(html.includes('access-slot'), false, 'the chat title and permission bar are out of the page header')
   assert.match(html, /<dialog id="settings"[^>]*><\/dialog>[\s\S]*<dialog id="desktop-confirm">/)
 })
 
@@ -1657,8 +1691,12 @@ test('frontend updater UI: required RPC/Tauri calls, i18n error codes, no native
   const appRaw = readFileSync(join(here, 'public/app.js'), 'utf8')
   const app = stripJsComments(appRaw)
 
-  for (const op of ['updateStatus', 'updateCheck', 'updateDismiss', 'updateSetEnabled']) {
+  for (const op of ['updateStatus', 'updateCheck', 'updateNow', 'updateDismiss', 'updateSetEnabled']) {
     assert.ok(app.includes(`'${op}'`), `app.js must call ${op}`)
+  }
+  assert.equal(app.includes('update.skipBtn'), false, 'removed skip key must not be referenced')
+  for (const key of ['update.bannerAvailable', 'update.bannerDownloading', 'update.bannerDownloadingPct', 'update.updateNow', 'update.laterBtn', 'update.laterHint', 'update.downloadBtn']) {
+    assert.ok(Object.hasOwn(DICT.en, key) && Object.hasOwn(DICT.zh, key), `missing update copy ${key}`)
   }
   assert.ok(app.includes("'quit_app'"), 'app.js must invoke quit_app')
   assert.equal(app.includes('updateExit'), false, 'app.js must not call updateExit (reserved for Rust exit flow)')
@@ -1678,6 +1716,31 @@ test('frontend updater UI: required RPC/Tauri calls, i18n error codes, no native
     assert.ok(Object.hasOwn(DICT.en, key), `missing en key ${key}`)
     assert.ok(Object.hasOwn(DICT.zh, key), `missing zh key ${key}`)
   }
+})
+
+test('composer sends on Enter, inserts a newline on Ctrl/⌘+Enter and leaves IME and Shift/Alt+Enter alone', () => {
+  const app = stripJsComments(readFileSync(join(here, 'public/app.js'), 'utf8'))
+  const start = app.indexOf("if(!el||el.id!=='draft'||e.isComposing||e.key!=='Enter')return")
+  assert.ok(start > 0, 'draft keydown guard exists')
+  const end = app.indexOf('\n})\n', start)
+  const block = app.slice(start, end)
+  // Ctrl/⌘+Enter inserts at the selection, dispatches an input event for draft autosave, and does not send.
+  assert.match(block, /if\(e\.ctrlKey\|\|e\.metaKey\)\{/)
+  assert.match(block, /const start=el\.selectionStart\?\?el\.value\.length,end=el\.selectionEnd\?\?start/)
+  assert.match(block, /el\.value=el\.value\.slice\(0,start\)\+'\\n'\+el\.value\.slice\(end\)/)
+  assert.match(block, /setSelectionRange\(start\+1,start\+1\)/)
+  assert.match(block, /dispatchEvent\(new Event\('input',\{bubbles:true\}\)\)/)
+  assert.match(block, /if\(e\.shiftKey\|\|e\.altKey\)return/)
+  // Plain Enter prevents the native newline and saves.
+  assert.match(block, /e\.preventDefault\(\)\s*perform\('save'\)\.catch\(fail\)/)
+  // The guard excludes IME composition before handling either shortcut.
+  assert.ok(app.includes("!el||el.id!=='draft'||e.isComposing||e.key!=='Enter'"))
+  for (const lang of LANGS) {
+    setLangValue(lang)
+    const ph = t('chat.draftPlaceholder')
+    assert.ok(ph.includes('Enter') && /Ctrl|⌘/.test(ph), lang)
+  }
+  setLangValue('en')
 })
 
 // ---- 8. Conversation context panel, summary flows and context limits ----
@@ -2622,6 +2685,41 @@ test('Bot create and edit use an in-app dialog, validate input and call botCreat
   assert.match(n.innerHTML, /<select name="model"><option value="api-auto" selected>Auto Routing<\/option><\/select>/)
 })
 
+test('Bot avatar picker offers built-in avatars and uploads, and only changed avatars are sent', async ctx => {
+  ctx.after(() => setLangValue('en'))
+  setLangValue('en')
+  const h = botHarness()
+  await h.ui.load()
+  const d = await h.ui.click({dataset: {bot: 'create'}})
+  assert.match(d.innerHTML, /class="bot-avatar-field"/)
+  assert.equal((d.innerHTML.match(/data-bf-avatar="/g) || []).length, 7, 'default plus six presets')
+  assert.match(d.innerHTML, /data-bf-avatar="bot-2"[^>]*aria-pressed="false"/)
+  assert.match(d.innerHTML, /<input type="file" data-bf-avatar-file accept="image\/png,image\/jpeg,image\/webp,image\/gif">/)
+  assert.match(d.innerHTML, /<input type="hidden" name="avatar" value="">/)
+  assert.ok(d.innerHTML.includes(htmlEscape(t('bot.avatarHint'))))
+  assert.doesNotMatch(d.innerHTML, /bot\.avatar/)
+  // Create without picking an avatar omits the field; picking one sends it.
+  d.fields['[name=name]'].value = 'No avatar'
+  await d.submit()
+  assert.equal('avatar' in h.calls.find(c => c.op === 'botCreate'), false)
+  const d2 = await h.ui.click({dataset: {bot: 'create'}})
+  d2.fields['[name=name]'].value = 'With avatar'
+  d2.fields['[name=avatar]'] = {value: 'bot-4'}
+  await d2.submit()
+  assert.equal(h.calls.filter(c => c.op === 'botCreate').at(-1).avatar, 'bot-4')
+  // Edit: unchanged avatar stays out of the payload; selecting a new one sends it.
+  const e = await h.ui.click({dataset: {bot: 'edit', bid: '1'}})
+  assert.match(e.innerHTML, /<input type="hidden" name="avatar" value="">/)
+  e.fields['[name=name]'].value = 'Daily'
+  await e.submit()
+  assert.equal('avatar' in h.calls.find(c => c.op === 'botUpdate'), false)
+  const e2 = await h.ui.click({dataset: {bot: 'edit', bid: '1'}})
+  e2.fields['[name=name]'].value = 'Daily'
+  e2.fields['[name=avatar]'] = {value: 'bot-6'}
+  await e2.submit()
+  assert.equal(h.calls.filter(c => c.op === 'botUpdate').at(-1).avatar, 'bot-6')
+})
+
 test('Bot pause, run now, delete, open and run history call the documented ops and surface localized errors', async ctx => {
   ctx.after(() => setLangValue('en'))
   setLangValue('en')
@@ -2784,6 +2882,27 @@ test('sidebar shows a Bot entry above the lists and the overview dialog lists Bo
   assert.doesNotMatch(botEntryHtml([{id: 1, running: false}]), /bot-live/)
   assert.doesNotMatch(botEntryHtml([]), /bot-live/)
 
+  // Every Bot is listed directly under the entry and opens its own chat on click.
+  const bots = botFixtures()
+  const list = botSidebarHtml(bots, 2)
+  assert.equal((list.match(/data-bot="open"/g) || []).length, 2)
+  assert.match(list, /data-bot="open" data-bid="1"[^>]*><img class="bot-avatar bot-nav-avatar" src="avatars\/bot-1\.svg"/)
+  assert.match(list, /data-bot="open" data-bid="2"[^>]*aria-current="true"><img class="bot-avatar bot-nav-avatar" src="avatars\/bot-2\.svg"/)
+  assert.ok(list.includes('Daily &lt;digest&gt;') && !list.includes('<digest>'))
+  assert.match(list, /class="bot-nav-item active is-running"/)
+  assert.match(list, /class="bot-nav-item is-paused"/)
+  assert.equal(botSidebarHtml([], null), '')
+  const withBots = sidebarHtml({...st, thread: {id: 2, kind: 'bot', title: 'Watcher'}}, 'conversations', 'chat', bots)
+  assert.match(withBots, /<div class="bot-nav" data-bot-nav><button type="button" data-go="openBots"/)
+  assert.match(withBots, /class="bot-nav-list">.*data-bot="open" data-bid="1".*data-bot="open" data-bid="2"[^>]*aria-current="true"/)
+  assert.match(sidebarHtml({...st, view: 'project'}, 'projects', 'board', bots), /class="bot-nav-list">/)
+  assert.doesNotMatch(sidebarHtml(st, 'knowledge', 'chat', bots), /bot-nav-list/)
+  // Header and cards use the same avatar, including uploaded data URLs.
+  assert.match(botHeaderHtml({thread: {id: 1, kind: 'bot', title: 'Daily'}}, [{id: 1, name: 'Daily', avatar: 'bot-4'}]), /src="avatars\/bot-4\.svg"/)
+  const card = botSettingsHtml([{...bots[0], avatar: 'data:image/png;base64,iVBORw0KGgo='}], {agents: []})
+  assert.match(card, /<img class="bot-avatar bot-card-avatar" src="data:image\/png;base64,iVBORw0KGgo="/)
+  assert.match(botSettingsHtml(bots, {agents: []}), /<img class="bot-avatar bot-card-avatar" src="avatars\/bot-1\.svg"/)
+
   const h = botHarness({}, {active: () => !!h.dialogs.find(d => d.id === 'bot-overview')?.open})
   globalThis.document = {getElementById: id => h.dialogs.find(d => d.id === id) || null}
   assert.equal(anyDialogOpen(), false)
@@ -2826,15 +2945,15 @@ test('sidebar shows a Bot entry above the lists and the overview dialog lists Bo
   assert.ok(html.includes('x &lt;y&gt;') && html.includes('data-bot="retry"'))
 })
 
-test('Bot chat header shows the Bot tag, name, status and quick actions; ordinary chats are unchanged', ctx => {
+test('Bot chat header shows the Bot avatar, name, status and quick actions; ordinary chats are unchanged', ctx => {
   ctx.after(() => setLangValue('en'))
   const base = {view: 'standalone', current: null, messages: [{id: 1, role: 'user', body: 'hi <there>', created: 1}]}
   const botState = {...base, thread: {id: 1, kind: 'bot', title: 'Thread <t>', archived: 0, draft: ''}, bot: {bot: 1, name: 'Daily <digest>', instructions: '', model: 'api-auto', paused: 1, workdir: '', created: 1}}
   for (const {id} of LANGS) {
     setLangValue(id)
     const html = thread(botState)
-    assert.match(html, /<div class="thread bot-thread"><header><div class="bot-head"><b class="bot-tag">/)
-    assert.ok(html.includes(htmlEscape(t('bot.badge'))))
+    assert.match(html, /<div class="thread bot-thread"><header><div class="bot-head"><img class="bot-avatar bot-head-avatar" src="avatars\/bot-1\.svg"[^>]*><strong>Daily &lt;digest&gt;<\/strong>/)
+    assert.equal(html.includes('bot-tag'), false, 'no extra Bot label in front of the name')
     assert.ok(html.includes('<strong>Daily &lt;digest&gt;</strong>'))
     assert.ok(html.includes('<b class="bot-badge paused">' + htmlEscape(t('bot.paused')) + '</b>'))
     assert.match(html, new RegExp(`data-bot="pause" data-bid="1" data-paused="1" class="small">${htmlEscape(t('bot.resume'))}</button>`))
@@ -2875,7 +2994,18 @@ test('Bot UI keeps native dialogs out, registers its dialogs, adds no external r
   const raw = readFileSync(join(here, 'public/app.js'), 'utf8')
   const block = raw.slice(raw.indexOf('// ===== 常驻 Bot'), raw.indexOf('// ===== 桌面操控'))
   assert.ok(block.length > 5000, 'Bot block found')
-  assert.doesNotMatch(block, /https?:|<script|<link|<img|<iframe|(?<![\w.])fetch\(|import\(/i, 'Bot UI must not load external resources')
+  // <img> only ever points at bundled avatars/ or a data:image URL (validated by botAvatarValue), never an external host.
+  assert.doesNotMatch(block, /https?:|<script|<link|<iframe|(?<![\w.])fetch\(|import\(/i, 'Bot UI must not load external resources')
+  assert.match(block, /return 'avatars\/'\+BOT_AVATAR_IDS\[/)
+  assert.doesNotMatch(block, /<img[^>]*src="(?!avatars\/|'\+escape\(botAvatarSrc)/i, 'Bot avatars are bundled or data URLs only')
+  assert.equal(botAvatarValue('bot-1'), 'bot-1')
+  assert.equal(botAvatarValue('https://example.com/a.png'), '')
+  assert.equal(botAvatarValue('data:image/svg+xml;base64,PHN2Zz4='), '')
+  assert.equal(botAvatarValue('data:image/png;base64,iVBORw0KGgo='), 'data:image/png;base64,iVBORw0KGgo=')
+  assert.equal(botAvatarSrc({id:1}), 'avatars/bot-1.svg')
+  assert.equal(botAvatarSrc({id:7}), 'avatars/bot-1.svg')
+  assert.equal(botAvatarSrc({id:2, avatar:'bot-5'}), 'avatars/bot-5.svg')
+  assert.equal(botAvatarSrc({id:2, avatar:'data:image/png;base64,iVBORw0KGgo='}), 'data:image/png;base64,iVBORw0KGgo=')
   for (const key of Object.keys(DICT.en).filter(k => k.startsWith('bot.'))) {
     assert.ok(Object.hasOwn(DICT.zh, key), key)
     assert.equal(HAN.test(DICT.en[key]), false, key)

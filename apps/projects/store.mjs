@@ -122,7 +122,7 @@ export function openStore(file,initial,options={}){
  const botTables=`CREATE TABLE IF NOT EXISTS chat_summaries(chat INTEGER PRIMARY KEY REFERENCES chats ON DELETE CASCADE,
  summary TEXT NOT NULL,source INTEGER,source_title TEXT NOT NULL DEFAULT '',updated INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS bot_config(bot INTEGER PRIMARY KEY REFERENCES chats ON DELETE CASCADE,
- name TEXT NOT NULL,instructions TEXT NOT NULL DEFAULT '',model TEXT NOT NULL DEFAULT 'api-auto',paused INTEGER NOT NULL DEFAULT 0,workdir TEXT,created INTEGER NOT NULL);
+ name TEXT NOT NULL,instructions TEXT NOT NULL DEFAULT '',model TEXT NOT NULL DEFAULT 'api-auto',paused INTEGER NOT NULL DEFAULT 0,workdir TEXT,created INTEGER NOT NULL,avatar TEXT);
  CREATE TABLE IF NOT EXISTS bot_schedules(id INTEGER PRIMARY KEY AUTOINCREMENT,bot INTEGER NOT NULL REFERENCES chats ON DELETE CASCADE,
  label TEXT NOT NULL DEFAULT '',rule TEXT NOT NULL,timezone TEXT NOT NULL DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1,next_at INTEGER,last_at INTEGER,created INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS bot_channels(id INTEGER PRIMARY KEY AUTOINCREMENT,bot INTEGER NOT NULL REFERENCES chats ON DELETE CASCADE,
@@ -199,6 +199,8 @@ export function openStore(file,initial,options={}){
    db.exec('ALTER TABLE prefs ADD COLUMN context_max_messages INTEGER')
   if(!db.prepare('PRAGMA table_info(prefs)').all().some(x=>x.name==='close_action'))
    db.exec("ALTER TABLE prefs ADD COLUMN close_action TEXT CHECK(close_action IS NULL OR close_action IN ('minimize','quit'))")
+  if(!db.prepare('PRAGMA table_info(bot_config)').all().some(x=>x.name==='avatar'))
+   db.exec('ALTER TABLE bot_config ADD COLUMN avatar TEXT')
   db.exec('COMMIT')
  }catch(e){db.exec('ROLLBACK');db.close();throw e}
  // 模型目录只新增表，自身不改变 user_version。
@@ -466,7 +468,7 @@ export function openStore(file,initial,options={}){
    return id
  }
  const profileNames=()=>all('SELECT name FROM desktop_profile ORDER BY name').map(x=>x.name)
- const botSelect="SELECT c.bot AS id,c.name,t.title,c.instructions,c.model,c.paused,c.workdir,c.created,t.updated FROM bot_config c JOIN chats t ON t.id=c.bot WHERE t.kind='bot'"
+ const botSelect="SELECT c.bot AS id,c.name,t.title,c.instructions,c.model,c.paused,c.workdir,c.created,c.avatar,t.updated FROM bot_config c JOIN chats t ON t.id=c.bot WHERE t.kind='bot'"
  const runColumns='id,schedule,kind,status,started,ended,error,summary'
  function botPatch(input){
    const patch={}
@@ -487,6 +489,17 @@ export function openStore(file,initial,options={}){
      if(input.workdir!=null&&(typeof input.workdir!=='string'||input.workdir.trim().length>4096))throw Error('工作目录路径无效')
      patch.workdir=input.workdir?.trim()||null
    }
+   if(Object.hasOwn(input,'avatar')){
+     const v=input.avatar
+     if(v==null)patch.avatar=null
+     else if(typeof v!=='string')throw Error('无效的 Bot 头像')
+     else{
+       const raw=v.trim()
+       if(raw==='')patch.avatar=null
+       else if(/^bot-[1-6]$/.test(raw)||(raw.length<=400000&&/^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*$/.test(raw)))patch.avatar=raw
+       else throw Error('无效的 Bot 头像')
+     }
+   }
    if(Object.hasOwn(input,'paused'))patch.paused=+!!input.paused
    return patch
  }
@@ -503,11 +516,11 @@ export function openStore(file,initial,options={}){
  const bots={
    list:()=>all(botSelect+' ORDER BY c.created DESC,c.bot DESC'),
    get(id){const row=one(botSelect+' AND c.bot=?',id??null);if(!row)throw Error('Bot 不存在');return row},
-   create({name,instructions='',model='api-auto',workdir=null}){
-     const patch=botPatch({name,instructions,model,workdir}),now=Date.now()
+   create({name,instructions='',model='api-auto',workdir=null,avatar=null}){
+     const patch=botPatch({name,instructions,model,workdir,avatar}),now=Date.now()
      return transact(()=>{
        const id=Number(run("INSERT INTO chats(project,kind,title,draft,pin,archived,updated,workdir) VALUES(NULL,'bot',?,'',0,0,?,?)",patch.name,now,patch.workdir).lastInsertRowid)
-       run('INSERT INTO bot_config(bot,name,instructions,model,paused,workdir,created) VALUES(?,?,?,?,0,?,?)',id,patch.name,patch.instructions,patch.model,patch.workdir,now)
+       run('INSERT INTO bot_config(bot,name,instructions,model,paused,workdir,created,avatar) VALUES(?,?,?,?,0,?,?,?)',id,patch.name,patch.instructions,patch.model,patch.workdir,now,patch.avatar??null)
        return {id}
      })
    },
@@ -515,7 +528,7 @@ export function openStore(file,initial,options={}){
      return transact(()=>{
        bots.get(id)
        const patch=botPatch(input)
-       botWrite('bot_config',id,patch,['name','instructions','model','workdir','paused'])
+       botWrite('bot_config',id,patch,['name','instructions','model','workdir','paused','avatar'])
        const chatPatch={updated:Date.now()}
        if(Object.hasOwn(patch,'name'))chatPatch.title=patch.name
        if(Object.hasOwn(patch,'workdir'))chatPatch.workdir=patch.workdir
@@ -715,7 +728,7 @@ export function openStore(file,initial,options={}){
        const messages=thread?all('SELECT * FROM messages WHERE chat=? ORDER BY id',thread.id):[]
        const summary=thread?summaryRow(thread.id):null
        const context=thread?threadContext(messages,summary,limits):null
-       const bot=thread?.kind==='bot'?one('SELECT bot,name,instructions,model,paused,workdir,created FROM bot_config WHERE bot=?',thread.id)??null:null
+       const bot=thread?.kind==='bot'?one('SELECT bot,name,instructions,model,paused,workdir,created,avatar FROM bot_config WHERE bot=?',thread.id)??null:null
        return {projects,current:null,tasks:[],chats,thread,messages,summary,context,settings,view,standaloneChats,bot}
      }
      const id=p??prefs?.active??projects[0]?.id

@@ -168,7 +168,7 @@ export function createUpdater(options={}){
  const agent='Pharness-Updater/'+version
  const unix=process.platform!=='win32'
 
- let state={enabled:true,skippedVersion:null,lastChecked:0,failedVersion:null}
+ let state={enabled:true,skippedVersion:null,lastChecked:0,failedVersion:null,approvedVersion:null}
  let phase='idle',latest=null,progress=null,error=null,staged=null,lastInstalled=null
  let checking=null,downloading=null,checkCtl=null,downloadCtl=null,closed=false
  const timers=[]
@@ -213,7 +213,9 @@ export function createUpdater(options={}){
      enabled:saved.enabled!==false,
      skippedVersion:parseVersion(saved.skippedVersion)?saved.skippedVersion:null,
      lastChecked:Number.isFinite(saved.lastChecked)?saved.lastChecked:0,
-     failedVersion:parseVersion(saved.failedVersion)?saved.failedVersion:null}
+     failedVersion:parseVersion(saved.failedVersion)?saved.failedVersion:null,
+     approvedVersion:parseVersion(saved.approvedVersion)?saved.approvedVersion:null}
+   // An explicit "update now" approval only matters while that version is still staged.
    const s=readJson(stagedPath)
    if(s&&!validStaged(s)){
      try{rmSync(stagedPath,{force:true})}catch{}
@@ -223,6 +225,7 @@ export function createUpdater(options={}){
        // The helper ran and this is the new build: clean up and report once.
        lastInstalled=version
        removeVersion(s.version)
+       if(state.approvedVersion===s.version){state.approvedVersion=null;saveState()}
      }else if(installFailed(s.version)){
        // Do not retry an install that already failed; a manual check may try again.
        removeVersion(s.version)
@@ -233,6 +236,10 @@ export function createUpdater(options={}){
        staged=s;phase='ready'
        latest={version:s.version,notes:s.notes??'',pubDate:s.pubDate??'',releaseUrl:s.releaseUrl??RELEASE_PAGE}
      }else removeVersion(s.version)
+   }
+   if(state.approvedVersion&&(compareVersions(version,state.approvedVersion)>=0||(staged&&state.approvedVersion!==staged.version))){
+     state.approvedVersion=null
+     saveState()
    }
    // Partial downloads and folders of older versions are never reused.
    let names=[]
@@ -334,7 +341,7 @@ export function createUpdater(options={}){
    error={code:closed?'aborted':e instanceof UpdateError?e.updateCode:'network'}
  }
 
- async function run(manual){
+ async function run(manual,install){
    const ctl=new AbortController()
    checkCtl=ctl
    phase='checking';error=null
@@ -373,6 +380,14 @@ export function createUpdater(options={}){
      return
    }
    latest={version:release.version,notes:release.notes,pubDate:release.pubDate,releaseUrl:release.releaseUrl}
+   if(install&&installMode()==='exit'){
+     // The user explicitly chose "update now": download even when automatic updates are off
+     // and install when the app quits, without changing the automatic-update preference.
+     if(state.skippedVersion===release.version)state.skippedVersion=null
+     if(state.failedVersion===release.version)state.failedVersion=null
+     state.approvedVersion=release.version
+     saveState()
+   }
    if(staged&&staged.version===release.version&&staged.sha256===entry.sha256&&intact(staged)){phase='ready';return}
    if(manual&&(state.skippedVersion===release.version||state.failedVersion===release.version)){
      // Asking explicitly overrides an earlier "skip this version" or a failed install.
@@ -381,7 +396,8 @@ export function createUpdater(options={}){
      saveState()
    }
    const skipped=state.skippedVersion===release.version||state.failedVersion===release.version
-   if(!state.enabled||skipped||installMode()!=='exit'){phase=staged?'ready':'idle';return}
+   const approved=state.approvedVersion===release.version
+   if(installMode()!=='exit'||((!state.enabled&&!approved)||skipped)){phase=staged?'ready':'idle';return}
    phase='downloading';progress={received:0,total:entry.size}
    const dl=new AbortController()
    downloadCtl=dl
@@ -393,15 +409,21 @@ export function createUpdater(options={}){
    downloading=job
  }
 
- function check({manual=false}={}){
+ function check({manual=false,install=false}={}){
    if(!supported){
      if(desktopHost&&manual){phase='error';error={code:'unsupported_platform'}}
      return Promise.resolve(status())
    }
    if(closed||downloading)return Promise.resolve(status())
    if(checking)return checking
+   // Already downloaded: approving it needs no network round trip.
+   if(install&&phase==='ready'&&staged&&intact(staged)&&installMode()==='exit'){
+     if(state.approvedVersion!==staged.version){state.approvedVersion=staged.version;saveState()}
+     if(state.skippedVersion===staged.version){state.skippedVersion=null;saveState()}
+     return Promise.resolve(status())
+   }
    const job=(async()=>{
-     try{await run(manual===true)}
+     try{await run(manual===true,install===true)}
      catch(e){record(e)}
      finally{if(checking===job)checking=null}
      return status()
@@ -412,7 +434,8 @@ export function createUpdater(options={}){
 
  function status(){
    return {supported,enabled:state.enabled,current:version,phase,latest:latest&&{...latest},progress:progress&&{...progress},
-     error:error&&{...error},installMode:installMode(),busy:busy(),lastChecked:state.lastChecked,skipped:state.skippedVersion,lastInstalled}
+     error:error&&{...error},installMode:installMode(),busy:busy(),lastChecked:state.lastChecked,skipped:state.skippedVersion,
+     approved:state.approvedVersion,lastInstalled}
  }
 
  function dismiss(){
@@ -420,6 +443,7 @@ export function createUpdater(options={}){
    const v=latest?.version??staged?.version
    if(!v)return status()
    state.skippedVersion=v
+   if(state.approvedVersion===v)state.approvedVersion=null
    saveState()
    if(downloadCtl)downloadCtl.abort('dismiss')
    removeVersion(v)
@@ -429,6 +453,7 @@ export function createUpdater(options={}){
 
  function setEnabled(value){
    state.enabled=value===true
+   if(!state.enabled)state.approvedVersion=null
    saveState()
    if(!state.enabled&&downloadCtl){
      downloadCtl.abort('disable')
@@ -441,7 +466,8 @@ export function createUpdater(options={}){
  // The command the Rust host starts, detached, after the window has closed. null means "nothing to do".
  function exitPlan({appBundle=null,appPid=null}={}){
    try{
-     if(!supported||!state.enabled||phase!=='ready'||!staged||staged.installMode!=='exit')return null
+     if(!supported||phase!=='ready'||!staged||staged.installMode!=='exit')return null
+     if(!state.enabled&&state.approvedVersion!==staged.version)return null
      const onDisk=readJson(stagedPath)
      if(!onDisk||onDisk.version!==staged.version||onDisk.sha256!==staged.sha256||!intact(staged))return null
      const pid=String(appPid??options.appPid??process.ppid)
@@ -474,7 +500,8 @@ export function createUpdater(options={}){
  if(supported){
    try{init()}catch{}
    if(autoCheck){
-     const tick=()=>{if(!closed&&state.enabled)check({manual:false})}
+     // Checks run even when automatic download/install is off, so the user is told about new versions.
+     const tick=()=>{if(!closed)check({manual:false})}
      const first=setTimeout(tick,firstCheckDelayMs),repeat=setInterval(tick,checkIntervalMs)
      first.unref?.();repeat.unref?.()
      timers.push(first,repeat)

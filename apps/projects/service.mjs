@@ -349,6 +349,8 @@ export function service(initial,file=storagePath(),options={}){
    if(a.op==='pick')return pick()
    if(a.op==='updateStatus')return updater.status()
    if(a.op==='updateCheck')return updater.check({manual:true})
+    // 「立即更新」：用户明确选择更新，即使自动更新关闭也下载并标记退出时安装。
+    if(a.op==='updateNow')return updater.check({manual:true,install:true})
    if(a.op==='updateDismiss')return updater.dismiss()
    if(a.op==='updateSetEnabled')return updater.setEnabled(a.enabled===true)
    // Rust 在退出时请求；appBundle 只在 macOS 有值，用于定位要替换的 .app。
@@ -419,9 +421,9 @@ export function service(initial,file=storagePath(),options={}){
    if(a.op==='backupApply')return backupApply(a)
    if(a.op==='botState')return {bots:store.bots.list().map(bot=>({...bot,paused:!!bot.paused,running:running.has(bot.id),
      schedules:store.bots.listSchedules(bot.id).map(scheduleState),lastRun:store.bots.lastRun(bot.id)}))}
-   if(a.op==='botCreate')return store.bots.create({name:a.name,instructions:typeof a.instructions==='string'?a.instructions:'',model:a.model,workdir:a.workdir})
+   if(a.op==='botCreate')return store.bots.create({name:a.name,instructions:typeof a.instructions==='string'?a.instructions:'',model:a.model,workdir:a.workdir,avatar:a.avatar})
    if(a.op==='botUpdate'){
-     const patch=Object.fromEntries(['name','instructions','model','workdir'].filter(k=>Object.hasOwn(a,k)).map(k=>[k,a[k]]))
+     const patch=Object.fromEntries(['name','instructions','model','workdir','avatar'].filter(k=>Object.hasOwn(a,k)).map(k=>[k,a[k]]))
      return store.bots.update(a.id,patch)
    }
    if(a.op==='botDelete'){

@@ -33,6 +33,7 @@ export const BACKEND_EN = {
   'Bot 指令过长': 'Bot instructions are too long.',
   '无效的 Bot 模型': 'Invalid bot model.',
   '工作目录路径无效': 'Invalid working directory path.',
+  '无效的 Bot 头像': 'Invalid bot avatar.',
   '定时规则不存在': 'Schedule does not exist.',
   'Bot 正在运行，请稍候': 'Bot is running. Please wait.',
   '定时规则或时区无效，请检查后重试': 'Invalid schedule or time zone. Please check and try again.',

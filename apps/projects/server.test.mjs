@@ -18,7 +18,7 @@ test('The browser server keeps its pages, headers and request checks',async t=>{
    })
    req.on('error',fail);req.end(body)
  })
- for(const [path,name,type] of [['/','index.html','text/html'],['/style.css','style.css','text/css'],['/app.js','app.js','text/javascript'],['/knowledge.js','knowledge.js','text/javascript'],['/i18n.js','i18n.js','text/javascript'],['/backend-en.js','backend-en.js','text/javascript']]){
+ for(const [path,name,type] of [['/','index.html','text/html'],['/style.css','style.css','text/css'],['/app.js','app.js','text/javascript'],['/knowledge.js','knowledge.js','text/javascript'],['/i18n.js','i18n.js','text/javascript'],['/backend-en.js','backend-en.js','text/javascript'],...[1,2,3,4,5,6].map(n=>['/avatars/bot-'+n+'.svg','avatars/bot-'+n+'.svg','image/svg+xml'])]){
    const page=await send('GET',path)
    assert.equal(page.status,200)
    assert.equal(page.headers['content-type'],type+'; charset=utf-8')
@@ -27,7 +27,7 @@ test('The browser server keeps its pages, headers and request checks',async t=>{
    assert.equal(page.headers['x-content-type-options'],'nosniff')
    assert.deepEqual(page.body,readFileSync(new URL('./public/'+name,import.meta.url)))
  }
- for(const path of ['/index.html','/../server.mjs','/constructor','/app.js?x=1'])assert.equal((await send('GET',path)).status,403,path)
+ for(const path of ['/index.html','/../server.mjs','/constructor','/app.js?x=1','/avatars/bot-7.svg','/avatars/../server.mjs'])assert.equal((await send('GET',path)).status,403,path)
  assert.equal((await send('GET','/',{host:'example.org'})).status,403)
  const good={origin,host,'content-type':'application/json'},state='{"op":"state"}'
  assert.ok(JSON.parse((await send('POST','/api',good,state)).body).result.projects.length)

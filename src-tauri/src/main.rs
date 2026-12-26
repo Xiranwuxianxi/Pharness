@@ -627,6 +627,12 @@ mod tests {
             "knowledge.js",
             "i18n.js",
             "backend-en.js",
+            "avatars/bot-1.svg",
+            "avatars/bot-2.svg",
+            "avatars/bot-3.svg",
+            "avatars/bot-4.svg",
+            "avatars/bot-5.svg",
+            "avatars/bot-6.svg",
         ] {
             assert!(
                 ctx.assets()

@@ -52,6 +52,28 @@ async function startedAsk(check){
  assert.ok(check(),'Local request did not start')
 }
 
+test('Old bot_config tables gain the avatar column without losing rows',async t=>{
+ const root=mkdtempSync(join(TMP_BASE,'pharness-bots-migrate-')),file=join(root,'test.sqlite')
+ t.after(()=>rmSync(root,{recursive:true,force:true}))
+ const first=service(undefined,file,{botAuto:false})
+ await first.handle({op:'botCreate',name:'Keep me',avatar:'bot-2'})
+ const {id}=((await first.handle({op:'botState'})).bots)[0]
+ assert.equal(((await first.handle({op:'botState'})).bots)[0].avatar,'bot-2')
+ await first.close()
+ const db=new DatabaseSync(file)
+ try{db.exec('ALTER TABLE bot_config DROP COLUMN avatar')}finally{db.close()}
+ const reopened=service(undefined,file,{botAuto:false})
+ try{
+  const bots=(await reopened.handle({op:'botState'})).bots
+  assert.equal(bots.length,1)
+  assert.equal(bots[0].id,id)
+  assert.equal(bots[0].name,'Keep me')
+  assert.equal(bots[0].avatar,null)
+  await reopened.handle({op:'botUpdate',id,avatar:'bot-5'})
+  assert.equal(((await reopened.handle({op:'botState'})).bots)[0].avatar,'bot-5')
+ }finally{await reopened.close()}
+})
+
 test('Bot CRUD validates data, isolates chat lists, opens persistent threads and cascades deletion',async t=>{
  const f=fixture(t)
  const regular=await f.call('newStandalone')
@@ -59,12 +81,26 @@ test('Bot CRUD validates data, isolates chat lists, opens persistent threads and
  await assert.rejects(f.call('botCreate',{name:'ok',model:'bad/model'}),/无效的 Bot 模型/)
  await assert.rejects(f.call('botCreate',{name:'ok',instructions:'x'.repeat(20001)}),/Bot 指令过长/)
  await assert.rejects(f.call('botCreate',{name:'ok',workdir:12}),/工作目录路径无效/)
+ await assert.rejects(f.call('botCreate',{name:'ok',avatar:'https://example.org/a.png'}),/无效的 Bot 头像/)
+ await assert.rejects(f.call('botCreate',{name:'ok',avatar:'bot-7'}),/无效的 Bot 头像/)
+ await assert.rejects(f.call('botCreate',{name:'ok',avatar:'data:image/svg+xml;base64,PHN2Zz4='}),/无效的 Bot 头像/)
+ await assert.rejects(f.call('botCreate',{name:'ok',avatar:'data:image/png;base64,'+'A'.repeat(400001)}),/无效的 Bot 头像/)
  const id=await f.create({name:'  Routine  ',instructions:12})
  let bot=await f.bot(id)
  assert.deepEqual([bot.name,bot.title,bot.instructions,bot.model,bot.paused,bot.running,bot.schedules,bot.lastRun],
    ['Routine','Routine','','api-auto',false,false,[],null])
  assert.ok(Number.isFinite(bot.created)&&Number.isFinite(bot.updated))
  assert.equal(bot.workdir,null)
+ assert.equal(bot.avatar,null)
+ await f.call('botUpdate',{id,avatar:' bot-3 '})
+ assert.equal((await f.bot(id)).avatar,'bot-3')
+ await f.call('botUpdate',{id,avatar:'data:image/png;base64,iVBORw0KGgo='})
+ assert.equal((await f.bot(id)).avatar,'data:image/png;base64,iVBORw0KGgo=')
+ assert.equal((await f.state(id)).bot.avatar,'data:image/png;base64,iVBORw0KGgo=')
+ await assert.rejects(f.call('botUpdate',{id,avatar:42}),/无效的 Bot 头像/)
+ assert.equal((await f.bot(id)).avatar,'data:image/png;base64,iVBORw0KGgo=')
+ await f.call('botUpdate',{id,avatar:''})
+ assert.equal((await f.bot(id)).avatar,null)
  await f.call('botUpdate',{id,name:' Updated ',instructions:'persist',workdir:'  '+f.root+'  '})
  bot=await f.bot(id)
  assert.deepEqual([bot.name,bot.title,bot.workdir],['Updated','Updated',f.root])
