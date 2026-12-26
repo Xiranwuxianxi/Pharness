@@ -21,6 +21,12 @@
 
 ---
 
+## 与市面产品对比
+
+Pharness 与 OpenClaw、Claude Code、Codex、Cursor、GitHub Copilot、Google Antigravity、Devin、Manus、WorkBuddy、豆包工作、千问办公、AnythingLLM、Open WebUI、Cherry Studio、Jan、Dify、n8n 等产品的定位、能力与边界对比，见 [docs/compare.md](docs/compare.md)。
+
+---
+
 ## 核心优势
 
 ### 1. 快：原生桌面壳 + 非阻塞并发 IPC

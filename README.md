@@ -21,6 +21,12 @@ Rather than patching around these compromises, Pharness is built from scratch wi
 
 ---
 
+## How It Compares
+
+See [docs/compare.md](docs/compare.md) (in Chinese) for a comparison with OpenClaw, Claude Code, Codex, Cursor, GitHub Copilot, Google Antigravity, Devin, Manus, WorkBuddy, Doubao Work, Qwen Work, AnythingLLM, Open WebUI, Cherry Studio, Jan, Dify, n8n, and others.
+
+---
+
 ## Core Strengths
 
 ### 1. Fast: Native Desktop Shell + Non-Blocking Concurrent IPC
