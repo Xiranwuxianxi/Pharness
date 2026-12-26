@@ -1,5 +1,7 @@
 import {gateway} from './gateway.mjs'
 import {learning} from './learning.mjs'
+import {optimizePrompt} from './prompt-optimizer.mjs'
+import {webSearch} from './websearch.mjs'
 import {openStore,storagePath,secretBox,memoryBox} from './store.mjs'
 import {ask,discover} from './cast.mjs'
 import {execFile} from 'node:child_process'
@@ -29,25 +31,28 @@ export function service(initial,file=storagePath(),options={}){
  // 启动时不联网、不解密：连接与模型直接从 SQLite 读取，Key 在首次调用时才解密。
  const secrets=options.secrets||(file===':memory:'?memoryBox():secretBox({dir:join(dirname(file),'model-keys')}))
  const models=gateway(options.fetch,{catalog:store.models,secrets})
- const request=async (id,text,image)=>{
-   if(id!=='api-auto')return (options.ask||ask)(id,text,image)
+ // 提示词优化：默认走模型网关的 complete 与 Bing RSS 搜索，测试可注入替换。
+ const promptComplete=options.promptComplete||(async args=>(await models.complete(args)).text)
+ const promptSearch=options.webSearch||webSearch
+ const request=async (id,text,image,dir)=>{
+   if(id!=='api-auto')return (options.ask||ask)(id,text,image,dir)
    if(image)throw Error('自动路由目前只处理文字')
    return (await models.answer(text)).text
  }
  const library=learning(file,initial,request,options)
  let closed=false
- async function dispatch(id,{project,chat,agent,text}){
+ async function dispatch(id,{project,chat,agent,text},dir){
    if(closed)return
    let role=agent,reply
    try{
      if(agent==='api-auto'){
-       const snap=store.call({op:'state',project,chat})
+       const snap=store.call({op:'state',project,chat,scope:project==null?'standalone':'project'})
        if(snap.thread?.id!==chat)throw Error('对话已切换')
        const at=snap.messages.findIndex(m=>m.id===id)
        if(at<1)throw Error('会话已变更')
        const result=await models.answer(text,snap.messages.slice(0,at-1))
        role=result.model;reply=result.text
-     }else reply=await request(agent,text)
+     }else reply=await request(agent,text,'',dir)
      if(typeof reply!=='string'||!reply.trim())throw Error('empty')
    }catch(e){role='error';reply=e?.safe?e.message:failure(e)}
    if(!closed)store.finish(project,chat,id,role,reply)
@@ -69,11 +74,21 @@ export function service(initial,file=storagePath(),options={}){
      return {...result,agents:list}
    }
    if(a.op==='ask'){
+     // 先校验目录权限再写入消息，未授权时不留下任何记录。
+     // api-auto 与 pi-direct 不使用本机目录，无需授权。
+     let dir=''
+     if(a.agent!=='api-auto'&&a.agent!=='pi-direct'){
+       const access=store.access(a.project,a.chat)
+       if(access.mode==='ask'&&access.dir&&access.decision==='none')throw Error('需要先允许助手访问此目录，或拒绝后在隔离目录运行。')
+       if(access.decision==='allow')dir=access.dir
+     }
      const id=store.begin(a)
      const job={...a}
-     setImmediate(()=>dispatch(id,job).catch(()=>console.error('助手消息保存失败，请检查本地数据库。')))
+     setImmediate(()=>dispatch(id,job,dir).catch(()=>console.error('助手消息保存失败，请检查本地数据库。')))
      return {pending:true}
    }
+   // 只编辑提示词：不写对话历史、不创建 pending、不派发本机助手；草稿替换由前端走现有 draft op。
+   if(a.op==='optimizePrompt')return optimizePrompt({text:a.text,context:a.context,answers:a.answers,mode:a.mode},{complete:promptComplete,search:promptSearch})
    return store.call(a)
  }}
 }

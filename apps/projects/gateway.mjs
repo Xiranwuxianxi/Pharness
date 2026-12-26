@@ -147,7 +147,8 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    if(!catalog.connections().length)last=undefined
    return info()
  }
- async function answer(text,history=[]){
+ // 共享选模：answer 与 complete 都走同一套路由键、回退与错误规则。
+ function select(text){
    const connections=new Map(catalog.connections().map(c=>[c.id,c]))
    const rows=catalog.models().filter(m=>m.enabled&&m.status==='active')
    if(!rows.length)throw safe([...connections.values()].some(c=>c.status==='expired')?'模型连接凭据已过期，请在「模型路由」重新导入 Key。':'请先在「模型路由」连接模型服务。')
@@ -163,16 +164,11 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    const choice=route(text,[...byKey].map(([id,m])=>({id,quality:m.quality,cost:m.cost,reasoning:!!m.reasoning,vision:!!m.vision,tools:!!m.tools})))
    const entry=byKey.get(choice.model)
    if(!entry)throw safe('没有合适的文本模型')
-   const c=connections.get(entry.connection)
+   return {entry,c:connections.get(entry.connection),choice}
+ }
+ // 共享请求：Key 获取缓存、401/403 过期清理、404/410 自动移除、last 统计与 safe 错误。
+ async function chat(entry,c,body,choice,prefix=''){
    const key=await keyFor(c)
-   const context=[]
-   let left=8000
-   for(const m of history.slice(-8).reverse()){
-     if(m.role==='pending'||m.role==='error')continue
-     if(m.body.length>left)break
-     context.unshift({role:m.role==='user'?'user':'assistant',content:m.body});left-=m.body.length
-   }
-   const body={model:entry.name,messages:[{role:'system',content:choice.system+' 仅回答文本。不要声称已执行任何未执行的操作。'},...context,{role:'user',content:text}],max_tokens:choice.maxTokens}
    const start=Date.now(),round=generation
    let response
    try{response=await http(c.base,key,'/chat/completions',body)}
@@ -187,9 +183,39 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    const value=response?.choices?.[0]?.message?.content
    if(typeof value!=='string'||!value.trim())throw safe('模型没有返回文本')
    const u=response.usage||{}
-   if(round===generation)last={model:entry.name,provider:c.label,level:choice.level,reason:choice.reason,limit:choice.maxTokens,
+   if(round===generation)last={model:entry.name,provider:c.label,level:choice.level,reason:prefix+choice.reason,limit:body.max_tokens,
     input:u.prompt_tokens??null,output:u.completion_tokens??null,cached:u.prompt_tokens_details?.cached_tokens??u.prompt_cache_hit_tokens??null,ms:Date.now()-start}
    return {model:entry.name,text:value}
  }
- return {connect,refresh,add,update,remove,disconnect,answer,info}
+ async function answer(text,history=[]){
+   const {entry,c,choice}=select(text)
+   const context=[]
+   let left=8000
+   for(const m of history.slice(-8).reverse()){
+     if(m.role==='pending'||m.role==='error')continue
+     if(m.body.length>left)break
+     context.unshift({role:m.role==='user'?'user':'assistant',content:m.body});left-=m.body.length
+   }
+   const body={model:entry.name,messages:[{role:'system',content:choice.system+' 仅回答文本。不要声称已执行任何未执行的操作。'},...context,{role:'user',content:text}],max_tokens:choice.maxTokens}
+   return chat(entry,c,body,choice)
+ }
+ // 提示词优化等自定义系统提示词的多轮调用。固定路由文本要求推理与权衡，确保选到质量足够的模型；
+ // 没有推理模型时沿用 route 的回退规则。不改变 answer 的既有行为。
+ const OPTIMIZE_ROUTE='提示词优化：深入分析这段提示词的目标、要求与缺口，权衡歧义并做最小改写，需要推理。'
+ async function complete({system,messages,maxTokens=4096}={}){
+   if(typeof system!=='string'||!system.trim()||system.length>80000)throw Error('系统提示词必须是非空字符串，且不超过 80000 字')
+   if(!Array.isArray(messages)||!messages.length||messages.length>20)throw Error('消息列表必须是非空数组，且不超过 20 条')
+   let total=0
+   for(const m of messages){
+     if(!m||(m.role!=='user'&&m.role!=='assistant')||typeof m.content!=='string'||!m.content.trim())throw Error('消息格式不正确：role 只能是 user 或 assistant，content 为非空字符串')
+     total+=m.content.length
+   }
+   if(total>120000)throw Error('消息总长度超过 120000 字，请缩短后再试')
+   const asked=Number(maxTokens)
+   const tokens=Number.isFinite(asked)?Math.min(8192,Math.max(256,Math.round(asked))):4096
+   const {entry,c,choice}=select(OPTIMIZE_ROUTE)
+   const body={model:entry.name,messages:[{role:'system',content:system},...messages.map(m=>({role:m.role,content:m.content}))],max_tokens:tokens}
+   return chat(entry,c,body,choice,'提示词优化；')
+ }
+ return {connect,refresh,add,update,remove,disconnect,answer,complete,info}
 }

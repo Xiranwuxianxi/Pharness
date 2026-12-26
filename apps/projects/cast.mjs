@@ -1,7 +1,7 @@
 import {cleanAnswer,safeError} from './cast-output.mjs'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
-import {existsSync,readFileSync,mkdirSync,mkdtempSync,writeFileSync,readdirSync} from 'node:fs'
+import {existsSync,statSync,readFileSync,mkdirSync,mkdtempSync,writeFileSync,readdirSync,unlinkSync,rmdirSync} from 'node:fs'
 import {dirname,join,delimiter,isAbsolute} from 'node:path'
 import {tmpdir,homedir} from 'node:os'
 import {fileURLToPath} from 'node:url'
@@ -65,40 +65,64 @@ export async function discover(){
  lastAgents=agents
  return {agents,notices}
 }
-export async function ask(id,text,image=''){
+// 只有绝对、真实存在的目录才交给助手。Pi 直连没有工具，始终隔离。
+export function realWorkspace(id,dir){
+ if(id==='pi-direct'||typeof dir!=='string'||!isAbsolute(dir))return ''
+ try{return statSync(dir).isDirectory()?dir:''}catch{return ''}
+}
+// 准备一次问答的工作目录。问题与图片只写入本次新建的临时目录，cleanup 也只清理这些内容，不触碰用户目录。
+export function prepare(id,text,image='',dir=''){
+ const type=image?/^data:image\/(png|webp|jpeg);base64,/.exec(image)?.[1]:''
+ if(image&&id==='pi-direct')throw Error('Pi 直连仅支持文本，请改用图片识别文字')
+ if(image&&!type)throw Error('图片格式不支持')
+ const real=realWorkspace(id,dir)
+ const temp=mkdtempSync(join(tmpdir(),'pharness-'))
+ const workspace=real||join(temp,'work')
+ const task=join(temp,'question.txt')
+ const name='reference.'+type
+ const attachment=image?join(real?temp:workspace,name):''
+ function cleanup(){
+   if(attachment)try{unlinkSync(attachment)}catch{}
+   try{unlinkSync(task)}catch{}
+   if(!real)try{rmdirSync(workspace)}catch{}
+   try{rmdirSync(temp)}catch{}
+ }
+ try{
+   if(!real)mkdirSync(workspace)
+   if(attachment){
+     writeFileSync(attachment,Buffer.from(image.split(',')[1],'base64'),{mode:0o600})
+     text+=real?'\n参考图片保存在工作目录之外的临时文件 '+attachment+' ，仅供只读参考。'
+       :'\n仅可读取工作目录的 '+name+' 作为参考图片，不能读取其他文件。'
+   }
+   writeFileSync(task,text,{mode:0o600})
+ }catch(e){cleanup();throw e}
+ return {real,workspace,task,text,cleanup}
+}
+// 只读问答结束时 agent-cast 会比对目录，发现变动即以退出码 3 结束，但回答已经输出。
+// 使用真实目录时，用户自己保存文件也会触发，因此保留回答并附上提醒。
+export function flaggedAnswer(e,real){
+ if(!real||e?.code!==3)return ''
+ const answer=cleanAnswer(e.stdout)
+ return answer&&answer+'\n\n[Pharness 提醒] 运行检查发现异常：回答期间工作目录有文件变动，或助手没有正常答完。变动可能来自你或其他程序，也可能是助手越过了只读要求。请先核对目录改动和回答是否完整。'
+}
+export async function ask(id,text,image='',dir=''){
  if(typeof text!=='string'||!text.trim()||text.length>16000)throw Error('请输入 1 至 16000 个字符')
  const agents=lastAgents||(await discover()).agents
  if(!agents.some(a=>a.id===id))throw Error('请重新扫描本机助手')
- const temp=mkdtempSync(join(tmpdir(),'pharness-'))
- const workspace=join(temp,'work')
- mkdirSync(workspace)
- let attachment
+ let job
  try{
-   if(image){
-     if(id==='pi-direct')throw Error('Pi 直连仅支持文本，请改用图片识别文字')
-     const type=/^data:image\/(png|webp|jpeg);base64,/.exec(image)?.[1]
-     if(!type)throw Error('图片格式不支持')
-     const name='reference.'+type
-     attachment=join(workspace,name)
-     writeFileSync(attachment,Buffer.from(image.split(',')[1],'base64'),{mode:0o600})
-     text+='\n仅可读取工作目录的 '+name+' 作为参考图片，不能读取其他文件。'
-   }
+   job=prepare(id,text,image,dir)
    if(id==='pi-direct'){
      const [exe,...args]=piArgs()
-     const cp=run(exe,[...args,'--print','--no-session','--no-tools','--no-extensions','--no-skills','--no-context-files'],{...options,cwd:workspace})
-     cp.child.stdin.on('error',()=>{});cp.child.stdin.end(text)
+     const cp=run(exe,[...args,'--print','--no-session','--no-tools','--no-extensions','--no-skills','--no-context-files'],{...options,cwd:job.workspace})
+     cp.child.stdin.on('error',()=>{});cp.child.stdin.end(job.text)
      return (await cp).stdout.trim()
    }
-   const task=join(temp,'question.txt')
-   writeFileSync(task,text,{mode:0o600})
-   const {stdout}=await cast(['run','ask',workspace,task,'--to',id])
+   const {stdout}=await cast(['run','ask',job.workspace,job.task,'--to',id])
    return cleanAnswer(stdout)
  }catch(e){
+   const answer=flaggedAnswer(e,job?.real)
+   if(answer)return answer
    throw Error(safeError(e))
- }finally{
-   const {unlinkSync,rmdirSync}=await import('node:fs')
-   if(attachment)try{unlinkSync(attachment)}catch{}
-   try{unlinkSync(join(temp,'question.txt'))}catch{}
-   try{rmdirSync(workspace);rmdirSync(temp)}catch{}
- }
+ }finally{job?.cleanup()}
 }

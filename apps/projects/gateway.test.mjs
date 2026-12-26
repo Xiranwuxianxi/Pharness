@@ -192,7 +192,7 @@ test('legacy databases open without a version error and gain the model tables',t
  store.close()
  const raw=new DatabaseSync(file,{readOnly:true})
  try{
-   assert.equal(raw.prepare('PRAGMA user_version').get().user_version,1)
+   assert.equal(raw.prepare('PRAGMA user_version').get().user_version,2)
    assert.equal(raw.prepare('SELECT count(*) AS n FROM model_entries').get().n,1)
  }finally{raw.close()}
  const reopened=openStore(file)
@@ -219,9 +219,72 @@ test('file fallback stores keys outside SQLite with owner-only permissions',asyn
 })
 
 test('Windows DPAPI protects keys for the current user',{skip:process.platform!=='win32'},async()=>{
- const box=dpapiBox()
- const ref=await box.seal('sk-测试"$密钥')
- assert.match(ref,/^dpapi:/)
- assert.ok(!ref.includes('sk-'))
- assert.equal(await box.open(ref),'sk-测试"$密钥')
+  const box=dpapiBox()
+  const ref=await box.seal('sk-测试"$密钥')
+  assert.match(ref,/^dpapi:/)
+  assert.ok(!ref.includes('sk-'))
+  assert.equal(await box.open(ref),'sk-测试"$密钥')
+})
+
+test('complete sends a custom system prompt and multi-turn messages with clamped max_tokens',async()=>{
+ const s=fakeServer(['alpha-mini','alpha-pro'])
+ const api=gateway(s.fetch,{secrets:fakeVault().box})
+ await api.connect({endpoint:'https://example.org/v1',key:'k-complete'})
+ const r=await api.complete({system:'你是提示词编辑，只输出 JSON。',messages:[
+   {role:'user',content:'第一问'},{role:'assistant',content:'{"type":"search","queries":["q"]}'},{role:'user',content:'搜索结果如下'}],maxTokens:99999})
+ assert.equal(r.text,'ok')
+ assert.equal(r.model,'alpha-pro')
+ const body=s.calls.at(-1).body
+ assert.equal(s.calls.at(-1).url,'https://example.org/v1/chat/completions')
+ assert.equal(body.messages.length,4)
+ assert.deepEqual(body.messages[0],{role:'system',content:'你是提示词编辑，只输出 JSON。'})
+ assert.deepEqual(body.messages.slice(1).map(m=>m.role),['user','assistant','user'])
+ assert.equal(body.max_tokens,8192)
+ assert.match(api.info().last.reason,/^提示词优化；/)
+ const low=await api.complete({system:'s',messages:[{role:'user',content:'u'}],maxTokens:1})
+ assert.equal(low.text,'ok')
+ assert.equal(s.calls.at(-1).body.max_tokens,256)
+ // answer 的既有行为不受影响：仍走自己的系统提示词与上下文
+ await api.answer('你好')
+ const answerBody=s.calls.at(-1).body
+ assert.match(answerBody.messages[0].content,/中文问答助手/)
+ assert.equal(answerBody.messages.at(-1).content,'你好')
+})
+
+test('complete validates system, messages and total length before any network call',async()=>{
+ const s=fakeServer(['alpha-pro'])
+ const api=gateway(s.fetch,{secrets:fakeVault().box})
+ await api.connect({endpoint:'https://example.org/v1',key:'k'})
+ const before=s.calls.length
+ const msg=[{role:'user',content:'u'}]
+ await assert.rejects(api.complete({system:'',messages:msg}),/系统提示词/)
+ await assert.rejects(api.complete({system:'长'.repeat(80001),messages:msg}),/80000/)
+ await assert.rejects(api.complete({system:'s',messages:[]}),/消息列表/)
+ await assert.rejects(api.complete({system:'s',messages:'不是数组'}),/消息列表/)
+ await assert.rejects(api.complete({system:'s',messages:Array.from({length:21},()=>({role:'user',content:'u'}))}),/20/)
+ await assert.rejects(api.complete({system:'s',messages:[{role:'system',content:'u'}]}),/消息格式/)
+ await assert.rejects(api.complete({system:'s',messages:[{role:'user',content:'  '}]}),/消息格式/)
+ await assert.rejects(api.complete({system:'s',messages:[{role:'user',content:'长'.repeat(120001)}]}),/120000/)
+ assert.equal(s.calls.length,before)
+})
+
+test('complete without models, 401 expiry and 404 removal reuse the gateway rules',async()=>{
+ const empty=gateway(fakeServer().fetch,{secrets:fakeVault().box})
+ await assert.rejects(empty.complete({system:'s',messages:[{role:'user',content:'u'}]}),/连接模型服务/)
+ const s=fakeServer(['alpha-mini','alpha-pro'])
+ const v=fakeVault()
+ const api=gateway(s.fetch,{secrets:v.box})
+ await api.connect({endpoint:'https://example.org/v1',key:'sk-complete-secret'})
+ const msg=[{role:'user',content:'u'}]
+ s.chatStatus=404
+ await assert.rejects(api.complete({system:'s',messages:msg}),e=>e.safe&&/已从本地列表移除/.test(e.message))
+ assert.deepEqual(names(api.info()),['alpha-mini'])
+ s.chatStatus=401
+ await assert.rejects(api.complete({system:'s',messages:msg}),e=>{
+   assert.ok(e.safe&&e.expired)
+   assert.doesNotMatch(e.message,/sk-complete-secret/)
+   return true
+ })
+ assert.equal(api.info().connections[0].status,'expired')
+ assert.equal(v.map.size,0)
 })

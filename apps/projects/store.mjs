@@ -24,23 +24,55 @@ function canonical(path){
 export function openStore(file,initial){
  if(file!==':memory:')mkdirSync(dirname(file),{recursive:true,mode:0o700})
  const db=new DatabaseSync(file)
- if(db.prepare('PRAGMA user_version').get().user_version>1){db.close();throw Error('数据库版本过高，请升级 Pharness')}
- db.exec(`PRAGMA foreign_keys=ON; PRAGMA busy_timeout=4000; PRAGMA journal_mode=WAL;
- CREATE TABLE IF NOT EXISTS projects(id INTEGER PRIMARY KEY AUTOINCREMENT,path TEXT NOT NULL UNIQUE,name TEXT NOT NULL,current INTEGER);
- CREATE TABLE IF NOT EXISTS chats(id INTEGER PRIMARY KEY AUTOINCREMENT,project INTEGER REFERENCES projects ON DELETE CASCADE NOT NULL,
- title TEXT NOT NULL,draft TEXT DEFAULT '',pin INTEGER DEFAULT 0,archived INTEGER DEFAULT 0,updated INTEGER NOT NULL,UNIQUE(project,id));
+ const version=db.prepare('PRAGMA user_version').get().user_version
+ if(version>2){db.close();throw Error('数据库版本过高，请升级 Pharness')}
+ db.exec('PRAGMA busy_timeout=4000; PRAGMA journal_mode=WAL;')
+ // v2：项目带目录权限；对话可不属于项目并自带工作目录；prefs 记录全局权限与当前视图。
+ const chatsTable=name=>`CREATE TABLE IF NOT EXISTS ${name}(id INTEGER PRIMARY KEY AUTOINCREMENT,project INTEGER REFERENCES projects ON DELETE CASCADE,
+ title TEXT NOT NULL,draft TEXT DEFAULT '',pin INTEGER DEFAULT 0,archived INTEGER DEFAULT 0,updated INTEGER NOT NULL,workdir TEXT,UNIQUE(project,id));`
+ const schema=`CREATE TABLE IF NOT EXISTS projects(id INTEGER PRIMARY KEY AUTOINCREMENT,path TEXT NOT NULL UNIQUE,name TEXT NOT NULL,current INTEGER,
+ permission TEXT NOT NULL DEFAULT 'full' CHECK(permission IN ('inherit','full','ask','none')));
+ ${chatsTable('chats')}
  CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT,chat INTEGER REFERENCES chats ON DELETE CASCADE NOT NULL,
  role TEXT NOT NULL,body TEXT NOT NULL,created INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS pending_jobs(message INTEGER PRIMARY KEY REFERENCES messages ON DELETE CASCADE, owner_pid INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY AUTOINCREMENT,project INTEGER REFERENCES projects ON DELETE CASCADE NOT NULL,
  title TEXT NOT NULL,note TEXT NOT NULL,priority INTEGER NOT NULL CHECK(priority BETWEEN 0 AND 2),status INTEGER NOT NULL CHECK(status BETWEEN 0 AND 2),
  chat INTEGER REFERENCES chats ON DELETE SET NULL,FOREIGN KEY(project,chat) REFERENCES chats(project,id));
- CREATE TABLE IF NOT EXISTS prefs(id INTEGER PRIMARY KEY,active INTEGER);
- CREATE INDEX IF NOT EXISTS messages_order ON messages(chat,id);
+ CREATE TABLE IF NOT EXISTS prefs(id INTEGER PRIMARY KEY,active INTEGER,permission TEXT NOT NULL DEFAULT 'ask',
+ view TEXT NOT NULL DEFAULT 'project',standalone INTEGER);
+ CREATE TABLE IF NOT EXISTS chat_grants(chat INTEGER NOT NULL REFERENCES chats ON DELETE CASCADE, path TEXT NOT NULL,
+ allowed INTEGER NOT NULL CHECK(allowed IN (0,1)), updated INTEGER NOT NULL, PRIMARY KEY(chat,path));`
+ const indexes=`CREATE INDEX IF NOT EXISTS messages_order ON messages(chat,id);
  CREATE INDEX IF NOT EXISTS tasks_project ON tasks(project,status);
  CREATE INDEX IF NOT EXISTS chats_project ON chats(project,archived,pin,updated);
- PRAGMA user_version=1;`)
- // 模型目录只新增表，不提升 user_version：旧版仍可打开同一数据库并忽略这些表。
+ CREATE INDEX IF NOT EXISTS chats_standalone ON chats(archived,pin,updated) WHERE project IS NULL;`
+ if(version<2){
+   // v1→v2 在单个事务内完成：重建 chats 并保留全部 id，projects/prefs 只增列，不触碰模型表。
+   // 每一步都先看实际列，两个进程同时升级时后到的一方不会重复迁移。
+   const has=(table,column)=>db.prepare('PRAGMA table_info('+table+')').all().some(x=>x.name===column)
+   db.exec('PRAGMA foreign_keys=OFF')
+   db.exec('BEGIN IMMEDIATE')
+   try{
+     db.exec(schema)
+     if(!has('projects','permission'))db.exec("ALTER TABLE projects ADD COLUMN permission TEXT NOT NULL DEFAULT 'full' CHECK(permission IN ('inherit','full','ask','none'))")
+     if(!has('chats','workdir')){
+       // 保留自增计数：已删除对话的编号不会被新对话重新使用。
+       const seq=db.prepare("SELECT seq FROM sqlite_sequence WHERE name='chats'").get()?.seq??0
+       db.exec(chatsTable('chats_v2')+`
+         INSERT INTO chats_v2(id,project,title,draft,pin,archived,updated) SELECT id,project,title,draft,pin,archived,updated FROM chats;
+         DROP TABLE chats;
+         ALTER TABLE chats_v2 RENAME TO chats;
+         DELETE FROM sqlite_sequence WHERE name='chats';`)
+       db.prepare("INSERT INTO sqlite_sequence(name,seq) VALUES('chats',?)").run(seq)
+     }
+     for(const [column,type] of [['permission',"TEXT NOT NULL DEFAULT 'ask'"],['view',"TEXT NOT NULL DEFAULT 'project'"],['standalone','INTEGER']])
+       if(!has('prefs',column))db.exec('ALTER TABLE prefs ADD COLUMN '+column+' '+type)
+     db.exec('PRAGMA user_version=2; COMMIT')
+   }catch(e){db.exec('ROLLBACK');db.close();throw e}
+ }
+ db.exec('PRAGMA foreign_keys=ON;'+schema+indexes)
+ // 模型目录只新增表，自身不改变 user_version。
  const models=modelCatalog(db)
  const one=(sql,...a)=>db.prepare(sql).get(...a)
  const all=(sql,...a)=>db.prepare(sql).all(...a)
@@ -51,16 +83,47 @@ export function openStore(file,initial){
    return p
  }
  function chat(p,c){
-   const item=one('SELECT * FROM chats WHERE project=? AND id=?',p,c??0)
-   if(!item)throw Error('当前项目没有此对话')
+   const item=p==null?one('SELECT * FROM chats WHERE project IS NULL AND id=?',c??0):one('SELECT * FROM chats WHERE project=? AND id=?',p,c??0)
+   if(!item)throw Error(p==null?'当前对话不存在':'当前项目没有此对话')
    return item
  }
- function select(p){run('INSERT OR REPLACE INTO prefs VALUES(1,?)',p)}
+ // 项目对话先确认项目存在；独立对话（p 为空）只在 project IS NULL 中查找，两侧互不可见。
+ function scopedChat(p,c){
+   if(p!=null)project(p)
+   return chat(p,c)
+ }
+ // 只更新给出的列，不能重置同一行的其他设置。
+ function prefsSet(patch){
+   run('INSERT INTO prefs(id) VALUES(1) ON CONFLICT(id) DO NOTHING')
+   const keys=Object.keys(patch)
+   run('UPDATE prefs SET '+keys.map(k=>k+'=?').join(',')+' WHERE id=1',...Object.values(patch))
+ }
+ function select(p){prefsSet({active:p,view:'project'})}
  function add(path){
    const real=canonical(path)
    run('INSERT OR IGNORE INTO projects(path,name) VALUES(?,?)',real,basename(real)||real)
    const id=one('SELECT id FROM projects WHERE path=?',real).id
    select(id);return id
+ }
+ // 记住当前视图与当前对话，重启后恢复。
+ function show(p,c){
+   if(p==null){prefsSet({view:'standalone',standalone:c});return}
+   run('UPDATE projects SET current=? WHERE id=?',c,p)
+   prefsSet({view:'project'})
+ }
+ // 决定 Pharness 是否把目录交给本机助手。这不是操作系统沙箱。
+ function access(p,c){
+   const t=scopedChat(p,c),owner=p==null?null:project(p)
+   const global=one('SELECT permission FROM prefs WHERE id=1')?.permission||'ask'
+   const dir=owner?owner.path:t.workdir||null
+   const mode=owner&&owner.permission!=='inherit'?owner.permission:global
+   let decision='none'
+   if(dir&&mode==='full')decision='allow'
+   if(dir&&mode==='ask'){
+     const grant=one('SELECT allowed FROM chat_grants WHERE chat=? AND path=?',t.id,dir)
+     if(grant)decision=grant.allowed?'allow':'deny'
+   }
+   return {scope:owner?'project':'standalone',dir,mode,decision}
  }
  function transact(fn){
    db.exec('BEGIN IMMEDIATE')
@@ -98,8 +161,8 @@ export function openStore(file,initial){
    transact(()=>{
      // The user may have changed projects or deleted the chat while the agent ran.
      const result=run(`UPDATE messages SET role=?,body=? WHERE id=? AND chat=? AND role='pending'
-       AND EXISTS(SELECT 1 FROM chats WHERE id=? AND project=?)`,role,text,id,c,c,p)
-     if(result.changes)run('UPDATE chats SET updated=? WHERE id=? AND project=?',Date.now(),c,p)
+       AND EXISTS(SELECT 1 FROM chats WHERE id=? AND project IS ?)`,role,text,id,c,c,p??null)
+     if(result.changes)run('UPDATE chats SET updated=? WHERE id=? AND project IS ?',Date.now(),c,p??null)
      run('DELETE FROM pending_jobs WHERE message=?',id)
    })
    owned.delete(id)
@@ -122,52 +185,110 @@ export function openStore(file,initial){
  function call(a){
    const p=a.project,c=a.chat,now=Date.now()
    if(a.op==='add')return add(required(a.path,4096))
+   if(a.op==='setPermission'){
+     if(!['full','ask','none'].includes(a.permission))throw Error('全局权限需为 full、ask 或 none')
+     prefsSet({permission:a.permission});return
+   }
+   if(a.op==='newStandalone'){
+     const id=run("INSERT INTO chats(project,title,updated) VALUES(NULL,'新对话',?)",now).lastInsertRowid
+     prefsSet({view:'standalone',standalone:id});return id
+   }
    if(a.op==='state'){
-     const projects=all('SELECT id,path,name,(SELECT count(*) FROM tasks WHERE project=projects.id AND status!=2) AS pending FROM projects ORDER BY id')
-     const id=p??one('SELECT active FROM prefs WHERE id=1')?.active??projects[0]?.id
-     if(!id)return {projects}
+     const projects=all('SELECT id,path,name,permission,(SELECT count(*) FROM tasks WHERE project=projects.id AND status!=2) AS pending FROM projects ORDER BY id')
+     const prefs=one('SELECT * FROM prefs WHERE id=1')
+     const settings={permission:prefs?.permission||'ask'}
+     const standaloneChats=all('SELECT id,title,pin,archived,updated,workdir FROM chats WHERE project IS NULL AND archived=0 ORDER BY pin DESC,updated DESC,id DESC')
+     const view=['project','standalone'].includes(a.scope)?a.scope:(p!=null?'project':prefs?.view||'project')
+     const q=String(a.query||'').trim()
+     if(view==='standalone'){
+       const chats=all(`SELECT id,title,pin,archived,updated,workdir FROM chats WHERE project IS NULL AND archived=?
+         AND (instr(lower(title),lower(?)) OR EXISTS(SELECT 1 FROM messages WHERE chat=chats.id AND instr(lower(body),lower(?))))
+         ORDER BY pin DESC,updated DESC,id DESC`,+!!a.archived,q,q)
+       const active=chats.find(x=>x.id===c)??chats.find(x=>x.id===prefs?.standalone)??chats[0]
+       const thread=active?{...chat(null,active.id),scope:view,access:access(null,active.id)}:null
+       const messages=thread?all('SELECT * FROM messages WHERE chat=? ORDER BY id',thread.id):[]
+       return {projects,current:null,tasks:[],chats,thread,messages,settings,view,standaloneChats}
+     }
+     const id=p??prefs?.active??projects[0]?.id
+     if(!id)return {projects,current:null,tasks:[],chats:[],thread:null,messages:[],settings,view,standaloneChats}
      const current=project(id)
      const tasks=all('SELECT * FROM tasks WHERE project=? ORDER BY priority DESC,id',id)
-     const q=String(a.query||'').trim()
      const chats=all(`SELECT id,title,pin,archived,updated FROM chats WHERE project=? AND archived=?
        AND (instr(lower(title),lower(?)) OR EXISTS(SELECT 1 FROM messages WHERE chat=chats.id AND instr(lower(body),lower(?))))
        ORDER BY pin DESC,updated DESC,id DESC`,id,+!!a.archived,q,q)
      const active=chats.find(x=>x.id===c)??chats.find(x=>x.id===current.current)??chats[0]
-     const thread=active?chat(id,active.id):null
+     const thread=active?{...chat(id,active.id),scope:view,access:access(id,active.id)}:null
      const messages=thread?all('SELECT * FROM messages WHERE chat=? ORDER BY id',thread.id):[]
-     return {projects,current,tasks,chats,thread,messages}
+     return {projects,current,tasks,chats,thread,messages,settings,view,standaloneChats}
    }
-   project(p)
-   if(a.op==='select'){select(p);return}
+   if(a.op==='select'){project(p);select(p);return}
    if(a.op==='relink'){
-     const real=canonical(required(a.path,4096))
+     const old=project(p),real=canonical(required(a.path,4096))
      if(one('SELECT id FROM projects WHERE path=? AND id<>?',real,p))throw Error('该目录已绑定其他项目，请选择其他目录')
-     run('UPDATE projects SET path=?,name=? WHERE id=?',real,basename(real)||real,p);return
+     run('UPDATE projects SET path=?,name=? WHERE id=?',real,basename(real)||real,p)
+     // 目录变更后，本项目各对话对旧目录的决定一并作废。
+     if(real!==old.path)run('DELETE FROM chat_grants WHERE chat IN (SELECT id FROM chats WHERE project=?)',p)
+     return
+   }
+   if(a.op==='projectPermission'){
+     project(p)
+     if(!['inherit','full','ask','none'].includes(a.permission))throw Error('项目权限需为 inherit、full、ask 或 none')
+     run('UPDATE projects SET permission=? WHERE id=?',a.permission,p);return
    }
    if(a.op==='task'){
+     project(p)
      if(a.link!=null)chat(p,a.link)
      const v=[required(a.title),String(a.note||'').slice(0,6000),a.priority,a.status,a.link??null]
      if(a.id==null)return run('INSERT INTO tasks(title,note,priority,status,chat,project) VALUES(?,?,?,?,?,?)',...v,p).lastInsertRowid
      if(!run('UPDATE tasks SET title=?,note=?,priority=?,status=?,chat=? WHERE project=? AND id=?',...v,p,a.id).changes)throw Error('任务不存在')
      return
    }
-   if(a.op==='removeTask'){run('DELETE FROM tasks WHERE project=? AND id=?',p,a.id);return}
-   if(a.op==='new'||a.op==='fork'){
-     const source=a.op==='fork'?chat(p,c):null
-     if(source&&!one('SELECT id FROM messages WHERE chat=? AND id=?',c,a.message))throw Error('分支起点不存在')
-     const id=run('INSERT INTO chats(project,title,updated) VALUES(?,?,?)',p,source?'分支 · '+source.title.slice(0,110):'新对话',now).lastInsertRowid
-     if(source)run("INSERT INTO messages(chat,role,body,created) SELECT ?,role,body,created FROM messages WHERE chat=? AND id<=? AND role!='pending' ORDER BY id",id,c,a.message)
-     run('UPDATE projects SET current=? WHERE id=?',id,p);return id
+   if(a.op==='removeTask'){project(p);run('DELETE FROM tasks WHERE project=? AND id=?',p,a.id);return}
+   if(a.op==='new'){
+     project(p)
+     const id=run('INSERT INTO chats(project,title,updated) VALUES(?,?,?)',p,'新对话',now).lastInsertRowid
+     show(p,id);return id
    }
-   const t=chat(p,c)
+   if(a.op==='fork'){
+     const source=scopedChat(p,c)
+     if(!one('SELECT id FROM messages WHERE chat=? AND id=?',c,a.message))throw Error('分支起点不存在')
+     // 复制消息前缀与工作目录，不复制目录授权。项目对话的 workdir 恒为 NULL。
+     const id=run('INSERT INTO chats(project,title,updated,workdir) VALUES(?,?,?,?)',p??null,'分支 · '+source.title.slice(0,110),now,source.workdir).lastInsertRowid
+     run("INSERT INTO messages(chat,role,body,created) SELECT ?,role,body,created FROM messages WHERE chat=? AND id<=? AND role!='pending' ORDER BY id",id,c,a.message)
+     show(p,id);return id
+   }
+   if(a.op==='setWorkdir'){
+     if(p!=null)throw Error('项目对话使用项目目录，不能单独设置')
+     chat(null,c)
+     const path=String(a.path??'').trim()?canonical(required(a.path,4096)):null
+     run('UPDATE chats SET workdir=? WHERE id=?',path,c)
+     // 设置、更换或清除目录后都要重新授权。
+     run('DELETE FROM chat_grants WHERE chat=?',c);return
+   }
+   if(a.op==='decideDir'){
+     const current=access(p,c)
+     if(!current.dir||current.mode!=='ask')throw Error('当前对话无需目录授权')
+     if(typeof a.allow!=='boolean')throw Error('请选择允许或拒绝')
+     // 界面会带上用户看到的目录；若目录已在其他窗口更换，不能把决定记到新目录上。
+     if(a.path!=null&&a.path!==current.dir)throw Error('目录已变更，请重新确认')
+     run(`INSERT INTO chat_grants(chat,path,allowed,updated) VALUES(?,?,?,?)
+       ON CONFLICT(chat,path) DO UPDATE SET allowed=excluded.allowed,updated=excluded.updated`,c,current.dir,+a.allow,now);return
+   }
+   if(a.op==='revokeDir'){
+     scopedChat(p,c)
+     run('DELETE FROM chat_grants WHERE chat=?',c);return
+   }
+   const t=scopedChat(p,c)
    switch(a.op){
-     case 'open':run('UPDATE projects SET current=? WHERE id=?',c,p);break
+     case 'open':show(p,c);break
      case 'pin':run('UPDATE chats SET pin=1-pin WHERE id=?',c);break
      case 'rename':run('UPDATE chats SET title=? WHERE id=?',required(a.title),c);break
      case 'archive':run('UPDATE chats SET archived=1-archived WHERE id=?',c);break
      case 'delete':
        run('DELETE FROM chats WHERE id=?',c)
-       run(`UPDATE projects SET current=(SELECT id FROM chats WHERE project=? AND archived=0
+       if(p==null)run(`UPDATE prefs SET standalone=(SELECT id FROM chats WHERE project IS NULL AND archived=0
+         ORDER BY pin DESC,updated DESC,id DESC LIMIT 1) WHERE id=1 AND standalone=?`,c)
+       else run(`UPDATE projects SET current=(SELECT id FROM chats WHERE project=? AND archived=0
          ORDER BY pin DESC,updated DESC,id DESC LIMIT 1) WHERE id=? AND current=?`,p,p,c)
        break
      case 'draft':
@@ -183,7 +304,7 @@ export function openStore(file,initial){
      default:throw Error('未知命令')
    }
  }
- return {models,begin,finish,close,record:(p,c,role,text)=>transact(()=>{chat(p,c);const now=Date.now();run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,role,text,now);run('UPDATE chats SET updated=? WHERE id=?',now,c)}),call:a=>a.op==='state'?call(a):transact(()=>call(a))}
+ return {models,begin,finish,close,access,record:(p,c,role,text)=>transact(()=>{chat(p,c);const now=Date.now();run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,role,text,now);run('UPDATE chats SET updated=? WHERE id=?',now,c)}),call:a=>a.op==='state'?call(a):transact(()=>call(a))}
 }
 
 const unit=(v,name)=>{

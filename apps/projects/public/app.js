@@ -1,13 +1,14 @@
 import {knowledgeView} from './knowledge.js'
 const $=id=>document.getElementById(id)
 const escape=v=>String(v??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]))
-const paths={folder:'M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',plus:'M12 5v14M5 12h14',board:'M3 4h18v16H3zM9 4v16M15 4v16',chat:'M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3V6a2 2 0 0 1 1-2zM8 9h9M8 13h6',archive:'M3 4h18v5H3zM5 9v11h14V9M10 13h4',search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6',team:'M16 20v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M17 4a3 3 0 0 1 0 6M18 14a5 5 0 0 1 4 5',list:'M4 6h1M9 6h11M4 12h1M9 12h11M4 18h1M9 18h11',edit:'M16 4l4 4M4 20l5-1L21 7l-4-4L5 15z',more:'M5 12h.1M12 12h.1M19 12h.1',close:'M6 6l12 12M18 6L6 18',send:'M12 20V4M5 11l7-7 7 7',down:'M6 9l6 6 6-6'}
+const paths={folder:'M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',plus:'M12 5v14M5 12h14',board:'M3 4h18v16H3zM9 4v16M15 4v16',chat:'M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3V6a2 2 0 0 1 1-2zM8 9h9M8 13h6',archive:'M3 4h18v5H3zM5 9v11h14V9M10 13h4',search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6',team:'M16 20v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M17 4a3 3 0 0 1 0 6M18 14a5 5 0 0 1 4 5',list:'M4 6h1M9 6h11M4 12h1M9 12h11M4 18h1M9 18h11',edit:'M16 4l4 4M4 20l5-1L21 7l-4-4L5 15z',more:'M5 12h.1M12 12h.1M19 12h.1',close:'M6 6l12 12M18 6L6 18',send:'M12 20V4M5 11l7-7 7 7',down:'M6 9l6 6 6-6',lock:'M12 3l8 3v6c0 4.6-3.2 7.7-8 9-4.8-1.3-8-4.4-8-9V6zM9 12l2 2 4-4',wand:'M12 4l1.7 4.8 4.8 1.7-4.8 1.7L12 17l-1.7-4.8-4.8-1.7 4.8-1.7zM18.5 15l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z'}
 const icon=k=>'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[k]+'"/></svg>'
 const btn=(action,label,ico='',cls='',id='',hint='')=>'<button type="button" data-go="'+action+'" data-id="'+id+'" class="'+cls+'" title="'+escape(hint||label)+'" aria-label="'+escape(hint||label)+'">'+(ico?icon(ico):'')+escape(label)+'</button>'
 const plus=(action,hint,id='')=>btn(action,'','plus','small',id,hint)
 const desktop=!!window.__TAURI__
 const fmt=ms=>new Date(ms).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})
-let state={},mode='board',q='',list=false,agents=[],selected='',notices=[],busy=false,toastTimer,seq=0,draftSave=Promise.resolve()
+// view 是请求显示的视图；首次加载为空，由服务端返回上次保存的视图。
+let state={},view='',mode='board',q='',list=false,agents=[],selected='',notices=[],busy=false,toastTimer,seq=0,draftSave=Promise.resolve()
 const status=['待处理','进行中','已完成'],rank=['低','中','高']
 async function rpc(msg){
  const r=desktop?await window.__TAURI__.core.invoke('call',{msg}):await (await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(msg)})).json()
@@ -16,19 +17,25 @@ async function rpc(msg){
 }
 function tell(msg){$('toast').textContent=msg;$('toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,6000)}
 function fail(e){tell(e.message||String(e))}
-function payload(op,extra={}){return {op,project:state.current?.id,chat:state.thread?.id,...extra}}
+// 以当前已渲染的 state 为准，切换视图途中的草稿仍写回原对话。独立对话不带项目 id。
+const solo=()=>state.view==='standalone'
+function payload(op,extra={}){
+ return {op,...(solo()?{scope:'standalone'}:{project:state.current?.id}),chat:state.thread?.id,...extra}
+}
 let pollTimer,composing=false
 function pending(){return state.messages?.some(m=>m.role==='pending')}
 function assistantLabel(id){if(id==='api-auto')return '自动路由';return agents.find(a=>a.id===id)?.label||id}
 function schedulePoll(){
  clearTimeout(pollTimer)
  if(mode==='board'||!pending())return
- const {project,chat}=payload('state')
+ const base=payload('state')
  const ticket=seq
  pollTimer=setTimeout(async()=>{
   try{
-   const update=await rpc({op:'state',project,chat,query:q,archived:mode==='archive'})
-   if(ticket!==seq||update.current?.id!==project||update.thread?.id!==chat)return
+   const update=await rpc({...base,query:q,archived:mode==='archive'})
+   if(ticket!==seq)return
+   if(base.scope==='standalone'){if(update.view!=='standalone'||update.thread?.id!==base.chat)return}
+   else if(update.current?.id!==base.project||update.thread?.id!==base.chat)return
    // Never rebuild the composer or search box in a background refresh.
    if(!update.messages.some(m=>m.role==='pending')){
     state.messages=update.messages
@@ -47,11 +54,17 @@ async function refresh(p=state.current?.id,keep=false,chat){
  const ticket=++seq
  clearTimeout(pollTimer)
  await draftSave
+ if(view==='standalone'&&mode==='board')mode='chat'
  const query=mode==='board'?'':q
- const result=await rpc({op:'state',project:p,chat,query,archived:mode==='archive'})
+ const msg={op:'state',chat,query,archived:mode==='archive'}
+ if(view)msg.scope=view
+ if(view!=='standalone'&&p!=null)msg.project=p
+ const result=await rpc(msg)
  if(ticket!==seq||keep&&composing)return
  if(state.current?.id!==result.current?.id)selected=''
  state=result
+ view=result.view
+ if(view==='standalone'&&mode==='board')mode='chat'
  render(keep)
  schedulePoll()
 }
@@ -77,9 +90,24 @@ function updateComposer(){
 }
 function thread(){
  const t=state.thread
- if(!t)return '<div class="blank">'+icon('chat')+'<h2>'+(q?'没有匹配的对话':mode==='archive'?'暂无归档对话':'还没有对话')+'</h2>'+btn('new','新建对话','plus','primary')+'</div>'
+ if(!t)return '<div class="blank">'+icon('chat')+'<h2>'+(q?'没有匹配的对话':mode==='archive'?'暂无归档对话':'还没有对话')+'</h2>'+btn(solo()?'newStandalone':'new','新建对话','plus','primary')+'</div>'
  return '<div class="thread"><header><strong>'+escape(t.title)+'</strong>'+btn('pin',t.pin?'取消置顶':'置顶')+btn('rename','重命名')+btn('archive',t.archived?'恢复':'归档')+btn('export','导出')+btn('delete','删除','','danger')+'</header><div id="log" role="log">'+messages()+'</div>'+
- (t.archived?'':('<div class="compose"><textarea id="draft" maxlength="100000" placeholder="输入消息，Ctrl / ⌘ + Enter 保存"></textarea><header>'+btn('agents',assistantLabel(selected)||'本地记录','team')+'<small id="saving"></small>'+btn('save',selected?'提问':'保存','send','primary')+'</header></div>'))+'</div>'
+ accessBar()+
+ (t.archived?'':('<div class="compose"><textarea id="draft" maxlength="100000" placeholder="输入消息，Ctrl / ⌘ + Enter 保存"></textarea><header>'+btn('agents',assistantLabel(selected)||'本地记录','team')+btn('optimize','优化提示词','wand','','','只编辑提示词，不执行原任务')+'<small id="saving"></small>'+btn('save',selected?'提问':'保存','send','primary')+'</header></div>'))+'</div>'
+}
+const LEVEL={full:'全权限',ask:'需要授权',none:'无权限'}
+const BOUNDARY='这项设置只决定 Pharness 是否把目录交给本机助手，不是操作系统沙箱。助手以当前用户身份运行，“只看不改”是对它的要求，不是强制限制。'
+// 对话内的目录权限状态。授权按目录记录在对话上，可撤销。
+function accessBar(){
+ const ac=state.thread?.access
+ if(!ac)return ''
+ const note='<small class="permission-note">权限在「权限设置」或项目「目录权限」中修改，助手不能自行更改。这里只决定 Pharness 是否把目录交给本机助手，不是操作系统沙箱。</small>'
+ const dir=ac.dir?'<b class="dir">'+escape(ac.dir)+'</b>':''
+ if(!ac.dir||ac.mode==='none')return '<div class="permission none">'+icon('lock')+'<span>未提供目录，助手在隔离临时目录运行。</span>'+note+'</div>'
+ if(ac.mode==='full')return '<div class="permission allow">'+icon('lock')+'<span>可直接访问 '+dir+'</span>'+note+'</div>'
+ if(ac.decision==='allow')return '<div class="permission allow">'+icon('lock')+'<span>已允许助手访问 '+dir+'</span>'+btn('revokeDir','撤销授权','','small')+note+'</div>'
+ if(ac.decision==='deny')return '<div class="permission deny">'+icon('lock')+'<span>已拒绝，将在隔离临时目录运行。</span>'+btn('allowDir','允许访问','','small')+note+'</div>'
+ return '<div class="permission ask">'+icon('lock')+'<span>助手访问 '+dir+' 需要你的授权</span>'+btn('allowDir','允许访问','','primary small')+btn('denyDir','拒绝','','small')+note+'</div>'
 }
 async function exportChat(json){
  const {thread:t,messages}=state
@@ -100,21 +128,32 @@ async function exportChat(json){
 function render(keepSearch=false){
  const search=keepSearch?$('query'):null
  const cursor=search&&search===document.activeElement?[search.selectionStart,search.selectionEnd]:null
- const p=state.current,chat=mode!=='board'
+ const p=state.current,chat=mode!=='board',sa=solo()
  const titles={board:'任务看板',chat:'历史对话',archive:'已归档'}
  const nav=(x,i)=>btn(x,titles[x],i,mode===x?'nav on':'nav')
- $('app').innerHTML='<aside><div class="brand"><i>P</i> Pharness</div><div class="section">项目空间'+plus('add','添加目录')+'</div><div class="projects">'+
- state.projects.map(x=>'<button class="project '+(x.id===p?.id?'active':'')+'" title="'+escape(x.path)+'" data-go="select" data-id="'+x.id+'">'+icon('folder')+'<span>'+escape(x.name)+'</span><b>'+x.pending+'</b></button>').join('')+
- '</div>'+(p?'<div class="section">当前项目</div>'+nav('board','board')+nav('chat','chat')+nav('archive','archive'):'')+
- (chat&&p?'<div class="section">对话记录'+plus('new','新建对话')+'</div><div class="history">'+(state.chats.map(c=>'<button data-go="open" data-id="'+c.id+'" class="'+(state.thread?.id===c.id?'on':'')+'"><span>'+escape((c.pin?'★ ':'')+c.title)+'</span><small>'+fmt(c.updated)+'</small></button>').join('')||'<small>暂无匹配记录</small>')+'</div>':'')+
- '<div class="bottom">'+(desktop?btn('models','模型路由','list','nav'):'')+btn('knowledge','个人知识库','list','nav')+btn('memory','共享记忆','folder','nav')+btn('agents','本机助手','team','nav')+'<small><i class="dot d2"></i>本地工作区</small></div></aside><main>'+
- (!p?'<div class="blank">'+icon('folder')+'<h1>添加第一个项目</h1>'+btn('add','选择目录','plus','primary')+'</div>':
- '<div class="crumb">'+icon('folder')+'<span>'+escape(p.name)+'</span> / '+titles[mode]+'</div><div class="workspace"><div class="top"><div><h1>'+escape(p.name)+'</h1><button class="path" title="重新绑定目录" data-go="relink">'+escape(p.path)+icon('edit')+'</button></div>'+btn(chat?'new':'createTask',chat?'新建对话':'新建任务','plus','primary')+'</div>'+
+ const history=(list,go)=>list.map(c=>'<button data-go="'+go+'" data-id="'+c.id+'" class="'+(state.thread?.id===c.id?'on':'')+'"><span>'+escape((c.pin?'★ ':'')+c.title)+'</span><small>'+fmt(c.updated)+'</small></button>').join('')
+ $('app').innerHTML='<aside><div class="brand"><i>P</i> Pharness</div>'+
+ '<div class="section">独立对话'+plus('newStandalone','新建独立对话')+'</div><div class="history standalone">'+(history(state.standaloneChats||[],'openStandalone')||'<small>暂无独立对话</small>')+'</div>'+
+ (sa?nav('chat','chat')+nav('archive','archive')+(mode==='archive'?'<div class="section">归档独立对话</div><div class="history">'+(history(state.chats,'openStandalone')||'<small>暂无匹配记录</small>')+'</div>':''):'')+
+ '<div class="section">项目空间'+plus('add','添加目录')+'</div><div class="projects">'+
+ state.projects.map(x=>'<button class="project '+(x.id===p?.id&&!sa?'active':'')+'" title="'+escape(x.path)+'" data-go="select" data-id="'+x.id+'">'+icon('folder')+'<span>'+escape(x.name)+'</span><b>'+x.pending+'</b></button>').join('')+
+ '</div>'+(!sa&&p?'<div class="section">当前项目</div>'+nav('board','board')+nav('chat','chat')+nav('archive','archive'):'')+
+ (!sa&&chat&&p?'<div class="section">对话记录'+plus('new','新建对话')+'</div><div class="history">'+(history(state.chats,'open')||'<small>暂无匹配记录</small>')+'</div>':'')+
+ '<div class="bottom">'+(desktop?btn('models','模型路由','list','nav'):'')+btn('knowledge','个人知识库','list','nav')+btn('memory','共享记忆','folder','nav')+btn('agents','本机助手','team','nav')+btn('permission','权限设置','lock','nav')+'<small><i class="dot d2"></i>本地工作区</small></div></aside><main>'+
+ (sa?standaloneMain():!p?'<div class="blank">'+icon('folder')+'<h1>添加第一个项目，或直接开始独立对话</h1><div class="group">'+btn('add','选择目录','plus','primary')+btn('newStandalone','新建独立对话','chat')+'</div></div>':
+ '<div class="crumb">'+icon('folder')+'<span>'+escape(p.name)+'</span> / '+titles[mode]+'</div><div class="workspace"><div class="top"><div><h1>'+escape(p.name)+'</h1><button class="path" title="重新绑定目录" data-go="relink">'+escape(p.path)+icon('edit')+'</button></div><div class="group top-actions">'+btn('projectPermission','目录权限','lock')+btn(chat?'new':'createTask',chat?'新建对话':'新建任务','plus','primary')+'</div></div>'+
  '<div class="bar">'+(chat?'<strong>'+titles[mode]+'</strong>':btn('grid','看板','board',!list?'tab chosen':'tab')+btn('list','列表','list',list?'tab chosen':'tab'))+
  '<label class="search">'+icon('search')+'<input id="query" placeholder="'+(chat?'搜索标题或消息正文':'搜索任务')+'" value="'+escape(q)+'"></label></div>'+(chat?thread():board())+'</div>')+'</main>'
  if($('log'))$('log').scrollTop=$('log').scrollHeight
  if($('draft')){$('draft').value=state.thread.draft||'';updateComposer()}
  if(cursor&&$('query')){$('query').focus();$('query').setSelectionRange(...cursor)}
+}
+function standaloneMain(){
+ const t=state.thread,label=mode==='archive'?'已归档':'历史对话'
+ return '<div class="crumb">'+icon('chat')+'<span>独立对话</span> / '+label+'</div><div class="workspace"><div class="top"><div><h1>独立对话</h1>'+
+ (t?'<button class="path" title="设置或更换工作目录" data-go="workdir">'+(t.workdir?escape(t.workdir):'设置目录')+icon('edit')+'</button>':'')+'</div>'+
+ btn('newStandalone','新建对话','plus','primary')+'</div>'+
+ '<div class="bar"><strong>'+label+'</strong><label class="search">'+icon('search')+'<input id="query" placeholder="搜索标题或消息正文" value="'+escape(q)+'"></label></div>'+thread()+'</div>'
 }
 function field(label,name,val='',type='input'){
  return '<label>'+label+(type==='input'?'<input name="'+name+'" required maxlength="'+(name==='path'?4096:120)+'" value="'+escape(val)+'">':'<textarea name="'+name+'" maxlength="6000">'+escape(val)+'</textarea>')+'</label>'
@@ -159,7 +198,7 @@ async function perform(action,id){
  if(['collect','knowledge','memory'].includes(action)){
    clearTimeout(pollTimer);seq++
    const m=action==='collect'?state.messages.find(x=>x.id===id):null
-   const seed=m?{text:m.body,source:state.current.name+' / '+t.title+' · 消息 #'+m.id}:undefined
+   const seed=m?{text:m.body,source:(state.current?.name||'独立对话')+' / '+t.title+' · 消息 #'+m.id}:undefined
    const root=document.createElement('main')
    document.querySelector('main').replaceWith(root)
    document.querySelectorAll('aside .nav').forEach(b=>b.classList.toggle('on',b.dataset.go===(action==='memory'?'memory':'knowledge')))
@@ -170,12 +209,13 @@ async function perform(action,id){
  
  switch(action){
  case 'close':$('dialog').close();break
+ case 'optimize':openOptimizer();break
  case 'add':case 'relink':{
    modal(action==='add'?'添加项目':'重新绑定目录',field('项目目录','path',action==='add'?'':state.current.path)+btn('pick','浏览本机目录','folder')+'<small>只建立目录关联，不扫描文件。重新绑定会保留原有任务与对话。</small>',async v=>{
-    const p=await rpc(payload(action,{path:v.path}));q='';mode='board';await refresh(p||state.current?.id)
+    const p=await rpc(payload(action,{path:v.path}));view='project';q='';mode='board';await refresh(p||state.current?.id)
    });break}
  case 'pick':{const p=await rpc({op:'pick'});if(p)$('dialog').querySelector('[name=path]').value=p;break}
- case 'select':await rpc({op:'select',project:id});q='';mode='board';selected='';await refresh(id);break
+ case 'select':await rpc({op:'select',project:id});view='project';q='';mode='board';selected='';await refresh(id);break
  case 'grid':case 'list':list=action==='list';render();break
  case 'task':case 'createTask':{
    const task=action==='task'?state.tasks.find(x=>x.id===id):null
@@ -191,12 +231,15 @@ async function perform(action,id){
    const text=$('draft').value
    if(!text.trim())return
    if(selected&&text.length>16000)return tell('提问最多 16000 个字符，请缩短后再发送')
-   if(selected&&!confirm(selected==='api-auto'?'向已连接的 API 发送本次输入及本对话最近最多 8 条消息，确认继续？':'将本次输入交给 '+assistantLabel(selected)+'。该助手可能联网并按其自身权限运行，确认继续？'))return
+   // 与服务器端校验一致：需要授权且未决定时不能发送，先允许或拒绝。
+   const ac=t.access||{},local=selected&&selected!=='api-auto'&&selected!=='pi-direct'
+   if(local&&ac.dir&&ac.mode==='ask'&&ac.decision==='none')return tell('需要先允许助手访问此目录，或拒绝后在隔离目录运行。')
+   if(selected&&!confirm(selected==='api-auto'?'向已连接的 API 发送本次输入及本对话最近最多 8 条消息，确认继续？':'将本次输入交给 '+assistantLabel(selected)+'。'+(local&&ac.decision==='allow'?'工作目录为 '+ac.dir+'，助手可以读取其中内容。':'')+'该助手可能联网并按其自身权限运行，确认继续？'))return
    busy=true;$('draft').disabled=true;updateComposer();$('saving').textContent=selected?'正在派发…':'保存中…'
    try{
      await rpc(payload(selected?'ask':'message',{text,agent:selected}))
      q=''
-   }finally{busy=false;await refresh(state.current.id,false,t.id);$('draft')?.focus()}
+   }finally{busy=false;await refresh(state.current?.id,false,t.id);$('draft')?.focus()}
    break}
  case 'pin':await mutate('pin');break
  case 'archive':await rpc(payload('archive'));q='';if(t.archived){mode='chat';await rpc(payload('open'))}await refresh();break
@@ -217,7 +260,7 @@ async function perform(action,id){
     '<label>API Key（留空沿用该地址已保存的 Key；本机服务可留空）<input type="password" autocomplete="off" name="key"></label>',async v=>{
      const r=await rpc({op:'modelConnect',...v})
      if(r.count)selected='api-auto'
-     tell('已保存 '+r.total+' 个模型（新增 '+r.added+'，移除 '+r.removed+'），可路由 '+r.count+' 个'+(r.count?'，已在当前项目启用':''))
+     tell('已保存 '+r.total+' 个模型（新增 '+r.added+'，移除 '+r.removed+'），可路由 '+r.count+' 个'+(r.count?'，已在当前'+(solo()?'对话':'项目')+'启用':''))
      await refresh()
    },'导入并启用',info.connections.length?btn('disconnect','全部删除','','danger'):'')
    $('dialog').classList.add('wide')
@@ -264,7 +307,7 @@ async function perform(action,id){
    $('toast').hidden=true
    const options=agents.map(a=>a.label+' · '+a.mode)
    modal('本机助手','<small>已发现 '+agents.length+' 个入口，使用前需在对应程序中登录。'+(desktop?'本机助手仅发送当前输入，API 自动路由可携带最近 8 条。':'当前为浏览器版，请在桌面版中使用本机助手。')+'</small>'+
-    (desktop?choice('本项目对话入口','agent',['仅本地记录',...options],agents.findIndex(a=>a.id===selected)+1):'<ul>'+options.map(x=>'<li>'+escape(x)+'</li>').join('')+'</ul>')+
+    (desktop?choice('对话入口','agent',['仅本地记录',...options],agents.findIndex(a=>a.id===selected)+1):'<ul>'+options.map(x=>'<li>'+escape(x)+'</li>').join('')+'</ul>')+
     notices.map(n=>'<small>'+escape(n)+'</small>').join(''),async v=>{
      selected=desktop?(agents[v.agent-1]?.id||''):''
      const button=document.querySelector('.compose [data-go=agents]')
@@ -274,7 +317,144 @@ async function perform(action,id){
        updateComposer()
      }
     },'确定');break}
+ case 'newStandalone':await rpc({op:'newStandalone'});view='standalone';mode='chat';q='';await refresh();$('draft')?.focus();break
+ case 'openStandalone':
+   await rpc({op:'open',chat:id})
+   // 归档列表里的对话留在归档视图，侧栏中的对话回到历史视图。
+   if(state.standaloneChats.some(x=>x.id===id))mode='chat'
+   view='standalone';q='';await refresh();break
+ case 'workdir':
+   modal('工作目录',field('目录路径','path',t.workdir||'')+btn('pick','浏览本机目录','folder')+
+    '<small>本机助手回答这个对话时使用的目录。更换或清除后，之前的授权会失效。'+BOUNDARY+'</small>',async v=>{
+     await rpc({op:'setWorkdir',chat:t.id,path:v.path});await refresh()
+   },'保存',t.workdir?btn('clearWorkdir','清除目录','','danger'):'')
+   break
+ case 'clearWorkdir':await rpc({op:'setWorkdir',chat:t.id,path:''});$('dialog').close();await refresh();break
+ // 带上界面显示的目录：若它已在其他窗口更换，服务端会拒绝这次决定。
+ case 'allowDir':case 'denyDir':await rpc(payload('decideDir',{allow:action==='allowDir',path:t.access.dir})).finally(()=>refresh());break
+ case 'revokeDir':await mutate('revokeDir');break
+ case 'projectPermission':{
+   const p=state.current,values=['inherit','full','ask','none']
+   modal('项目目录权限',choice('本项目对话','permission',['跟随全局（当前：'+LEVEL[state.settings.permission]+'）','直接允许项目目录（默认）','每次对话授权','不提供目录'],values.indexOf(p.permission))+
+    '<small>直接允许：本机助手在项目目录中回答。每次对话授权：每个对话首次使用目录前确认，可撤销。不提供目录：助手在隔离临时目录运行。'+BOUNDARY+'</small>',async v=>{
+     await rpc({op:'projectPermission',project:p.id,permission:values[v.permission]});await refresh()
+   })
+   break}
+ case 'permission':{
+   const values=Object.keys(LEVEL)
+   modal('助手目录权限',choice('全局权限','permission',Object.values(LEVEL),values.indexOf(state.settings.permission))+
+    '<small>用于独立对话和设为「跟随全局」的项目，其他项目以各自的「目录权限」为准。<br>全权限：直接使用对话的目录。需要授权：每个对话首次使用目录前确认，可撤销。无权限：助手在隔离临时目录运行。<br>'+BOUNDARY+'API 自动路由不读取本机目录。</small>',async v=>{
+     await rpc({op:'setPermission',permission:values[v.permission]});await refresh()
+   })
+   break}
  }
+}
+// 提示词优化：独立对话框（#optimize-dialog）与局部状态，不复用 modal()/#dialog，便于后续与独立对话合并。
+// 只编辑提示词，不执行原任务；采用到草稿走现有 draft op 的保存逻辑，不自动发送。
+const opt={text:'',context:'',mode:'one_click',answers:[],result:null,confirmed:false,busy:false}
+const OPT_LABEL={keep:'原文已可直接使用',rewrite:'已最小改写',conditional:'已补充可用提示词',clarify:'需要先澄清'}
+function optResultHtml(r){
+  const parts=['<b class="opt-type">'+(OPT_LABEL[r.type]||escape(r.type))+'</b>']
+  if(r.type==='keep')parts.push('<div class="opt-preview">'+escape(opt.text)+'</div><small>原文已可直接使用，采用时将保留原文。</small>')
+  else if(r.text)parts.push('<textarea id="opt-out" readonly>'+escape(r.text)+'</textarea>')
+  if(r.assumptions?.length)parts.push('<div class="opt-list'+(r.sources?.length?' opt-facts':'')+'"><strong>假设'+(r.sources?.length?'与检索结论（请确认）':'')+'</strong><ul>'+r.assumptions.map(x=>'<li>'+escape(x)+'</li>').join('')+'</ul></div>')
+  if(r.missing?.length)parts.push('<div class="opt-list"><strong>还缺少以下信息</strong><ul>'+r.missing.map(x=>'<li>'+escape(x)+'</li>').join('')+'</ul></div>')
+  if(r.type==='clarify'&&r.questions?.length)parts.push('<div class="opt-questions"><strong>请回答以下问题</strong>'+r.questions.map((q,i)=>'<label>'+escape(q)+'<input data-q="'+i+'" maxlength="2000" placeholder="可留空跳过"></label>').join('')+'<button type="button" id="opt-continue" class="primary">带着回答继续优化</button></div>')
+  if(r.sources?.length)parts.push('<div class="opt-sources"><strong>已检索以下资料，请确认信息</strong><ul>'+r.sources.map(s=>'<li><a href="'+escape(s.url)+'" target="_blank" rel="noopener noreferrer">'+escape(s.title||s.url)+'</a><small>'+escape(s.url)+'</small></li>').join('')+'</ul><label class="opt-confirm"><input type="checkbox" id="opt-confirm"> 我已核对以上检索资料，确认采用</label></div>')
+  return parts.join('')
+}
+function openOptimizer(){
+  const t=state.thread
+  if(!t||t.archived)return
+  const d=$('optimize-dialog')
+  if(d.open)return
+  opt.text=$('draft')?.value||t.draft||''
+  opt.context='';opt.mode='one_click';opt.answers=[];opt.result=null;opt.confirmed=false;opt.busy=false
+  d.className='prompt-opt'
+  d.innerHTML='<form id="opt-form"><header><h2>优化提示词</h2><button type="button" id="opt-close" title="关闭" aria-label="关闭">'+icon('close')+'</button></header>'+
+   '<small>只编辑提示词，不执行原任务。需要先在「模型路由」连接模型服务；涉及事实核实时会联网搜索（查询会发送给 Bing），检索结果需你确认后才会采用到草稿。</small>'+
+   '<label>原文提示词<textarea id="opt-text" maxlength="20000">'+escape(opt.text)+'</textarea></label>'+
+   '<label>背景 / 上下文（可选）<textarea id="opt-context" maxlength="20000" placeholder="用户明确提供的背景，例如用途、受众、已知事实；可留空"></textarea></label>'+
+   '<label>模式<select id="opt-mode"><option value="one_click">一键优化（默认）</option><option value="clarify">先提问澄清</option></select></label>'+
+   '<small id="opt-status" role="status"></small>'+
+   '<div id="opt-result"></div>'+
+   '<footer><button type="button" id="opt-cancel">取消</button><button type="button" id="opt-copy" hidden>复制</button><button type="button" id="opt-apply" hidden>采用到草稿</button><button type="submit" id="opt-run" class="primary">开始优化</button></footer></form>'
+  const status=(msg,danger=false)=>{const s=$('opt-status');if(!s)return;s.textContent=msg;s.classList.toggle('danger',danger)}
+  const usable=()=>opt.result&&(opt.result.type==='keep'||!!opt.result.text)
+  const canApply=()=>usable()&&(!opt.result.sources?.length||opt.confirmed)
+  const setBusy=v=>{
+   opt.busy=v
+   $('opt-run').disabled=v
+   $('opt-apply').disabled=v||!canApply()
+   const cont=$('opt-continue');if(cont)cont.disabled=v
+   if(v)status('正在优化，可能需要数秒…')
+  }
+  const show=r=>{
+   opt.result=r;opt.confirmed=false
+   $('opt-result').innerHTML=optResultHtml(r)
+   $('opt-apply').hidden=!usable()
+   $('opt-copy').hidden=!usable()
+   $('opt-apply').disabled=!canApply()
+   const confirm=$('opt-confirm')
+   if(confirm)confirm.onchange=()=>{opt.confirmed=confirm.checked;$('opt-apply').disabled=!canApply()}
+   const cont=$('opt-continue')
+   if(cont)cont.onclick=()=>{
+    const added=[...d.querySelectorAll('[data-q]')].map(x=>x.value.trim()).filter(Boolean)
+    if(!added.length)return status('请至少回答一个问题，再继续优化。',true)
+    opt.answers=opt.answers.concat(added)
+    submit()
+   }
+   status(r.type==='clarify'?'回答后可继续优化；信息足够时会直接给出可用成品。':'')
+  }
+  const submit=async()=>{
+   if(opt.busy)return
+   opt.text=$('opt-text').value
+   opt.context=$('opt-context').value
+   opt.mode=$('opt-mode').value
+   if(!opt.text.trim())return status('请先输入需要优化的提示词。',true)
+   setBusy(true)
+   try{
+    const r=await rpc({op:'optimizePrompt',text:opt.text,context:opt.context,answers:opt.answers,mode:opt.mode})
+    if(d.open)show(r)
+   }catch(e){if(d.open)status(e.message||String(e),true)}
+   finally{if(d.open)setBusy(false)}
+  }
+  d.querySelector('#opt-form').onsubmit=e=>{e.preventDefault();submit()}
+  // 澄清回答框内 Enter 触发「带着回答继续优化」，避免隐式表单提交丢掉本轮回答。
+  d.onkeydown=e=>{
+   if(e.key==='Enter'&&!e.isComposing&&e.target.matches?.('[data-q]')){e.preventDefault();$('opt-continue')?.click()}
+  }
+  d.querySelector('#opt-cancel').onclick=()=>d.close()
+  d.querySelector('#opt-close').onclick=()=>d.close()
+  d.querySelector('#opt-apply').onclick=()=>{
+   const r=opt.result
+   if(!r)return
+   if(r.sources?.length&&!opt.confirmed)return status('请先勾选确认检索资料，再采用到草稿。',true)
+   const text=r.type==='keep'?opt.text:r.text
+   if(!text.trim())return status('当前结果没有可采用的提示词。',true)
+   const draft=$('draft')
+   if(!draft||!state.thread||state.thread.archived)return status('对话已变更，请重新打开优化。',true)
+   // 与用户输入一致的保存逻辑：更新本地草稿状态并走现有 draft op。
+   draft.value=text
+   state.thread.draft=text
+   const msg=payload('draft',{text})
+   draftSave=draftSave.then(()=>rpc(msg)).catch(fail)
+   d.close()
+   draft.focus()
+  }
+  d.querySelector('#opt-copy').onclick=async()=>{
+   const r=opt.result
+   const text=r?(r.type==='keep'?opt.text:r.text):''
+   try{await navigator.clipboard.writeText(text);status('已复制到剪贴板。')}
+   catch{
+    const out=$('opt-out')
+    if(out){out.focus();out.select();status('已选择文本，请按 Ctrl / ⌘ + C 复制。')}
+    else status('复制失败，请手动选择文本复制。',true)
+   }
+  }
+  d.showModal()
+  if(!opt.text.trim())status('请先在输入框起草提示词，或在上方填写原文。')
+  else $('opt-text').focus()
 }
 document.addEventListener('click',e=>{
  const b=e.target.closest('[data-go]');if(!b)return

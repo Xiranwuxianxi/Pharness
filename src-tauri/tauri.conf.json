@@ -41,7 +41,9 @@
       "../apps/projects/memory.mjs": "apps/projects/memory.mjs",
       "../apps/projects/ocr.ps1": "apps/projects/ocr.ps1",
       "../apps/projects/router.mjs": "apps/projects/router.mjs",
-      "../apps/projects/gateway.mjs": "apps/projects/gateway.mjs"
+      "../apps/projects/gateway.mjs": "apps/projects/gateway.mjs",
+      "../apps/projects/prompt-optimizer.mjs": "apps/projects/prompt-optimizer.mjs",
+      "../apps/projects/websearch.mjs": "apps/projects/websearch.mjs"
     }
   }
 }

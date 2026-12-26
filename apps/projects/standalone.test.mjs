@@ -1,0 +1,600 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs'
+import {spawn} from 'node:child_process'
+import {fileURLToPath} from 'node:url'
+import {tmpdir} from 'node:os'
+import {join,resolve} from 'node:path'
+import {DatabaseSync} from 'node:sqlite'
+import {setTimeout as wait} from 'node:timers/promises'
+import {openStore} from './store.mjs'
+import {service} from './service.mjs'
+import {ask,flaggedAnswer,prepare,realWorkspace} from './cast.mjs'
+
+// 每个用例独立的临时目录与真实 SQLite 文件。
+function fixture(t,before){
+ const root=mkdtempSync(join(resolve(tmpdir()),'pharness-sa-'))
+ const file=join(root,'data','test.sqlite')
+ const a=join(root,'A','项目目录')
+ const b=join(root,'B','工作目录')
+ for(const p of [a,b])mkdirSync(p,{recursive:true})
+ let db
+ t.after(()=>{db?.close();rmSync(root,{recursive:true,force:true})})
+ mkdirSync(join(root,'data'))
+ before?.({file,a,b})
+ db=openStore(file)
+ const call=(op,args={})=>db.call({op,...args})
+ return {root,file,a,b,call,
+  get db(){return db},
+  state:(args={})=>call('state',args),
+  close(){db.close();db=undefined},
+  reopen(){db?.close();db=undefined;db=openStore(file)},
+  raw(){return new DatabaseSync(file,{readOnly:true})}}
+}
+
+// ---- 1. v1 → v2 迁移 ----
+
+function buildV1({file,a,b}){
+ const old=new DatabaseSync(file)
+ old.exec(`PRAGMA foreign_keys=ON;
+  CREATE TABLE projects(id INTEGER PRIMARY KEY AUTOINCREMENT,path TEXT NOT NULL UNIQUE,name TEXT NOT NULL,current INTEGER);
+  CREATE TABLE chats(id INTEGER PRIMARY KEY AUTOINCREMENT,project INTEGER REFERENCES projects ON DELETE CASCADE NOT NULL,
+   title TEXT NOT NULL,draft TEXT DEFAULT '',pin INTEGER DEFAULT 0,archived INTEGER DEFAULT 0,updated INTEGER NOT NULL,UNIQUE(project,id));
+  CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT,chat INTEGER REFERENCES chats ON DELETE CASCADE NOT NULL,
+   role TEXT NOT NULL,body TEXT NOT NULL,created INTEGER NOT NULL);
+  CREATE TABLE pending_jobs(message INTEGER PRIMARY KEY REFERENCES messages ON DELETE CASCADE, owner_pid INTEGER NOT NULL);
+  CREATE TABLE tasks(id INTEGER PRIMARY KEY AUTOINCREMENT,project INTEGER REFERENCES projects ON DELETE CASCADE NOT NULL,
+   title TEXT NOT NULL,note TEXT NOT NULL,priority INTEGER NOT NULL CHECK(priority BETWEEN 0 AND 2),status INTEGER NOT NULL CHECK(status BETWEEN 0 AND 2),
+   chat INTEGER REFERENCES chats ON DELETE SET NULL,FOREIGN KEY(project,chat) REFERENCES chats(project,id));
+  CREATE TABLE prefs(id INTEGER PRIMARY KEY,active INTEGER);
+  CREATE INDEX messages_order ON messages(chat,id);
+  CREATE INDEX tasks_project ON tasks(project,status);
+  CREATE INDEX chats_project ON chats(project,archived,pin,updated);
+  CREATE TABLE model_connections(id INTEGER PRIMARY KEY AUTOINCREMENT,base TEXT NOT NULL UNIQUE,label TEXT NOT NULL,
+   secret TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','expired')),updated INTEGER NOT NULL);
+  CREATE TABLE model_entries(id INTEGER PRIMARY KEY AUTOINCREMENT,connection INTEGER NOT NULL REFERENCES model_connections ON DELETE CASCADE,
+   name TEXT NOT NULL,quality REAL NOT NULL,cost REAL NOT NULL,reasoning INTEGER NOT NULL,vision INTEGER NOT NULL,tools INTEGER NOT NULL,
+   source TEXT NOT NULL CHECK(source IN ('discovered','manual')),enabled INTEGER NOT NULL DEFAULT 1,edited INTEGER NOT NULL DEFAULT 0,
+   created INTEGER NOT NULL,updated INTEGER NOT NULL,UNIQUE(connection,name));
+  PRAGMA user_version=1;`)
+ old.prepare('INSERT INTO projects(path,name,current) VALUES(?,?,?)').run(a,'旧项目',1)
+ old.prepare('INSERT INTO projects(path,name) VALUES(?,?)').run(b,'另一项目')
+ // id 1 置顶带草稿，id 2 属于另一项目，id 3 归档，id 9 插入后删除：自增计数应保留 9。
+ old.prepare("INSERT INTO chats(project,title,draft,pin,archived,updated) VALUES(1,'旧对话','草稿内容',1,0,100)").run()
+ old.prepare("INSERT INTO chats(project,title,updated) VALUES(2,'另一对话',200)").run()
+ old.prepare("INSERT INTO chats(project,title,archived,updated) VALUES(1,'归档对话',1,300)").run()
+ old.prepare("INSERT INTO chats(id,project,title,updated) VALUES(9,1,'已删除',400)").run()
+ old.prepare('DELETE FROM chats WHERE id=9').run()
+ old.prepare("INSERT INTO messages(chat,role,body,created) VALUES(1,'user','旧消息',10)").run()
+ old.prepare("INSERT INTO messages(chat,role,body,created) VALUES(1,'agent','旧回复',11)").run()
+ // 仍存活的进程（本进程）留下的等待消息：迁移后引用不变，也不会被误判为中断。
+ old.prepare("INSERT INTO messages(chat,role,body,created) VALUES(2,'pending','dsh',12)").run()
+ old.prepare('INSERT INTO pending_jobs VALUES(3,?)').run(process.pid)
+ old.prepare("INSERT INTO tasks(project,title,note,priority,status,chat) VALUES(1,'旧任务','备注',2,1,1)").run()
+ old.prepare('INSERT INTO prefs VALUES(1,1)').run()
+ old.prepare("INSERT INTO model_connections(base,label,secret,updated) VALUES('https://example.org/v1','example','fake:1',1)").run()
+ old.prepare("INSERT INTO model_entries(connection,name,quality,cost,reasoning,vision,tools,source,created,updated) VALUES(1,'alpha-mini',0.5,0.1,0,0,0,'discovered',1,1)").run()
+ old.close()
+}
+
+test('v1 库迁移到 v2：数据完整、权限默认值正确、id 不冲突、重复打开不重复迁移',t=>{
+ const f=fixture(t,buildV1)
+ const raw=f.raw()
+ try{
+  assert.equal(raw.prepare('PRAGMA user_version').get().user_version,2)
+  assert.deepEqual(raw.prepare('SELECT permission FROM projects').all().map(x=>x.permission),['full','full'])
+  assert.deepEqual({...raw.prepare('SELECT permission,view,standalone,active FROM prefs WHERE id=1').get()},
+   {permission:'ask',view:'project',standalone:null,active:1})
+  assert.deepEqual(raw.prepare('PRAGMA foreign_key_check').all(),[])
+  assert.deepEqual({...raw.prepare('SELECT * FROM pending_jobs').get()},{message:3,owner_pid:process.pid})
+  // 迁移后的表结构（列、默认值、索引、外键）与全新数据库一致
+  const shape=db=>['projects','chats','messages','pending_jobs','tasks','prefs','chat_grants'].map(x=>
+   ['table_info','foreign_key_list','index_list'].map(k=>db.prepare(`PRAGMA ${k}(${x})`).all().map(r=>JSON.stringify({...r,seq:0})).sort()))
+  const freshFile=join(f.root,'fresh.sqlite')
+  openStore(freshFile).close()
+  const fresh=new DatabaseSync(freshFile,{readOnly:true})
+  try{assert.deepEqual(shape(raw),shape(fresh))}finally{fresh.close()}
+ }finally{raw.close()}
+ const s=f.state()
+ assert.equal(s.current.id,1)
+ assert.equal(s.settings.permission,'ask')
+ assert.equal(s.view,'project')
+ assert.equal(s.projects[0].permission,'full')
+ assert.equal(s.thread.id,1)
+ assert.equal(s.thread.draft,'草稿内容')
+ assert.equal(s.thread.pin,1)
+ assert.deepEqual(s.messages.map(m=>m.body),['旧消息','旧回复'])
+ assert.equal(s.tasks[0].title,'旧任务')
+ assert.equal(s.tasks[0].chat,1)
+ assert.equal(s.chats.length,1) // 归档对话不在默认列表
+ assert.deepEqual(f.state({archived:true}).chats.map(c=>c.title),['归档对话'])
+ // 模型数据未被迁移触碰
+ assert.equal(f.db.models.connections()[0].label,'example')
+ assert.equal(f.db.models.models()[0].name,'alpha-mini')
+ // 旧对话仍只能按项目访问
+ assert.throws(()=>f.call('open',{project:2,chat:1}),/当前项目/)
+ assert.throws(()=>f.call('open',{chat:1}),/当前对话不存在/)
+ assert.deepEqual(f.state({project:2}).messages.map(m=>m.role),['pending'])
+ // 曾用过的最大编号是 9，新独立对话从 10 开始，不重用已删除对话的编号
+ const sa=f.call('newStandalone')
+ assert.equal(sa,10)
+ assert.equal(f.state({scope:'standalone'}).thread.id,10)
+ // 复合外键仍有效：任务只能关联本项目对话，删除对话后任务保留
+ assert.throws(()=>f.call('task',{project:1,title:'x',priority:0,status:0,link:2}),/当前项目/)
+ // 重复打开不重复迁移
+ f.reopen()
+ const again=f.raw()
+ try{
+  assert.equal(again.prepare('PRAGMA user_version').get().user_version,2)
+  assert.equal(again.prepare('SELECT count(*) AS n FROM chats').get().n,4)
+  assert.equal(again.prepare('SELECT count(*) AS n FROM messages').get().n,3)
+ }finally{again.close()}
+ assert.equal(f.state({project:1}).thread.draft,'草稿内容')
+})
+
+test('版本高于 2 的数据库拒绝打开；新鲜数据库直接建 v2',t=>{
+ const f=fixture(t)
+ const raw=f.raw()
+ try{assert.equal(raw.prepare('PRAGMA user_version').get().user_version,2)}finally{raw.close()}
+ f.close()
+ const bump=new DatabaseSync(f.file)
+ bump.exec('PRAGMA user_version=3')
+ bump.close()
+ assert.throws(()=>openStore(f.file),/数据库版本过高，请升级 Pharness/)
+})
+
+test('迁移中途失败会整体回滚，原数据库保持 v1',t=>{
+ const f=fixture(t)
+ const file=join(f.root,'broken.sqlite')
+ buildV1({file,a:f.a,b:f.b})
+ const old=new DatabaseSync(file)
+ // 预先占用迁移要用的临时表名并留下冲突行，使复制步骤失败。
+ old.exec("CREATE TABLE chats_v2 AS SELECT * FROM chats; CREATE UNIQUE INDEX clash ON chats_v2(id)")
+ old.close()
+ assert.throws(()=>openStore(file))
+ const raw=new DatabaseSync(file,{readOnly:true})
+ try{
+  assert.equal(raw.prepare('PRAGMA user_version').get().user_version,1)
+  assert.equal(raw.prepare('SELECT count(*) AS n FROM chats').get().n,3)
+  assert.ok(!raw.prepare('PRAGMA table_info(projects)').all().some(x=>x.name==='permission'))
+ }finally{raw.close()}
+})
+
+// ---- 2. 独立对话 CRUD 与隔离 ----
+
+test('独立对话新建、自动标题、草稿、重命名、置顶、归档、搜索、删除与视图持久化',t=>{
+ const f=fixture(t)
+ const p=f.call('add',{path:f.a})
+ const pc=f.call('new',{project:p})
+ f.call('message',{project:p,chat:pc,text:'项目消息'})
+ const sa=f.call('newStandalone')
+ assert.equal(f.state().view,'standalone')
+ assert.equal(f.state().thread.id,sa)
+ assert.equal(f.state().current,null)
+ assert.deepEqual(f.state().tasks,[])
+ f.call('message',{chat:sa,text:'独立标题行\n第二行内容'})
+ assert.equal(f.state({scope:'standalone'}).thread.title,'独立标题行')
+ f.call('draft',{chat:sa,text:'独立草稿'})
+ assert.equal(f.state({scope:'standalone'}).thread.draft,'独立草稿')
+ f.call('rename',{chat:sa,title:'改名'})
+ f.call('pin',{chat:sa})
+ const sb=f.call('newStandalone')
+ assert.deepEqual(f.state({scope:'standalone'}).chats.map(c=>c.id),[sa,sb]) // 置顶优先
+ // 搜索过滤标题与正文，不影响侧栏 standaloneChats
+ assert.deepEqual(f.state({scope:'standalone',query:'第二行'}).chats.map(c=>c.id),[sa])
+ assert.deepEqual(f.state({scope:'standalone',query:'不存在'}).chats,[])
+ assert.equal(f.state({scope:'standalone',query:'不存在'}).thread,null)
+ assert.deepEqual(f.state({scope:'standalone',query:'不存在'}).standaloneChats.map(c=>c.id),[sa,sb])
+ assert.deepEqual(f.state({scope:'standalone'}).standaloneChats.map(c=>c.id),[sa,sb])
+ // 归档与恢复
+ f.call('archive',{chat:sa})
+ assert.deepEqual(f.state({scope:'standalone'}).chats.map(c=>c.id),[sb])
+ assert.deepEqual(f.state({scope:'standalone'}).standaloneChats.map(c=>c.id),[sb])
+ assert.deepEqual(f.state({scope:'standalone',archived:true}).chats.map(c=>c.id),[sa])
+ assert.throws(()=>f.call('message',{chat:sa,text:'拒绝'}),/归档/)
+ f.call('archive',{chat:sa})
+ // 删除当前独立对话后指向下一个；删空后置 NULL
+ f.call('open',{chat:sa})
+ f.call('delete',{chat:sa})
+ assert.equal(f.state({scope:'standalone'}).thread.id,sb)
+ f.call('delete',{chat:sb})
+ assert.equal(f.state({scope:'standalone'}).thread,null)
+ assert.deepEqual(f.state({scope:'standalone'}).standaloneChats,[])
+ // 视图持久化：重开后仍是独立视图；显式 project 回到项目视图
+ f.reopen()
+ assert.equal(f.state().view,'standalone')
+ assert.equal(f.state({project:p}).view,'project')
+ assert.equal(f.state({project:p}).thread.id,pc)
+ assert.deepEqual(f.state({project:p}).messages.map(m=>m.body),['项目消息'])
+})
+
+test('项目与独立对话互不可见，任务只属于项目对话',t=>{
+ const f=fixture(t)
+ const p=f.call('add',{path:f.a})
+ const pc=f.call('new',{project:p})
+ const sa=f.call('newStandalone')
+ for(const op of ['open','pin','rename','archive','delete','draft','message']){
+  assert.throws(()=>f.call(op,{project:p,chat:sa,title:'x',text:'x'}),/当前项目/)
+  assert.throws(()=>f.call(op,{chat:pc,title:'x',text:'x'}),/当前对话不存在/)
+ }
+ assert.throws(()=>f.call('task',{project:p,title:'任务',priority:0,status:0,link:sa}),/当前项目/)
+ assert.throws(()=>f.call('fork',{project:p,chat:sa,message:1}),/当前项目/)
+ assert.throws(()=>f.call('fork',{chat:pc,message:1}),/当前对话不存在/)
+ assert.throws(()=>f.call('setWorkdir',{project:p,chat:pc,path:f.b}),/项目/)
+ // record/begin/finish 的归属校验
+ f.db.record(null,sa,'agent','独立回复')
+ assert.deepEqual(f.state({scope:'standalone'}).messages.map(m=>m.body),['独立回复'])
+ assert.throws(()=>f.db.record(p,sa,'agent','串写'),/当前项目/)
+ const id=f.db.begin({project:null,chat:sa,agent:'dsh',text:'提问'})
+ f.db.finish(p,sa,id,'dsh','错误归属') // 项目不匹配，不能写入
+ assert.deepEqual(f.state({scope:'standalone'}).messages.map(m=>m.role),['agent','user','pending'])
+ // 正常归属的回复写回原对话，期间切换到项目视图也不影响
+ const sc=f.call('newStandalone')
+ const next=f.db.begin({chat:sc,agent:'dsh',text:'提问'})
+ f.call('open',{project:p,chat:pc})
+ f.db.finish(undefined,sc,next,'dsh','正确回复')
+ assert.equal(f.state().view,'project')
+ assert.deepEqual(f.state().messages,[])
+ assert.equal(f.state({scope:'standalone',chat:sc}).messages.at(-1).body,'正确回复')
+ // 回复期间删除对话：迟到的回复不会写到别处
+ const late=f.db.begin({chat:sc,agent:'dsh',text:'再问'})
+ f.call('delete',{chat:sc})
+ f.db.finish(null,sc,late,'dsh','迟到')
+ assert.ok(!JSON.stringify(f.state({scope:'standalone'}).messages).includes('迟到'))
+ // 独立视图的 chats 不包含项目对话，项目视图也不包含独立对话
+ assert.deepEqual(f.state({scope:'standalone'}).chats.map(c=>c.id),[sa])
+ assert.deepEqual(f.state({project:p}).chats.map(c=>c.id),[pc])
+})
+
+test('独立对话 fork 只复制前缀消息，复制 workdir 但不复制授权',t=>{
+ const f=fixture(t)
+ const sa=f.call('newStandalone')
+ f.call('setWorkdir',{chat:sa,path:f.b})
+ f.call('setPermission',{permission:'ask'})
+ f.call('decideDir',{chat:sa,allow:true})
+ for(const text of ['一','二','三'])f.call('message',{chat:sa,text})
+ const message=f.state({scope:'standalone'}).messages[1].id
+ const fork=f.call('fork',{chat:sa,message})
+ const s=f.state({scope:'standalone'})
+ assert.equal(s.thread.id,fork)
+ assert.equal(s.view,'standalone')
+ assert.deepEqual(s.messages.map(m=>m.body),['一','二'])
+ assert.equal(s.thread.workdir,f.b)
+ assert.equal(s.thread.access.decision,'none') // 授权不复制
+ assert.equal(f.state({scope:'standalone',chat:sa}).thread.access.decision,'allow')
+ assert.throws(()=>f.call('fork',{chat:sa,message:99999}),/分支起点/)
+})
+
+// ---- 3. 工作目录与权限矩阵 ----
+
+test('setWorkdir 校验、清除与改目录清授权',t=>{
+ const f=fixture(t)
+ const p=f.call('add',{path:f.a})
+ const pc=f.call('new',{project:p})
+ const sa=f.call('newStandalone')
+ assert.throws(()=>f.call('setWorkdir',{chat:sa,path:'relative'}),/绝对/)
+ assert.throws(()=>f.call('setWorkdir',{chat:sa,path:join(f.b,'missing')}))
+ const file=join(f.root,'plain.txt')
+ writeFileSync(file,'x')
+ assert.throws(()=>f.call('setWorkdir',{chat:sa,path:file}),/文件夹/)
+ assert.throws(()=>f.call('setWorkdir',{project:p,chat:pc,path:f.b}),/项目/)
+ f.call('setPermission',{permission:'ask'})
+ f.call('setWorkdir',{chat:sa,path:f.b})
+ assert.equal(f.db.access(null,sa).dir,f.b)
+ f.call('decideDir',{chat:sa,allow:true})
+ assert.equal(f.db.access(null,sa).decision,'allow')
+ // 改目录清除授权
+ const other=join(f.root,'C')
+ mkdirSync(other)
+ f.call('setWorkdir',{chat:sa,path:other})
+ assert.equal(f.db.access(null,sa).decision,'none')
+ assert.equal(f.db.access(null,sa).dir,other)
+ // 清除目录（空白字符串）同时清授权
+ f.call('decideDir',{chat:sa,allow:true})
+ f.call('setWorkdir',{chat:sa,path:'   '})
+ const acc=f.db.access(null,sa)
+ assert.equal(acc.dir,null)
+ assert.equal(acc.decision,'none')
+ const raw=f.raw()
+ try{assert.equal(raw.prepare('SELECT count(*) AS n FROM chat_grants').get().n,0)}finally{raw.close()}
+ // 删除对话级联删除授权
+ f.call('setWorkdir',{chat:sa,path:f.b})
+ f.call('decideDir',{chat:sa,allow:true})
+ f.call('delete',{chat:sa})
+ const raw2=f.raw()
+ try{assert.equal(raw2.prepare('SELECT count(*) AS n FROM chat_grants').get().n,0)}finally{raw2.close()}
+})
+
+test('项目重绑目录后旧授权失效；decideDir 只接受布尔值且核对界面显示的目录',t=>{
+ const f=fixture(t)
+ const p=f.call('add',{path:f.a})
+ const pc=f.call('new',{project:p})
+ f.call('projectPermission',{project:p,permission:'ask'})
+ const chat={project:p,chat:pc}
+ assert.throws(()=>f.call('decideDir',{...chat,allow:'false'}),/允许或拒绝/)
+ assert.throws(()=>f.call('decideDir',{...chat,allow:true,path:f.b}),/目录已变更/)
+ assert.equal(f.db.access(p,pc).decision,'none')
+ f.call('decideDir',{...chat,allow:true,path:f.a})
+ assert.equal(f.db.access(p,pc).decision,'allow')
+ f.call('relink',{project:p,path:f.a}) // 目录未变，授权保留
+ assert.equal(f.db.access(p,pc).decision,'allow')
+ f.call('relink',{project:p,path:f.b})
+ assert.equal(f.db.access(p,pc).decision,'none')
+ f.call('relink',{project:p,path:f.a}) // 绑回原目录也要重新授权
+ assert.equal(f.db.access(p,pc).decision,'none')
+})
+
+test('setPermission/projectPermission 校验与持久化，select 不重置其他 prefs 列',t=>{
+ const f=fixture(t)
+ const p=f.call('add',{path:f.a})
+ assert.throws(()=>f.call('setPermission',{permission:'inherit'}),/full/)
+ assert.throws(()=>f.call('projectPermission',{project:p,permission:'bogus'}),/inherit/)
+ f.call('setPermission',{permission:'full'})
+ f.call('projectPermission',{project:p,permission:'ask'})
+ f.call('select',{project:p})
+ f.call('new',{project:p})
+ f.reopen()
+ const s=f.state({project:p})
+ assert.equal(s.settings.permission,'full')
+ assert.equal(s.projects[0].permission,'ask')
+ assert.equal(s.view,'project')
+})
+
+test('access 决策矩阵：项目四档 × 全局三档，独立对话有/无目录 × 全局三档',t=>{
+ const f=fixture(t)
+ const p=f.call('add',{path:f.a})
+ const pc=f.call('new',{project:p})
+ const sa=f.call('newStandalone')
+ const withDir=f.call('newStandalone')
+ f.call('setWorkdir',{chat:withDir,path:f.b})
+ for(const global of ['full','ask','none']){
+  f.call('setPermission',{permission:global})
+  for(const pp of ['inherit','full','ask','none']){
+   f.call('projectPermission',{project:p,permission:pp})
+   const acc=f.db.access(p,pc)
+   const mode=pp==='inherit'?global:pp
+   assert.equal(acc.scope,'project')
+   assert.equal(acc.dir,f.a)
+   assert.equal(acc.mode,mode)
+   assert.equal(acc.decision,mode==='full'?'allow':'none')
+   if(mode==='ask'){
+    f.call('decideDir',{project:p,chat:pc,allow:true})
+    assert.equal(f.db.access(p,pc).decision,'allow')
+    f.call('decideDir',{project:p,chat:pc,allow:false})
+    assert.equal(f.db.access(p,pc).decision,'deny')
+    f.call('revokeDir',{project:p,chat:pc})
+    assert.equal(f.db.access(p,pc).decision,'none')
+   }else assert.throws(()=>f.call('decideDir',{project:p,chat:pc,allow:true}),/无需目录授权/)
+  }
+  // 独立对话：无目录一律 none；有目录按全局档位
+  const none=f.db.access(null,sa)
+  assert.equal(none.scope,'standalone')
+  assert.equal(none.dir,null)
+  assert.equal(none.mode,global)
+  assert.equal(none.decision,'none')
+  const acc=f.db.access(null,withDir)
+  assert.equal(acc.dir,f.b)
+  assert.equal(acc.mode,global)
+  assert.equal(acc.decision,global==='full'?'allow':'none')
+  if(global==='ask'){
+   f.call('decideDir',{chat:withDir,allow:true})
+   assert.equal(f.db.access(null,withDir).decision,'allow')
+   f.call('revokeDir',{chat:withDir})
+   assert.equal(f.db.access(null,withDir).decision,'none')
+   f.call('decideDir',{chat:withDir,allow:false})
+   assert.equal(f.db.access(null,withDir).decision,'deny')
+   f.call('revokeDir',{chat:withDir})
+  }else assert.throws(()=>f.call('decideDir',{chat:withDir,allow:true}),/无需目录授权/)
+ }
+ assert.throws(()=>f.db.access(null,99999),/当前对话不存在/)
+ assert.throws(()=>f.db.access(p,99999),/当前项目/)
+})
+
+// ---- 4. service 权限执行 ----
+
+function svcFixture(t,askStub,fetchStub){
+ const root=mkdtempSync(join(resolve(tmpdir()),'pharness-svc-'))
+ const file=join(root,'data','test.sqlite')
+ const a=join(root,'A','项目目录')
+ const b=join(root,'B','工作目录')
+ for(const p of [a,b])mkdirSync(p,{recursive:true})
+ const api=service(undefined,file,{ask:askStub,fetch:fetchStub})
+ t.after(()=>{api.close();rmSync(root,{recursive:true,force:true})})
+ const handle=x=>api.handle(x)
+ async function settled(args){
+  for(let i=0;i<200;i++){
+   const s=await handle({op:'state',...args})
+   if(!s.messages.some(m=>m.role==='pending'))return s
+   await wait(5)
+  }
+  throw Error('等待回复超时')
+ }
+ return {a,b,handle,settled}
+}
+
+test('service：项目默认 full 直接传项目目录；独立对话按全局档位与授权传目录',async t=>{
+ const calls=[]
+ const f=svcFixture(t,async(id,text,image,dir)=>{calls.push({id,text,image,dir});return '助手回复'})
+ const p=await f.handle({op:'add',path:f.a})
+ const pc=await f.handle({op:'new',project:p})
+ await f.handle({op:'ask',project:p,chat:pc,agent:'dsh',text:'项目提问'})
+ let s=await f.settled({project:p,chat:pc})
+ assert.equal(s.messages.at(-1).body,'助手回复')
+ assert.equal(calls.at(-1).dir,f.a)
+ // 独立对话 + 全局 full
+ await f.handle({op:'setPermission',permission:'full'})
+ const sa=await f.handle({op:'newStandalone'})
+ await f.handle({op:'setWorkdir',chat:sa,path:f.b})
+ await f.handle({op:'ask',chat:sa,agent:'dsh',text:'独立提问'})
+ s=await f.settled({scope:'standalone',chat:sa})
+ assert.equal(s.messages.at(-1).body,'助手回复')
+ assert.equal(calls.at(-1).dir,f.b)
+ // 全局 ask 未决定：抛错且不产生 pending / user 消息
+ await f.handle({op:'setPermission',permission:'ask'})
+ const before=(await f.handle({op:'state',scope:'standalone',chat:sa})).messages.length
+ await assert.rejects(f.handle({op:'ask',chat:sa,agent:'dsh',text:'未授权'}),/需要先允许助手访问此目录/)
+ assert.equal((await f.handle({op:'state',scope:'standalone',chat:sa})).messages.length,before)
+ // 允许后传目录
+ await f.handle({op:'decideDir',chat:sa,allow:true})
+ await f.handle({op:'ask',chat:sa,agent:'dsh',text:'已授权'})
+ s=await f.settled({scope:'standalone',chat:sa})
+ assert.equal(calls.at(-1).dir,f.b)
+ assert.equal(s.messages.at(-1).body,'助手回复')
+ // 拒绝后传空目录且正常回复
+ await f.handle({op:'decideDir',chat:sa,allow:false})
+ await f.handle({op:'ask',chat:sa,agent:'dsh',text:'已拒绝'})
+ s=await f.settled({scope:'standalone',chat:sa})
+ assert.ok(!calls.at(-1).dir)
+ assert.equal(s.messages.at(-1).body,'助手回复')
+ // 撤销回到未决定
+ await f.handle({op:'revokeDir',chat:sa})
+ await assert.rejects(f.handle({op:'ask',chat:sa,agent:'dsh',text:'撤销后'}),/需要先允许/)
+ // 改目录后重新变为未授权
+ await f.handle({op:'decideDir',chat:sa,allow:true})
+ const other=join(f.b,'..','C')
+ mkdirSync(other)
+ await f.handle({op:'setWorkdir',chat:sa,path:other})
+ await assert.rejects(f.handle({op:'ask',chat:sa,agent:'dsh',text:'改目录'}),/需要先允许/)
+ // 清除目录或全局 none：传空目录
+ await f.handle({op:'setWorkdir',chat:sa,path:''})
+ await f.handle({op:'ask',chat:sa,agent:'dsh',text:'无目录'})
+ s=await f.settled({scope:'standalone',chat:sa})
+ assert.ok(!calls.at(-1).dir)
+ await f.handle({op:'setWorkdir',chat:sa,path:f.b})
+ await f.handle({op:'setPermission',permission:'none'})
+ await f.handle({op:'ask',chat:sa,agent:'dsh',text:'无权限'})
+ s=await f.settled({scope:'standalone',chat:sa})
+ assert.ok(!calls.at(-1).dir)
+ assert.equal(s.messages.at(-1).body,'助手回复')
+})
+
+test('service：项目 ask/none/inherit 档位与 pi-direct、api-auto 免授权',async t=>{
+ const calls=[]
+ const fetchStub=async(url,init)=>{
+  if(url.endsWith('/models'))return {ok:true,json:async()=>({data:[{id:'alpha-mini'}]})}
+  return {ok:true,json:async()=>({choices:[{message:{content:'自动回复'}}],usage:{prompt_tokens:1}})}
+ }
+ const f=svcFixture(t,async(id,text,image,dir)=>{calls.push({id,dir});return '助手回复'},fetchStub)
+ const p=await f.handle({op:'add',path:f.a})
+ const pc=await f.handle({op:'new',project:p})
+ // 项目 ask：未决定抛错；允许后传项目目录；拒绝后空目录
+ await f.handle({op:'projectPermission',project:p,permission:'ask'})
+ await assert.rejects(f.handle({op:'ask',project:p,chat:pc,agent:'dsh',text:'问'}),/需要先允许/)
+ await f.handle({op:'decideDir',project:p,chat:pc,allow:true})
+ await f.handle({op:'ask',project:p,chat:pc,agent:'dsh',text:'问'})
+ await f.settled({project:p,chat:pc})
+ assert.equal(calls.at(-1).dir,f.a)
+ await f.handle({op:'decideDir',project:p,chat:pc,allow:false})
+ await f.handle({op:'ask',project:p,chat:pc,agent:'dsh',text:'问'})
+ await f.settled({project:p,chat:pc})
+ assert.ok(!calls.at(-1).dir)
+ // 项目 none：空目录
+ await f.handle({op:'projectPermission',project:p,permission:'none'})
+ await f.handle({op:'ask',project:p,chat:pc,agent:'dsh',text:'问'})
+ await f.settled({project:p,chat:pc})
+ assert.ok(!calls.at(-1).dir)
+ // inherit 跟随全局 full
+ await f.handle({op:'setPermission',permission:'full'})
+ await f.handle({op:'projectPermission',project:p,permission:'inherit'})
+ await f.handle({op:'ask',project:p,chat:pc,agent:'dsh',text:'问'})
+ await f.settled({project:p,chat:pc})
+ assert.equal(calls.at(-1).dir,f.a)
+ // pi-direct：全局 ask 未决定也不要求授权，不传目录
+ await f.handle({op:'setPermission',permission:'ask'})
+ const sa=await f.handle({op:'newStandalone'})
+ await f.handle({op:'setWorkdir',chat:sa,path:f.b})
+ await f.handle({op:'ask',chat:sa,agent:'pi-direct',text:'问'})
+ let s=await f.settled({scope:'standalone',chat:sa})
+ assert.equal(calls.at(-1).id,'pi-direct')
+ assert.ok(!calls.at(-1).dir)
+ assert.equal(s.messages.at(-1).body,'助手回复')
+ // api-auto：独立对话未授权也能自动路由，不经过本机 ask
+ await f.handle({op:'modelConnect',endpoint:'https://example.org/v1',key:'k'})
+ await f.handle({op:'ask',chat:sa,agent:'api-auto',text:'你好'})
+ s=await f.settled({scope:'standalone',chat:sa})
+ assert.equal(s.messages.at(-1).body,'自动回复')
+ assert.equal(calls.at(-1).id,'pi-direct') // 没有新的本机调用
+})
+
+// ---- 5. cast.mjs 工作目录（不实跑 CLI） ----
+
+test('cast：只接受绝对且真实存在的目录，pi-direct 始终隔离',async t=>{
+ const f=fixture(t)
+ assert.equal(realWorkspace('dsh',f.b),f.b)
+ const file=join(f.root,'plain.txt')
+ writeFileSync(file,'x')
+ for(const dir of ['',undefined,'.',file,join(f.b,'missing')])assert.equal(realWorkspace('dsh',dir),'')
+ assert.equal(realWorkspace('pi-direct',f.b),'')
+ await assert.rejects(ask('dsh',''),/1 至 16000/)
+ await assert.rejects(ask('dsh','x'.repeat(16001)),/1 至 16000/)
+})
+
+const image='data:image/png;base64,'+Buffer.from('fake').toString('base64')
+
+test('cast：真实目录不写入、不删除任何内容，问题与图片只在临时目录并被清理',t=>{
+ const f=fixture(t)
+ // 与临时文件同名的用户文件，用来确认清理不会误删
+ writeFileSync(join(f.b,'question.txt'),'用户文件')
+ writeFileSync(join(f.b,'reference.png'),'用户图片')
+ const before=readdirSync(f.b).sort()
+ const job=prepare('dsh','问题',image,f.b)
+ assert.equal(job.workspace,f.b)
+ assert.ok(!job.task.startsWith(f.b))
+ const attachment=join(job.task,'..','reference.png')
+ assert.equal(readFileSync(attachment,'utf8'),'fake')
+ assert.ok(readFileSync(job.task,'utf8').includes(attachment))
+ assert.deepEqual(readdirSync(f.b).sort(),before)
+ job.cleanup()
+ assert.ok(!existsSync(join(job.task,'..')))
+ assert.deepEqual(readdirSync(f.b).sort(),before)
+ assert.equal(readFileSync(join(f.b,'question.txt'),'utf8'),'用户文件')
+ const empty=join(f.root,'空目录')
+ mkdirSync(empty)
+ prepare('dsh','问题','',empty).cleanup()
+ assert.ok(existsSync(empty))
+})
+
+test('cast：没有目录时沿用隔离临时目录，附件放在其中并完整清理',()=>{
+ const job=prepare('dsh','问题',image)
+ assert.equal(job.real,'')
+ assert.deepEqual(readdirSync(job.workspace),['reference.png'])
+ assert.match(readFileSync(job.task,'utf8'),/仅可读取工作目录的 reference\.png/)
+ job.cleanup()
+ assert.ok(!existsSync(join(job.task,'..')))
+ assert.throws(()=>prepare('pi-direct','问题',image),/仅支持文本/)
+ assert.throws(()=>prepare('dsh','问题','data:text/plain;base64,eA=='),/图片格式/)
+})
+
+test('cast：真实目录在回答期间有变动时保留回答并提醒，其他失败仍按错误处理',()=>{
+ const stdout='回答正文\n\n[接下来] 核实。\n[会话 ID：dsh:1]\n'
+ assert.match(flaggedAnswer({code:3,stdout},'/work'),/^回答正文\n\n\[Pharness 提醒\]/)
+ assert.equal(flaggedAnswer({code:3,stdout},''),'')
+ assert.equal(flaggedAnswer({code:3,stdout:''},'/work'),'')
+ assert.equal(flaggedAnswer({code:2,stdout},'/work'),'')
+})
+
+// ---- 6. 浏览器版入口 ----
+
+test('浏览器版可管理独立对话与权限，但不能派发本机助手',async t=>{
+ const f=fixture(t)
+ const child=spawn(process.execPath,[fileURLToPath(new URL('./server.mjs',import.meta.url))],
+  {windowsHide:true,stdio:['ignore','pipe','inherit'],env:{...process.env,PORT:'0',PHARNESS_TEST_DB:join(f.root,'web.sqlite')}})
+ const exited=new Promise(done=>child.once('exit',done))
+ // 先结束子进程再清理目录，否则 Windows 上数据库文件仍被占用。
+ try{
+  const url=await new Promise((done,fail)=>{
+   child.stdout.once('data',d=>done(String(d).trim()))
+   child.once('exit',()=>fail(Error('服务未启动')))
+  })
+  const post=async msg=>(await fetch(url+'/api',{method:'POST',headers:{'Content-Type':'application/json',Origin:url},body:JSON.stringify(msg)})).json()
+  const chat=(await post({op:'newStandalone'})).result
+  await post({op:'setWorkdir',chat,path:f.b})
+  await post({op:'draft',chat,text:'网页草稿'})
+  await post({op:'setPermission',permission:'ask'})
+  await post({op:'decideDir',chat,allow:true})
+  const {result}=await post({op:'state',scope:'standalone'})
+  assert.equal(result.thread.draft,'网页草稿')
+  assert.deepEqual(result.thread.access,{scope:'standalone',dir:f.b,mode:'ask',decision:'allow'})
+  assert.match((await post({op:'ask',chat,agent:'dsh',text:'问'})).error,/桌面版/)
+ }finally{child.kill();await exited}
+})
