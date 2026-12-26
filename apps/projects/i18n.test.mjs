@@ -800,3 +800,35 @@ test('setLang: defaults to en, persists across reopen, rejects invalid values, i
     check.close()
   }
 })
+
+// ---- 7. Frontend updater UI static contract checks ----
+
+test('frontend updater UI: required RPC/Tauri calls, i18n error codes, no native dialogs or updateExit', () => {
+  const html = readFileSync(join(here, 'public/index.html'), 'utf8')
+  assert.match(html, /id="update-banner"/)
+
+  const appRaw = readFileSync(join(here, 'public/app.js'), 'utf8')
+  const app = stripJsComments(appRaw)
+
+  for (const op of ['updateStatus', 'updateCheck', 'updateDismiss', 'updateSetEnabled']) {
+    assert.ok(app.includes(`'${op}'`), `app.js must call ${op}`)
+  }
+  assert.ok(app.includes("'quit_app'"), 'app.js must invoke quit_app')
+  assert.equal(app.includes('updateExit'), false, 'app.js must not call updateExit (reserved for Rust exit flow)')
+
+  // No browser native blocking dialogs (confirm/alert/prompt)
+  assert.equal(/(?<![.\w$])(confirm|alert|prompt)\s*\(/.test(app), false, 'app.js must not call native confirm/alert/prompt')
+
+  // Polling guards and manual release link attributes
+  assert.ok(app.includes('visibilitychange'), 'app.js must listen for visibilitychange')
+  assert.ok(app.includes("visibilityState==='visible'") || app.includes("visibilityState === 'visible'"), 'app.js must check document.visibilityState')
+  assert.ok(app.includes('https://github.com/Xiranwuxianxi/Pharness/releases'), 'app.js must include GitHub Releases URL for manual mode')
+  assert.ok(app.includes('rel="noreferrer"'), 'manual release link must use rel="noreferrer"')
+
+  // Every updater error code must have both en and zh translations
+  for (const code of ['network', 'http', 'manifest', 'unsupported_platform', 'checksum', 'size', 'write', 'aborted', 'unknown']) {
+    const key = `update.error.${code}`
+    assert.ok(Object.hasOwn(DICT.en, key), `missing en key ${key}`)
+    assert.ok(Object.hasOwn(DICT.zh, key), `missing zh key ${key}`)
+  }
+})

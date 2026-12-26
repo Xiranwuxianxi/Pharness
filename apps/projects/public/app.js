@@ -13,6 +13,11 @@ let state={},view='',mode='board',q='',list=false,agents=[],selected='',notices=
 // 桌面操控前端缓存：desktopState 来自 desktopState op；后端未提供 op 时 desktopAvailable=false，优雅降级。
 let desktopState=null,desktopAvailable=true,desktopError='',desktopChat,desktopQueue=[],desktopShownId=null,desktopHandled=new Set(),desktopPollTimer,desktopTicket=0,desktopNames=[],onboardStep=0,onboardAuto=false
 let activeKb=null,dialogKind=''
+// 自动更新前端状态（仅桌面模式使用；浏览器版不轮询也不显示）。
+const UPDATE_POLL_MS=5000
+const UPDATE_RELEASE_URL='https://github.com/Xiranwuxianxi/Pharness/releases'
+const UPDATE_ERROR_CODES=new Set(['network','http','manifest','unsupported_platform','checksum','size','write','aborted'])
+let updateState=null,updatePollTimer=null,updateChecking=false,updateQuitting=false,updateBannerError='',updateStopped=false,updateInitStarted=false
 const statusLabels=()=>[t('task.status.0'),t('task.status.1'),t('task.status.2')]
 const rankLabels=()=>[t('task.priority.0'),t('task.priority.1'),t('task.priority.2')]
 async function rpc(msg){
@@ -87,7 +92,13 @@ async function refresh(p=state.current?.id,keep=false,chat){
  activeKb=null
  if(view==='standalone'&&mode==='board')mode='chat'
  render(keep)
+ renderUpdateBanner()
+ renderUpdateSection()
  schedulePoll()
+ if(desktop&&!updateInitStarted&&!updateStopped){
+  updateInitStarted=true
+  if(document.visibilityState==='visible')loadUpdateStatus().then(syncUpdatePolling)
+ }
  // 切换对话/项目/独立对话：清空本地待确认队列（后端待确认不丢弃，下次轮询重新拿到），重拉桌面状态。
  const chatId=state.thread?.id??null
  if(chatId!==desktopChat){
@@ -432,12 +443,142 @@ function modal(title,body,submit,ok=t('common.save'),extra='',kind=''){
  }
  d.showModal()
 }
+function formatBytes(n){
+ const v=Number(n)
+ if(!Number.isFinite(v)||v<0)return '0 B'
+ if(v<1024)return Math.round(v)+' B'
+ if(v<1024*1024)return (v/1024).toFixed(1)+' KB'
+ if(v<1024*1024*1024)return (v/(1024*1024)).toFixed(1)+' MB'
+ return (v/(1024*1024*1024)).toFixed(2)+' GB'
+}
+function updateReleaseLink(u){
+ const url=u?.latest?.releaseUrl
+ return typeof url==='string'&&url.startsWith(UPDATE_RELEASE_URL)?url:UPDATE_RELEASE_URL
+}
+function updateErrorText(code){
+ return t('update.error.'+(UPDATE_ERROR_CODES.has(code)?code:'unknown'))
+}
+function updateStatusText(u){
+ if(!u)return ''
+ const ver=u.latest?.version
+ if(u.phase==='checking')return t('update.status.checking')
+ if(u.phase==='downloading'){
+  const p=u.progress
+  if(p&&p.total>0){
+   const pct=Math.max(0,Math.min(100,Math.round((p.received/p.total)*100)))
+   return t('update.status.downloadingProgress',{percent:pct,received:formatBytes(p.received),total:formatBytes(p.total)})
+  }
+  if(p&&p.received>0)return t('update.status.downloadingSize',{received:formatBytes(p.received)})
+  return t('update.status.downloading')
+ }
+ if(u.phase==='ready'){
+  if(!ver)return t('update.status.upToDate')
+  return u.enabled===false?t('update.status.readyOff',{version:ver}):t('update.status.ready',{version:ver})
+ }
+ if(u.phase==='error')return updateErrorText(u.error?.code)
+ if(ver){
+  if(u.installMode==='manual')return t('update.status.availableManual',{version:ver})
+  if(!u.enabled)return t('update.status.availableOff',{version:ver})
+  if(u.skipped&&u.skipped===ver)return t('update.status.availableSkipped',{version:ver})
+  return t('update.status.available',{version:ver})
+ }
+ return u.lastChecked>0?t('update.status.upToDate'):t('update.status.idle')
+}
+function shouldShowUpdateSection(){
+ return !!(desktop&&updateState&&updateState.supported&&updateState.installMode!==null)
+}
+function updateSectionHtml(){
+ if(!shouldShowUpdateSection())return ''
+ const u=updateState
+ const busyCheck=updateChecking||u.phase==='checking'||u.phase==='downloading'
+ const statusCls=u.phase==='error'?' is-error':u.phase==='ready'?' is-ready':''
+ const pct=u.phase==='downloading'&&u.progress&&u.progress.total>0?Math.max(0,Math.min(100,Math.round((u.progress.received/u.progress.total)*100))):null
+ const notes=typeof u.latest?.notes==='string'?u.latest.notes.trim():''
+ let extra=''
+ if(u.phase==='ready'&&u.installMode==='exit'&&u.latest?.version){
+  extra='<div class="update-ready-box"><strong>'+escape(t('update.readyHeading',{version:u.latest.version}))+'</strong>'+
+   '<small>'+escape(t('update.readyExitNote'))+'</small>'+
+   (notes?'<small>'+escape(t('update.notesHeading'))+'</small><div class="update-notes">'+escape(notes)+'</div>':'')+'</div>'
+ }else if(u.installMode==='manual'){
+  const link=updateReleaseLink(u)
+  extra='<div class="update-manual"><small>'+escape(t('update.manualNote'))+'</small>'+
+   '<a href="'+escape(link)+'" target="_blank" rel="noreferrer">'+escape(link)+'</a>'+
+   (notes?'<small>'+escape(t('update.notesHeading'))+'</small><div class="update-notes">'+escape(notes)+'</div>':'')+'</div>'
+ }
+ return '<div class="update-section"><h3>'+escape(t('update.heading'))+'</h3>'+
+  (u.lastInstalled?'<div class="update-installed">'+escape(t('update.lastInstalled',{version:u.lastInstalled}))+'</div>':'')+
+  '<div class="update-meta"><span>'+escape(t('update.currentVersion',{version:u.current||''}))+'</span>'+
+  (u.lastChecked>0?'<span>'+escape(t('update.lastChecked',{time:fmt(u.lastChecked)}))+'</span>':'')+'</div>'+
+  '<div class="update-status'+statusCls+'">'+escape(updateStatusText(u))+'</div>'+
+  (pct!==null?'<div class="update-progress" aria-hidden="true"><span style="width:'+pct+'%"></span></div>':'')+
+  extra+
+  '<div class="update-controls">'+
+  '<label class="update-toggle"><input type="checkbox" id="update-enabled"'+(u.enabled?' checked':'')+'><span>'+escape(t('update.autoToggle'))+'</span></label>'+
+  '<button type="button" data-go="updateCheck"'+(busyCheck?' disabled':'')+'>'+escape(busyCheck?t('update.checkingBtn'):t('update.checkBtn'))+'</button>'+
+  '</div><small>'+escape(t('update.autoNote'))+'</small></div>'
+}
+function renderUpdateSection(){
+ const d=$('dialog')
+ if(!d||!d.open||dialogKind!=='permission')return
+ const slot=$('update-section')
+ if(!slot)return
+ const html=updateSectionHtml()
+ if(slot._html!==html){slot._html=html;slot.innerHTML=html}
+}
+function renderUpdateBanner(){
+ const el=$('update-banner')
+ if(!el)return
+ const u=updateState
+ const show=!!(desktop&&u&&u.supported&&u.enabled!==false&&u.phase==='ready'&&!u.busy&&u.latest?.version)
+ if(!show){
+  el.hidden=true
+  if(el._html!==''){el._html='';el.innerHTML=''}
+  return
+ }
+ el.hidden=false
+ const html='<span class="update-banner-text">'+escape(t('update.bannerReady',{version:u.latest.version}))+'</span>'+
+  '<div class="update-banner-actions">'+
+  '<button type="button" data-go="updateQuit" class="primary"'+(updateQuitting?' disabled':'')+'>'+escape(updateQuitting?t('update.quittingBtn'):t('update.quitBtn'))+'</button>'+
+  '<button type="button" data-go="updateDismiss"'+(updateQuitting?' disabled':'')+'>'+escape(t('update.skipBtn'))+'</button>'+
+  '</div>'+
+  (updateBannerError?'<small class="update-banner-error" role="alert">'+escape(updateBannerError)+'</small>':'')
+ if(el._html!==html){el._html=html;el.innerHTML=html}
+}
+function applyUpdateStatus(s){
+ if(!s||typeof s!=='object')return
+ if(s.phase!=='ready'||s.latest?.version!==updateState?.latest?.version)updateBannerError=''
+ updateState=s
+ renderUpdateBanner()
+ renderUpdateSection()
+}
+async function loadUpdateStatus(){
+ if(!desktop||updateStopped)return null
+ try{
+  const s=await rpc({op:'updateStatus'})
+  if(!updateStopped)applyUpdateStatus(s)
+  return s
+ }catch{return null}
+}
+function stopUpdatePolling(){clearTimeout(updatePollTimer);updatePollTimer=null}
+function syncUpdatePolling(){
+ stopUpdatePolling()
+ if(!desktop||updateStopped||document.visibilityState!=='visible')return
+ updatePollTimer=setTimeout(pollUpdateStatus,UPDATE_POLL_MS)
+}
+async function pollUpdateStatus(){
+ updatePollTimer=null
+ if(!desktop||updateStopped||document.visibilityState!=='visible')return
+ await loadUpdateStatus()
+ syncUpdatePolling()
+}
+function teardownUpdatePolling(){updateStopped=true;stopUpdatePolling()}
 function permissionBody(permIndex){
  const langOpts=LANGS.map(l=>'<option value="'+l.id+'"'+(getLang()===l.id?' selected':'')+'>'+escape(l.label)+'</option>').join('')
  return '<label>'+escape(t('settings.language'))+'<select id="lang-select">'+langOpts+'</select></label>'+
   '<small>'+escape(t('settings.languageNote'))+'</small>'+
   choice(t('settings.globalPerm'),'permission',LEVEL_KEYS.map(levelLabel),permIndex)+
-  '<small>'+escape(t('settings.globalPermNote'))+'<br>'+escape(t('settings.globalPermDetail'))+'<br>'+escape(t('perm.boundary'))+' '+escape(t('settings.autoRouteNoDir'))+'</small>'
+  '<small>'+escape(t('settings.globalPermNote'))+'<br>'+escape(t('settings.globalPermDetail'))+'<br>'+escape(t('perm.boundary'))+' '+escape(t('settings.autoRouteNoDir'))+'</small>'+
+  '<div id="update-section"></div>'
 }
 function renderPermissionModal(permIndex){
  const d=$('dialog')
@@ -448,6 +589,7 @@ function renderPermissionModal(permIndex){
  form.innerHTML='<header><h2>'+escape(t('settings.title'))+'</h2>'+btn('close','','close','small','',t('common.close'))+'</header>'+
   permissionBody(permIndex)+
   '<footer>'+extra+btn('close',t('common.cancel'))+'<button class="primary" type="submit">'+escape(t('common.save'))+'</button></footer>'
+ renderUpdateSection()
 }
 function rerenderCurrentView(){
  if($('draft')&&state.thread&&!state.thread.archived)state.thread.draft=$('draft').value
@@ -458,6 +600,7 @@ function rerenderCurrentView(){
  }else{
   render(true)
  }
+ renderUpdateBanner()
  renderOnboard()
 }
 let modelInfo
@@ -638,7 +781,41 @@ async function perform(action,id){
    modal(t('settings.title'),permissionBody(permIndex),async v=>{
       await rpc({op:'setPermission',permission:LEVEL_KEYS[v.permission]});await refresh()
     },t('common.save'),btn('desktopPanel',t('settings.desktopBtn'),'lock','','',t('settings.desktopBtnHint')),'permission')
+    renderUpdateSection()
+    if(desktop)loadUpdateStatus()
     break}
+ case 'updateCheck':{
+   if(!desktop||updateChecking)break
+   updateChecking=true
+   renderUpdateSection()
+   try{
+     const s=await rpc({op:'updateCheck'})
+     applyUpdateStatus(s)
+   }catch(e){fail(e)}
+   finally{updateChecking=false;renderUpdateSection()}
+   break}
+ case 'updateDismiss':{
+   if(!desktop)break
+   try{
+     const s=await rpc({op:'updateDismiss'})
+     updateBannerError=''
+     applyUpdateStatus(s)
+   }catch(e){fail(e)}
+   break}
+ case 'updateQuit':{
+   if(!desktop||updateQuitting)break
+   updateQuitting=true
+   updateBannerError=''
+   renderUpdateBanner()
+   try{
+     if(!window.__TAURI__?.core?.invoke)throw Error('quit_app unavailable')
+     await window.__TAURI__.core.invoke('quit_app')
+   }catch{
+     updateQuitting=false
+     updateBannerError=t('update.quitFailed')
+     renderUpdateBanner()
+   }
+   break}
  case 'desktopPanel':$('dialog').close();await openDesktopPanel();break
  case 'desktopEnable':await openDesktopPanel();break
  case 'desktopStop':case 'desktopResume':{
@@ -839,6 +1016,15 @@ document.addEventListener('change',e=>{
    renderPermissionModal(permIndex)
   }).catch(err=>{el.value=prev;fail(err)})
  }
+ else if(el.id==='update-enabled'){
+  const prev=!!updateState?.enabled,next=el.checked
+  el.disabled=true
+  rpc({op:'updateSetEnabled',enabled:next}).then(s=>{
+   applyUpdateStatus(s)
+  }).catch(err=>{
+   el.checked=prev;el.disabled=false;fail(err)
+  })
+ }
  else if(el.id==='desktop-mode')setDesktopPref({mode:el.value}).then(ok=>{if(!ok&&desktopState)el.value=desktopState.mode})
  else if(el.id==='desktop-risk')setDesktopPref({risk:el.value}).then(ok=>{if(!ok&&desktopState)el.value=desktopState.risk})
  else if(el.id==='desktop-image'){
@@ -859,7 +1045,14 @@ document.addEventListener('visibilitychange',()=>{
   syncDesktopPolling()
   if(desktopAvailable&&desktopState?.risk==='ask'&&state.thread)pollDesktopPending()
  }
+ if(document.visibilityState==='visible'){
+  if(desktop&&!updateStopped)loadUpdateStatus().then(syncUpdatePolling)
+ }else{
+  stopUpdatePolling()
+ }
 })
+window.addEventListener('pagehide',teardownUpdatePolling)
+window.addEventListener('beforeunload',teardownUpdatePolling)
 document.addEventListener('dragstart',e=>{const b=e.target.closest('.card');if(b)e.dataTransfer.setData('text/plain',b.dataset.id)})
 document.addEventListener('dragover',e=>{if(e.target.closest('[data-col]'))e.preventDefault()})
 document.addEventListener('drop',e=>{
