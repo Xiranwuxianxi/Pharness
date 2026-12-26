@@ -1,6 +1,6 @@
 import {test, afterEach} from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtempSync, mkdirSync, readFileSync, rmSync} from 'node:fs'
+import {mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {knowledge} from './knowledge.mjs'
@@ -77,6 +77,20 @@ test('kbUpdate 的 evidence 沿用发布时的 4000 字符限制', () => {
   assert.throws(() => kb.handle({op: 'kbUpdate', id: item.id, evidence: 'x'.repeat(4001)}), /4000/)
   assert.equal(kb.handle({op: 'kbGet', id: item.id}).evidence, '')
   assert.equal(kb.handle({op: 'kbUpdate', id: item.id, evidence: 'x'.repeat(4000)}).evidence.length, 4000)
+})
+
+test('默认 Vault 不可用时服务仍可启动，并在知识库提示手动绑定', () => {
+  const root = tmp()
+  const blocked = join(root, 'not-a-directory'); writeFileSync(blocked, 'x')
+  const kb = open(knowledge(join(root, 'kb.db'), {defaultVault: blocked}))
+  const state = kb.handle({op: 'kbState'})
+  assert.equal(state.vault, '')
+  assert.match(state.vaultNotice || '', /默认笔记目录不可用/)
+  // 手动绑定可用目录后恢复正常。
+  const vault = join(root, 'vault'); mkdirSync(vault)
+  kb.handle({op: 'kbBind', path: vault})
+  assert.equal(kb.handle({op: 'kbState'}).vault, vault)
+  assert.equal(kb.handle({op: 'kbState'}).vaultNotice, undefined)
 })
 
 test('前端 update() 将核验依据随 kbUpdate 一起提交', () => {

@@ -5,6 +5,18 @@ export async function knowledgeView(root,{rpc,escape:e,tell,desktop,seed,tab='li
  const label=(key,title,v='',area=false,placeholder='')=>'<label>'+title+(area?'<textarea id="k-'+key+'" placeholder="'+e(placeholder)+'">'+e(v)+'</textarea>':'<input id="k-'+key+'" value="'+e(v)+'" placeholder="'+e(placeholder)+'">')+'</label>'
  let view=tab,item,image='',query='',filter='全部',topic='',data,agentList,serial=0
   const path=(name,s)=>'<div class="vault"><span>'+name+' · '+e(s||'尚未绑定')+'</span>'+act('bind','选择目录')+'</div>'
+  function askPath(title){
+   return new Promise(resolve=>{
+    const d=document.createElement('dialog')
+    d.innerHTML='<form method="dialog"><h3>'+e(title)+'</h3><label>目录绝对路径<input name="path" required maxlength="4096" autocomplete="off"></label><footer><button type="button" data-cancel>取消</button><button class="primary" type="submit">确定</button></footer></form>'
+    document.body.append(d)
+    const input=d.querySelector('input')
+    d.addEventListener('close',()=>{const v=d.returnValue==='ok'?input.value.trim():'';d.remove();resolve(v)})
+    d.querySelector('[data-cancel]').onclick=()=>d.close('')
+    d.querySelector('form').onsubmit=ev=>{ev.preventDefault();if(!input.value.trim())return;d.close('ok')}
+    d.showModal();input.focus()
+   })
+  }
   const head=(title,info)=>'<h1>'+e(title)+'</h1><small>'+e(info)+'</small>'
   function page(html){root.innerHTML='<div class="kb"><div class="kb-content">'+html+'</div></div>'}
  async function showLibrary(){
@@ -14,7 +26,7 @@ export async function knowledgeView(root,{rpc,escape:e,tell,desktop,seed,tab='li
    data=result
    const topics=[...new Set(data.items.map(t=>t.topic))]
    if(!topics.includes(topic))topic=''
-   page('<div class="top"><div>'+head('个人知识库','把对话、笔记和图片整理成可以反复学习的资料。')+'</div>'+act('new','＋ 新建摘录','primary')+'</div>'+path('Obsidian',data.vault)+
+   page('<div class="top"><div>'+head('个人知识库','把对话、笔记和图片整理成可以反复学习的资料。')+'</div>'+act('new','＋ 新建摘录','primary')+'</div>'+path('Obsidian',data.vault)+(data.vaultNotice?'<p class="vault-notice" role="alert">'+e(data.vaultNotice)+'</p>':'')+
    '<div class="kfilter">'+['全部','待核验','已入库','图片素材'].map(t=>act('filter',t,filter===t?'on':'')).join('')+
    '<select aria-label="分类" id="k-topic"><option value="">所有分类</option>'+topics.map(t=>'<option '+(t===topic?'selected':'')+'>'+e(t)+'</option>').join('')+'</select><input id="k-query" type="search" placeholder="搜索标题、分类和摘要" value="'+e(query)+'"></div><div class="entries"></div>')
    draw()
@@ -72,7 +84,7 @@ export async function knowledgeView(root,{rpc,escape:e,tell,desktop,seed,tab='li
     case 'memory':return showMemory()
     case 'new':return form()
     case 'bind':{
-     const memory=view==='memory';let folder;try{folder=await rpc({op:'pick'})}catch{folder=prompt('请输入已有目录的绝对路径')}
+     const memory=view==='memory';let folder;try{folder=await rpc({op:'pick'})}catch{folder=await askPath('请输入已有目录的绝对路径')}
      if(!folder)return
      await rpc({op:memory?'memoryBind':'kbBind',path:folder})
      return memory?showMemory():showLibrary()

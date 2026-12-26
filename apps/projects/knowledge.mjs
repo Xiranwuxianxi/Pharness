@@ -133,23 +133,28 @@ export function knowledge(file,options={}){
     return row
   }
   const vault=()=>db.prepare('SELECT * FROM kb_vault WHERE id=1').get()
+  let vaultNotice=''
   if(options.defaultVault && !vault()){
     try{
       const current=inspectVault(field(options.defaultVault,4096,true),true)
       db.prepare('INSERT OR IGNORE INTO kb_vault VALUES(1,?,?)').run(current.path,current.identity)
-    } catch(e){db.close();throw e}
+    } catch(e){
+      // 默认目录不可用（例如被符号链接重定向）不应阻止整个服务启动；提示用户手动绑定。
+      vaultNotice='默认笔记目录不可用，请在知识库页面手动选择已有目录。'+String(e?.message||'')
+    }
   }
   function handle(a){
     if(a.op==='kbState'){
       const items=db.prepare(`SELECT id,title,topic,status,substr(text,1,150) AS excerpt,substr(summary,1,250) AS summary,source,
         image<>'' AS hasImage,created FROM kb_items ORDER BY id DESC`).all()
       for(const item of items)item.hasImage=!!item.hasImage
-      return {vault:vault()?.path??'',items}
+      return {vault:vault()?.path??'',items,...(vaultNotice?{vaultNotice}:{})}
     }
     if(a.op==='kbGet')return get(a.id)
     if(a.op==='kbBind'){
       const current=inspectVault(field(a.path,4096,true))
       db.prepare('INSERT OR REPLACE INTO kb_vault VALUES(1,?,?)').run(current.path,current.identity)
+      vaultNotice=''
       return {vault:current.path}
     }
     if(a.op==='kbCapture'){
