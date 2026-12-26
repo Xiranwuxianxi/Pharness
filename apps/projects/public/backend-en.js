@@ -13,6 +13,8 @@ export const BACKEND_EN = {
   '助手需要登录，请先在终端登录：': 'Assistant requires login. Sign in using its terminal CLI: ',
   '助手运行失败：': 'Assistant failed: ',
   'ACP 请求失败：': 'ACP request failed: ',
+  'HTTP 助手请求失败：': 'HTTP assistant request failed: ',
+  'HTTP 助手仅支持文本，请改用图片识别文字': 'HTTP assistants only support text. Please use OCR text extraction instead.',
   'ACP 助手中途退出：': 'ACP assistant exited unexpectedly: ',
   'ACP 未返回会话编号': 'ACP did not return a session ID.',
   'ACP 模型或推理深度不在可选列表中': 'ACP model or reasoning effort is not in the offered choices.',
@@ -25,6 +27,7 @@ export const BACKEND_EN = {
   '助手刚调用失败，请稍后重试或检查登录状态': 'The assistant recently failed. Retry later or check its login status.',
   '只读运行检查发现异常，请核对工作目录和回答': 'Read-only run check found a problem. Review the working directory and answer.',
   '通义千问': 'Qwen Code',
+  '千问办公': 'QwenWork CN',
   'Bot 不存在': 'Bot does not exist.',
   'Bot 名称需为 1 至 80 个字符': 'Bot name must contain 1 to 80 characters.',
   'Bot 指令过长': 'Bot instructions are too long.',
@@ -602,6 +605,9 @@ export const BACKEND_PATTERNS = [
   // knowledge.mjs
   [/^内容不合法或超过 (\d+) 字限制$/, 'Content is invalid or exceeds the $1-character limit.'],
   [/^默认笔记目录不可用，请在知识库页面手动选择已有目录。[\s\S]*$/, 'Default notes directory is unavailable. Please select an existing folder on the Knowledge page.'],
+
+  // assistants-http.mjs
+  [/^HTTP 助手请求失败：([\s\S]*)$/, 'HTTP assistant request failed: $1'],
 
   // gateway.mjs
   [/^模型服务 HTTP (\d+)$/, 'Model service returned HTTP $1.'],

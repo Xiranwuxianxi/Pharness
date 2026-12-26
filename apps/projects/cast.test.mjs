@@ -6,6 +6,8 @@ import {fileURLToPath} from 'node:url'
 import {setTimeout as delay} from 'node:timers/promises'
 import {runProcess, which, newest, launchSpec} from './assistants-process.mjs'
 import {safeError} from './cast-output.mjs'
+import {createServer} from 'node:http'
+import {chatEndpoint} from './assistants-http.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const win = process.platform === 'win32'
@@ -35,7 +37,9 @@ else if(process.env.FIXTURE_MODE==='hang'){
  }else if(kind==='pi')console.log(answer)
  else {
   console.log('progress before JSON')
-  const data=kind==='claude'?{result:answer,is_error:false}:kind==='openclaw'?{final:answer}:{response:answer}
+  const login=kind==='qoder'&&process.env.FIXTURE_MODE==='qoder-login'
+  if(login)console.error('1 warning loading skill configs. Use /skills to see details.')
+  const data=login?{result:'Not logged in · Please run /login',is_error:true}:kind==='claude'||kind==='qoder'?{result:answer,is_error:false}:kind==='openclaw'?{final:answer}:{response:answer}
   console.log(JSON.stringify(data))
  }
 }
@@ -88,7 +92,7 @@ async function fixture(t, members = {}) {
   process.env.PATH = root
   process.env.AGENT_CAST_RETRY_COOLDOWN = '0'
   process.env.PHARNESS_ASSISTANT_TIMEOUT_MS = '5000'
-  for (const key of Object.keys(process.env)) if (key.startsWith('FIXTURE_') || key === 'PHARNESS_DSH' || key === 'PHARNESS_OPENCODE') delete process.env[key]
+  for (const key of Object.keys(process.env)) if (key.startsWith('FIXTURE_') || key === 'PHARNESS_DSH' || key === 'PHARNESS_OPENCODE' || key === 'PHARNESS_QODER') delete process.env[key]
   const cli = join(root, 'fake-cli.mjs'), acp = join(root, 'fake-acp.mjs')
   writeFileSync(cli, cliSource); writeFileSync(acp, acpSource)
   const api = await import('./cast.mjs?fixture=' + crypto.randomUUID())
@@ -159,7 +163,7 @@ test('discovery repairs registered paths, adds known CLI members and preserves s
   assert.equal((await f.api.discover()).agents[0].id,'dsh')
 })
 
-for(const kind of ['claude','codex','agy','zcode','openclaw'])test('CLI '+kind+' keeps arguments, environment, prompt and output cleaning',async t=>{
+for(const kind of ['claude','codex','agy','zcode','openclaw','qoder'])test('CLI '+kind+' keeps arguments, environment, prompt and output cleaning',async t=>{
   const f=await fixture(t,{local:kind})
   const envFile=join(f.root,'member.env')
   writeFileSync(envFile,'# ignored\nexport FIXTURE_VALUE="value from file"\nPHARNESS_CHAT=stale\n')
@@ -182,8 +186,60 @@ for(const kind of ['claude','codex','agy','zcode','openclaw'])test('CLI '+kind+'
     assert.ok(record.args.includes(win?'bypassPermissions':'acceptEdits'))
   }else if(kind==='agy')assert.ok(record.args.includes('--print-timeout'))
   else if(kind==='zcode')assert.ok(record.args.includes('--cwd'))
+  else if(kind==='qoder'){
+    assert.deepEqual(record.args.slice(0,4),['-p','--output-format','json','--no-session-persistence'])
+    assert.equal(record.args[record.args.indexOf('-m')+1],'fixture-model')
+    assert.equal(record.args[record.args.indexOf('--reasoning-effort')+1],'high')
+    assert.ok(record.args.includes(win?'bypass_permissions':'accept_edits'))
+  }
   else assert.deepEqual(record.args.slice(0,4),['agent','exec','--message-file','-'])
 })
+
+test('qoder not-logged-in result rejects with a login message and leaves tested unset',async t=>{
+  const f=await fixture(t,{local:'qoder'})
+  process.env.FIXTURE_MODE='qoder-login'
+  await assert.rejects(f.api.ask('local','q'),e=>{
+    assert.match(e.message,/助手需要登录/)
+    assert.match(e.message,/Not logged in/)
+    return true
+  })
+  assert.ok(!JSON.parse(readFileSync(f.api.config)).tested.local?.answers)
+})
+
+test('discover registers qwenwork from PATH and preserves a usable manual qoder member',async t=>{
+  const f=await fixture(t)
+  const entry=join(f.root,win?'qoderclicn.cmd':'qoderclicn')
+  writeFileSync(entry,win?'@echo off\r\n':'#!/bin/sh\n');chmodSync(entry,0o755)
+  const {agents,notices}=await f.api.discover()
+  assert.deepEqual(notices,[])
+  assert.deepEqual(agents.find(a=>a.id==='qwenwork'),{id:'qwenwork',label:'千问办公',mode:'qoder'})
+  const cfg=JSON.parse(readFileSync(f.api.config))
+  assert.equal(cfg.members.qwenwork.kind,'qoder')
+  assert.equal(realpathSync.native(cfg.members.qwenwork.cmd[0]),realpathSync.native(entry))
+  f.configure({qwenwork:{kind:'qoder',cmd:[process.execPath,f.cli,'qoder'],model:'saved-model',effort:'high'}})
+  await f.api.discover()
+  const kept=JSON.parse(readFileSync(f.api.config))
+  assert.deepEqual(kept.members.qwenwork.cmd,[process.execPath,f.cli,'qoder'])
+  assert.equal(kept.members.qwenwork.model,'saved-model')
+  assert.equal(kept.members.qwenwork.effort,'high')
+})
+
+test('PHARNESS_QODER repairs an unusable qwenwork command and keeps usable ones',{skip:!win},async t=>{
+  const f=await fixture(t)
+  const exe=join(f.root,'qoder-custom.exe');writeFileSync(exe,'')
+  process.env.PHARNESS_QODER=exe
+  f.configure({qwenwork:{kind:'qoder',cmd:['missing-program'],model:'saved-model'}})
+  await f.api.discover()
+  let cfg=JSON.parse(readFileSync(f.api.config))
+  assert.deepEqual(cfg.members.qwenwork.cmd,[exe])
+  assert.equal(cfg.members.qwenwork.kind,'qoder')
+  assert.equal(cfg.members.qwenwork.model,'saved-model')
+  f.configure({qwenwork:{kind:'qoder',cmd:[process.execPath,f.cli,'qoder']}})
+  await f.api.discover()
+  cfg=JSON.parse(readFileSync(f.api.config))
+  assert.deepEqual(cfg.members.qwenwork.cmd,[process.execPath,f.cli,'qoder'])
+})
+
 
 test('Codex accepts a final answer file on nonzero exit and falls back to stdout',async t=>{
   const f=await fixture(t,{codex:'codex'})
@@ -347,4 +403,168 @@ test('ask validates text and attachment types before launching',async t=>{
   await assert.rejects(f.api.ask('claude','q','data:text/plain;base64,eA=='),/图片格式/)
   assert.equal(existsSync(f.record),false)
   assert.equal(safeError({code:'ETIMEDOUT',message:'timeout'}),'timeout')
+})
+
+// A local OpenAI-compatible endpoint. Each request is recorded and handed to the test's handler.
+async function endpoint(t, handler) {
+  const requests = []
+  const server = createServer((req, res) => {
+    let body = ''
+    req.setEncoding('utf8')
+    req.on('data', chunk => { body += chunk })
+    req.on('end', () => {
+      const request = {method:req.method,url:req.url,headers:req.headers,body:body?JSON.parse(body):null}
+      requests.push(request); handler(request, res)
+    })
+  })
+  await new Promise(done => server.listen(0, '127.0.0.1', done))
+  t.after(() => new Promise(done => {server.closeAllConnections(); server.close(() => done())}))
+  return {url:'http://127.0.0.1:'+server.address().port+'/v1',requests}
+}
+const reply = (res, status, data) => {res.writeHead(status,{'Content-Type':'application/json'}); res.end(JSON.stringify(data))}
+const httpAnswer = (request, res) => reply(res, 200, {choices:[{message:{role:'assistant',content:'HTTP answer\n\n[session id: fake]'}}]})
+function noKeys() {for (const key of ['OPENAI_API_KEY','API_KEY','FIXTURE_HTTP_KEY']) delete process.env[key]}
+
+test('HTTP members call /chat/completions with the env_file key, model, task and context',async t=>{
+  const f=await fixture(t)
+  noKeys()
+  const server=await endpoint(t,httpAnswer)
+  const key='sk-fixturehttpkey0123456789abcdef'
+  const envFile=join(f.root,'member.env')
+  writeFileSync(envFile,'FIXTURE_HTTP_KEY="'+key+'"\n')
+  process.env.OPENAI_API_KEY='sk-outerkeyshouldnotbeused0123'
+  f.configure({buddy:{kind:'http',url:server.url+'/',model:'fixture-model',key_env:'FIXTURE_HTTP_KEY',env_file:envFile,short:'Buddy',label:'Buddy (gateway)'}})
+  const {agents,notices}=await f.api.discover()
+  assert.deepEqual(notices,[])
+  assert.deepEqual(agents,[{id:'buddy',label:'Buddy',mode:'http'}])
+  const work=join(f.root,'work');mkdirSync(work)
+  assert.equal(await f.api.ask('buddy','question text','',work,{chat:5,context:{summary:'past summary'}}),'HTTP answer')
+  assert.equal(server.requests.length,1)
+  const [request]=server.requests
+  assert.equal(request.method,'POST')
+  assert.equal(request.url,'/v1/chat/completions')
+  assert.equal(request.headers.authorization,'Bearer '+key)
+  assert.match(request.headers['content-type'],/application\/json/)
+  assert.equal(request.body.model,'fixture-model')
+  assert.equal(request.body.stream,false)
+  assert.equal(request.body.max_tokens,4096)
+  assert.deepEqual(request.body.messages.map(m=>m.role),['system','user'])
+  assert.match(request.body.messages[0].content,/no file or command tools/)
+  const prompt=request.body.messages[1].content
+  assert.match(prompt,/question text/);assert.match(prompt,/past summary/)
+  assert.match(prompt,/This HTTP assistant has no file or command tools/)
+  assert.doesNotMatch(prompt,/you may read files and run commands|Project directory/)
+  assert.ok(!prompt.includes(work),'the real directory is never sent to a remote endpoint')
+  assert.equal(JSON.parse(readFileSync(f.api.config)).tested.buddy.answers,true)
+  await assert.rejects(f.api.ask('buddy','q','data:image/png;base64,eA=='),/仅支持文本/)
+  assert.equal(server.requests.length,1)
+  assert.doesNotMatch(readFileSync(join(here,'assistants-http.mjs'),'utf8'),/child_process|startProcess|runProcess/)
+})
+
+test('HTTP members work without a key, fall back to OPENAI_API_KEY then API_KEY, and cap max_tokens',async t=>{
+  const f=await fixture(t)
+  noKeys()
+  let content='plain answer'
+  const server=await endpoint(t,(request,res)=>reply(res,200,content===null?{choices:[{text:'legacy text'}]}:{choices:[{message:{content}}]}))
+  f.configure({local:{kind:'http',url:server.url+'/chat/completions',model:'m',cmd:[],max_tokens:99999}})
+  assert.equal(await f.api.ask('local','q'),'plain answer')
+  assert.equal(server.requests[0].url,'/v1/chat/completions')
+  assert.equal(server.requests[0].headers.authorization,undefined)
+  assert.equal(server.requests[0].body.max_tokens,8192)
+  process.env.API_KEY='api-key-fallback'
+  await f.api.ask('local','q')
+  assert.equal(server.requests[1].headers.authorization,'Bearer api-key-fallback')
+  process.env.OPENAI_API_KEY='openai-key-first'
+  await f.api.ask('local','q')
+  assert.equal(server.requests[2].headers.authorization,'Bearer openai-key-first')
+  content=null
+  assert.equal(await f.api.ask('local','q'),'legacy text')
+  content='  '
+  await assert.rejects(f.api.ask('local','q'),/未返回有效结果/)
+})
+
+test('HTTP 401 errors stay readable and never reveal the key or request headers',async t=>{
+  const f=await fixture(t)
+  noKeys()
+  const key='sk-fixturesecretvalue0123456789'
+  process.env.FIXTURE_HTTP_KEY=key
+  const server=await endpoint(t,(request,res)=>reply(res,401,{error:{message:'Incorrect API key provided: '+key+' (Authorization: Bearer '+key+')',type:'invalid_request_error'}}))
+  f.configure({buddy:{kind:'http',url:server.url,model:'m',key_env:'FIXTURE_HTTP_KEY'}})
+  await assert.rejects(f.api.ask('buddy','q'),e=>{
+    assert.match(e.message,/^HTTP 助手请求失败：HTTP 401/)
+    assert.match(e.message,/API key/)
+    assert.ok(!e.message.includes(key));assert.ok(!e.message.includes('fixturesecret'))
+    assert.ok(Array.from(e.message).length<=400)
+    return true
+  })
+  assert.equal(server.requests[0].headers.authorization,'Bearer '+key)
+  assert.ok(!readFileSync(join(dirname(f.api.config),'state.json'),'utf8').includes(key))
+})
+
+test('HTTP configuration and endpoint validation reject unsafe or incomplete members',async t=>{
+  const f=await fixture(t)
+  for(const member of [
+    {kind:'http',model:'m'},
+    {kind:'http',url:'https://example.com/v1'},
+    {kind:'http',url:'https://example.com/v1',model:'  '},
+    {kind:'http',url:'not a url secret-value',model:'m'},
+    {kind:'http',url:'ftp://example.com/v1',model:'m'},
+    {kind:'http',url:'http://example.com/v1',model:'m'},
+    {kind:'http',url:'https://user:secret-value@example.com/v1',model:'m'},
+    {kind:'http',url:'https://example.com/v1?key=secret-value',model:'m'},
+    {kind:'http',url:'https://example.com/v1#secret-value',model:'m'},
+    {kind:'http',url:'https://example.com/v1',model:'m',cmd:['']},
+    {kind:'http',url:'https://example.com/v1',model:'m',key_env:'BAD NAME'}
+  ]){
+    f.configure({bad:member})
+    const {agents,notices}=await f.api.discover()
+    assert.match(notices.join(),/配置格式无效/,JSON.stringify(member))
+    assert.ok(!notices.join().includes('secret-value'))
+    assert.ok(!agents.some(a=>a.id==='bad'))
+  }
+  assert.equal(chatEndpoint('https://dashscope.aliyuncs.com/compatible-mode/v1/'),'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions')
+  assert.equal(chatEndpoint('https://example.com/v1/chat/completions'),'https://example.com/v1/chat/completions')
+  assert.equal(chatEndpoint('http://localhost:18765/v1'),'http://localhost:18765/v1/chat/completions')
+  assert.equal(chatEndpoint('http://[::1]:18765/v1'),'http://[::1]:18765/v1/chat/completions')
+  assert.throws(()=>chatEndpoint('http://192.168.1.2/v1'),/HTTPS 或本机回环/)
+  assert.throws(()=>chatEndpoint('https://a:b@example.com'),/密钥栏/)
+  assert.throws(()=>chatEndpoint(''),/完整的 API 基础地址/)
+})
+
+test('discovery never rewrites an HTTP member that reuses a registered id',async t=>{
+  const f=await fixture(t)
+  noKeys()
+  const server=await endpoint(t,httpAnswer)
+  for(const name of ['kimi','dsh']){
+    const entry=join(f.root,win?name+'.cmd':name)
+    writeFileSync(entry,win?'@echo off\r\n':'#!/bin/sh\n');chmodSync(entry,0o755)
+  }
+  process.env.PHARNESS_DSH=join(f.root,win?'dsh.cmd':'dsh')
+  const members={kimi:{kind:'http',url:server.url,model:'kimi-model'},dsh:{kind:'http',url:server.url,model:'dsh-model',short:'DS'}}
+  f.configure(members)
+  const {agents,notices}=await f.api.discover()
+  assert.deepEqual(notices,[])
+  assert.deepEqual(JSON.parse(readFileSync(f.api.config)).members,members)
+  assert.deepEqual(agents.find(a=>a.id==='kimi'),{id:'kimi',label:'kimi',mode:'http'})
+  assert.equal(agents.find(a=>a.id==='dsh').mode,'http')
+  assert.equal(await f.api.ask('kimi','q'),'HTTP answer')
+  assert.equal(server.requests[0].body.model,'kimi-model')
+})
+
+test('HTTP members time out and honour AbortSignal cancellation',async t=>{
+  const f=await fixture(t)
+  noKeys()
+  const server=await endpoint(t,()=>{})
+  f.configure({slow:{kind:'http',url:server.url,model:'m'}})
+  process.env.PHARNESS_ASSISTANT_TIMEOUT_MS='300'
+  await assert.rejects(f.api.ask('slow','q'),/超时/)
+  process.env.PHARNESS_ASSISTANT_TIMEOUT_MS='5000'
+  const controller=new AbortController()
+  const rejected=assert.rejects(f.api.ask('slow','q','','',{signal:controller.signal}),/取消/)
+  await waitFor(()=>server.requests.length===2)
+  controller.abort()
+  await rejected
+  const ready=new AbortController();ready.abort()
+  await assert.rejects(f.api.ask('slow','q','','',{signal:ready.signal}),/取消/)
+  assert.equal(server.requests.length,2)
 })

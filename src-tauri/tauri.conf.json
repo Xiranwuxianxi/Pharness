@@ -37,6 +37,7 @@
       "../apps/projects/cast.mjs": "apps/projects/cast.mjs",
       "../apps/projects/assistants-process.mjs": "apps/projects/assistants-process.mjs",
       "../apps/projects/assistants-acp.mjs": "apps/projects/assistants-acp.mjs",
+      "../apps/projects/assistants-http.mjs": "apps/projects/assistants-http.mjs",
       "../apps/projects/service.mjs": "apps/projects/service.mjs",
       "../vendor/agent-cast/": "vendor/agent-cast/",
       "runtime/": "runtime/",

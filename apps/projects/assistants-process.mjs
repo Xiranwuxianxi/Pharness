@@ -196,6 +196,11 @@ export async function callCli({member, cwd, prompt, env, timeoutMs, signal, scra
       if (effort) args.push('--effort', effort)
       if (win) args.push('--permission-mode', 'bypassPermissions')
       else args.push('--permission-mode', 'acceptEdits', '--settings', JSON.stringify({sandbox: {enabled: true, autoAllowBashIfSandboxed: true}}))
+    } else if (kind === 'qoder') {
+      args.push('-p', '--output-format', 'json', '--no-session-persistence')
+      if (model) args.push('-m', model)
+      if (effort) args.push('--reasoning-effort', effort)
+      args.push('--permission-mode', win ? 'bypass_permissions' : 'accept_edits')
     } else if (kind === 'agy') {
       input = ''; args.push('-p', cliPrompt, '--output-format', 'json', '--print-timeout', Math.max(1, Math.floor(timeoutMs / 60000)) + 'm')
       if (model) args.push('--model', model)
@@ -218,10 +223,12 @@ export async function callCli({member, cwd, prompt, env, timeoutMs, signal, scra
     const hasFileAnswer = Boolean(answer.trim())
     if (kind === 'codex' && !hasFileAnswer) answer = result.stdout
     if (kind === 'claude') answer = data.is_error ? '' : data.result
+    if (kind === 'qoder') answer = data.is_error || /Not logged in|Please run \/login/i.test(String(data.result ?? '')) ? '' : data.result
     if (kind === 'agy' || kind === 'zcode') answer = data.response
     if (kind === 'openclaw') answer = data.final
     if (typeof answer !== 'string' || !answer.trim() || (kind === 'codex' && result.code !== 0 && !hasFileAnswer)) {
-      const raw = String(result.stderr || data.error?.message || data.error || data.result || result.stdout || '助手未返回有效结果，请检查本机助手状态。')
+      const qoderResult = kind === 'qoder' && typeof data.result === 'string' && data.result.trim() ? data.result : ''
+      const raw = String(qoderResult || result.stderr || data.error?.message || data.error || data.result || result.stdout || '助手未返回有效结果，请检查本机助手状态。')
       const detail = safeError(raw.slice(0, 2048) + (raw.length > 2048 ? '\n' + raw.slice(-2048) : ''))
       throw Error((AUTH_RE.test(detail) ? '助手需要登录，请先在终端登录：' : '助手运行失败：') + detail)
     }

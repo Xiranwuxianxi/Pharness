@@ -7,8 +7,9 @@ import {storagePath} from './store.mjs'
 import {PARTNER_GUIDE} from './context.mjs'
 import {which,newest,win,resolveCommand,runProcess,memberEnv,callCli} from './assistants-process.mjs'
 import {callAcp} from './assistants-acp.mjs'
+import {callHttp,chatEndpoint} from './assistants-http.mjs'
 export const config=join(dirname(storagePath()),'agents','config.json')
-const kinds=new Set(['codex','claude','agy','zcode','openclaw','acp'])
+const kinds=new Set(['codex','claude','agy','zcode','openclaw','acp','http','qoder'])
 // Keep the established member ids and command-line entry points, without running a scanner.
 const registry=[
  ['codex','GPT','codex',['codex'],['/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex','~/AppData/Roaming/npm/codex.cmd'],[],['login']],
@@ -25,7 +26,8 @@ const registry=[
  ['codebuddy','CodeBuddy','acp',['codebuddy','cbc'],[],['--acp']],
  ['qwen','通义千问','acp',['qwen'],[],['--acp']],
  ['kimi','Kimi Code','acp',['kimi'],[],['acp'],['login']],
- ['minimax','MiniMax','acp',['mcode'],[],['acp'],['login']]
+ ['minimax','MiniMax','acp',['mcode'],[],['acp'],['login']],
+ ['qwenwork','千问办公','qoder',['qoderclicn'],[],[]]
 ]
 function loadConfig(){
  if(!existsSync(config))return {members:{},tested:{},scenes:{}}
@@ -33,9 +35,18 @@ function loadConfig(){
  try{data=JSON.parse(readFileSync(config,'utf8'))}catch{throw Error('助手配置无法读取，请检查 config.json')}
  if(!data||typeof data!=='object'||!data.members||Array.isArray(data.members)||typeof data.members!=='object')throw Error('助手配置格式无效，请检查 config.json')
  for(const [id,m] of Object.entries(data.members)){
-   if(!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(id)||!m||!kinds.has(m.kind)||!Array.isArray(m.cmd)||!m.cmd.length||m.cmd.some(x=>typeof x!=='string'||!x))throw Error('助手配置格式无效，请检查 config.json')
+   if(!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(id)||!m||!kinds.has(m.kind)||!validMember(m))throw Error('助手配置格式无效，请检查 config.json')
  }
  return {...data,tested:data.tested||{},scenes:data.scenes||{}}
+}
+// HTTP members call an OpenAI-compatible endpoint directly, so they need a URL and model instead of a command.
+function validMember(m){
+ const commands=cmd=>Array.isArray(cmd)&&cmd.every(x=>typeof x==='string'&&x)
+ if(m.kind!=='http')return commands(m.cmd)&&m.cmd.length>0
+ if(m.cmd!==undefined&&!commands(m.cmd))return false
+ if(typeof m.url!=='string'||typeof m.model!=='string'||!m.model.trim())return false
+ if(m.key_env!==undefined&&(typeof m.key_env!=='string'||!/^[A-Za-z_]\w*$/.test(m.key_env)))return false
+ try{chatEndpoint(m.url);return true}catch{return false}
 }
 function saveConfig(data){
  const dir=dirname(config)
@@ -65,6 +76,7 @@ export async function discover(){
     data=loadConfig()
     let changed=false
     for(const [id,short,kind,find,paths=[],args=[],login=[]] of registry){
+      if(data.members[id]?.kind==='http')continue
       const file=find.map(n=>which(n)).find(Boolean)||paths.map(newest).find(Boolean)
       if(!file)continue
       let usable=false
@@ -78,19 +90,21 @@ export async function discover(){
       const versions=existsSync(cli)?readdirSync(cli).sort((a,b)=>b.localeCompare(a,'en',{numeric:true})):[]
       const targets=[
         ['dsh',[process.env.PHARNESS_DSH,which('dsh'),join(local,'Programs/DeepSeek Harness/resources/runtime/cli/bin/dsh.cmd')],'--profile','acp'],
-        ['opencode',[process.env.PHARNESS_OPENCODE,which('opencode-cli')||which('opencode'),...versions.map(x=>join(cli,x,'opencode-cli.exe'))],'acp']
+        ['opencode',[process.env.PHARNESS_OPENCODE,which('opencode-cli')||which('opencode'),...versions.map(x=>join(cli,x,'opencode-cli.exe'))],'acp'],
+        ['qwenwork',[process.env.PHARNESS_QODER,which('qoderclicn')]]
       ]
       for(const [id,paths,...args] of targets){
+        if(data.members[id]?.kind==='http')continue
         const file=paths.find(x=>x&&existsSync(x))
         let usable=false
         try{resolveCommand(data.members[id]?.cmd);usable=true}catch{}
-        if(file&&!usable){data.members[id]={...data.members[id],kind:'acp',cmd:[file,...args]};changed=true}
+        if(file&&!usable){data.members[id]={...data.members[id],kind:id==='qwenwork'?'qoder':'acp',cmd:[file,...args]};changed=true}
       }
     }
     if(changed)saveConfig(data)
  }catch(e){notices.push(safeError(e))}
  const members=data.members
- const agents=Object.entries(members).map(([id,m])=>({id,label:({dsh:'DeepSeek Harness',opencode:'OpenCode',antigravity:'Gemini · Antigravity'})[id]||m.short||id,mode:m.kind}))
+ const agents=Object.entries(members).map(([id,m])=>({id,label:({dsh:'DeepSeek Harness',opencode:'OpenCode',antigravity:'Gemini · Antigravity',qwenwork:'千问办公'})[id]||m.short||id,mode:m.kind}))
  if(!members.pi&&piArgs())agents.push({id:'pi-direct',label:'Pi',mode:'CLI'})
  if(!agents.length)notices.push('未找到已配置的本机助手，请安装助手 CLI 后重新扫描')
  lastAgents=agents
@@ -201,7 +215,11 @@ export async function ask(id,text,image='',dir='',meta={}){
    const timeoutMs=Number(process.env.PHARNESS_ASSISTANT_TIMEOUT_MS||120000)
    if(!Number.isFinite(timeoutMs)||timeoutMs<=0||timeoutMs>2147483647)throw Error('助手超时配置无效')
    const env=castEnv(meta)
-   job=prepare(id,promptWithContext(text,meta.context),image,dir)
+   const data=id==='pi-direct'?null:loadConfig(),saved=data?.members[id]
+   const http=saved?.kind==='http'
+   if(http&&image)throw Error('HTTP 助手仅支持文本，请改用图片识别文字')
+   // HTTP members have no tools, so they always get an isolated empty directory and never see the user's path.
+   job=prepare(id,promptWithContext(text,meta.context),image,http?'':dir)
    if(id==='pi-direct'){
      const cmd=piArgs()
      if(!cmd)throw Error('找不到助手程序，请重新扫描本机助手')
@@ -209,7 +227,6 @@ export async function ask(id,text,image='',dir='',meta={}){
      if(result.code!==0)throw Object.assign(Error('助手运行失败：'),result)
      return cleanAnswer(result.stdout)
    }
-   const data=loadConfig(),saved=data.members[id]
    if(!saved)throw Error('助手未配置，请重新扫描本机助手')
    if(data.tested[id]&&!data.tested[id].answers)throw Error('助手上次检查未通过，请修复后重新测试')
    const previous=loadState().failed?.[id]
@@ -219,12 +236,16 @@ export async function ask(id,text,image='',dir='',meta={}){
    const member={...saved,model:own.model||saved.model||'',effort:own.effort||saved.effort||'',firm:Boolean(own.effort||saved.effort)}
    const childEnv=memberEnv(member,env)
    // This is the old ask scene's read-only policy and one-shot task framing.
-   const prompt=['[Runtime constraints] Read only: you may read files and run commands to inspect the current state. Do not modify files, commit, push, change external state, or delegate to another assistant.',
+   const prompt=[http
+       ?'[Runtime constraints] Read only. This HTTP assistant has no file or command tools; answer only from the provided task and context. Do not claim to have read files or run commands, and do not delegate to another assistant.'
+       :'[Runtime constraints] Read only: you may read files and run commands to inspect the current state. Do not modify files, commit, push, change external state, or delegate to another assistant.',
      'Another assistant is asking on behalf of the user. Answer directly. Mark facts as checked or inferred; state uncertainty and do not invent facts. Put the answer in your final reply.',
-     'Project directory: '+job.workspace,'Task:\n'+job.text].join('\n\n')
+     ...(http?[]:['Project directory: '+job.workspace]),'Task:\n'+job.text].join('\n\n')
    const before=snapshot(job.workspace)
    dispatched=true
-   const got=member.kind==='acp'
+   const got=http
+     ?await callHttp({member,env:childEnv,prompt,timeoutMs,signal:meta.signal})
+     :member.kind==='acp'
      ?await callAcp({cmd:member.cmd,model:member.model,effort:member.effort,firm:member.firm,env:childEnv,cwd:job.workspace,prompt,timeoutMs,signal:meta.signal})
      :await callCli({member,env:childEnv,cwd:job.workspace,prompt,timeoutMs,signal:meta.signal,scratch:dirname(job.task)})
    const answer=cleanAnswer(got.answer)

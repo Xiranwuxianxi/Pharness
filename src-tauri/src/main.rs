@@ -16,9 +16,10 @@ use std::{
 use tauri::Manager;
 
 const GONE: &str = "服务已退出，请检查运行环境";
-const ASSISTANT_MODULES: [&str; 2] = [
+const ASSISTANT_MODULES: [&str; 3] = [
     "apps/projects/assistants-process.mjs",
     "apps/projects/assistants-acp.mjs",
+    "apps/projects/assistants-http.mjs",
 ];
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
