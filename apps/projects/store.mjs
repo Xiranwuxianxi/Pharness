@@ -23,7 +23,11 @@ function canonical(path){
 }
 // PID 会被操作系统复用：kill(pid,0) 成功不代表进程还是原来的所有者。
 // 用进程启动时间辅助判断；取不到（平台不支持、进程已退出、解析失败）一律返回 null，调用方不得猜测。
+// 返回值只要求能与同一平台上同一来源的结果相减比较：Linux 为 boot_id 哈希 * 2^40 + 开机后毫秒数
+// （不依赖墙上时钟，系统时钟跳变不会改变它；重启后 boot_id 哈希不同，旧记录必然对不上），
+// macOS / Windows 为进程创建时间（毫秒时间戳，由系统保留创建时的值，不随之后时钟调整变化）。
 const PID_REUSE_TOLERANCE_MS=5000
+const LINUX_MS_SPAN=2**40
 export function processStartMs(pid){
  if(!Number.isSafeInteger(pid)||pid<=0)return null
  try{
@@ -33,16 +37,20 @@ export function processStartMs(pid){
    const end=stat.lastIndexOf(')')
    if(end<0)return null
    const starttime=Number(stat.slice(end+2).split(' ')[19])
-   if(!Number.isFinite(starttime))return null
-   const btimeLine=readFileSync('/proc/stat','utf8').split('\n').find(l=>l.startsWith('btime '))
-   const btime=Number(btimeLine?.split(' ')[1])
-   if(!Number.isFinite(btime))return null
-   // Linux USER_HZ 恒为 100。
-   return btime*1000+Math.round(starttime*1000/100)
+   if(!Number.isFinite(starttime)||starttime<0)return null
+   // Linux USER_HZ 恒为 100：starttime 的单位是 10ms。
+   const uptimeMs=Math.round(starttime*10)
+   if(uptimeMs>=LINUX_MS_SPAN)return null
+   const bootId=readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim()
+   if(!bootId)return null
+   let hash=0
+   for(let i=0;i<bootId.length;i++)hash=(hash*31+bootId.charCodeAt(i))>>>0
+   return (hash%4096)*LINUX_MS_SPAN+uptimeMs
   }
   if(process.platform==='darwin'){
-   const out=execFileSync('ps',['-p',String(pid),'-o','lstart='],{encoding:'utf8',env:{...process.env,LC_ALL:'C'},timeout:2000,windowsHide:true})
-   const ms=Date.parse(out.trim())
+   // 用 UTC 输出并按 UTC 解析，避免本地时区夏令时切换导致同一进程的启动时间被解析成相差一小时。
+   const out=execFileSync('ps',['-p',String(pid),'-o','lstart='],{encoding:'utf8',env:{...process.env,LC_ALL:'C',TZ:'UTC'},timeout:2000,windowsHide:true})
+   const ms=Date.parse(out.trim()+' UTC')
    return Number.isFinite(ms)?ms:null
   }
   if(process.platform==='win32'){
@@ -55,10 +63,24 @@ export function processStartMs(pid){
   return null
  }catch{return null}
 }
+// 本进程启动标识按 pidStart 的来源惰性计算：写入 owner_start 与比较本进程自身的 owner_start 用同一个值；
+// 同一进程内同一 pidStart 只计算一次，避免 Windows 上每次创建存储都起 PowerShell。
+const selfStartCache=new WeakMap()
+function selfStart(pidStart,now){
+ if(now)return now()
+ if(!selfStartCache.has(pidStart)){
+  const value=pidStart(process.pid)
+  selfStartCache.set(pidStart,value??Math.round(Date.now()-process.uptime()*1000))
+ }
+ return selfStartCache.get(pidStart)
+}
 export function openStore(file,initial,options={}){
  const pidStart=options.pidStart??processStartMs
- // 本进程启动时间只取一次，begin 写入 pending_jobs 时复用。
- const ownerStart=(options.now??(()=>Math.round(Date.now()-process.uptime()*1000)))()
+ let ownerStart=null,ownerStartReady=false
+ const myStart=()=>{
+  if(!ownerStartReady){ownerStart=selfStart(pidStart,options.now);ownerStartReady=true}
+  return ownerStart
+ }
  if(file!==':memory:')mkdirSync(dirname(file),{recursive:true,mode:0o700})
  const db=new DatabaseSync(file)
  const version=db.prepare('PRAGMA user_version').get().user_version
@@ -218,7 +240,7 @@ export function openStore(file,initial,options={}){
  for(const job of all('SELECT message,owner_pid,owner_start FROM pending_jobs')){
    try{
      if(job.owner_pid===process.pid){
-       if(job.owner_start!=null&&Math.abs(job.owner_start-ownerStart)>PID_REUSE_TOLERANCE_MS)stale.push(job.message)
+       if(job.owner_start!=null&&Math.abs(job.owner_start-myStart())>PID_REUSE_TOLERANCE_MS)stale.push(job.message)
        continue
      }
      let gone=false
@@ -243,7 +265,7 @@ export function openStore(file,initial,options={}){
      required(text,16000)
      call({op:'message',project:p,chat:c,text})
      const id=run("INSERT INTO messages(chat,role,body,created) VALUES(?,'pending',?,?)",c,agent,Date.now()).lastInsertRowid
-     run('INSERT INTO pending_jobs(message,owner_pid,owner_start) VALUES(?,?,?)',id,process.pid,ownerStart)
+     run('INSERT INTO pending_jobs(message,owner_pid,owner_start) VALUES(?,?,?)',id,process.pid,myStart())
      return id
    })
    owned.add(id)

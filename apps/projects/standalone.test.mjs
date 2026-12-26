@@ -193,8 +193,9 @@ test('begin 写入 owner_start：非空且与本进程真实启动时间一致',
  assert.equal(row.owner_pid,process.pid)
  assert.ok(row.owner_start!=null)
  const real=processStartMs(process.pid)
- // 本机取不到真实启动时间时退化为只断言非空。
- if(real!=null)assert.ok(Math.abs(row.owner_start-real)<=5000)
+ // 三平台（Windows / Linux / macOS）都必须能读取本进程启动时间，不允许静默返回 null 让断言失效。
+ assert.ok(real!=null,'当前平台应能读取本进程启动时间')
+ assert.ok(Math.abs(row.owner_start-real)<=5000)
  f.db.finish(null,sa,id,'dsh','答')
 })
 
@@ -203,7 +204,8 @@ test('PID 被复用：owner_start 与现进程启动时间相差过大时中断 
  const child=liveChild(t)
  const sa=f.call('newStandalone')
  f.close()
- const real=processStartMs(child.pid)??Date.now()
+ const real=processStartMs(child.pid)
+ assert.ok(real!=null,'当前平台应能读取子进程启动时间')
  // 记录的是“原所有者”的启动时间（假值，比该 PID 现在的进程早 1 小时）；
  // pidStart 注入该 PID 现在的真实启动时间，相差超过容差 → 判定 PID 被复用。
  const fake=real-3600_000
@@ -225,7 +227,8 @@ test('PID 仍属原进程：owner_start 与现进程启动时间接近时保留 
  const child=liveChild(t)
  const sa=f.call('newStandalone')
  f.close()
- const real=processStartMs(child.pid)??Date.now()
+ const real=processStartMs(child.pid)
+ assert.ok(real!=null,'当前平台应能读取子进程启动时间')
  const id=seedForeignPending(f.file,sa,child.pid,real)
  const db=openStore(f.file,undefined,{pidStart:pid=>pid===child.pid?real:processStartMs(pid)})
  try{
