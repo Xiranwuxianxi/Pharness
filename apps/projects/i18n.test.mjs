@@ -639,6 +639,13 @@ const ALLOW = new Map([
   ['新对话', 'store.mjs: default chat title data'],
   ['分支 · ', 'store.mjs: forked chat title prefix data'],
 
+  // context.mjs: summary section heading data (English headings are built separately in SUMMARY_SECTIONS)
+  ['目标', 'context.mjs: summary section heading data'],
+  ['已定决定', 'context.mjs: summary section heading data'],
+  ['关键事实', 'context.mjs: summary section heading data'],
+  ['待办', 'context.mjs: summary section heading data'],
+  ['用户偏好', 'context.mjs: summary section heading data'],
+
   // schedule.mjs: Chinese description templates and unit labels built only when lang is zh (English built separately)
   ['分钟', 'schedule.mjs: zh description unit label (English labels are built separately in describeSchedule)'],
   ['小时', 'schedule.mjs: zh description unit label (English labels are built separately in describeSchedule)'],

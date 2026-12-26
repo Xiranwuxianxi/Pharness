@@ -488,6 +488,14 @@ export const BACKEND_EN = {
   '语言参数必须是字符串，例如 zh 或 en':
     'Language parameter must be a string, for example zh or en.',
 
+  // context.mjs
+  '上下文参数不合法': 'Invalid context parameters.',
+  '上下文预算必须是正数': 'Context budget must be a positive number.',
+  '摘要长度上限必须是非负整数': 'Summary length limit must be a non-negative integer.',
+  '警告阈值必须在 0 到 1 之间': 'Warning threshold must be between 0 and 1.',
+  '语言参数不合法': 'Invalid language parameter.',
+  '消息列表必须是数组': 'Messages must be an array.',
+
   // src-tauri/src/main.rs
   '服务已退出，请检查运行环境': 'The background service exited. Please check your runtime environment.',
   '缺少文件扩展名': 'Missing file extension.',
