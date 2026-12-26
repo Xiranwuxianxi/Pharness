@@ -157,12 +157,21 @@ export function desktop(store,options={}){
    return windowId==null||list.some(w=>sameId(w.id,windowId))?list:windows(true)
  }
  const inside=(r,x,y)=>x>=r.x&&y>=r.y&&x<r.x+r.w&&y<r.y+r.h
+ // 坐标处的命中控件：可用、未隐藏、范围包含该点的最小控件；面积相同取树中靠后（更深）的，与适配器的选取规则一致。
+ function hitAt(tree,x,y){
+   let best=null,area=Infinity
+   for(const e of tree?.elements.values()||[]){
+     if(!e.enabled||!e.visible||!(e.w>0&&e.h>0)||!inside(e,x,y))continue
+     if(e.w*e.h<=area){area=e.w*e.h;best=e}
+   }
+   return best
+ }
  function rememberTree(chat,windowId,nodes){
    const mine=trees.get(chat)||new Map()
    trees.delete(chat);trees.set(chat,mine)
    mine.delete(String(windowId))
    mine.set(String(windowId),{windowId,elements:new Map(nodes.map(n=>[String(n.ref),
-     {password:!!n.password,role:String(n.role??''),name:String(n.name??''),x:n.x,y:n.y,w:n.w,h:n.h}]))})
+     {password:!!n.password,role:String(n.role??''),name:String(n.name??''),enabled:n.enabled!==false,visible:n.visible!==false,x:n.x,y:n.y,w:n.w,h:n.h}]))})
    while(mine.size>4)mine.delete(mine.keys().next().value)
    while(trees.size>50)trees.delete(trees.keys().next().value)
  }
@@ -252,8 +261,16 @@ export function desktop(store,options={}){
      if(plan.element)send.expect={role:plan.element.role,name:plan.element.name}
    }
    if(op==='click'&&send.ref==null){
-     const hits=[...treeOf(chat,send.windowId)?.elements.values()||[]].filter(e=>e.w>0&&e.h>0&&inside(e,send.x,send.y))
-     plan.element=hits.sort((m,n)=>m.w*m.h-n.w*n.h)[0]||null
+     // 坐标点击：缓存的树可能早于界面变化或根本没读过，因此每次重新读取，只用这次读到的结果判断命中控件。
+     // 读取失败时不退回旧缓存，只按窗口标题判断风险。
+     let fresh=null
+     try{await readTree(chat,{windowId:send.windowId});fresh=treeOf(chat,send.windowId)}catch(e){if(e?.code==='secure_desktop')throw e}
+     plan.element=hitAt(fresh,send.x,send.y)
+     // expect 协议（适配器据此核对实际要点的控件，不一致即拒绝且不执行动作）：
+     //   {role,name}：调用方按该控件判断过风险，适配器选中的必须是它；
+     //   null：调用方没有确认过任何控件（读树失败或坐标处没有控件），只按窗口判断过风险，适配器不得对具体控件执行动作；
+     //   字段不存在：不要求核对（只出现在按 ref 操作且树里找不到该控件时，沿用原有行为）。
+     send.expect=plan.element?{role:plan.element.role,name:plan.element.name}:null
    }
 
    const title=sanitizeText(plan.window?.title||'',values),name=sanitizeText(plan.element?.name||'',values)

@@ -115,7 +115,7 @@ v0.11 让本机助手可以在你授权的对话里操作桌面：查看窗口�
 
 #### 独立虚拟键鼠：后台操作，不占用你的键鼠与界面
 
-- **只用应用级定向输入**：Windows 用 UI Automation 动作（`InvokePattern`/`ValuePattern` 等）与窗口消息（`PostMessage` 的鼠标/键盘/滚轮消息）；macOS 用辅助功能动作（`AXPress`/`AXValue`）与 `CGEventPostToPid` 定向到目标进程的事件；Linux X11 用 AT-SPI 动作/文本、按坐标点击并聚焦元素、滚动条数值滚动，目标没有 AT-SPI 元素时才用发往目标窗口的 `XSendEvent`，快捷键用 `xdotool --window <id>`；Linux Wayland 仅支持 AT-SPI 应用级操作。
+- **只用应用级定向输入**：Windows 用 UI Automation 动作（`InvokePattern`/`ValuePattern` 等）与窗口消息（`PostMessage` 的鼠标/键盘/滚轮消息）；macOS 用辅助功能动作（`AXPress`/`AXValue`）与 `CGEventPostToPid` 定向到目标进程的事件；Linux X11 用 AT-SPI 动作/文本、按坐标点击（先读取界面树核对坐标处控件）、滚动条数值滚动；只有 AT-SPI 明确返回找不到目标时才回退发往目标窗口的 `XSendEvent`（调用方已确认具体控件时不回退，文本框不做聚焦抢焦点），快捷键用 `xdotool --window <id>`；Linux Wayland 仅支持 AT-SPI 应用级操作。
 - **不占用你的键鼠**：不使用 `SendInput`、`SetCursorPos`、`mouse_event`、`SetForegroundWindow`、`AXRaise`、`frontmost`、剪贴板粘贴、`xdotool windowactivate`、XTEST、`ydotool`/`wtype`（uinput 虚拟设备）等物理级或抢焦点的方式，不移动真实光标、不抢键盘焦点。
 - **不占用你的界面**：不切换前台、不置顶、不弹窗、不显示悬浮球；截图用 `PrintWindow` / `screencapture -l` / 窗口抓图，不把后台窗口提到前面。Pharness 自己的状态条和确认弹窗只在 Pharness 窗口内。
 - **只有一套虚拟输入**：所有操作类动作经桌面层同一条串行队列执行，同一时刻最多一个动作。目标窗口由工具参数里的 `windowId` 指定，或由 `focus_window` 记住的「虚拟目标窗口」定向；`focus_window` 只是定向，不做任何系统级窗口激活。
@@ -125,7 +125,7 @@ v0.11 让本机助手可以在你授权的对话里操作桌面：查看窗口�
 | --- | --- | --- | --- |
 | **Windows** | 窗口枚举、UI Automation 界面树、`PrintWindow` 截图 | UIA 动作 + `PostMessage` 鼠标/键盘/滚轮消息 | 无需安装；UIA 访问不了的高权限窗口会如实失败，不绕过 UAC/安全桌面 |
 | **macOS** | `CGWindowListCopyWindowInfo`、System Events（只读属性）界面树、`screencapture -l` | `AXPress`/`AXValue` + `CGEventPostToPid` 定向事件 | 系统自带 `osascript`、`screencapture`；需在 系统设置 → 隐私与安全性 → 辅助功能、屏幕录制 中授权（`status` 会给出中文引导） |
-| **Linux X11** | `wmctrl`/`xdotool` 列表、AT-SPI 界面树（需 `python3` + `python3-gi` + `gir1.2-atspi-2.0` + `at-spi2-core`）、`import`（或 `scrot`/`gnome-screenshot`，后两者无法按后台窗口 ID 抓图）截图 | AT-SPI 动作/文本、按坐标点击并聚焦元素、滚动条数值滚动；目标没有 AT-SPI 元素时回退 `python3` `XSendEvent`（点击/滚动）或 `xdotool type --window <id>`（文本）；快捷键用 `xdotool key --window <id>`（部分应用会忽略合成按键） | X11 会话（设置 `DISPLAY` 且非 Wayland）；`wmctrl`、`xdotool`、ImageMagick `import`（或 `scrot`/`gnome-screenshot`）、`python3`（`XSendEvent` 坐标点击与滚动必需）、可选 `python3-gi` + `gir1.2-atspi-2.0` + `at-spi2-core`（界面树、密码框检测与 AT-SPI 后台操作必需）；缺哪个 `status` 明确列出 |
+| **Linux X11** | `wmctrl`/`xdotool` 列表、AT-SPI 界面树（需 `python3` + `python3-gi` + `gir1.2-atspi-2.0` + `at-spi2-core`）、`import`（或 `scrot`/`gnome-screenshot`，后两者无法按后台窗口 ID 抓图）截图 | AT-SPI 动作/文本、按坐标点击（先读取界面树核对坐标处控件）、滚动条数值滚动；只有 AT-SPI 明确找不到目标时回退 `python3` `XSendEvent`（点击/滚动）或 `xdotool type --window <id>`（文本）；快捷键用 `xdotool key --window <id>`（部分应用会忽略合成按键） | X11 会话（设置 `DISPLAY` 且非 Wayland）；`wmctrl`、`xdotool`、ImageMagick `import`（或 `scrot`/`gnome-screenshot`）、`python3`（`XSendEvent` 坐标点击与滚动必需）、可选 `python3-gi` + `gir1.2-atspi-2.0` + `at-spi2-core`（界面树、密码框检测与 AT-SPI 后台操作必需）；缺哪个 `status` 明确列出 |
 | **Linux Wayland** | 仅 `grim` / `gnome-screenshot` 全屏截图 | 仅 AT-SPI 应用级点击/输入（需 `python3` + `python3-gi` + `gir1.2-atspi-2.0` + `at-spi2-core`） | Wayland 会话（`WAYLAND_DISPLAY` 或 `XDG_SESSION_TYPE=wayland`）；`grim` 或 `gnome-screenshot`、可选 `python3` + `python3-gi` + `gir1.2-atspi-2.0` + `at-spi2-core`；不支持窗口枚举、界面树、窗口定向、坐标点击、全局按键与滚动，`status` 如实说明，建议改用 X11 会话 |
 
 > 平台说明：Windows 适配器已在本仓库开发机上实测（窗口枚举、界面树、截图、后台输入且真实光标与前台窗口不变）；Linux X11 适配器已在 GitHub Actions 的 Xvfb + openbox 会话里用 GTK3 测试窗口实测（界面树、脱敏、策略拦截、AT-SPI 输入与坐标点击、按键调用、滚动、截图，且前台窗口和光标不变，见 `.github/workflows/desktop-smoke.yml`），但尚未在实体 Linux 桌面验收；macOS 适配器按上述系统能力实现并通过离线模拟自测，CI 上验证了能力报告（三项能力为 `true` 并说明缺少屏幕录制权限）、窗口枚举（返回 0 个窗口）与只读截图路径的结构化容错，**尚未在真实 macOS 桌面实测**。可在对应系统运行 `node scripts/desktop-check.mjs` 自检（Windows 加 `--input` 会执行后台输入测试；macOS 与 Linux 仅对当前前台窗口做只读检查，Linux X11 完整后台输入冒烟请运行 `node scripts/desktop-smoke.mjs`）。Linux X11 的 AT-SPI 和 Wayland 的输入能力受桌面环境与依赖安装情况影响，不可用时会明确报错而不是假装成功。
@@ -135,6 +135,7 @@ v0.11 让本机助手可以在你授权的对话里操作桌面：查看窗口�
 - **桌面模式**（设置 → 权限）：关闭 / 按对话确认（默认）/ 默认只读 / 默认可操作。有效级别按对话计算：当前对话的授权（不允许 / 只读 / 可操作）优先，否则取全局模式。读取类（状态、窗口列表、界面树、截图、资料夹字段名）需要「只读」以上；操作类（定向、点击、输入、按键、滚动）需要「可操作」。`stop_desktop` 任何级别都允许。
 - **授权一次就够**：默认「按对话确认」下，每个对话第一次使用桌面时你在 Pharness 里选一次即可，之后助手直接执行，不逐次弹窗。
 - **高危动作处理方式**（设置 → 权限）：自动拦截（默认）/ 逐次确认 / 放行。命中以下规则视为高危：输入文本或点击目标含「密码、验证码、支付、转账、删除、格式化、重置」等词；回车、删除、退格或带 Ctrl/Alt 等修饰键的非导航按键；目标窗口是系统设置、控制面板、注册表、终端、PowerShell、任务管理器、支付/银行页面等。默认自动拦截并记审计（不弹窗）；改为「逐次确认」时才出现 Pharness 内的确认弹窗（60 秒超时取消）；改为「放行」则执行并仍记审计。
+- **坐标点击先核对控件**：按坐标点击时 Pharness 每次重新读取界面树，确认坐标处命中的最小可用控件与风险评估时判断的控件一致后才投递；界面已变化或无法核对时拒绝（返回 `stale_ref`/`unverified`/`background_unsupported`），不执行动作、不改用其他方式点击。
 - **永远阻止**：密码框（`password:true` / `IsPassword` / `AXSecureTextField`）值始终为空，禁止向密码框输入或输入非空文本，**任何设置下都不可放行**；UAC/锁屏等系统安全桌面直接拒绝；助手不能操作 Pharness 自己的窗口（防止替用户点授权或确认）。
 - **一键停止**：状态条上的停止按钮立即停止桌面操控并取消待确认动作；停止后需你在 Pharness 中手动恢复。
 - **本地审计**：每次调用（包括被拒绝、被拦截、被取消）写入本地 `desktop_audit` 表——时间、对话、操作、风险级别、结论、目标窗口与摘要；不记录输入的真实敏感值（`type` 只记占位符原文，命中敏感词只留开头 40 字）；最多保留最近 1000 条，可在设置里清空。

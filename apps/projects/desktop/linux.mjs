@@ -158,6 +158,78 @@ def get_enabled(acc):
         pass
     return True
 
+def states_of(acc):
+    try:
+        return acc.get_state_set()
+    except Exception:
+        return None
+
+# 返回 True/False；状态集不可查时返回 None（视为未知，不据此排除）。
+def has_state(st, name):
+    if st is None:
+        return None
+    try:
+        return bool(st.contains(getattr(Atspi.StateType, name)))
+    except Exception:
+        return None
+
+# 隐藏页、未映射的控件不参与坐标命中。
+def is_shown(st):
+    return has_state(st, 'SHOWING') is not False and has_state(st, 'VISIBLE') is not False
+
+# 与 walk 输出的 role/name 完全相同的规范化，期望核对才能对上。
+def role_of(acc):
+    try:
+        return safe_str(acc.get_role_name(), 120) or 'unknown'
+    except Exception:
+        return 'unknown'
+
+def name_of(acc):
+    try:
+        return safe_str(acc.get_name(), 200).strip()
+    except Exception:
+        return ''
+
+# expect 协议（与 desktop.mjs 一致）：
+# - 请求里没有 expect 字段：调用方不要求核对（直接调用适配器的旧调用方）。
+# - expect 为 null：调用方没有确认过任何控件（读树失败或坐标处没有控件），只按窗口判断过风险；
+#   此时适配器若要对某个具体控件执行动作，一律拒绝。
+# - expect 为 {role, name}：目标控件必须与之一致；某一项为 null 表示该项不核对。
+NO_EXPECT = object()
+STALE_MESSAGE = '界面可能已变化，目标控件与读取界面树时不一致，请重新读取界面树后再操作'
+
+def expect_of(req):
+    if 'expect' not in req:
+        return NO_EXPECT
+    return req.get('expect')
+
+def matches_expect(acc, expect):
+    if expect is NO_EXPECT:
+        return True
+    if not isinstance(expect, dict):
+        return False
+    role = expect.get('role')
+    name = expect.get('name')
+    if role is not None and role_of(acc) != str(role):
+        return False
+    if name is not None and name_of(acc) != str(name):
+        return False
+    return True
+
+def reply(obj):
+    print(json.dumps(obj))
+
+def stale():
+    reply({'ok': False, 'code': 'stale_ref', 'message': STALE_MESSAGE})
+
+# 文本类控件的第 0 个动作通常是 activate（GTK3 GtkEntry 会触发默认按钮、提交表单），坐标点击不能调用。
+TEXT_ROLES = ('text', 'entry', 'password text', 'editbar', 'paragraph', 'document text', 'terminal', 'spin button')
+
+def is_text_like(acc):
+    if role_of(acc).lower() in TEXT_ROLES:
+        return True
+    return has_state(states_of(acc), 'EDITABLE') is True
+
 def get_value(acc, pwd):
     if pwd:
         return ''
@@ -171,14 +243,13 @@ def get_value(acc, pwd):
         pass
     return ''
 
-def find_window(pid, title):
+# 列出候选窗口 (app_pid, win, name)。给了 pid 时跳过已知 pid 不同的应用；pid 未知（<=0）的应用保留，按标题规则处理。
+def window_candidates(pid):
+    out = []
     desktop = Atspi.get_desktop(0)
     if not desktop:
-        return None
-    count = desktop.get_child_count()
-    best = None
-    best_score = -1
-    for i in range(count):
+        return out
+    for i in range(desktop.get_child_count()):
         try:
             app = desktop.get_child_at_index(i)
             if not app:
@@ -190,28 +261,75 @@ def find_window(pid, title):
                 pass
             if pid and app_pid > 0 and app_pid != pid:
                 continue
-            wcount = app.get_child_count()
-            for j in range(wcount):
+            for j in range(app.get_child_count()):
                 try:
                     win = app.get_child_at_index(j)
-                    if not win:
-                        continue
-                    wname = safe_str(win.get_name(), 300).strip()
-                    score = 0
-                    if pid and app_pid == pid:
-                        score += 10
-                    if title and wname == title:
-                        score += 20
-                    elif title and title in wname:
-                        score += 5
-                    if score > best_score:
-                        best_score = score
-                        best = win
+                    if win:
+                        out.append((app_pid, win, safe_str(win.get_name(), 300).strip()))
                 except Exception:
                     continue
         except Exception:
             continue
-    return best if best_score > 0 else None
+    return out
+
+# wmctrl 几何与 AT-SPI 窗口范围比对；窗口管理器的边框与阴影会带来几十像素偏差。
+GEOMETRY_TOLERANCE = 48
+
+def geometry_known(acc):
+    _, _, w, h = get_extents(acc)
+    return w > 0 and h > 0
+
+def geometry_close(acc, geom):
+    if not isinstance(geom, dict):
+        return False
+    x, y, w, h = get_extents(acc)
+    if w <= 0 or h <= 0:
+        return False
+    try:
+        gx, gy, gw, gh = int(geom['x']), int(geom['y']), int(geom['w']), int(geom['h'])
+    except Exception:
+        return False
+    t = GEOMETRY_TOLERANCE
+    return abs(x - gx) <= t and abs(y - gy) <= t and abs(w - gw) <= t and abs(h - gh) <= t
+
+# 返回 (窗口, None) 或 (None, 'not_found' | 'ambiguous')。
+# - pid 已知：先取该 pid 下标题完全一致的唯一窗口；该 pid 只有一个窗口时，标题不一致须几何也吻合（几何未知时接受）；
+#   多个窗口时用 wmctrl 几何挑出唯一吻合的一个，挑不出就是 ambiguous，绝不随便取第一个。
+# - pid 为 0（或该 pid 的应用不报告 pid）：要求标题完全一致且唯一，多个同名窗口为 ambiguous。
+def locate_window(pid, title, geom):
+    cands = window_candidates(pid)
+    if pid:
+        mine = [c for c in cands if c[0] == pid]
+        if mine:
+            exact = [c for c in mine if title and c[2] == title]
+            if len(exact) == 1:
+                return exact[0][1], None
+            pool = exact or mine
+            if len(pool) == 1:
+                win = pool[0][1]
+                if exact or not isinstance(geom, dict) or not geometry_known(win) or geometry_close(win, geom):
+                    return win, None
+                return None, 'not_found'
+            near = [c for c in pool if geometry_close(c[1], geom)]
+            if len(near) == 1:
+                return near[0][1], None
+            return None, 'ambiguous'
+        cands = [c for c in cands if c[0] <= 0]
+    exact = [c for c in cands if title and c[2] == title]
+    if len(exact) == 1:
+        return exact[0][1], None
+    if len(exact) > 1:
+        return None, 'ambiguous'
+    return None, 'not_found'
+
+# 密码框检测宁可多查：同 pid 的全部窗口，或标题相同/包含标题的全部窗口，任一焦点在密码框即视为密码框。
+def password_check_windows(pid, title):
+    cands = window_candidates(pid)
+    if pid:
+        mine = [c[1] for c in cands if c[0] == pid]
+        if mine:
+            return mine[:8]
+    return [c[1] for c in cands if title and (c[2] == title or title in c[2])][:8]
 
 def find_active_window():
     desktop = Atspi.get_desktop(0)
@@ -325,6 +443,7 @@ def walk(win, max_depth, max_nodes, target_idx=None, deadline=None):
                 'value': get_value(acc, pwd),
                 'password': pwd,
                 'enabled': get_enabled(acc),
+                'visible': is_shown(states_of(acc)),
                 'x': x, 'y': y, 'w': w, 'h': h,
             })
         if depth >= max_depth:
@@ -349,32 +468,6 @@ def walk(win, max_depth, max_nodes, target_idx=None, deadline=None):
     visit(win, None, 0)
     return nodes, found[0]
 
-def collect_all(win, max_depth=8, max_nodes=300, deadline=None):
-    out = []
-    stack = [(win, 0)]
-    while stack and len(out) < max_nodes:
-        if deadline and time.monotonic() > deadline:
-            break
-        acc, depth = stack.pop()
-        out.append(acc)
-        if depth >= max_depth:
-            continue
-        cc = 0
-        try:
-            cc = acc.get_child_count()
-        except Exception:
-            cc = 0
-        for k in range(cc - 1, -1, -1):
-            if len(out) >= max_nodes:
-                break
-            try:
-                ch = acc.get_child_at_index(k)
-                if ch:
-                    stack.append((ch, depth + 1))
-            except Exception:
-                continue
-    return out
-
 def node_action(acc):
     try:
         act = acc.get_action_iface()
@@ -384,14 +477,117 @@ def node_action(acc):
         pass
     return None
 
-def grab_focus(acc):
-    try:
-        comp = acc.get_component_iface()
-        if comp and comp.grab_focus():
-            return True
-    except Exception:
-        pass
-    return False
+# 坐标命中：只沿范围包含该点的节点向下走（范围未知的节点继续向下但不作候选），跳过隐藏子树，
+# 只把 ENABLED 的节点作为候选；取面积最小者，面积相同取后访问到的（更深）那个，与 desktop.mjs 的判定一致。
+# 不使用 Component.grab_focus：GTK3 的实现会 present 窗口，违背不切前台的约束。
+def hit_test(win, px, py, deadline, max_depth=8, max_nodes=300):
+    best = None
+    stack = [(win, 0)]
+    visited = 0
+    while stack and visited < max_nodes:
+        if deadline and time.monotonic() > deadline:
+            break
+        acc, depth = stack.pop()
+        visited += 1
+        st = states_of(acc)
+        if not is_shown(st):
+            continue
+        x, y, w, h = get_extents(acc)
+        known = w > 0 and h > 0
+        if known:
+            if not (x <= px < x + w and y <= py < y + h):
+                continue
+            if has_state(st, 'ENABLED') is not False:
+                area = w * h
+                if best is None or area <= best[0]:
+                    best = (area, acc)
+        if depth >= max_depth:
+            continue
+        try:
+            cc = acc.get_child_count()
+        except Exception:
+            cc = 0
+        for k in range(cc - 1, -1, -1):
+            try:
+                ch = acc.get_child_at_index(k)
+                if ch:
+                    stack.append((ch, depth + 1))
+            except Exception:
+                continue
+    return best[1] if best else None
+
+def is_vertical_bar(acc, w, h):
+    st = states_of(acc)
+    if has_state(st, 'VERTICAL') is True:
+        return True
+    if has_state(st, 'HORIZONTAL') is True:
+        return False
+    return h > w
+
+def inside_rect(rect, px, py):
+    x, y, w, h = rect
+    return w > 0 and h > 0 and x <= px < x + w and y <= py < y + h
+
+def rect_distance(rect, px, py):
+    x, y, w, h = rect
+    dx = max(x - px, 0, px - (x + w))
+    dy = max(y - py, 0, py - (y + h))
+    return dx * dx + dy * dy
+
+# 收集可见、可用、带数值接口的滚动条 (val, rect, parent_rect, vertical, order)。
+def collect_scroll_bars(win, deadline, max_depth=8, max_nodes=300):
+    bars = []
+    stack = [(win, 0, (0, 0, 0, 0))]
+    visited = 0
+    while stack and visited < max_nodes:
+        if deadline and time.monotonic() > deadline:
+            break
+        acc, depth, prect = stack.pop()
+        visited += 1
+        st = states_of(acc)
+        if not is_shown(st):
+            continue
+        rect = get_extents(acc)
+        if 'scroll bar' in role_of(acc).lower():
+            if has_state(st, 'ENABLED') is not False and rect[2] > 0 and rect[3] > 0:
+                try:
+                    val = acc.get_value_iface()
+                except Exception:
+                    val = None
+                if val:
+                    bars.append((val, rect, prect, is_vertical_bar(acc, rect[2], rect[3]), visited))
+            continue
+        if depth >= max_depth:
+            continue
+        try:
+            cc = acc.get_child_count()
+        except Exception:
+            cc = 0
+        for k in range(cc - 1, -1, -1):
+            try:
+                ch = acc.get_child_at_index(k)
+                if ch:
+                    stack.append((ch, depth + 1, rect))
+            except Exception:
+                continue
+    return bars
+
+# 只选一个滚动条，纵向与横向不互相替代：
+# 有坐标时取所在滚动区域（滚动条的父节点）包含该点的最小区域，其次取自身包含该点的，再其次取离该点最近的；
+# 没有坐标时取所在区域最大的（通常是正文）。
+def pick_scroll_bar(bars, want_vertical, px=None, py=None):
+    same = [b for b in bars if b[3] == want_vertical]
+    if not same:
+        return None
+    if px is not None and py is not None:
+        area = [b for b in same if inside_rect(b[2], px, py)]
+        if area:
+            return sorted(area, key=lambda b: (b[2][2] * b[2][3], -b[4]))[0]
+        own = [b for b in same if inside_rect(b[1], px, py)]
+        if own:
+            return own[0]
+        return sorted(same, key=lambda b: (rect_distance(b[1], px, py), b[4]))[0]
+    return sorted(same, key=lambda b: (-(b[2][2] * b[2][3]), b[4]))[0]
 
 def main():
     req = json.loads(sys.argv[1])
@@ -401,9 +597,18 @@ def main():
     deadline = time.monotonic() + 6.0
 
     if op == 'window_focused_is_password':
-        win = find_window(req.get('pid') or 0, req.get('title') or '') or find_active_window()
-        focused = find_focused_in_root(win)
-        print(json.dumps({'ok': True, 'password': bool(focused and is_password(focused))}))
+        wins = password_check_windows(req.get('pid') or 0, req.get('title') or '')
+        if not wins:
+            active = find_active_window()
+            wins = [active] if active is not None else []
+        budget = max(0.3, 2.5 / max(1, len(wins)))
+        password = False
+        for win in wins:
+            focused = find_focused_in_root(win, budget)
+            if focused is not None and is_password(focused):
+                password = True
+                break
+        print(json.dumps({'ok': True, 'password': password}))
         return
 
     if op == 'wayland_click':
@@ -451,9 +656,12 @@ def main():
         print(json.dumps({'ok': False, 'code': 'background_unsupported', 'message': '目标元素不支持 AT-SPI 文本写入'}))
         return
 
-    win = find_window(req.get('pid') or 0, req.get('title') or '')
+    win, missing = locate_window(req.get('pid') or 0, req.get('title') or '', req.get('geom'))
     if win is None:
-        print(json.dumps({'ok': False, 'code': 'not_found', 'message': 'AT-SPI 未找到匹配窗口'}))
+        if missing == 'ambiguous':
+            reply({'ok': False, 'code': 'ambiguous', 'message': 'AT-SPI 中有多个可能对应的窗口，无法确定目标窗口，已取消操作'})
+        else:
+            reply({'ok': False, 'code': 'not_found', 'message': 'AT-SPI 未找到匹配窗口'})
         return
 
     if op == 'tree':
@@ -466,13 +674,25 @@ def main():
         if el is None:
             print(json.dumps({'ok': False, 'code': 'stale_ref', 'message': '找不到指定的界面元素，界面可能已变化，请重新获取界面树'}))
             return
-        try:
-            act = el.get_action_iface()
-            if act and act.get_n_actions() > 0 and act.do_action(0):
-                print(json.dumps({'ok': True, 'method': 'action'}))
-                return
-        except Exception:
-            pass
+        if not matches_expect(el, expect_of(req)):
+            stale()
+            return
+        if is_text_like(el):
+            reply({'ok': False, 'code': 'background_unsupported', 'message': '目标是文本输入框，点击它可能触发提交；请直接按控件编号输入文字'})
+            return
+        act = node_action(el)
+        if act is not None:
+            # 只尝试这一个控件的这一个动作；失败不换别的方式重试，避免动作重复或升级到外层控件。
+            try:
+                done = bool(act.do_action(0))
+            except Exception:
+                done = False
+            if done:
+                reply({'ok': True, 'method': 'action'})
+            else:
+                reply({'ok': False, 'code': 'background_unsupported', 'message': '目标元素的 AT-SPI 动作执行失败'})
+            return
+        # 元素没有任何动作时，交给上层按该元素中心发送 XSendEvent。
         x, y, w, h = get_extents(el)
         if w > 0 and h > 0:
             print(json.dumps({'ok': True, 'method': 'coords', 'x': x + w // 2, 'y': y + h // 2}))
@@ -483,28 +703,29 @@ def main():
     if op == 'click_at':
         px = float(req.get('x'))
         py = float(req.get('y'))
-        candidates = []
-        for acc in collect_all(win, 8, 300, deadline):
-            x, y, w, h = get_extents(acc)
-            if w <= 0 or h <= 0:
-                continue
-            if x <= px <= x + w and y <= py <= y + h:
-                candidates.append((w * h, acc))
-        candidates.sort(key=lambda item: item[0])
-        for _, acc in candidates:
-            act = node_action(acc)
-            if act:
-                try:
-                    if act.do_action(0):
-                        print(json.dumps({'ok': True, 'method': 'action'}))
-                        return
-                except Exception:
-                    pass
-        for _, acc in candidates:
-            if grab_focus(acc):
-                print(json.dumps({'ok': True, 'method': 'focus'}))
-                return
-        print(json.dumps({'ok': True, 'method': 'none'}))
+        target = hit_test(win, px, py, deadline, 8, 300)
+        if target is None:
+            reply({'ok': True, 'method': 'none'})
+            return
+        # 先核对再动作：不一致时不执行任何动作。
+        if not matches_expect(target, expect_of(req)):
+            stale()
+            return
+        if is_text_like(target):
+            reply({'ok': False, 'code': 'background_unsupported', 'message': '坐标处是文本输入框，后台点击无法在不切换前台的情况下聚焦它；请按控件编号直接输入文字'})
+            return
+        act = node_action(target)
+        if act is None:
+            reply({'ok': True, 'method': 'none'})
+            return
+        try:
+            done = bool(act.do_action(0))
+        except Exception:
+            done = False
+        if done:
+            reply({'ok': True, 'method': 'action'})
+        else:
+            reply({'ok': False, 'code': 'background_unsupported', 'message': '坐标处控件的 AT-SPI 动作执行失败'})
         return
 
     if op == 'scroll':
@@ -512,53 +733,47 @@ def main():
         amount = max(1, min(100, int(req.get('amount') or 1)))
         want_vertical = direction in ('up', 'down')
         sign = 1 if direction in ('down', 'right') else -1
-        bars = []
-        for acc in collect_all(win, 8, 300, deadline):
+        px = req.get('x')
+        py = req.get('y')
+        if px is None or py is None:
+            px = py = None
+        else:
+            px, py = float(px), float(py)
+        pick = pick_scroll_bar(collect_scroll_bars(win, deadline), want_vertical, px, py)
+        if pick is None:
+            reply({'ok': True, 'method': 'none'})
+            return
+        val = pick[0]
+        try:
+            cur = float(val.get_current_value())
+            lo = float(val.get_minimum_value())
+            hi = float(val.get_maximum_value())
             try:
-                role = (acc.get_role_name() or '').lower()
+                step = float(val.get_minimum_increment())
             except Exception:
-                role = ''
-            if 'scroll bar' not in role:
-                continue
-            try:
-                val = acc.get_value_iface()
-            except Exception:
-                val = None
-            if not val:
-                continue
-            x, y, w, h = get_extents(acc)
-            bars.append((val, w, h))
-        picked = [b for b in bars if (b[2] > b[1]) == want_vertical] or bars
-        changed = 0
-        for val, _, _ in picked[:2]:
-            try:
-                cur = float(val.get_current_value())
-                lo = float(val.get_minimum_value())
-                hi = float(val.get_maximum_value())
-                try:
-                    step = float(val.get_minimum_increment())
-                except Exception:
-                    step = 0.0
-                if not (step > 0):
-                    step = max(1.0, (hi - lo) / 10.0)
-                nxt = cur + sign * step * amount
-                if nxt < lo:
-                    nxt = lo
-                if nxt > hi:
-                    nxt = hi
-                if abs(nxt - cur) < 1e-9:
-                    continue
-                if val.set_current_value(nxt):
-                    changed += 1
-            except Exception:
-                continue
-        print(json.dumps({'ok': True, 'method': 'value' if changed else 'none'}))
+                step = 0.0
+            if not (step > 0):
+                step = max(1.0, (hi - lo) / 10.0)
+            nxt = min(hi, max(lo, cur + sign * step * amount))
+            if abs(nxt - cur) < 1e-9:
+                # 已经滚到尽头：滚动条找到了，只是没有可滚的距离。
+                reply({'ok': True, 'method': 'value', 'moved': False})
+                return
+            if val.set_current_value(nxt):
+                reply({'ok': True, 'method': 'value', 'moved': True})
+                return
+        except Exception:
+            pass
+        reply({'ok': False, 'code': 'background_unsupported', 'message': '滚动条拒绝了 AT-SPI 数值修改'})
         return
 
     if op == 'type_ref':
         _, el = walk(win, max_depth, max_nodes, int(req['ref']), deadline)
         if el is None:
             print(json.dumps({'ok': False, 'code': 'stale_ref', 'message': '找不到指定的界面元素，界面可能已变化，请重新获取界面树'}))
+            return
+        if not matches_expect(el, expect_of(req)):
+            stale()
             return
         if is_password(el):
             print(json.dumps({'ok': False, 'code': 'password_field', 'message': '禁止向密码框输入内容'}))
@@ -1128,11 +1343,40 @@ export function createAdapter(options = {}) {
     return res
   }
 
+  // AT-SPI 脚本按 pid、标题与 wmctrl 几何定位窗口（几何用于同一进程多个窗口时挑出目标）。
+  function windowQuery(win) {
+    return {pid: win?.pid || 0, title: win?.title || '', geom: win ? {x: win.x, y: win.y, w: win.w, h: win.h} : null}
+  }
+
+  // AT-SPI 明确的失败一律如实抛出并保留错误码；ambiguous（多个可能的窗口）不是「没有 AT-SPI」，不能回退。
+  function atspiFailure(res, fallbackMsg) {
+    const code = res?.code === 'ambiguous' ? 'background_unsupported' : res?.code
+    return makeError(code || 'background_unsupported', String(res?.message || fallbackMsg))
+  }
+
+  // 调用方的 expect 协议见 DEFAULT_ATSPI_SCRIPT 中 expect_of 的注释：
+  // 字段不存在＝不核对；null＝调用方没有确认过控件；{role,name}＝必须是这个控件。
+  function expectField(args) {
+    if (!args || !Object.prototype.hasOwnProperty.call(args, 'expect')) return {}
+    const e = args.expect
+    if (e === null || typeof e !== 'object') return {expect: null}
+    const pick = v => (v === null || v === undefined ? null : String(v))
+    return {expect: {role: pick(e.role), name: pick(e.name)}}
+  }
+
+  // AT-SPI 看不到目标窗口时，坐标点击只能回退 XSendEvent，无法核对控件。
+  // 只有调用方没有要求核对、没有确认过控件，或确认的只是窗口本身（与适配器所知相同）时才允许。
+  function fallbackAllowed(expected, win) {
+    if (!('expect' in expected) || expected.expect === null) return true
+    const {role, name} = expected.expect
+    return (role === null || role === 'window') && (name === null || name === String(win?.title ?? ''))
+  }
+
   async function checkWindowFocusedPassword(deps, win) {
     if (!deps.atspi) return false
     try {
       const res = await runAtspi(
-        {op: 'window_focused_is_password', pid: win?.pid || 0, title: win?.title || ''},
+        {op: 'window_focused_is_password', ...windowQuery(win)},
         Math.min(timeoutMs, 4000)
       )
       return Boolean(res?.ok && res?.password)
@@ -1302,15 +1546,21 @@ export function createAdapter(options = {}) {
     }
 
     if (deps.atspi) {
+      let res = null
       try {
-        const res = await runAtspi({
+        res = await runAtspi({
           op: 'tree',
-          pid: win.pid,
-          title: win.title,
+          ...windowQuery(win),
           maxDepth,
           maxNodes,
         })
-        if (res.ok && Array.isArray(res.nodes) && res.nodes.length > 0) {
+      } catch {
+        res = null
+      }
+      // 无法确定是哪个窗口时不能退回窗口级节点：那样截图涂黑会以为没有敏感控件。
+      if (res && !res.ok && res.code === 'ambiguous') throw atspiFailure(res, 'AT-SPI 无法确定目标窗口')
+      try {
+        if (res?.ok && Array.isArray(res.nodes) && res.nodes.length > 0) {
           const nodes = res.nodes.slice(0, maxNodes).map((n, idx) => {
             const isPwd = Boolean(n?.password) || String(n?.role ?? '').toLowerCase() === 'password text'
             return {
@@ -1321,6 +1571,7 @@ export function createAdapter(options = {}) {
               value: isPwd ? '' : String(n?.value ?? '').slice(0, 500),
               password: isPwd,
               enabled: n?.enabled !== false,
+              visible: n?.visible !== false,
               x: Math.round(Number(n?.x) || 0),
               y: Math.round(Number(n?.y) || 0),
               w: Math.max(0, Math.round(Number(n?.w) || 0)),
@@ -1439,6 +1690,7 @@ export function createAdapter(options = {}) {
 
     // X11 background click
     const windowId = parseX11WindowId(args?.windowId, true)
+    const expected = expectField(args)
     if (ref !== undefined) {
       if (!deps.atspi) {
         throw makeError('unsupported', '未安装 python3-gi/AT-SPI，无法按元素 ref 点击，请改用带窗口 ID 的坐标点击')
@@ -1449,9 +1701,9 @@ export function createAdapter(options = {}) {
       }
       const res = await runAtspi({
         op: 'click_ref',
-        pid: win.pid,
-        title: win.title,
+        ...windowQuery(win),
         ref,
+        ...expected,
         maxDepth: 6,
         maxNodes: 200,
       })
@@ -1459,9 +1711,10 @@ export function createAdapter(options = {}) {
         if (res.code === 'not_found') {
           throw makeError('stale_ref', '找不到指定的界面元素，界面可能已变化，请重新获取界面树')
         }
-        throw makeError(res.code || 'background_unsupported', String(res.message || 'AT-SPI 点击失败'))
+        throw atspiFailure(res, 'AT-SPI 点击失败')
       }
       if (res.method === 'action') return {ok: true, via: 'atspi'}
+      // 元素已由 AT-SPI 找到并核对过，只是没有动作接口：按它的中心发送 XSendEvent。
       if (res.method === 'coords') {
         if (!deps.python3) {
           throw makeError('unsupported', '缺少 python3，无法通过 XSendEvent 发送后台点击事件')
@@ -1474,19 +1727,29 @@ export function createAdapter(options = {}) {
 
     const x = parseFiniteCoord(args?.x, 'x')
     const y = parseFiniteCoord(args?.y, 'y')
+    let win = null
     if (deps.atspi) {
-      try {
-        const win = await findX11Window(deps, windowId)
-        if (win) {
-          const res = await runAtspi(
-            {op: 'click_at', pid: win.pid, title: win.title, x, y, maxDepth: 8, maxNodes: 300},
-            timeoutMs
-          )
-          if (res.ok && (res.method === 'action' || res.method === 'focus')) return {ok: true, via: 'atspi'}
-        }
-      } catch {
-        // 目标没有可用的 AT-SPI 元素时回退 XSendEvent。
+      win = await findX11Window(deps, windowId)
+      if (!win) {
+        throw makeError('stale_ref', '找不到指定窗口，窗口可能已关闭')
       }
+      // 超时等异常原样抛出（保留错误码），绝不再补发 XSendEvent：脚本可能已经执行了动作，只是回包没赶上。
+      const res = await runAtspi(
+        {op: 'click_at', ...windowQuery(win), x, y, ...expected, maxDepth: 8, maxNodes: 300},
+        timeoutMs
+      )
+      if (res.ok && res.method === 'action') return {ok: true, via: 'atspi'}
+      if (res.ok) {
+        // 窗口在 AT-SPI 里，但坐标处没有可动作的控件。GTK/Qt 会忽略合成事件，回退只会得到假成功。
+        throw makeError('background_unsupported', '坐标处没有可在后台触发的控件，未执行点击；请读取界面树后按控件编号操作')
+      }
+      if (res.code !== 'not_found') throw atspiFailure(res, 'AT-SPI 坐标点击失败')
+      // 只有 AT-SPI 明确找不到该窗口（目标没有 AT-SPI）时才回退 XSendEvent。
+    } else if ('expect' in expected && expected.expect !== null) {
+      win = await findX11Window(deps, windowId)
+    }
+    if (!fallbackAllowed(expected, win)) {
+      throw makeError('stale_ref', '无法通过辅助功能接口核对坐标处的控件，界面可能已变化，请重新读取界面树后再点击')
     }
     if (!deps.python3) {
       throw makeError('unsupported', '缺少 python3，无法通过 XSendEvent 执行 X11 后台坐标点击')
@@ -1530,9 +1793,9 @@ export function createAdapter(options = {}) {
       }
       const res = await runAtspi({
         op: 'type_ref',
-        pid: win.pid,
-        title: win.title,
+        ...windowQuery(win),
         ref,
+        ...expectField(args),
         text,
         maxDepth: 6,
         maxNodes: 200,
@@ -1541,7 +1804,7 @@ export function createAdapter(options = {}) {
         if (res.code === 'not_found') {
           throw makeError('stale_ref', '找不到指定的界面元素，界面可能已变化，请重新获取界面树')
         }
-        throw makeError(res.code || 'background_unsupported', String(res.message || 'AT-SPI 文本输入失败'))
+        throw atspiFailure(res, 'AT-SPI 文本输入失败')
       }
       return {ok: true, via: 'atspi'}
     }
@@ -1554,12 +1817,16 @@ export function createAdapter(options = {}) {
         win = null
       }
       if (win) {
-        const res = await runAtspi({op: 'type_window_focused', pid: win.pid, title: win.title, text})
+        const res = await runAtspi({op: 'type_window_focused', ...windowQuery(win), text})
         if (!res.ok && res.code === 'password_field') {
           throw makeError('password_field', String(res.message || '目标窗口当前焦点位于密码框，已阻止输入'))
         }
         if (res.ok && res.method === 'editable') {
           return {ok: true, via: 'atspi'}
+        }
+        // 脚本没能定位到唯一窗口（未找到或有多个候选）时没做过密码框检查，回退按键输入前补查一次（候选窗口全部检查）。
+        if (!res.ok && (await checkWindowFocusedPassword(deps, win))) {
+          throw makeError('password_field', '目标窗口当前焦点位于密码框，已阻止输入')
         }
       }
     }
@@ -1643,18 +1910,21 @@ export function createAdapter(options = {}) {
 
     const windowId = parseX11WindowId(args?.windowId, true)
     if (deps.atspi) {
-      try {
-        const win = await findX11Window(deps, windowId)
-        if (win) {
-          const res = await runAtspi(
-            {op: 'scroll', pid: win.pid, title: win.title, direction: rawDir, amount, x: x ?? null, y: y ?? null, maxDepth: 8, maxNodes: 300},
-            timeoutMs
-          )
-          if (res.ok && res.method === 'value') return {ok: true, via: 'atspi'}
-        }
-      } catch {
-        // 目标没有可用的 AT-SPI 滚动条时回退 XSendEvent。
+      const win = await findX11Window(deps, windowId)
+      if (!win) {
+        throw makeError('stale_ref', '找不到指定窗口，窗口可能已关闭')
       }
+      // 与坐标点击相同：超时等异常原样抛出，不补发 XSendEvent，避免重复滚动。
+      const res = await runAtspi(
+        {op: 'scroll', ...windowQuery(win), direction: rawDir, amount, x: x ?? null, y: y ?? null, maxDepth: 8, maxNodes: 300},
+        timeoutMs
+      )
+      if (res.ok && res.method === 'value') return {ok: true, via: 'atspi'}
+      if (res.ok) {
+        throw makeError('background_unsupported', '目标窗口中没有可在后台滚动的' + (rawDir === 'up' || rawDir === 'down' ? '纵向' : '横向') + '滚动条，未执行滚动')
+      }
+      if (res.code !== 'not_found') throw atspiFailure(res, 'AT-SPI 滚动失败')
+      // 只有 AT-SPI 明确找不到该窗口（目标没有 AT-SPI）时才回退 XSendEvent。
     }
     if (!deps.python3) {
       throw makeError('unsupported', '缺少 python3，无法通过 XSendEvent 执行 X11 后台滚动操作')

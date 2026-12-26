@@ -2,7 +2,9 @@
 // 不依赖 macOS / Linux 桌面环境，通过注入模拟 exec / which / env 验证，且不修改 package.json。
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {existsSync, readFileSync, writeFileSync} from 'node:fs'
+import {execFile, execFileSync} from 'node:child_process'
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
+import {tmpdir} from 'node:os'
 import {dirname, join, resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 
@@ -294,9 +296,11 @@ test('linux.mjs：X11 后台定向输入（--window、XSendEvent、focus 不激�
           return {stdout: JSON.stringify({ok: true, method: 'action'})}
         }
         if (req.op === 'click_at') {
+          if (atspiClickAt === 'not_found') return {stdout: JSON.stringify({ok: false, code: 'not_found', message: 'AT-SPI 未找到匹配窗口'})}
           return {stdout: JSON.stringify({ok: true, method: atspiClickAt})}
         }
         if (req.op === 'scroll') {
+          if (atspiScroll === 'not_found') return {stdout: JSON.stringify({ok: false, code: 'not_found', message: 'AT-SPI 未找到匹配窗口'})}
           return {stdout: JSON.stringify({ok: true, method: atspiScroll})}
         }
         if (req.op === 'type_ref') {
@@ -342,19 +346,29 @@ test('linux.mjs：X11 后台定向输入（--window、XSendEvent、focus 不激�
   await assert.rejects(() => adapter.click({x: 10, y: 20}), {code: 'invalid_args'})
   await assert.rejects(() => adapter.type({text: 'hi'}), {code: 'invalid_args'})
 
-  // click: ref -> AT-SPI；坐标优先 AT-SPI 命中元素，目标没有 AT-SPI 时回退 XSendEvent
+  // click: ref -> AT-SPI；坐标优先 AT-SPI 命中元素，只有 AT-SPI 明确找不到窗口（not_found）时才回退 XSendEvent
   assert.deepEqual(await adapter.click({windowId: '62914567', ref: '0'}), {ok: true, via: 'atspi'})
+  atspiClickAt = 'not_found'
   assert.deepEqual(await adapter.click({windowId: '62914567', x: 120, y: 240}), {ok: true, via: 'xsend'})
   const xsendClick = calls.find(([c, a]) => c === 'python3' && a[1] === DEFAULT_X11_XSEND_SCRIPT)
   assert.deepEqual(JSON.parse(xsendClick[1][2]), {op: 'click', windowId: '62914567', button: 1, amount: 1, x: 120, y: 240})
   atspiClickAt = 'action'
   assert.deepEqual(await adapter.click({windowId: '62914567', x: 120, y: 240}), {ok: true, via: 'atspi'})
-  atspiClickAt = 'focus'
-  assert.deepEqual(await adapter.click({windowId: '62914567', x: 15, y: 20}), {ok: true, via: 'atspi'})
+  // 窗口在 AT-SPI 里但坐标处没有可动作的控件：如实报 background_unsupported，不回退合成事件造成假成功；
+  // grab_focus 回退已删除，旧的 focus 结果同样不算成功。
+  const xsendBefore = calls.filter(([c, a]) => c === 'python3' && a[1] === DEFAULT_X11_XSEND_SCRIPT).length
+  for (const method of ['none', 'focus']) {
+    atspiClickAt = method
+    await assert.rejects(() => adapter.click({windowId: '62914567', x: 15, y: 20}), {code: 'background_unsupported'})
+  }
+  assert.equal(calls.filter(([c, a]) => c === 'python3' && a[1] === DEFAULT_X11_XSEND_SCRIPT).length, xsendBefore)
   atspiClickAt = 'none'
 
-  // scroll: 优先 AT-SPI 滚动条数值，没有可用滚动条时回退 XSendEvent button 5
+  // scroll: 优先 AT-SPI 滚动条数值；AT-SPI 找不到窗口时回退 XSendEvent button 5，窗口里没有可用滚动条时如实报错
+  atspiScroll = 'not_found'
   assert.deepEqual(await adapter.scroll({windowId: '62914567', direction: 'down', amount: 4, x: 300, y: 400}), {ok: true, via: 'xsend'})
+  atspiScroll = 'none'
+  await assert.rejects(() => adapter.scroll({windowId: '62914567', direction: 'down', amount: 4, x: 300, y: 400}), {code: 'background_unsupported'})
   const xsendScroll = calls.filter(([c, a]) => c === 'python3' && a[1] === DEFAULT_X11_XSEND_SCRIPT)[1]
   assert.deepEqual(JSON.parse(xsendScroll[1][2]), {op: 'scroll', windowId: '62914567', button: 5, amount: 4, x: 300, y: 400})
   atspiScroll = 'value'
@@ -473,4 +487,394 @@ test('linux.mjs：Wayland 仅 AT-SPI 可用时 control=true，不支持能力均
   const hst = await headless.status()
   assert.deepEqual({read: hst.read, control: hst.control, tree: hst.tree}, {read: false, control: false, tree: false})
   await assert.rejects(() => headless.listWindows(), {code: 'unsupported'})
+})
+
+// ---- Linux 坐标点击/滚动：回退条件、超时与 expect 透传（假 exec，不执行 Python）----
+function linuxStub({clickAt, scroll, clickRef, wmctrl} = {}) {
+  const calls = []
+  const adapter = createLinuxAdapter({
+    env: {DISPLAY: ':0'},
+    which: async cmd => ['wmctrl', 'xdotool', 'import', 'python3'].includes(cmd) ? '/usr/bin/' + cmd : null,
+    exec: async (cmd, args) => {
+      calls.push([cmd, args])
+      if (cmd === 'python3' && args.length === 2) return {stdout: '', stderr: ''}
+      if (cmd === 'python3' && args[1] === DEFAULT_X11_XSEND_SCRIPT) return {stdout: JSON.stringify({ok: true})}
+      if (cmd === 'python3') {
+        const req = JSON.parse(args[2])
+        const answer = {click_at: clickAt, scroll, click_ref: clickRef}[req.op]
+        if (typeof answer === 'function') return answer(req)
+        if (answer) return {stdout: JSON.stringify(answer)}
+      }
+      if (cmd === 'xdotool') return {stdout: '62914567\n'}
+      if (cmd === 'wmctrl') return {stdout: wmctrl ?? '0x03c00007 0 1234 10 20 1000 700 nav.Firefox host Browser\n'}
+      throw new Error('unexpected exec: ' + cmd)
+    },
+  })
+  const xsends = () => calls.filter(([c, a]) => c === 'python3' && a[1] === DEFAULT_X11_XSEND_SCRIPT)
+  const atspi = op => calls.filter(([c, a]) => c === 'python3' && a.length === 3 && a[1] === DEFAULT_ATSPI_SCRIPT)
+    .map(([, a]) => JSON.parse(a[2])).filter(r => r.op === op)
+  return {adapter, calls, xsends, atspi}
+}
+const killed = () => Object.assign(new Error('killed'), {killed: true, signal: 'SIGTERM'})
+
+test('linux.mjs：坐标点击只在 AT-SPI 明确 not_found 时回退，timeout 不重试，none/ambiguous 如实报错', async () => {
+  const win = '62914567'
+  // timeout：脚本可能已执行动作，只是回包超时；不得再补发 XSendEvent。
+  let s = linuxStub({clickAt: () => { throw killed() }})
+  await assert.rejects(() => s.adapter.click({windowId: win, x: 120, y: 240}), {code: 'timeout'})
+  assert.equal(s.xsends().length, 0)
+  // 脚本报告的其他错误保留错误码，不回退。
+  s = linuxStub({clickAt: {ok: false, code: 'permission', message: '无权访问辅助功能总线'}})
+  await assert.rejects(() => s.adapter.click({windowId: win, x: 120, y: 240}), {code: 'permission', message: '无权访问辅助功能总线'})
+  assert.equal(s.xsends().length, 0)
+  // 多个可能的窗口：不能当成「没有 AT-SPI」回退。
+  s = linuxStub({clickAt: {ok: false, code: 'ambiguous', message: 'AT-SPI 中有多个可能对应的窗口，无法确定目标窗口，已取消操作'}})
+  await assert.rejects(() => s.adapter.click({windowId: win, x: 120, y: 240}), {code: 'background_unsupported', message: /多个可能对应的窗口/})
+  assert.equal(s.xsends().length, 0)
+  // 窗口在 AT-SPI 里但没有命中可动作的控件：background_unsupported，不发合成事件。
+  s = linuxStub({clickAt: {ok: true, method: 'none'}})
+  await assert.rejects(() => s.adapter.click({windowId: win, x: 120, y: 240}), {code: 'background_unsupported'})
+  assert.equal(s.xsends().length, 0)
+  // 适配器拒绝 expect 不一致时把 stale_ref 原样交给上层，不执行动作。
+  s = linuxStub({clickAt: {ok: false, code: 'stale_ref', message: '界面可能已变化，目标控件与读取界面树时不一致，请重新读取界面树后再操作'}})
+  await assert.rejects(() => s.adapter.click({windowId: win, x: 120, y: 240, expect: {role: 'push button', name: '确定'}}), {code: 'stale_ref'})
+  assert.equal(s.xsends().length, 0)
+  // expect 与 wmctrl 几何透传给脚本；字段不存在与 null 区分开。
+  assert.deepEqual(s.atspi('click_at')[0], {op: 'click_at', pid: 1234, title: 'Browser', geom: {x: 10, y: 20, w: 1000, h: 700},
+    x: 120, y: 240, expect: {role: 'push button', name: '确定'}, maxDepth: 8, maxNodes: 300})
+  s = linuxStub({clickAt: {ok: true, method: 'action'}})
+  assert.deepEqual(await s.adapter.click({windowId: win, x: 1, y: 2, expect: null}), {ok: true, via: 'atspi'})
+  assert.deepEqual(await s.adapter.click({windowId: win, x: 1, y: 2}), {ok: true, via: 'atspi'})
+  assert.deepEqual(s.atspi('click_at').map(r => Object.hasOwn(r, 'expect') ? r.expect : 'absent'), [null, 'absent'])
+
+  // not_found：目标没有 AT-SPI。调用方只确认到窗口本身（或没确认控件）时回退 XSendEvent；
+  // 调用方确认的是某个具体控件而适配器已无法核对时拒绝。
+  s = linuxStub({clickAt: {ok: false, code: 'not_found', message: 'AT-SPI 未找到匹配窗口'}})
+  assert.deepEqual(await s.adapter.click({windowId: win, x: 120, y: 240, expect: {role: 'window', name: 'Browser'}}), {ok: true, via: 'xsend'})
+  assert.deepEqual(await s.adapter.click({windowId: win, x: 120, y: 240, expect: null}), {ok: true, via: 'xsend'})
+  assert.equal(s.xsends().length, 2)
+  await assert.rejects(() => s.adapter.click({windowId: win, x: 120, y: 240, expect: {role: 'push button', name: '删除全部'}}), {code: 'stale_ref'})
+  await assert.rejects(() => s.adapter.click({windowId: win, x: 120, y: 240, expect: {role: 'window', name: '别的窗口'}}), {code: 'stale_ref'})
+  assert.equal(s.xsends().length, 2)
+  // 窗口已不在 wmctrl 列表：不再盲目回退。
+  s = linuxStub({clickAt: {ok: true, method: 'action'}, wmctrl: ''})
+  await assert.rejects(() => s.adapter.click({windowId: win, x: 120, y: 240}), {code: 'stale_ref'})
+  assert.equal(s.xsends().length + s.atspi('click_at').length, 0)
+
+  // click_ref：expect 透传；元素已知但无动作时按坐标回退仍保留，脚本超时不回退。
+  s = linuxStub({clickRef: {ok: true, method: 'coords', x: 50, y: 60}})
+  assert.deepEqual(await s.adapter.click({windowId: win, ref: '3', expect: {role: 'push button', name: '确定'}}), {ok: true, via: 'xsend'})
+  assert.deepEqual(s.atspi('click_ref')[0].expect, {role: 'push button', name: '确定'})
+  assert.deepEqual(JSON.parse(s.xsends()[0][1][2]), {op: 'click', windowId: win, button: 1, amount: 1, x: 50, y: 60})
+  s = linuxStub({clickRef: () => { throw killed() }})
+  await assert.rejects(() => s.adapter.click({windowId: win, ref: '3'}), {code: 'timeout'})
+  assert.equal(s.xsends().length, 0)
+})
+
+test('linux.mjs：滚动只在 not_found 时回退，timeout 不重试，none 报 background_unsupported，坐标透传', async () => {
+  const win = '62914567'
+  let s = linuxStub({scroll: () => { throw killed() }})
+  await assert.rejects(() => s.adapter.scroll({windowId: win, direction: 'down', amount: 2}), {code: 'timeout'})
+  assert.equal(s.xsends().length, 0)
+  s = linuxStub({scroll: {ok: true, method: 'none'}})
+  await assert.rejects(() => s.adapter.scroll({windowId: win, direction: 'down', amount: 2, x: 300, y: 400}), {code: 'background_unsupported', message: /纵向滚动条/})
+  await assert.rejects(() => s.adapter.scroll({windowId: win, direction: 'left', amount: 2}), {code: 'background_unsupported', message: /横向滚动条/})
+  assert.equal(s.xsends().length, 0)
+  assert.deepEqual(s.atspi('scroll')[0], {op: 'scroll', pid: 1234, title: 'Browser', geom: {x: 10, y: 20, w: 1000, h: 700},
+    direction: 'down', amount: 2, x: 300, y: 400, maxDepth: 8, maxNodes: 300})
+  s = linuxStub({scroll: {ok: false, code: 'ambiguous', message: 'AT-SPI 中有多个可能对应的窗口，无法确定目标窗口，已取消操作'}})
+  await assert.rejects(() => s.adapter.scroll({windowId: win, direction: 'down', amount: 2}), {code: 'background_unsupported'})
+  assert.equal(s.xsends().length, 0)
+  s = linuxStub({scroll: {ok: true, method: 'value', moved: false}})
+  assert.deepEqual(await s.adapter.scroll({windowId: win, direction: 'down', amount: 2}), {ok: true, via: 'atspi'})
+  s = linuxStub({scroll: {ok: false, code: 'not_found', message: 'AT-SPI 未找到匹配窗口'}})
+  assert.deepEqual(await s.adapter.scroll({windowId: win, direction: 'up', amount: 3, x: 5, y: 6}), {ok: true, via: 'xsend'})
+  assert.deepEqual(JSON.parse(s.xsends()[0][1][2]), {op: 'scroll', windowId: win, button: 4, amount: 3, x: 5, y: 6})
+})
+
+// ---- 真实 AT-SPI 脚本 + 假 gi.repository.Atspi：验证 Python 端的选取与核对逻辑 ----
+// 没有可用的 python3 时跳过（CI 的 Linux 环境都有）。脚本经由适配器的 exec 注入点执行，PYTHONPATH 指向假模块。
+const FAKE_ATSPI = String.raw`
+import json, os
+_tree = json.load(open(os.environ['FAKE_ATSPI_TREE'], encoding='utf-8'))
+_log_path = os.environ['FAKE_ATSPI_LOG']
+def _log(entry):
+    with open(_log_path, 'a', encoding='utf-8') as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + '\n')
+class _Names:
+    def __getattr__(self, name):
+        return name
+StateType = _Names()
+Role = _Names()
+CoordType = _Names()
+class _Rect:
+    def __init__(self, x, y, w, h):
+        self.x, self.y, self.width, self.height = x, y, w, h
+class _States:
+    def __init__(self, names):
+        self.names = set(names)
+    def contains(self, s):
+        return s in self.names
+class _Comp:
+    def __init__(self, n):
+        self.n = n
+    def get_extents(self, ct):
+        return _Rect(*self.n['rect'])
+    def grab_focus(self):
+        _log({'grab_focus': self.n.get('id')})
+        return True
+class _Action:
+    def __init__(self, n):
+        self.n = n
+    def get_n_actions(self):
+        return len(self.n['actions'])
+    def get_action_name(self, i):
+        return self.n['actions'][i]
+    def do_action(self, i):
+        _log({'do_action': self.n.get('id'), 'index': i})
+        return self.n.get('actionResult', True)
+class _Value:
+    def __init__(self, n):
+        self.n = n
+    def get_current_value(self):
+        return self.n['value']['cur']
+    def get_minimum_value(self):
+        return self.n['value']['min']
+    def get_maximum_value(self):
+        return self.n['value']['max']
+    def get_minimum_increment(self):
+        return self.n['value'].get('step', 1)
+    def set_current_value(self, v):
+        _log({'set_value': self.n.get('id'), 'value': v})
+        return True
+class _Editable:
+    def __init__(self, n):
+        self.n = n
+    def set_text_contents(self, text):
+        _log({'set_text': self.n.get('id'), 'text': text})
+        return True
+    def insert_text(self, pos, text, length):
+        _log({'insert_text': self.n.get('id'), 'text': text})
+        return True
+class Accessible:
+    def __init__(self, n):
+        self.n = n
+        self.kids = [Accessible(c) for c in n.get('children', [])]
+    def get_child_count(self):
+        return len(self.kids)
+    def get_child_at_index(self, i):
+        return self.kids[i]
+    def get_process_id(self):
+        return self.n.get('pid', -1)
+    def get_name(self):
+        return self.n.get('name', '')
+    def get_role_name(self):
+        return self.n.get('role', '')
+    def get_role(self):
+        return self.n.get('role', '')
+    def get_state_set(self):
+        return _States(self.n.get('states', ['ENABLED', 'SHOWING', 'VISIBLE']))
+    def get_component_iface(self):
+        return _Comp(self.n) if 'rect' in self.n else None
+    def get_action_iface(self):
+        return _Action(self.n) if 'actions' in self.n else None
+    def get_value_iface(self):
+        return _Value(self.n) if 'value' in self.n else None
+    def get_text_iface(self):
+        return None
+    def get_editable_text_iface(self):
+        return _Editable(self.n) if self.n.get('editable') else None
+_desktop = Accessible(_tree)
+def get_desktop(i):
+    return _desktop
+`
+
+function findPython() {
+  for (const bin of ['python3', 'python']) {
+    try {
+      const out = execFileSync(bin, ['-c', 'import sys;print(sys.version_info[0])'], {encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'ignore']})
+      if (out.trim() === '3') return bin
+    } catch {}
+  }
+  return null
+}
+const PYTHON = findPython()
+
+const btn = (id, name, rect, extra = {}) => ({id, role: 'push button', name, rect, actions: ['click'], ...extra})
+const bar = (id, rect, vertical, cur = 50) => ({id, role: 'scroll bar', name: '', rect, value: {cur, min: 0, max: 100, step: 10},
+  states: ['ENABLED', 'SHOWING', 'VISIBLE', vertical ? 'VERTICAL' : 'HORIZONTAL']})
+const frame = (name, rect, children) => ({role: 'frame', name, rect, children})
+const app = (pid, windows) => ({role: 'application', name: 'app', pid, children: windows})
+const MAIN_TREE = {role: 'desktop', children: [app(1234, [frame('Browser', [10, 20, 1000, 700], [
+  {id: 'panel', role: 'panel', name: '', rect: [10, 20, 1000, 700], children: [
+    btn('ok', '确定', [100, 100, 80, 30]),
+    // 与「确定」完全重叠但不在显示中（隐藏页）：不得命中。
+    btn('hidden', '删除全部', [100, 100, 80, 30], {states: ['ENABLED', 'VISIBLE']}),
+    btn('del', '删除全部', [200, 100, 80, 30]),
+    {id: 'entry', role: 'text', name: '输入框', rect: [100, 200, 200, 30], actions: ['activate'], editable: true,
+      states: ['ENABLED', 'SHOWING', 'VISIBLE', 'EDITABLE', 'FOCUSABLE']},
+    // 动作失败的按钮位于一个也带动作的外层控件里：不得升级去点外层。
+    {id: 'outer', role: 'filler', name: '外层', rect: [390, 90, 120, 60], actions: ['click'], children: [
+      btn('broken', '失灵按钮', [400, 100, 80, 30], {actionResult: false})]},
+    {id: 'group', role: 'panel', name: '分组', rect: [590, 90, 120, 60], actions: ['click'], children: [
+      btn('disabled', '不可用', [600, 100, 80, 30], {states: ['SHOWING', 'VISIBLE']})]},
+    {id: 'side', role: 'scroll pane', name: '侧栏', rect: [10, 300, 200, 400], children: [bar('sideV', [195, 300, 15, 400], true)]},
+    {id: 'main', role: 'scroll pane', name: '正文', rect: [220, 300, 780, 400], children: [
+      bar('mainV', [985, 300, 15, 400], true), bar('mainH', [220, 685, 765, 15], false)]},
+  ]}])])]}
+
+async function withFakeAtspi(t, tree, wmctrl, run) {
+  if (!PYTHON) return t.skip('没有可用的 python3，跳过真实 AT-SPI 脚本测试')
+  const dir = mkdtempSync(join(tmpdir(), 'pharness-atspi-'))
+  t.after(() => rmSync(dir, {recursive: true, force: true}))
+  mkdirSync(join(dir, 'gi', 'repository'), {recursive: true})
+  writeFileSync(join(dir, 'gi', '__init__.py'), 'def require_version(*a, **k):\n    pass\n')
+  writeFileSync(join(dir, 'gi', 'repository', '__init__.py'), '')
+  writeFileSync(join(dir, 'gi', 'repository', 'Atspi.py'), FAKE_ATSPI)
+  const treeFile = join(dir, 'tree.json'), logFile = join(dir, 'log.jsonl')
+  writeFileSync(treeFile, JSON.stringify(tree))
+  const xsends = []
+  const adapter = createLinuxAdapter({
+    env: {DISPLAY: ':0'},
+    which: async cmd => ['wmctrl', 'xdotool', 'import', 'python3'].includes(cmd) ? '/usr/bin/' + cmd : null,
+    exec: async (cmd, args) => {
+      if (cmd === 'python3' && args.length === 2) return {stdout: '', stderr: ''}
+      if (cmd === 'python3' && args[1] === DEFAULT_X11_XSEND_SCRIPT) { xsends.push(JSON.parse(args[2])); return {stdout: JSON.stringify({ok: true})} }
+      if (cmd === 'python3' && args[1] === DEFAULT_ATSPI_SCRIPT) {
+        const env = {...process.env, PYTHONPATH: dir, PYTHONIOENCODING: 'utf-8', FAKE_ATSPI_TREE: treeFile, FAKE_ATSPI_LOG: logFile}
+        return await new Promise((done, fail) => execFile(PYTHON, args, {env, encoding: 'utf8', timeout: 20000},
+          (err, stdout, stderr) => err ? fail(Object.assign(err, {stdout, stderr})) : done({stdout, stderr})))
+      }
+      if (cmd === 'xdotool') return {stdout: '\n'}
+      if (cmd === 'wmctrl') return {stdout: wmctrl}
+      throw new Error('unexpected exec: ' + cmd)
+    },
+  })
+  const log = () => {
+    const text = existsSync(logFile) ? readFileSync(logFile, 'utf8') : ''
+    writeFileSync(logFile, '')
+    return text.split('\n').filter(Boolean).map(line => JSON.parse(line))
+  }
+  await run({adapter, log, xsends})
+}
+const BROWSER_WMCTRL = '0x03c00007 0 1234 10 20 1000 700 nav.Firefox host Browser\n'
+
+test('AT-SPI 脚本：坐标点击先核对 expect，只动作选中的那一个控件，文本框与隐藏/不可用控件按规则处理', async t => {
+  await withFakeAtspi(t, MAIN_TREE, BROWSER_WMCTRL, async ({adapter, log, xsends}) => {
+    const W = '62914567'
+    // expect 一致：只对命中的最小可见控件（不是重叠的隐藏按钮）执行一次动作。
+    assert.deepEqual(await adapter.click({windowId: W, x: 120, y: 110, expect: {role: 'push button', name: '确定'}}), {ok: true, via: 'atspi'})
+    assert.deepEqual(log(), [{do_action: 'ok', index: 0}])
+    // expect 不一致（界面已变化）：拒绝且不执行任何动作。
+    await assert.rejects(() => adapter.click({windowId: W, x: 220, y: 110, expect: {role: 'push button', name: '确定'}}), {code: 'stale_ref', message: /重新读取界面树/})
+    // expect 为 null（调用方没有确认过控件）而坐标处有具体控件：拒绝。
+    await assert.rejects(() => adapter.click({windowId: W, x: 220, y: 110, expect: null}), {code: 'stale_ref'})
+    assert.deepEqual(log(), [])
+    // 文本框：不调用 activate，也不用 grab_focus。
+    await assert.rejects(() => adapter.click({windowId: W, x: 150, y: 210, expect: {role: 'text', name: '输入框'}}), {code: 'background_unsupported', message: /控件编号/})
+    assert.deepEqual(log(), [])
+    // 动作失败：不升级到外层控件，如实报错。
+    await assert.rejects(() => adapter.click({windowId: W, x: 420, y: 110, expect: {role: 'push button', name: '失灵按钮'}}), {code: 'background_unsupported'})
+    assert.deepEqual(log(), [{do_action: 'broken', index: 0}])
+    // 不可用的按钮不作候选，命中它所在的分组（desktop.mjs 也按同一规则得出 expect）。
+    assert.deepEqual(await adapter.click({windowId: W, x: 620, y: 110, expect: {role: 'panel', name: '分组'}}), {ok: true, via: 'atspi'})
+    assert.deepEqual(log(), [{do_action: 'group', index: 0}])
+    // 坐标处只有没有动作的容器：none → background_unsupported，不发合成事件。
+    await assert.rejects(() => adapter.click({windowId: W, x: 900, y: 150, expect: {role: 'panel', name: ''}}), {code: 'background_unsupported'})
+    assert.deepEqual(log(), [])
+    assert.equal(xsends.length, 0)
+    // 界面树带上可见性，供 desktop.mjs 用同一规则判断命中。
+    const {nodes} = await adapter.getTree({windowId: W})
+    assert.equal(nodes.find(n => n.name === '删除全部' && n.visible === false)?.x, 100)
+    assert.equal(nodes.find(n => n.name === '确定').visible, true)
+  })
+})
+
+test('AT-SPI 脚本：click_ref/type_ref 同样核对 expect；按 ref 点文本框不调用 activate', async t => {
+  await withFakeAtspi(t, MAIN_TREE, BROWSER_WMCTRL, async ({adapter, log}) => {
+    const W = '62914567'
+    const {nodes} = await adapter.getTree({windowId: W})
+    const ref = name => nodes.find(n => n.name === name && n.visible).ref
+    await assert.rejects(() => adapter.click({windowId: W, ref: ref('确定'), expect: {role: 'push button', name: '删除全部'}}), {code: 'stale_ref'})
+    await assert.rejects(() => adapter.type({windowId: W, ref: ref('输入框'), text: 'hi', expect: {role: 'text', name: '别的框'}}), {code: 'stale_ref'})
+    assert.deepEqual(log(), [])
+    assert.deepEqual(await adapter.click({windowId: W, ref: ref('确定'), expect: {role: 'push button', name: '确定'}}), {ok: true, via: 'atspi'})
+    assert.deepEqual(await adapter.type({windowId: W, ref: ref('输入框'), text: 'hi', expect: {role: 'text', name: '输入框'}}), {ok: true, via: 'atspi'})
+    // 不带 expect 的旧调用方式保持可用。
+    assert.deepEqual(await adapter.click({windowId: W, ref: ref('删除全部')}), {ok: true, via: 'atspi'})
+    assert.deepEqual(log(), [{do_action: 'ok', index: 0}, {set_text: 'entry', text: 'hi'}, {do_action: 'del', index: 0}])
+    await assert.rejects(() => adapter.click({windowId: W, ref: ref('输入框')}), {code: 'background_unsupported'})
+    assert.deepEqual(log(), [])
+  })
+})
+
+test('AT-SPI 脚本：滚动只滚一个滚动条，按坐标选区域，纵横不互相替代', async t => {
+  await withFakeAtspi(t, MAIN_TREE, BROWSER_WMCTRL, async ({adapter, log, xsends}) => {
+    const W = '62914567'
+    await adapter.scroll({windowId: W, direction: 'down', amount: 2, x: 500, y: 400})
+    assert.deepEqual(log(), [{set_value: 'mainV', value: 70}])
+    await adapter.scroll({windowId: W, direction: 'up', amount: 1, x: 100, y: 400})
+    assert.deepEqual(log(), [{set_value: 'sideV', value: 40}])
+    // 没有坐标：只滚区域最大的（正文）一个。
+    await adapter.scroll({windowId: W, direction: 'down', amount: 1})
+    assert.deepEqual(log(), [{set_value: 'mainV', value: 60}])
+    await adapter.scroll({windowId: W, direction: 'right', amount: 1, x: 500, y: 400})
+    assert.deepEqual(log(), [{set_value: 'mainH', value: 60}])
+    assert.equal(xsends.length, 0)
+  })
+  // 只有横向滚动条的窗口：向下滚不会改去拖横向滚动条。
+  const onlyH = {role: 'desktop', children: [app(1234, [frame('Browser', [10, 20, 1000, 700], [bar('h', [10, 700, 1000, 15], false)])])]}
+  await withFakeAtspi(t, onlyH, BROWSER_WMCTRL, async ({adapter, log, xsends}) => {
+    await assert.rejects(() => adapter.scroll({windowId: '62914567', direction: 'down', amount: 1}), {code: 'background_unsupported'})
+    assert.deepEqual(log(), [])
+    assert.equal(xsends.length, 0)
+  })
+})
+
+test('AT-SPI 脚本：窗口匹配——pid 为 0 要求标题唯一，同 pid 多窗口按 wmctrl 几何挑选，挑不出则拒绝', async t => {
+  const twoSameTitle = {role: 'desktop', children: [
+    app(-1, [frame('文档', [0, 0, 800, 600], [btn('a', '甲', [10, 10, 50, 20])])]),
+    app(-1, [frame('文档', [900, 0, 800, 600], [btn('b', '乙', [910, 10, 50, 20])])])]}
+  await withFakeAtspi(t, twoSameTitle, '0x01 0 0 0 0 800 600 x.X host 文档\n', async ({adapter, log, xsends}) => {
+    await assert.rejects(() => adapter.click({windowId: '1', x: 20, y: 15}), {code: 'background_unsupported', message: /多个可能对应的窗口/})
+    await assert.rejects(() => adapter.getTree({windowId: '1'}), {code: 'background_unsupported'})
+    assert.deepEqual(log(), [])
+    assert.equal(xsends.length, 0)
+  })
+  // pid 为 0 时标题只是包含关系不算匹配：视为目标没有 AT-SPI，按 not_found 回退。
+  const partial = {role: 'desktop', children: [app(-1, [frame('文档 - 编辑器', [0, 0, 800, 600], [btn('a', '甲', [10, 10, 50, 20])])])]}
+  await withFakeAtspi(t, partial, '0x01 0 0 0 0 800 600 x.X host 文档\n', async ({adapter, log, xsends}) => {
+    assert.deepEqual(await adapter.click({windowId: '1', x: 20, y: 15}), {ok: true, via: 'xsend'})
+    assert.deepEqual(log(), [])
+    assert.equal(xsends.length, 1)
+  })
+  // 同一进程的主窗口与同名对话框：按 wmctrl 几何选中对话框，点击落在对话框的按钮上而不是背后的主窗口。
+  const dialog = {role: 'desktop', children: [app(4321, [
+    frame('编辑器', [0, 0, 800, 600], [btn('mainBtn', '主窗口按钮', [250, 200, 200, 100])]),
+    frame('编辑器', [200, 150, 300, 200], [btn('dlgBtn', '对话框按钮', [260, 210, 100, 40])])])]}
+  await withFakeAtspi(t, dialog, '0x02 0 4321 205 160 300 200 x.X host 编辑器\n', async ({adapter, log}) => {
+    assert.deepEqual(await adapter.click({windowId: '2', x: 300, y: 230, expect: {role: 'push button', name: '对话框按钮'}}), {ok: true, via: 'atspi'})
+    assert.deepEqual(log(), [{do_action: 'dlgBtn', index: 0}])
+  })
+  // 几何也分不出来（两个窗口叠在同一位置）：拒绝，不取第一个。
+  const stacked = {role: 'desktop', children: [app(4321, [
+    frame('编辑器', [0, 0, 800, 600], [btn('x1', '一', [10, 10, 50, 20])]),
+    frame('编辑器', [0, 0, 800, 600], [btn('x2', '二', [10, 10, 50, 20])])])]}
+  await withFakeAtspi(t, stacked, '0x02 0 4321 0 0 800 600 x.X host 编辑器\n', async ({adapter, log, xsends}) => {
+    await assert.rejects(() => adapter.click({windowId: '2', x: 20, y: 15}), {code: 'background_unsupported'})
+    assert.deepEqual(log(), [])
+    assert.equal(xsends.length, 0)
+  })
+})
+
+test('AT-SPI 脚本：密码框焦点检测覆盖同一进程的全部窗口', async t => {
+  const tree = {role: 'desktop', children: [app(4321, [
+    frame('编辑器', [0, 0, 800, 600], [btn('m', '主', [10, 10, 50, 20])]),
+    frame('编辑器', [0, 0, 800, 600], [{id: 'p', role: 'password text', name: '口令', rect: [10, 10, 100, 20],
+      states: ['ENABLED', 'SHOWING', 'VISIBLE', 'FOCUSED']}])])]}
+  await withFakeAtspi(t, tree, '0x02 0 4321 0 0 800 600 x.X host 编辑器\n', async ({adapter}) => {
+    await assert.rejects(() => adapter.key({windowId: '2', key: 'a'}), {code: 'password_field'})
+    // 无法唯一定位窗口时，文字输入回退前同样补查密码框。
+    await assert.rejects(() => adapter.type({windowId: '2', text: 'secret'}), {code: 'password_field'})
+  })
 })

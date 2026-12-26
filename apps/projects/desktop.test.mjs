@@ -234,7 +234,8 @@ test('虚拟目标：focus 选定后续操作的窗口，按对话隔离，从�
  await s.run('scroll',{direction:'down',amount:2})
  assert.deepEqual(s.f.last('scroll'),{windowId:8,direction:'down',amount:2})
  await s.run('click',{x:101,y:51})
- assert.deepEqual(s.f.last('click'),{windowId:8,x:101,y:51})
+ // 坐标点击前重新读取界面树，命中的控件作为 expect 交给适配器核对。
+ assert.deepEqual(s.f.last('click'),{windowId:8,x:101,y:51,expect:{role:'Window',name:'记事本'}})
  await s.run('screenshot')
  assert.equal(s.f.last('screenshot').windowId,8)
  // 明确给出的窗口优先；控件编号跟随最近读取的界面树。
@@ -251,6 +252,61 @@ test('虚拟目标：focus 选定后续操作的窗口，按对话隔离，从�
  await s.run('key',{key:'a'},chat)
  assert.equal(s.f.last('key').windowId,7)
  await assert.rejects(s.run('key',{key:'a',windowId:99}),/窗口不存在或已关闭/)
+})
+
+test('坐标点击：每次重新读取界面树判断命中控件，并把 expect 交给适配器核对',async t=>{
+ const s=setup(t)
+ // 没读过树：先读树，再按命中的「确定」判断风险，expect 带给适配器。
+ assert.deepEqual(await s.run('click',{windowId:7,x:145,y:99}),{ok:true})
+ assert.deepEqual(s.f.did('getTree'),[{windowId:7}])
+ assert.deepEqual(s.f.last('click'),{windowId:7,x:145,y:99,expect:{role:'Button',name:'确定'}})
+ // 缓存过期：界面已把这个位置换成「删除全部」，必须按新树拦截，不能按旧缓存放行。
+ s.f.nodes=NODES.map(n=>n.ref==='6'?{...n,name:'删除全部'}:{...n})
+ await assert.rejects(s.run('click',{windowId:7,x:145,y:99}),GUARDED)
+ assert.equal(s.f.did('click').length,1)
+ assert.equal(s.f.did('getTree').length,2)
+ // 不可用或隐藏的控件不作为命中，与适配器的选取规则一致；面积相同取树中靠后的那个。
+ s.f.nodes=[...NODES.map(n=>({...n})),node('8','Button','删除全部','',140,95,10,8,{enabled:false}),node('9','Button','删除全部','',140,95,10,8,{visible:false})]
+ await s.run('click',{windowId:7,x:145,y:99})
+ assert.deepEqual(s.f.last('click').expect,{role:'Button',name:'确定'})
+ s.f.nodes=[...NODES.map(n=>({...n})),node('8','Text','确定的标签','',140,95,10,8)]
+ await s.run('click',{windowId:7,x:145,y:99})
+ assert.deepEqual(s.f.last('click').expect,{role:'Text',name:'确定的标签'})
+ // 坐标处没有任何控件：expect 为 null，表示调用方没有确认过控件。
+ s.f.nodes=[]
+ await s.run('click',{windowId:7,x:145,y:99})
+ assert.equal(s.f.last('click').expect,null)
+ assert.ok(Object.hasOwn(s.f.last('click'),'expect'))
+ // 读树失败：不退回之前缓存的树，只按窗口标题判断，同样告诉适配器没有确认过控件。
+ s.f.nodes=NODES.map(n=>({...n}))
+ await s.run('getTree',{windowId:7})
+ s.f.treeError=Error('读树失败')
+ await s.run('click',{windowId:7,x:156,y:96})
+ assert.equal(s.f.last('click').expect,null)
+ assert.deepEqual([s.last().risk,s.last().decision],['control','allowed'])
+ s.f.treeError=Object.assign(Error('x'),{code:'secure_desktop'})
+ await assert.rejects(s.run('click',{windowId:7,x:145,y:99}),/系统安全桌面/)
+ s.f.treeError=null
+ // 按控件编号的路径保持原有行为。
+ await s.run('click',{windowId:7,ref:'6'})
+ assert.deepEqual(s.f.last('click'),{windowId:7,ref:'6',expect:{role:'Button',name:'确定'}})
+})
+
+test('坐标点击：适配器核对 expect 不一致时拒绝，desktop 不把操作当成成功',async t=>{
+ const s=setup(t)
+ // 模拟读树之后界面变化：适配器实际选中的控件已是「删除全部」。
+ const actual={role:'Button',name:'删除全部'},acted=[]
+ s.f.adapter.click=async args=>{
+   s.f.calls.push(['click',args])
+   if(args.expect===null||args.expect?.role!==actual.role||args.expect?.name!==actual.name)
+     throw Object.assign(Error('界面可能已变化，目标控件与读取界面树时不一致，请重新读取界面树后再操作'),{code:'stale_ref'})
+   acted.push(args)
+   return {ok:true,via:'atspi'}
+ }
+ await assert.rejects(s.run('click',{windowId:7,x:145,y:99}),e=>/^界面可能已变化/.test(e.message)&&!e.code)
+ assert.deepEqual([s.last().op,s.last().decision],['click','failed'])
+ assert.deepEqual(acted,[])
+ assert.deepEqual(s.f.last('click').expect,{role:'Button',name:'确定'})
 })
 
 test('风险按目标窗口判断，并在每个动作后重新读取窗口标题',async t=>{

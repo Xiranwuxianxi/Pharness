@@ -169,7 +169,7 @@ public static class Desk {
     }
     static long Pack(int x, int y) { return (long)(uint)((y << 16) | (x & 0xffff)); }
     // 消息要投给坐标处最内层的子窗口，投给顶层窗口时子控件收不到。被其他程序遮挡不影响结果。
-    static IntPtr ChildAt(IntPtr root, int x, int y) {
+    public static IntPtr ChildAt(IntPtr root, int x, int y) {
         IntPtr hwnd = root;
         while (true) {
             POINT p; p.X = x; p.Y = y;
@@ -179,7 +179,7 @@ public static class Desk {
             hwnd = child;
         }
     }
-    static void CheckInside(IntPtr hwnd, int x, int y) {
+    public static void CheckInside(IntPtr hwnd, int x, int y) {
         RECT r; GetWindowRect(hwnd, out r);
         if (IsIconic(hwnd)) throw new DeskError("minimized", "窗口已最小化，不能按坐标操作，请改用控件编号");
         if (x < r.Left || y < r.Top || x >= r.Right || y >= r.Bottom) throw new DeskError("outside", "坐标不在目标窗口内");
@@ -488,6 +488,49 @@ public static class Tree {
         Desk.Click(Desk.Find(id).ToInt64(), (int)(r.X + r.Width / 2), (int)(r.Y + r.Height / 2));
         return "message";
     }
+    // 坐标点击前核对实际会被点到的控件（只读查询，不注入输入）。
+    // 不用 AutomationElement.FromPoint：它按屏幕叠放顺序取元素，目标窗口在后台被遮挡时会拿到上层其他窗口的控件。
+    // 这里从坐标处实际收到点击消息的子窗口开始，沿控制视图逐层取包含该点的最小可用控件，与 desktop.mjs 的命中规则一致。
+    // expected=false：调用方没有确认过任何控件，只允许点在窗口本身；否则 role/name（为 null 的项不核对）必须一致。
+    public static void CheckPoint(long id, int x, int y, bool expected, string role, string name) {
+        IntPtr root = Desk.Find(id);
+        Desk.CheckInside(root, x, y);
+        CacheRequest c = Request();
+        AutomationElement el, top;
+        try {
+            top = AutomationElement.FromHandle(root);
+            el = AutomationElement.FromHandle(Desk.ChildAt(root, x, y)).GetUpdatedCache(c);
+            if (!el.Current.IsControlElement) {
+                AutomationElement parent = TreeWalker.ControlViewWalker.GetParent(el, c);
+                if (parent != null) el = parent;
+            }
+            int seen = 0;
+            for (int depth = 0; depth < 32 && seen < 2000; depth++) {
+                AutomationElement best = null, child = null;
+                double area = double.MaxValue;
+                try { child = TreeWalker.ControlViewWalker.GetFirstChild(el, c); } catch (ElementNotAvailableException) { }
+                while (child != null && seen < 2000) {
+                    seen++;
+                    System.Windows.Rect r = child.Cached.BoundingRectangle;
+                    if (child.Cached.IsEnabled && !r.IsEmpty && !double.IsInfinity(r.Width) && !double.IsInfinity(r.Height)) {
+                        int left = (int)Math.Floor(r.X), upper = (int)Math.Floor(r.Y), w = (int)Math.Ceiling(r.Width), h = (int)Math.Ceiling(r.Height);
+                        if (w > 0 && h > 0 && x >= left && y >= upper && x < left + w && y < upper + h && (double)w * h <= area) { area = (double)w * h; best = child; }
+                    }
+                    try { child = TreeWalker.ControlViewWalker.GetNextSibling(child, c); } catch (ElementNotAvailableException) { child = null; }
+                }
+                if (best == null) break;
+                el = best;
+            }
+        }
+        catch (DeskError) { throw; }
+        catch (Exception) { throw new DeskError("unverified", "无法确认坐标处的控件，已取消点击；请重新读取界面树或改用控件编号"); }
+        if (!expected) {
+            if (!Automation.Compare(el, top)) throw new DeskError("stale_ref", "坐标处的控件未经确认，界面可能已变化，请重新读取界面树后再点击");
+            return;
+        }
+        if (role != null && Role(el) != role || name != null && Name(el) != name)
+            throw new DeskError("stale_ref", "坐标处的控件与界面树不一致，界面可能已变化，请重新读取界面树后再点击");
+    }
     static void Refuse() { throw new DeskError("password_field", "密码框不允许自动输入"); }
     // 目标控件本身是密码框，或它内部含有密码框而无法确认焦点位置时，一律不输入。
     static bool Password(IntPtr hwnd) {
@@ -584,7 +627,13 @@ try {
         'focus' { }
         'click' {
             if ($null -ne $request.ref) { Import-Desk $true; $reply.via = [Tree]::Click($id, $ref, $role, $name) }
-            else { Import-Desk $false; [Desk]::Click($id, [int]$request.x, [int]$request.y); $reply.via = 'message' }
+            else {
+                # 请求带 expect 字段（含 null）时先核对坐标处的控件，不一致就拒绝且不投递消息；没有该字段时保持原行为。
+                $checked = @($request.PSObject.Properties.Name) -contains 'expect'
+                Import-Desk $checked
+                if ($checked) { [Tree]::CheckPoint($id, [int]$request.x, [int]$request.y, ($null -ne $request.expect), $role, $name) }
+                [Desk]::Click($id, [int]$request.x, [int]$request.y); $reply.via = 'message'
+            }
         }
         'type' {
             if (([string]$request.text).Length -gt 10000) { throw '文本过长' }
