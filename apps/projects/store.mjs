@@ -648,7 +648,7 @@ export function openStore(file,initial,options={}){
      const projects=all('SELECT id,path,name,permission,(SELECT count(*) FROM tasks WHERE project=projects.id AND status!=2) AS pending FROM projects ORDER BY id')
      const prefs=one('SELECT * FROM prefs WHERE id=1')
      const limits=contextLimits()
-     const settings={permission:prefs?.permission||'ask',lang:prefs?.lang==='zh'?'zh':'en',context:limits}
+     const settings={permission:prefs?.permission||'ask',lang:prefs?.lang==='zh'?'zh':'en',langChosen:prefs?.lang==='zh'||prefs?.lang==='en',context:limits}
      const standaloneChats=all("SELECT id,title,pin,archived,updated,workdir FROM chats WHERE project IS NULL AND archived=0 AND (kind IS NULL OR kind='chat') ORDER BY pin DESC,updated DESC,id DESC")
      const view=['project','standalone'].includes(a.scope)?a.scope:(p!=null?'project':prefs?.view||'project')
      const q=String(a.query||'').trim()
