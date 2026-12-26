@@ -2,6 +2,22 @@
 // Exact matches are checked before pattern rules.
 
 export const BACKEND_EN = {
+  'Bot 不存在': 'Bot does not exist.',
+  'Bot 名称需为 1 至 80 个字符': 'Bot name must contain 1 to 80 characters.',
+  'Bot 指令过长': 'Bot instructions are too long.',
+  '无效的 Bot 模型': 'Invalid bot model.',
+  '工作目录路径无效': 'Invalid working directory path.',
+  '定时规则不存在': 'Schedule does not exist.',
+  'Bot 正在运行，请稍候': 'Bot is running. Please wait.',
+  '定时规则或时区无效，请检查后重试': 'Invalid schedule or time zone. Please check and try again.',
+  '一次性时间已过': 'The one-time schedule is in the past.',
+  '上一次运行尚未结束': 'The previous run has not finished.',
+  '冷却时间内，已跳过本次运行': 'Run skipped during the cooldown period.',
+  '已达到每日运行上限，已跳过本次运行': 'Run skipped because the daily limit was reached.',
+  'Bot 需要先允许访问工作目录，或改用 API 模型': 'Allow access to the working directory first, or use an API model.',
+  '对话正在回复中，已跳过本次运行': 'Run skipped because the conversation is awaiting a reply.',
+  '（手动运行）': '(Manual run)',
+  '（定时运行：': '(Scheduled run: ',
   // cast-output.mjs
   '助手执行超时，进程已被终止': 'Assistant timed out and the process was terminated.',
   '未知错误': 'Unknown error.',
@@ -548,6 +564,9 @@ export const BACKEND_EN = {
 }
 
 export const BACKEND_PATTERNS = [
+  // service.mjs
+  [/^（定时运行：([\s\S]*)）$/, '(Scheduled run: $1)'],
+
   // store.mjs
   [/^请输入 1 至 (\d+) 个字符$/, 'Please enter 1 to $1 characters.'],
   [/^(.+)需在 0 到 1 之间$/, '$1 must be between 0 and 1.'],

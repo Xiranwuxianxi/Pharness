@@ -471,6 +471,99 @@ export function openStore(file,initial,options={}){
    return id
  }
  const profileNames=()=>all('SELECT name FROM desktop_profile ORDER BY name').map(x=>x.name)
+ const botSelect="SELECT c.bot AS id,c.name,t.title,c.instructions,c.model,c.paused,c.workdir,c.created,t.updated FROM bot_config c JOIN chats t ON t.id=c.bot WHERE t.kind='bot'"
+ const runColumns='id,schedule,kind,status,started,ended,error,summary'
+ function botPatch(input){
+   const patch={}
+   if(Object.hasOwn(input,'name')){
+     if(typeof input.name!=='string'||!input.name.trim()||input.name.trim().length>80)throw Error('Bot 名称需为 1 至 80 个字符')
+     patch.name=input.name.trim()
+   }
+   if(Object.hasOwn(input,'instructions')){
+     if(typeof input.instructions!=='string'||input.instructions.length>20000)throw Error('Bot 指令过长')
+     patch.instructions=input.instructions
+   }
+   if(Object.hasOwn(input,'model')){
+     const model=input.model===undefined?'api-auto':input.model
+     if(typeof model!=='string'||!/^[a-zA-Z0-9_-]{1,64}$/.test(model))throw Error('无效的 Bot 模型')
+     patch.model=model
+   }
+   if(Object.hasOwn(input,'workdir')){
+     if(input.workdir!=null&&(typeof input.workdir!=='string'||input.workdir.trim().length>4096))throw Error('工作目录路径无效')
+     patch.workdir=input.workdir?.trim()||null
+   }
+   if(Object.hasOwn(input,'paused'))patch.paused=+!!input.paused
+   return patch
+ }
+ // SQL identifiers come only from fixed allowlists; values are always bound parameters.
+ function botWrite(table,id,patch,allowed){
+   const keys=allowed.filter(k=>Object.hasOwn(patch,k))
+   if(keys.length)run('UPDATE '+table+' SET '+keys.map(k=>k+'=?').join(',')+' WHERE '+(table==='bot_config'?'bot':'id')+'=?',...keys.map(k=>patch[k]),id)
+ }
+ function requireSchedule(id){
+   const row=bots.schedule(id)
+   if(!row)throw Error('定时规则不存在')
+   return row
+ }
+ const bots={
+   list:()=>all(botSelect+' ORDER BY c.created DESC,c.bot DESC'),
+   get(id){const row=one(botSelect+' AND c.bot=?',id??null);if(!row)throw Error('Bot 不存在');return row},
+   create({name,instructions='',model='api-auto',workdir=null}){
+     const patch=botPatch({name,instructions,model,workdir}),now=Date.now()
+     return transact(()=>{
+       const id=Number(run("INSERT INTO chats(project,kind,title,draft,pin,archived,updated,workdir) VALUES(NULL,'bot',?,'',0,0,?,?)",patch.name,now,patch.workdir).lastInsertRowid)
+       run('INSERT INTO bot_config(bot,name,instructions,model,paused,workdir,created) VALUES(?,?,?,?,0,?,?)',id,patch.name,patch.instructions,patch.model,patch.workdir,now)
+       return {id}
+     })
+   },
+   update(id,input){
+     return transact(()=>{
+       bots.get(id)
+       const patch=botPatch(input)
+       botWrite('bot_config',id,patch,['name','instructions','model','workdir','paused'])
+       const chatPatch={updated:Date.now()}
+       if(Object.hasOwn(patch,'name'))chatPatch.title=patch.name
+       if(Object.hasOwn(patch,'workdir'))chatPatch.workdir=patch.workdir
+       botWrite('chats',id,chatPatch,['title','workdir','updated'])
+       return {id}
+     })
+   },
+   remove(id){bots.get(id);run('DELETE FROM chats WHERE id=?',id)},
+   setPaused(id,paused){bots.get(id);run('UPDATE bot_config SET paused=? WHERE bot=?',+!!paused,id);return {paused:!!paused}},
+   listSchedules:bot=>all('SELECT id,bot,label,rule,timezone,enabled,next_at,last_at,created FROM bot_schedules WHERE bot=? ORDER BY id ASC',bot??null),
+   schedule:id=>one('SELECT id,bot,label,rule,timezone,enabled,next_at,last_at,created FROM bot_schedules WHERE id=?',id??null)??null,
+   addSchedule({bot,label='',rule,timezone='',enabled=true,nextAt=null,created=Date.now()}){
+     bots.get(bot)
+     return {id:Number(run('INSERT INTO bot_schedules(bot,label,rule,timezone,enabled,next_at,created) VALUES(?,?,?,?,?,?,?)',bot,label,rule,timezone,+!!enabled,nextAt,created).lastInsertRowid)}
+   },
+   updateSchedule(id,patch){
+     requireSchedule(id)
+     const values={...patch}
+     if(Object.hasOwn(values,'enabled'))values.enabled=+!!values.enabled
+     botWrite('bot_schedules',id,values,['label','rule','timezone','enabled','next_at','last_at'])
+     return {id}
+   },
+   removeSchedule(id){requireSchedule(id);run('DELETE FROM bot_schedules WHERE id=?',id)},
+   setScheduleNext(id,patch){
+     const values={}
+     for(const [from,to] of [['nextAt','next_at'],['lastAt','last_at'],['enabled','enabled']])if(Object.hasOwn(patch,from))values[to]=patch[from]
+     return bots.updateSchedule(id,values)
+   },
+   due:now=>all('SELECT s.* FROM bot_schedules s JOIN bot_config c ON c.bot=s.bot WHERE s.enabled=1 AND s.next_at IS NOT NULL AND s.next_at<=? AND c.paused=0 ORDER BY s.next_at ASC,s.id ASC',now),
+   runs(bot,limit=20){
+     const count=Number.isFinite(limit)?Math.min(100,Math.max(1,Math.trunc(limit))):20
+     return all('SELECT '+runColumns+' FROM bot_runs WHERE bot=? ORDER BY id DESC LIMIT ?',bot??null,count)
+   },
+   lastRun:bot=>one('SELECT '+runColumns+' FROM bot_runs WHERE bot=? ORDER BY id DESC LIMIT 1',bot??null)??null,
+   lastScheduledRun:bot=>one("SELECT "+runColumns+" FROM bot_runs WHERE bot=? AND kind='schedule' AND status!='skipped' ORDER BY id DESC LIMIT 1",bot??null)??null,
+   startRun({bot,schedule=null,kind,status='running',started,ended=null,error='',summary=''}){
+     return {id:Number(run('INSERT INTO bot_runs(bot,schedule,kind,status,started,ended,error,summary) VALUES(?,?,?,?,?,?,?,?)',bot,schedule,kind,status,started,ended,error,summary).lastInsertRowid)}
+   },
+   recordRun(row){return bots.startRun({...row,ended:row.ended??row.started})},
+   finishRun(id,patch){botWrite('bot_runs',id,patch,['status','ended','error','summary'])},
+   runsSince:(bot,since)=>Number(one("SELECT count(*) AS n FROM bot_runs WHERE bot=? AND kind='schedule' AND status!='skipped' AND started>=?",bot,since).n),
+   language:()=>one('SELECT lang FROM prefs WHERE id=1')?.lang==='zh'?'zh':'en'
+ }
  function desktopPrefs(){
    const row=one('SELECT desktop,desktop_risk,desktop_image,onboarded,close_action FROM prefs WHERE id=1')
    return {desktop:row?.desktop??'ask',risk:row?.desktop_risk??'guard',image:row?.desktop_image??'redacted',onboarded:!!row?.onboarded,
@@ -556,25 +649,29 @@ export function openStore(file,initial,options={}){
      const prefs=one('SELECT * FROM prefs WHERE id=1')
      const limits=contextLimits()
      const settings={permission:prefs?.permission||'ask',lang:prefs?.lang==='zh'?'zh':'en',context:limits}
-     const standaloneChats=all('SELECT id,title,pin,archived,updated,workdir FROM chats WHERE project IS NULL AND archived=0 ORDER BY pin DESC,updated DESC,id DESC')
+     const standaloneChats=all("SELECT id,title,pin,archived,updated,workdir FROM chats WHERE project IS NULL AND archived=0 AND (kind IS NULL OR kind='chat') ORDER BY pin DESC,updated DESC,id DESC")
      const view=['project','standalone'].includes(a.scope)?a.scope:(p!=null?'project':prefs?.view||'project')
      const q=String(a.query||'').trim()
      if(view==='standalone'){
        const chats=all(`SELECT id,title,pin,archived,updated,workdir FROM chats WHERE project IS NULL AND archived=?
+         AND (kind IS NULL OR kind='chat')
          AND (instr(lower(title),lower(?)) OR EXISTS(SELECT 1 FROM messages WHERE chat=chats.id AND instr(lower(body),lower(?))))
          ORDER BY pin DESC,updated DESC,id DESC`,+!!a.archived,q,q)
-       const active=chats.find(x=>x.id===c)??chats.find(x=>x.id===prefs?.standalone)??chats[0]
+       const botChat=id=>one("SELECT id FROM chats WHERE project IS NULL AND kind='bot' AND id=?",id??null)
+       const active=botChat(c)??chats.find(x=>x.id===c)??botChat(prefs?.standalone)??chats.find(x=>x.id===prefs?.standalone)??chats[0]
        const thread=active?{...chat(null,active.id),scope:view,access:access(null,active.id)}:null
        const messages=thread?all('SELECT * FROM messages WHERE chat=? ORDER BY id',thread.id):[]
        const summary=thread?summaryRow(thread.id):null
        const context=thread?threadContext(messages,summary,limits):null
-       return {projects,current:null,tasks:[],chats,thread,messages,summary,context,settings,view,standaloneChats}
+       const bot=thread?.kind==='bot'?one('SELECT bot,name,instructions,model,paused,workdir,created FROM bot_config WHERE bot=?',thread.id)??null:null
+       return {projects,current:null,tasks:[],chats,thread,messages,summary,context,settings,view,standaloneChats,bot}
      }
      const id=p??prefs?.active??projects[0]?.id
-     if(!id)return {projects,current:null,tasks:[],chats:[],thread:null,messages:[],summary:null,context:null,settings,view,standaloneChats}
+     if(!id)return {projects,current:null,tasks:[],chats:[],thread:null,messages:[],summary:null,context:null,settings,view,standaloneChats,bot:null}
      const current=project(id)
      const tasks=all('SELECT * FROM tasks WHERE project=? ORDER BY priority DESC,id',id)
      const chats=all(`SELECT id,title,pin,archived,updated FROM chats WHERE project=? AND archived=?
+       AND (kind IS NULL OR kind='chat')
        AND (instr(lower(title),lower(?)) OR EXISTS(SELECT 1 FROM messages WHERE chat=chats.id AND instr(lower(body),lower(?))))
        ORDER BY pin DESC,updated DESC,id DESC`,id,+!!a.archived,q,q)
      const active=chats.find(x=>x.id===c)??chats.find(x=>x.id===current.current)??chats[0]
@@ -582,7 +679,7 @@ export function openStore(file,initial,options={}){
      const messages=thread?all('SELECT * FROM messages WHERE chat=? ORDER BY id',thread.id):[]
      const summary=thread?summaryRow(thread.id):null
      const context=thread?threadContext(messages,summary,limits):null
-     return {projects,current,tasks,chats,thread,messages,summary,context,settings,view,standaloneChats}
+     return {projects,current,tasks,chats,thread,messages,summary,context,settings,view,standaloneChats,bot:null}
    }
    if(a.op==='select'){project(p);select(p);return}
    if(a.op==='relink'){
@@ -674,14 +771,14 @@ export function openStore(file,initial,options={}){
        if(typeof a.text!=='string'||a.text.length>100000)throw Error('消息长度超过限制')
        if(a.op==='draft'){run('UPDATE chats SET draft=? WHERE id=?',a.text,c);break}
        const body=required(a.text,100000)
-       const title=t.title==='新对话'?Array.from(body.split('\n')[0]).slice(0,32).join(''):t.title
+       const title=t.kind!=='bot'&&t.title==='新对话'?Array.from(body.split('\n')[0]).slice(0,32).join(''):t.title
        run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,'user',body,now)
        run("UPDATE chats SET title=?,draft='',updated=? WHERE id=?",title,now,c);break
      }
      default:throw Error('未知命令')
    }
  }
- return {models,begin,finish,close,access,exportTables,backupRoots,importTables,record:(p,c,role,text)=>transact(()=>{chat(p,c);const now=Date.now();run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,role,text,now);run('UPDATE chats SET updated=? WHERE id=?',now,c)}),call:a=>a.op==='state'?call(a):transact(()=>call(a))}
+ return {models,bots,begin,finish,close,access,exportTables,backupRoots,importTables,record:(p,c,role,text)=>transact(()=>{chat(p,c);const now=Date.now();run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,role,text,now);run('UPDATE chats SET updated=? WHERE id=?',now,c)}),call:a=>a.op==='state'?call(a):transact(()=>call(a))}
 }
 
 const unit=(v,name)=>{

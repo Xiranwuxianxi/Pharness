@@ -33,6 +33,7 @@
       "../apps/projects/store.mjs": "apps/projects/store.mjs",
     "../apps/projects/context.mjs": "apps/projects/context.mjs",
       "../apps/projects/backup.mjs": "apps/projects/backup.mjs",
+      "../apps/projects/schedule.mjs": "apps/projects/schedule.mjs",
       "../apps/projects/cast.mjs": "apps/projects/cast.mjs",
       "../apps/projects/service.mjs": "apps/projects/service.mjs",
       "../vendor/agent-cast/": "vendor/agent-cast/",
