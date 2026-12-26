@@ -45,6 +45,10 @@ npm exec --yes --package=@tauri-apps/cli@2 -- tauri build --ci --bundles nsis --
 
 [desktop-smoke.yml](../.github/workflows/desktop-smoke.yml) 独立于打包流程，在推送 main 与 PR 时检查三平台桌面适配器：Windows 跑 `scripts/desktop-check.mjs --input`，Linux 在 Xvfb + openbox 下跑 `scripts/desktop-smoke.mjs`（自建 GTK3 测试窗口，核对界面树、脱敏、策略拦截、后台输入/点击/滚动与截图，并确认前台窗口和光标不变），macOS 核对能力报告与只读路径的容错。冒烟只验证桌面适配器，不生成安装产物。
 
+## 自动化测试
+
+[test.yml](../.github/workflows/test.yml) 在推送 main 与 PR 时于 windows-2025、macos-15、ubuntu-22.04 运行 `npm test`（纯 Node，不安装依赖，不碰真实桌面）。打包工作流里也保留同样的测试步骤，作为手动触发时的前置检查。
+
 ## 参考
 
 - [GitHub 原生运行器](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)

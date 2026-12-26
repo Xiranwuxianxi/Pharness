@@ -217,7 +217,7 @@ node scripts/desktop-check.mjs
 
 打印当前平台的桌面能力状态、窗口列表、界面树节点数、目标窗口截图（字节数与宽高）；加 `--input` 会做一次后台输入测试，并在本机打印真实光标位置与前台窗口是否保持不变。macOS 与 Linux 上需要先按上文授予权限或安装对应依赖。离线模拟自测（不碰真实桌面）用 `node --test scripts/desktop-platform-selftest.mjs`，已随 `npm test` 一起运行。
 
-Linux X11 另有自动化冒烟脚本 `node scripts/desktop-smoke.mjs`：自建两个 GTK3 测试窗口，核对界面树、脱敏、策略拦截、AT-SPI 输入/点击、滚动与截图，并确认前台窗口和光标始终不变（需要 `python3-gi`、`gir1.2-atspi-2.0`、`at-spi2-core`、`xdotool`、`wmctrl`、ImageMagick `import` 与窗口管理器）。GitHub Actions 的 `.github/workflows/desktop-smoke.yml` 会在推送到 main 与 PR 时在三平台运行桌面适配器检查：Windows 跑 `desktop-check.mjs --input`，Linux 在 Xvfb 下跑 `desktop-smoke.mjs`，macOS 核对能力报告与只读路径（受运行器权限限制）。
+Linux X11 另有自动化冒烟脚本 `node scripts/desktop-smoke.mjs`：自建两个 GTK3 测试窗口，核对界面树、脱敏、策略拦截、AT-SPI 输入/点击、滚动与截图，并确认前台窗口和光标始终不变（需要 `python3-gi`、`gir1.2-atspi-2.0`、`at-spi2-core`、`xdotool`、`wmctrl`、ImageMagick `import` 与窗口管理器）。GitHub Actions 的 `.github/workflows/desktop-smoke.yml` 会在推送到 main 与 PR 时在三平台运行桌面适配器检查：Windows 跑 `desktop-check.mjs --input`，Linux 在 Xvfb 下跑 `desktop-smoke.mjs`，macOS 核对能力报告与只读路径（受运行器权限限制）。`.github/workflows/test.yml` 在同一时机于三平台运行 `npm test`。
 
 ---
 
