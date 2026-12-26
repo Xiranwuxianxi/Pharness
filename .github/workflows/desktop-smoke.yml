@@ -22,6 +22,8 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
+      - name: Run desktop adapter smoke (two WinForms windows, background input)
+        run: node scripts/desktop-smoke.mjs
       - name: Run desktop adapter check (background input)
         run: node scripts/desktop-check.mjs --input
 
