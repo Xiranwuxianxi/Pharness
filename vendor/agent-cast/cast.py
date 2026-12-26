@@ -1055,6 +1055,10 @@ def call_agy(
             args += ["--effort", effort]
         if resume:
             args += ["--conversation", resume]
+        # The same as Claude Code on Windows: what it may do is said in the prompt,
+        # because headless mode cannot prompt for tool permissions and Windows has no sandbox here.
+        if os.name == "nt":
+            args += ["--dangerously-skip-permissions"]
         start = log.tell()
         _, stdout = _run_subprocess(
             args,
