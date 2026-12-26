@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="318" height="32" viewBox="0 0 318 32" role="img" aria-labelledby="title">
+  <title id="title">Tauri 2 · Node.js 24 · SQLite</title>
+  <g fill="#192444" stroke="#425882">
+    <rect x=".5" y=".5" width="91" height="31" rx="8"/>
+    <rect x="100.5" y=".5" width="115" height="31" rx="8"/>
+    <rect x="224.5" y=".5" width="93" height="31" rx="8"/>
+  </g>
+  <g fill="none" stroke="#a4bcff" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5">
+    <rect x="12" y="9" width="16" height="14" rx="2"/>
+    <path d="M12 13h16M120 8l7 4v8l-7 4-7-4v-8zM117 15l2 2-2 2m5 0h2"/>
+    <ellipse cx="244" cy="11" rx="7" ry="3"/>
+    <path d="M237 11v10c0 4 14 4 14 0V11m-14 5c0 4 14 4 14 0"/>
+  </g>
+  <g fill="#eaf0ff" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="14" font-weight="600">
+    <text x="36" y="21">Tauri 2</text>
+    <text x="136" y="21">Node.js 24</text>
+    <text x="259" y="21">SQLite</text>
+  </g>
+</svg>

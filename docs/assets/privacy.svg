@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="250" height="32" viewBox="0 0 250 32" role="img" aria-labelledby="title">
+  <title id="title">Local-first · No telemetry</title>
+  <g fill="#10363e" stroke="#287076">
+    <rect x=".5" y=".5" width="111" height="31" rx="8"/>
+    <rect x="120.5" y=".5" width="129" height="31" rx="8"/>
+  </g>
+  <g fill="none" stroke="#80ecda" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M13 9h14v11H13zM20 20v4m-4 0h8"/>
+    <path d="M140 8l7 3v5q0 5-7 9-7-4-7-9v-5zM137 16l2 2 4-4"/>
+  </g>
+  <g fill="#e1fdfb" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="14" font-weight="600">
+    <text x="36" y="21">Local-first</text>
+    <text x="155" y="21">No telemetry</text>
+  </g>
+</svg>

@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="360" viewBox="0 0 1440 360" role="img" aria-labelledby="title description">
+  <title id="title">Pharness — Your local-first agent workspace</title>
+  <desc id="description">The Pharness mark on a stack of indigo tiles, connected to a folder, a terminal, a database and a pointer.</desc>
+  <defs>
+    <linearGradient id="night" x2="1" y2=".3">
+      <stop stop-color="#091528"/>
+      <stop offset=".54" stop-color="#101f43"/>
+      <stop offset="1" stop-color="#191847"/>
+    </linearGradient>
+    <radialGradient id="halo">
+      <stop stop-color="#535eff" stop-opacity=".54"/>
+      <stop offset="1" stop-color="#4251ed" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tile" x1=".25" y1="0" x2=".75" y2="1">
+      <stop stop-color="#83caff"/>
+      <stop offset=".35" stop-color="#596fff"/>
+      <stop offset="1" stop-color="#4432d2"/>
+    </linearGradient>
+    <linearGradient id="edge">
+      <stop stop-color="#3535bb"/>
+      <stop offset=".47" stop-color="#6176ff"/>
+      <stop offset=".53" stop-color="#4246da"/>
+      <stop offset="1" stop-color="#241c89"/>
+    </linearGradient>
+    <linearGradient id="trace">
+      <stop stop-color="#68eddc"/>
+      <stop offset="1" stop-color="#a69cff"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#829fef" stroke-opacity=".12"/>
+      <circle r="1.6" fill="#a8caff" opacity=".3"/>
+    </pattern>
+    <path id="plate" d="M-136 -10 -20 -70Q0 -80 20 -70L136 -10Q156 0 136 10L20 70Q0 80 -20 70L-136 10Q-156 0 -136 -10Z"/>
+    <g id="led">
+      <circle r="11" fill="#67ffec" opacity=".14"/>
+      <circle r="4.5" fill="#91fff0"/>
+    </g>
+  </defs>
+  <rect width="1440" height="360" rx="22" fill="url(#night)"/>
+  <ellipse cx="1080" cy="180" rx="356" ry="180" fill="url(#halo)"/>
+  <rect width="1440" height="360" rx="22" fill="url(#grid)"/>
+  <g font-family="Segoe UI, Helvetica, Arial, sans-serif">
+    <text x="88" y="190" font-size="128" font-weight="700" letter-spacing="-5" fill="#f7faff">Pharness</text>
+    <text x="96" y="254" font-size="37" fill="#bfd5ff">Your local-first agent workspace</text>
+  </g>
+
+  <!-- Paired traces on an isometric grid -->
+  <g fill="none" stroke-linejoin="round">
+    <g stroke="#829fff" stroke-width="1.5" opacity=".32">
+      <path d="M612 0 1080 244 1440 56M1440 104 1080 292 520 0M756 360 1440 4M1440 310 846 0"/>
+      <path d="M704 360 1080 164 1440 352M1388 360 1080 200 772 360M720 48 1080 236 1440 48" stroke-dasharray="5 8"/>
+      <path d="M704 184H786L876 137M1440 184H1374L1284 137M980 360 900 318H788L714 280M1180 360 1260 318H1372L1440 282"/>
+    </g>
+    <path d="M1080 179 916 94H848M1080 179 1244 94H1312M1080 179 916 264H848M1080 179 1244 264H1312" stroke="url(#trace)" stroke-width="3"/>
+    <path d="M1080 211 952 278H910M1080 211 1208 278H1250M1080 147 952 80H910M1080 147 1208 80H1250" stroke="url(#trace)" stroke-width="1.5" opacity=".6"/>
+  </g>
+  <g fill="#9eb8ff">
+    <circle cx="786" cy="184" r="3"/><circle cx="1374" cy="184" r="3"/>
+    <circle cx="910" cy="80" r="3"/><circle cx="1250" cy="80" r="3"/>
+    <circle cx="910" cy="278" r="3"/><circle cx="1250" cy="278" r="3"/>
+  </g>
+  <use href="#led" x="947" y="110"/><use href="#led" x="1213" y="248"/>
+  <use href="#led" x="924" y="260"/><use href="#led" x="1236" y="98"/>
+
+  <!-- Layered app mark -->
+  <g transform="translate(1080 136)" stroke-width="2">
+    <use href="#plate" y="103" fill="#0d1239" stroke="#5764db"/>
+    <use href="#plate" y="92" fill="#222577" stroke="#828bff"/>
+    <use href="#plate" y="56" fill="#10245a" stroke="#439ff9"/>
+    <use href="#plate" y="46" fill="#204291" stroke="#70f5f3"/>
+    <path d="M-146 0V14Q-146 19 -136 24L-20 84Q0 94 20 84L136 24Q146 19 146 14V0Z" fill="url(#edge)"/>
+    <use href="#plate" fill="url(#tile)" stroke="#c0e3ff"/>
+    <path transform="matrix(1.12 0 -.23 .97 0 2)" fill="#fff" fill-rule="evenodd"
+      d="M-33 -42H9A28 28 0 0 1 9 14H-13V42H-33ZM-13 -24V-4H9A10 10 0 0 0 9 -24Z"/>
+    <path d="M-105 61 -84 72M-105 107 -84 118" stroke="#9dfdf9" stroke-width="4" stroke-linecap="round"/>
+  </g>
+
+  <!-- Projects, CLI, storage and desktop control -->
+  <g fill="#101e43" stroke-width="2">
+    <g stroke="#62d8d3"><circle cx="848" cy="94" r="37"/><circle cx="848" cy="264" r="37"/></g>
+    <g stroke="#a59aff"><circle cx="1312" cy="94" r="37"/><circle cx="1312" cy="264" r="37"/></g>
+  </g>
+  <g fill="none" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round">
+    <g stroke="#90fff1">
+      <path d="M830 84Q830 80 834 80H844L850 86H862Q866 86 866 90V104Q866 108 862 108H834Q830 108 830 104ZM830 92H866"/>
+      <ellipse cx="848" cy="252" rx="15" ry="6"/>
+      <path d="M833 252V276C833 284 863 284 863 276V252M833 264C833 272 863 272 863 264"/>
+    </g>
+    <path stroke="#dcd8ff" d="M1297 83 1308 94 1297 105M1314 105H1328M1298 247 1330 261 1316 266 1311 280Z"/>
+  </g>
+</svg>
