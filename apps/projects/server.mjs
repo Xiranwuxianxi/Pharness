@@ -7,7 +7,7 @@ const initial=fileURLToPath(new URL('../../',import.meta.url))
 const api=service(initial,process.env.PHARNESS_TEST_DB||undefined)
 // The page set is fixed and small, so read it once. Restart to pick up edits.
 const pages=new Map([['/','index.html','text/html'],['/style.css','style.css','text/css'],['/app.js','app.js','text/javascript'],
- ['/knowledge.js','knowledge.js','text/javascript']].map(([url,name,type])=>[url,{type:type+'; charset=utf-8',body:readFileSync(new URL('./public/'+name,import.meta.url))}]))
+ ['/knowledge.js','knowledge.js','text/javascript'],['/i18n.js','i18n.js','text/javascript'],['/backend-en.js','backend-en.js','text/javascript']].map(([url,name,type])=>[url,{type:type+'; charset=utf-8',body:readFileSync(new URL('./public/'+name,import.meta.url))}]))
 const server=createServer(async(req,res)=>{
  const host='127.0.0.1:'+server.address().port
  res.setHeader('Content-Security-Policy',"default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")

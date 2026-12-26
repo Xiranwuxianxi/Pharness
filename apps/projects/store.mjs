@@ -155,7 +155,7 @@ export function openStore(file,initial,options={}){
    }catch(e){db.exec('ROLLBACK');db.close();throw e}
  }
  db.exec('PRAGMA foreign_keys=ON;'+schema+indexes+desktopTables)
- // 向后兼容补列：owner_start 记录所有者进程启动时间（毫秒），NULL 表示旧版本写入。
+ // 向后兼容补列：owner_start 记录所有者进程启动时间（毫秒），prefs.lang 记录界面语言，NULL 表示旧版本写入。
  // 可空列不提升 user_version：旧版本不含此列的 INSERT/SELECT 仍能正常读写。
  // 必须放在所有迁移之后：v1→v2 的 CREATE TABLE IF NOT EXISTS 不会改已有表，这里统一补上。
  // 事务内先查列再补，两个进程同时打开时后到的一方不会重复 ALTER。
@@ -163,6 +163,8 @@ export function openStore(file,initial,options={}){
  try{
   if(!db.prepare('PRAGMA table_info(pending_jobs)').all().some(x=>x.name==='owner_start'))
    db.exec('ALTER TABLE pending_jobs ADD COLUMN owner_start INTEGER')
+  if(!db.prepare('PRAGMA table_info(prefs)').all().some(x=>x.name==='lang'))
+   db.exec('ALTER TABLE prefs ADD COLUMN lang TEXT')
   db.exec('COMMIT')
  }catch(e){db.exec('ROLLBACK');db.close();throw e}
  // 模型目录只新增表，自身不改变 user_version。
@@ -364,6 +366,11 @@ export function openStore(file,initial,options={}){
      if(!['full','ask','none'].includes(a.permission))throw Error('全局权限需为 full、ask 或 none')
      prefsSet({permission:a.permission});return
    }
+   if(a.op==='setLang'){
+     if(a.lang!=='en'&&a.lang!=='zh')throw Error('请选择支持的语言')
+     prefsSet({lang:a.lang})
+     return {settings:{lang:a.lang}}
+   }
    if(a.op==='newStandalone'){
      const id=run("INSERT INTO chats(project,title,updated) VALUES(NULL,'新对话',?)",now).lastInsertRowid
      prefsSet({view:'standalone',standalone:id});return id
@@ -371,7 +378,7 @@ export function openStore(file,initial,options={}){
    if(a.op==='state'){
      const projects=all('SELECT id,path,name,permission,(SELECT count(*) FROM tasks WHERE project=projects.id AND status!=2) AS pending FROM projects ORDER BY id')
      const prefs=one('SELECT * FROM prefs WHERE id=1')
-     const settings={permission:prefs?.permission||'ask'}
+     const settings={permission:prefs?.permission||'ask',lang:prefs?.lang==='zh'?'zh':'en'}
      const standaloneChats=all('SELECT id,title,pin,archived,updated,workdir FROM chats WHERE project IS NULL AND archived=0 ORDER BY pin DESC,updated DESC,id DESC')
      const view=['project','standalone'].includes(a.scope)?a.scope:(p!=null?'project':prefs?.view||'project')
      const q=String(a.query||'').trim()

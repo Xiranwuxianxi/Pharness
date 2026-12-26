@@ -1,146 +1,162 @@
+import {t,localize,localeTag} from './i18n.js'
+
+const FILTERS=['all','inbox','published','image']
+
 export async function knowledgeView(root,{rpc,escape:e,tell,desktop,seed,tab='library'}){
  const find=s=>root.querySelector(s)
- const act=(key,name,cls='')=>'<button type="button" class="'+cls+'" data-k="'+key+'">'+name+'</button>'
+ const act=(key,name,cls='',extra='')=>'<button type="button" class="'+cls+'" data-k="'+key+'"'+extra+'>'+e(name)+'</button>'
  const value=(key)=>find('#k-'+key)?.value.trim()||''
- const label=(key,title,v='',area=false,placeholder='')=>'<label>'+title+(area?'<textarea id="k-'+key+'" placeholder="'+e(placeholder)+'">'+e(v)+'</textarea>':'<input id="k-'+key+'" value="'+e(v)+'" placeholder="'+e(placeholder)+'">')+'</label>'
- let view=tab,item,image='',query='',filter='全部',topic='',data,agentList,serial=0
-  const path=(name,s)=>'<div class="vault"><span>'+name+' · '+e(s||'尚未绑定')+'</span>'+act('bind','选择目录')+'</div>'
-  function askPath(title){
-   return new Promise(resolve=>{
-    const d=document.createElement('dialog')
-    d.innerHTML='<form method="dialog"><h3>'+e(title)+'</h3><label>目录绝对路径<input name="path" required maxlength="4096" autocomplete="off"></label><footer><button type="button" data-cancel>取消</button><button class="primary" type="submit">确定</button></footer></form>'
-    document.body.append(d)
-    const input=d.querySelector('input')
-    d.addEventListener('close',()=>{const v=d.returnValue==='ok'?input.value.trim():'';d.remove();resolve(v)})
-    d.querySelector('[data-cancel]').onclick=()=>d.close('')
-    d.querySelector('form').onsubmit=ev=>{ev.preventDefault();if(!input.value.trim())return;d.close('ok')}
-    d.showModal();input.focus()
-   })
-  }
-  const head=(title,info)=>'<h1>'+e(title)+'</h1><small>'+e(info)+'</small>'
-  function page(html){root.innerHTML='<div class="kb"><div class="kb-content">'+html+'</div></div>'}
+ const label=(key,title,v='',area=false,placeholder='')=>'<label>'+e(title)+(area?'<textarea id="k-'+key+'" placeholder="'+e(placeholder)+'">'+e(v)+'</textarea>':'<input id="k-'+key+'" value="'+e(v)+'" placeholder="'+e(placeholder)+'">')+'</label>'
+ let view=tab,item,image='',query='',filter='all',topic='',data,agentList,serial=0,lastSeed=seed
+ const path=(name,s)=>'<div class="vault"><span>'+e(name)+' · '+e(s||t('kb.notBound'))+'</span>'+act('bind',t('kb.selectFolder'))+'</div>'
+ function askPath(title){
+  return new Promise(resolve=>{
+   const d=document.createElement('dialog')
+   d.innerHTML='<form method="dialog"><h3>'+e(title)+'</h3><label>'+e(t('kb.askPathLabel'))+'<input name="path" required maxlength="4096" autocomplete="off"></label><footer><button type="button" data-cancel>'+e(t('common.cancel'))+'</button><button class="primary" type="submit">'+e(t('common.confirm'))+'</button></footer></form>'
+   document.body.append(d)
+   const input=d.querySelector('input')
+   d.addEventListener('close',()=>{const v=d.returnValue==='ok'?input.value.trim():'';d.remove();resolve(v)})
+   d.querySelector('[data-cancel]').onclick=()=>d.close('')
+   d.querySelector('form').onsubmit=ev=>{ev.preventDefault();if(!input.value.trim())return;d.close('ok')}
+   d.showModal();input.focus()
+  })
+ }
+ const head=(title,info)=>'<h1>'+e(title)+'</h1><small>'+e(info)+'</small>'
+ function page(html){root.innerHTML='<div class="kb"><div class="kb-content">'+html+'</div></div>'}
+ function renderLibrary(){
+  const topics=[...new Set(data.items.map(x=>x.topic))]
+  if(!topics.includes(topic))topic=''
+  page('<div class="top"><div>'+head(t('kb.title'),t('kb.subtitle'))+'</div>'+act('new',t('kb.newExcerpt'),'primary')+'</div>'+path('Obsidian',data.vault)+(data.vaultNotice?'<p class="vault-notice" role="alert">'+e(localize(data.vaultNotice))+'</p>':'')+
+  '<div class="kfilter">'+FILTERS.map(f=>act('filter',t('kb.filter.'+f),filter===f?'on':'',' data-filter="'+f+'"')).join('')+
+  '<select aria-label="'+e(t('kb.topicLabel'))+'" id="k-topic"><option value="">'+e(t('kb.allTopics'))+'</option>'+topics.map(x=>'<option '+(x===topic?'selected':'')+'>'+e(x)+'</option>').join('')+'</select><input id="k-query" type="search" placeholder="'+e(t('kb.searchPlaceholder'))+'" value="'+e(query)+'"></div><div class="entries"></div>')
+  draw()
+ }
  async function showLibrary(){
-   const id=++serial;view='library';item=null
-   const result=await rpc({op:'kbState'})
-   if(id!==serial)return
-   data=result
-   const topics=[...new Set(data.items.map(t=>t.topic))]
-   if(!topics.includes(topic))topic=''
-   page('<div class="top"><div>'+head('个人知识库','把对话、笔记和图片整理成可以反复学习的资料。')+'</div>'+act('new','＋ 新建摘录','primary')+'</div>'+path('Obsidian',data.vault)+(data.vaultNotice?'<p class="vault-notice" role="alert">'+e(data.vaultNotice)+'</p>':'')+
-   '<div class="kfilter">'+['全部','待核验','已入库','图片素材'].map(t=>act('filter',t,filter===t?'on':'')).join('')+
-   '<select aria-label="分类" id="k-topic"><option value="">所有分类</option>'+topics.map(t=>'<option '+(t===topic?'selected':'')+'>'+e(t)+'</option>').join('')+'</select><input id="k-query" type="search" placeholder="搜索标题、分类和摘要" value="'+e(query)+'"></div><div class="entries"></div>')
-   draw()
+  const id=++serial;view='library';item=null
+  const result=await rpc({op:'kbState'})
+  if(id!==serial)return
+  data=result
+  renderLibrary()
  }
  function draw(){
-   const items=data.items.filter(t=>(!topic||t.topic===topic)&&
-   (filter==='全部'||(filter==='待核验'&&t.status==='inbox')||(filter==='已入库'&&t.status==='published')||(filter==='图片素材'&&t.hasImage))&&
-   [t.title,t.topic,t.excerpt,t.summary,t.source].join(' ').toLowerCase().includes(query.toLowerCase()))
-   find('.entries').innerHTML=items.map(t=>'<button class="entry" data-k="entry" data-id="'+t.id+'"><small>'+e(t.topic)+' · '+(t.hasImage?'图片':'文字')+'</small><strong>'+e(t.title)+'</strong><span>'+e(t.excerpt||'图片摘录')+'</span><small>'+(t.status==='inbox'?'待核验':'已入库')+' · '+new Date(t.created).toLocaleDateString('zh-CN')+'</small></button>').join('')||
-   '<div class="empty">'+(data.items.length?'没有匹配的摘录':'还没有内容。粘贴一段文字或一张图，开始积累。')+'<p>'+act('new','添加摘录')+'</p></div>'
+  const items=data.items.filter(x=>(!topic||x.topic===topic)&&
+  (filter==='all'||(filter==='inbox'&&x.status==='inbox')||(filter==='published'&&x.status==='published')||(filter==='image'&&x.hasImage))&&
+  [x.title,x.topic,x.excerpt,x.summary,x.source].join(' ').toLowerCase().includes(query.toLowerCase()))
+  find('.entries').innerHTML=items.map(x=>'<button class="entry" data-k="entry" data-id="'+x.id+'"><small>'+e(x.topic)+' · '+e(x.hasImage?t('kb.kindImage'):t('kb.kindText'))+'</small><strong>'+e(x.title)+'</strong><span>'+e(x.excerpt||t('kb.imageExcerpt'))+'</span><small>'+e(x.status==='inbox'?t('kb.statusInbox'):t('kb.statusPublished'))+' · '+new Date(x.created).toLocaleDateString(localeTag())+'</small></button>').join('')||
+  '<div class="empty">'+e(data.items.length?t('kb.emptySearch'):t('kb.emptyNone'))+'<p>'+act('new',t('kb.addExcerpt'))+'</p></div>'
  }
  function form(initial){
-   ++serial;view='new';image='';item=null
-   page(head('新建摘录','先保留原件，再核验并整理。图片将在本机尝试识别。')+
-   '<div class="kform">'+label('title','标题',initial?.title,false,'留空时提取首行')+
-   label('text','文字或笔记',initial?.text,true,'粘贴文字或图片，也可以把图片拖到这里')+
-   '<div class="drop"><input type="file" id="k-file" accept="image/png,image/jpeg,image/webp"><small>PNG、JPEG 或 WebP，最大 5 MB</small><div id="k-image"></div></div>'+
-   label('source','出处',initial?.source,false,'网页、书目、课程、原创素材或对话来源')+label('category','分类','',false,'留空自动归类，或填写素材、复盘等')+
-   '<footer>'+act('library','取消')+act('capture','保存到待核验区','primary')+'</footer></div>')
-   find('#k-text').focus()
+  ++serial;view='new';image='';item=null;lastSeed=initial
+  page(head(t('kb.createTitle'),t('kb.createSubtitle'))+
+  '<div class="kform">'+label('title',t('kb.fieldTitle'),initial?.title,false,t('kb.fieldTitlePlaceholder'))+
+  label('text',t('kb.fieldText'),initial?.text,true,t('kb.fieldTextPlaceholder'))+
+  '<div class="drop"><input type="file" id="k-file" accept="image/png,image/jpeg,image/webp"><small>'+e(t('kb.fileHint'))+'</small><div id="k-image"></div></div>'+
+  label('source',t('kb.fieldSource'),initial?.source,false,t('kb.fieldSourcePlaceholder'))+label('category',t('kb.fieldCategory'),'',false,t('kb.fieldCategoryPlaceholder'))+
+  '<footer>'+act('library',t('common.cancel'))+act('capture',t('kb.saveToInbox'),'primary')+'</footer></div>')
+  find('#k-text').focus()
  }
  async function file(f){
-   if(!f||view!=='new')return
-   if(!['image/png','image/jpeg','image/webp'].includes(f.type)||f.size>5242880)return tell('请选择不超过 5 MB 的 PNG、JPEG 或 WebP')
-   const reader=new FileReader()
-   reader.onload=()=>{if(view==='new'){image=reader.result;find('#k-image').innerHTML='<img alt="原图预览" src="'+e(image)+'">'+act('clear','移除图片')}}
-   reader.readAsDataURL(f)
+  if(!f||view!=='new')return
+  if(!['image/png','image/jpeg','image/webp'].includes(f.type)||f.size>5242880)return tell(t('kb.invalidImage'))
+  const reader=new FileReader()
+  reader.onload=()=>{if(view==='new'){image=reader.result;find('#k-image').innerHTML='<img alt="'+e(t('kb.previewAlt'))+'" src="'+e(image)+'">'+act('clear',t('kb.removeImage'))}}
+  reader.readAsDataURL(f)
  }
- function detail(t){
-   ++serial;view='detail';item=t
-   const done=t.status==='published'
-   page('<header>'+act('library','‹ 返回知识库')+'<b>'+(done?'已入库':'待核验')+'</b></header><div class="kform">'+
-    '<fieldset '+(done?'disabled':'')+'>'+label('title','标题',t.title)+label('category','分类',t.topic)+label('source','出处',t.source)+'</fieldset>'+
-    (t.image?'<img alt="摘录原图" src="'+e(t.image)+'">':'')+
-    '<details open><summary>原始内容</summary><p class="original">'+e(t.text||'未提取到文字，请校对图片后手动补充。')+'</p></details>'+
-    (!done&&desktop?'<div id="k-helper">'+act('assist','选择助手整理与纠错')+'</div>':'')+
-    '<fieldset '+(done?'disabled':'')+'>'+label('summary','整理、勘误与补充',t.summary,true,'保留事实和推断的区别，核对模型补充的每一项内容。')+
-    label('evidence','核验依据',t.evidence,true,'如原始论文页码、官方文档段落或复现实验结果。')+'</fieldset>'+
-    (done?'<p class="original">'+e(t.path)+'</p><details><summary>主动回忆</summary><p>用自己的话复述要点。它能用在哪里？给出反例，并回看核验依据。</p></details>':
-     '<label class="verify"><input id="k-verified" type="checkbox">我已对照出处核实原文及补充内容</label><footer>'+act('update','保存草稿')+act('publish','写入 Obsidian','primary')+'</footer>')+'</div>')
+ function detail(entry){
+  ++serial;view='detail';item=entry
+  const done=entry.status==='published'
+  page('<header>'+act('library',t('kb.backToLibrary'))+'<b>'+e(done?t('kb.statusPublished'):t('kb.statusInbox'))+'</b></header><div class="kform">'+
+   '<fieldset '+(done?'disabled':'')+'>'+label('title',t('kb.fieldTitle'),entry.title)+label('category',t('kb.fieldCategory'),entry.topic)+label('source',t('kb.fieldSource'),entry.source)+'</fieldset>'+
+   (entry.image?'<img alt="'+e(t('kb.originalImageAlt'))+'" src="'+e(entry.image)+'">':'')+
+   '<details open><summary>'+e(t('kb.originalContent'))+'</summary><p class="original">'+e(entry.text||t('kb.noOcrText'))+'</p></details>'+
+   (!done&&desktop?'<div id="k-helper">'+act('assist',t('kb.assistBtn'))+'</div>':'')+
+   '<fieldset '+(done?'disabled':'')+'>'+label('summary',t('kb.fieldSummary'),entry.summary,true,t('kb.fieldSummaryPlaceholder'))+
+   label('evidence',t('kb.fieldEvidence'),entry.evidence,true,t('kb.fieldEvidencePlaceholder'))+'</fieldset>'+
+   (done?'<p class="original">'+e(entry.path)+'</p><details><summary>'+e(t('kb.activeRecall'))+'</summary><p>'+e(t('kb.activeRecallText'))+'</p></details>':
+    '<label class="verify"><input id="k-verified" type="checkbox">'+e(t('kb.verifyCheckbox'))+'</label><footer>'+act('update',t('kb.saveDraft'))+act('publish',t('kb.publishBtn'),'primary')+'</footer>')+'</div>')
  }
  async function update(){
-   item=await rpc({op:'kbUpdate',id:item.id,title:value('title'),source:value('source'),topic:value('category'),summary:value('summary'),evidence:value('evidence')})
+  item=await rpc({op:'kbUpdate',id:item.id,title:value('title'),source:value('source'),topic:value('category'),summary:value('summary'),evidence:value('evidence')})
+ }
+ let memData=null,memQuery=''
+ function renderMemory(){
+  const m=memData
+  page(head(t('mem.title'),t('mem.subtitle'))+path('AgentsMemory',m.path)+
+    (m.connected?'<div class="kfilter"><b>'+e(t('mem.userDocs',{count:m.counts.user}))+'</b><b>'+e(t('mem.activeTasks',{count:m.counts.tasks}))+'</b>'+act('unlink',t('mem.unlink'))+'</div><div class="kfilter"><input type="search" id="k-mquery" placeholder="'+e(t('mem.searchPlaceholder'))+'" value="'+e(memQuery)+'">'+act('search',t('mem.searchBtn'),'primary')+'</div><div id="k-results"></div>':'<p>'+e(t('mem.bindPrompt'))+'</p>'))
  }
  async function showMemory(){
-   const id=++serial;view='memory'
-   const m=await rpc({op:'memoryState'});if(id!==serial)return
-   page(head('共享记忆','按需查找 AgentsMemory 中的用户资料和进行中的任务。内容只在本地展示。')+path('AgentsMemory',m.path)+
-     (m.connected?'<div class="kfilter"><b>'+m.counts.user+' 份用户文档</b><b>'+m.counts.tasks+' 份活跃任务</b>'+act('unlink','断开连接')+'</div><div class="kfilter"><input type="search" id="k-mquery" placeholder="搜索记忆关键词">'+act('search','查找','primary')+'</div><div id="k-results"></div>':'<p>请绑定包含 10_user 和 30_tasks 的本地记忆库根目录。</p>'))
+  const id=++serial;view='memory'
+  const m=await rpc({op:'memoryState'});if(id!==serial)return
+  memData=m
+  renderMemory()
  }
  async function go(b){
   const key=b.dataset.k
   switch(key){
-    case 'library':return showLibrary()
-    case 'memory':return showMemory()
-    case 'new':return form()
-    case 'bind':{
-     const memory=view==='memory';let folder;try{folder=await rpc({op:'pick'})}catch{folder=await askPath('请输入已有目录的绝对路径')}
-     if(!folder)return
-     await rpc({op:memory?'memoryBind':'kbBind',path:folder})
-     return memory?showMemory():showLibrary()
+   case 'library':return showLibrary()
+   case 'memory':return showMemory()
+   case 'new':return form()
+   case 'bind':{
+    const memory=view==='memory';let folder;try{folder=await rpc({op:'pick'})}catch{folder=await askPath(t('kb.askPathTitle'))}
+    if(!folder)return
+    await rpc({op:memory?'memoryBind':'kbBind',path:folder})
+    return memory?showMemory():showLibrary()
+   }
+   case 'unlink':await rpc({op:'memoryBind',path:''});return showMemory()
+   case 'search':{
+    memQuery=value('mquery')
+    const rows=await rpc({op:'memorySearch',query:memQuery})
+    if(view==='memory')find('#k-results').innerHTML=rows.map(r=>'<article><small>'+e(t('mem.resultMeta',{path:r.path,line:r.line}))+'</small><p>'+e(r.text)+'</p>'+act('copy',t('mem.copySnippet'))+'</article>').join('')||'<small>'+e(t('mem.emptyResults'))+'</small>';break}
+   case 'copy':await navigator.clipboard.writeText(b.previousElementSibling.textContent);tell(t('mem.copied'));break
+   case 'filter':filter=b.dataset.filter||'all';return showLibrary()
+   case 'entry':return detail(await rpc({op:'kbGet',id:Number(b.dataset.id)}))
+   case 'clear':image='';find('#k-image').innerHTML='';find('#k-file').value='';break
+   case 'capture':{
+    b.textContent=image?t('kb.recognizing'):t('common.saving')
+    const result=await rpc({op:'kbCapture',title:value('title'),text:value('text'),source:value('source'),topic:value('category'),image})
+    detail(result);tell(image&&!result.ocrFound?t('kb.savedNoOcr'):t('kb.savedToInbox'));break}
+   case 'update':await update();tell(t('kb.saved'));break
+   case 'publish':{
+    if(!find('#k-verified').checked||!value('evidence')||!value('source'))throw Error(t('kb.publishRequired'))
+    await update()
+    const published=await rpc({op:'kbPublish',id:item.id,verified:true,evidence:value('evidence')})
+    detail(published);tell(t('kb.publishedToast'));break}
+   case 'assist':{
+    const result=await rpc({op:'agents'})
+    agentList=result.agents
+    const agentLabel=a=>a.id==='api-auto'?t('assistant.autoRoute'):a.label
+    find('#k-helper').innerHTML='<small>'+e(t('kb.assistNotice'))+'</small>'+
+     (agentList.length?'<select id="k-agent">'+agentList.map(a=>'<option value="'+e(a.id)+'">'+e(agentLabel(a))+'</option>').join('')+'</select>'+
+      (item.image?'<label class="verify"><input type="checkbox" id="k-share">'+e(t('kb.shareImage'))+'</label>':'')+act('suggest',t('kb.sendSuggest')):e(t('kb.noAgents')))
+    break}
+   case 'suggest':{
+    await update()
+    const id=item.id,token=serial
+    b.textContent=t('kb.organizing')
+    await rpc({op:'kbSuggest',id,agent:value('agent'),sendImage:!!find('#k-share')?.checked})
+    while(serial===token&&root.isConnected){
+     await new Promise(r=>setTimeout(r,1600))
+     const job=await rpc({op:'kbPoll',id})
+     if(serial!==token||!root.isConnected)return
+     if(job.pending)continue
+     if(job.error)throw Error(localize(job.error))
+     const v=job.data
+     find('#k-helper').innerHTML='<strong>'+e(t('kb.suggestionHeading',{title:v.title,topic:v.topic}))+'</strong><p class="original">'+e(v.summary)+'</p>'+act('accept',t('kb.acceptSuggestion'))
+     find('[data-k=accept]').onclick=()=>{find('#k-title').value=v.title;find('#k-category').value=v.topic;find('#k-summary').value=[value('summary'),v.summary].filter(Boolean).join('\n\n');find('#k-verified').checked=false;find('#k-helper').innerHTML=e(t('kb.suggestionApplied'))}
+     return
     }
-    case 'unlink':await rpc({op:'memoryBind',path:''});return showMemory()
-    case 'search':{
-      const rows=await rpc({op:'memorySearch',query:value('mquery')})
-      if(view==='memory')find('#k-results').innerHTML=rows.map(r=>'<article><small>'+e(r.path)+' · 第 '+r.line+' 行</small><p>'+e(r.text)+'</p>'+act('copy','复制片段')+'</article>').join('')||'<small>没有匹配的记忆。</small>';break}
-    case 'copy':await navigator.clipboard.writeText(b.previousElementSibling.textContent);tell('已复制');break
-    case 'filter':filter=b.textContent;return showLibrary()
-    case 'entry':return detail(await rpc({op:'kbGet',id:Number(b.dataset.id)}))
-    case 'clear':image='';find('#k-image').innerHTML='';find('#k-file').value='';break
-    case 'capture':{
-     b.textContent=image?'正在识别图片…':'正在保存…'
-     const result=await rpc({op:'kbCapture',title:value('title'),text:value('text'),source:value('source'),topic:value('category'),image})
-     detail(result);tell(image&&!result.ocrFound?'图片已保存，本机没有识别到文字。':'已保存到待核验区');break}
-    case 'update':await update();tell('已保存');break
-    case 'publish':{
-     if(!find('#k-verified').checked||!value('evidence')||!value('source'))throw Error('请填写出处、核验依据并勾选核验确认')
-     await update()
-     const t=await rpc({op:'kbPublish',id:item.id,verified:true,evidence:value('evidence')})
-     detail(t);tell('已写入 Obsidian');break}
-    case 'assist':{
-     const result=await rpc({op:'agents'})
-     agentList=result.agents
-     find('#k-helper').innerHTML='<small>将发送本条标题、分类、文字和识别结果。助手可能使用云端服务。不会发送共享记忆。</small>'+
-      (agentList.length?'<select id="k-agent">'+agentList.map(a=>'<option value="'+e(a.id)+'">'+e(a.label)+'</option>').join('')+'</select>'+
-       (item.image?'<label class="verify"><input type="checkbox" id="k-share">允许将原图一并交给助手</label>':'')+act('suggest','发送并获取建议'):'未发现本机助手')
-     break}
-    case 'suggest':{
-     await update()
-     const id=item.id,token=serial
-     b.textContent='正在整理…'
-     await rpc({op:'kbSuggest',id,agent:value('agent'),sendImage:!!find('#k-share')?.checked})
-     while(serial===token&&root.isConnected){
-       await new Promise(r=>setTimeout(r,1600))
-       const job=await rpc({op:'kbPoll',id})
-       if(serial!==token||!root.isConnected)return
-       if(job.pending)continue
-       if(job.error)throw Error(job.error)
-       const v=job.data
-       find('#k-helper').innerHTML='<strong>待核实的建议 · '+e(v.title)+' / '+e(v.topic)+'</strong><p class="original">'+e(v.summary)+'</p>'+act('accept','将建议填入草稿')
-       find('[data-k=accept]').onclick=()=>{find('#k-title').value=v.title;find('#k-category').value=v.topic;find('#k-summary').value=[value('summary'),v.summary].filter(Boolean).join('\n\n');find('#k-verified').checked=false;find('#k-helper').innerHTML='已填入，请逐条复核。'}
-       return
-     }
-    }
+   }
   }
  }
  root.onclick=async ev=>{
-   const b=ev.target.closest('[data-k]');if(!b)return
-   const old=b.textContent;b.disabled=true
-   try{await go(b)}catch(err){tell(err.message||String(err))}finally{b.disabled=false;b.textContent=old}
+  const b=ev.target.closest('[data-k]');if(!b)return
+  const old=b.textContent;b.disabled=true
+  try{await go(b)}catch(err){tell(localize(err?.message||String(err)))}finally{b.disabled=false;b.textContent=old}
  }
  root.oninput=ev=>{
-   if(ev.target.id==='k-query'){query=value('query');draw()}
-   if(view==='detail'&&ev.target.id!=='k-verified'&&find('#k-verified'))find('#k-verified').checked=false
+  if(ev.target.id==='k-query'){query=value('query');draw()}
+  if(ev.target.id==='k-mquery'){memQuery=value('mquery')}
+  if(view==='detail'&&ev.target.id!=='k-verified'&&find('#k-verified'))find('#k-verified').checked=false
  }
  root.onchange=ev=>{if(ev.target.id==='k-file')file(ev.target.files[0]);if(ev.target.id==='k-topic'){topic=value('topic');draw()}}
  root.onkeydown=ev=>{if(ev.target.id==='k-mquery'&&ev.key==='Enter'&&!ev.isComposing)find('[data-k=search]').click()}
@@ -148,4 +164,20 @@ export async function knowledgeView(root,{rpc,escape:e,tell,desktop,seed,tab='li
  root.ondragover=ev=>{if(view==='new')ev.preventDefault()}
  root.ondrop=ev=>{ev.preventDefault();if(view==='new')file(ev.dataTransfer.files[0])}
  if(seed)form(seed);else if(tab==='memory')await showMemory();else await showLibrary()
+ return {
+  tab:()=>view==='memory'?'memory':'library',
+  rerender(){
+   if(view==='library'&&data)renderLibrary()
+   else if(view==='memory'&&memData)renderMemory()
+   else if(view==='detail'&&item){
+    const snapshot={...item,title:value('title')||item.title,topic:value('category')||item.topic,source:value('source')||item.source,summary:value('summary')||item.summary,evidence:value('evidence')||item.evidence}
+    detail(snapshot)
+   }else if(view==='new'){
+    const draft={title:value('title'),text:value('text'),source:value('source')}
+    const savedImg=image
+    form({...lastSeed,...draft})
+    if(savedImg){image=savedImg;find('#k-image').innerHTML='<img alt="'+e(t('kb.previewAlt'))+'" src="'+e(image)+'">'+act('clear',t('kb.removeImage'))}
+   }
+  }
+ }
 }

@@ -18,7 +18,7 @@ test('The browser server keeps its pages, headers and request checks',async t=>{
    })
    req.on('error',fail);req.end(body)
  })
- for(const [path,name,type] of [['/','index.html','text/html'],['/style.css','style.css','text/css'],['/app.js','app.js','text/javascript'],['/knowledge.js','knowledge.js','text/javascript']]){
+ for(const [path,name,type] of [['/','index.html','text/html'],['/style.css','style.css','text/css'],['/app.js','app.js','text/javascript'],['/knowledge.js','knowledge.js','text/javascript'],['/i18n.js','i18n.js','text/javascript'],['/backend-en.js','backend-en.js','text/javascript']]){
    const page=await send('GET',path)
    assert.equal(page.status,200)
    assert.equal(page.headers['content-type'],type+'; charset=utf-8')

@@ -450,7 +450,14 @@ mod tests {
     fn embedded_frontend() {
         let ctx: tauri::Context<tauri::Wry> = tauri::generate_context!();
         assert!(ctx.config().build.dev_url.is_none());
-        for name in ["index.html", "style.css", "app.js", "knowledge.js"] {
+        for name in [
+            "index.html",
+            "style.css",
+            "app.js",
+            "knowledge.js",
+            "i18n.js",
+            "backend-en.js",
+        ] {
             assert!(
                 ctx.assets()
                     .get(&name.into())
