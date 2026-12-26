@@ -23,7 +23,7 @@ export async function knowledgeView(root,{rpc,escape:e,tell,desktop,seed,tab='li
  }
  const head=(title,info)=>'<h1>'+e(title)+'</h1><small>'+e(info)+'</small>'
  function page(html){
-  const kbTab=view==='memory'?'memory':'library'
+  const kbTab=view==='memory'||view==='memEdit'?'memory':'library'
   const tabs=['library','memory'].map(key=>act(key,t(key==='library'?'nav.knowledge':'nav.memory'),key===kbTab?'tab chosen':'tab',' aria-pressed="'+(key===kbTab)+'"')).join('')
   root.innerHTML='<div class="kb"><div class="kb-content"><div class="kb-tabs">'+tabs+'</div>'+html+'</div></div>'
  }
@@ -39,7 +39,7 @@ export async function knowledgeView(root,{rpc,escape:e,tell,desktop,seed,tab='li
   const id=++serial
   const memory=next==='memory'
   let result
-  try{result=await rpc({op:memory?'memoryState':'kbState'})}
+  try{result=await rpc({op:memory?'memoryList':'kbState'})}
   catch(err){
    if(id!==serial)return
    // An unavailable source must not block the other tab or discard an open draft.
@@ -48,7 +48,7 @@ export async function knowledgeView(root,{rpc,escape:e,tell,desktop,seed,tab='li
    return
   }
   if(id!==serial)return
-  view=next;item=null
+  view=next;item=null;memEdit=null
   if(memory){memData=result;renderMemory()}
   else{data=result;renderLibrary()}
  }
@@ -94,11 +94,58 @@ export async function knowledgeView(root,{rpc,escape:e,tell,desktop,seed,tab='li
  async function update(){
   item=await rpc({op:'kbUpdate',id:item.id,title:value('title'),source:value('source'),topic:value('category'),summary:value('summary'),evidence:value('evidence')})
  }
- let memData=null,memQuery=''
+ const MEM_FOLDERS=['00_protocol','10_user','30_tasks/active']
+ const MEM_WRITABLE=['10_user','30_tasks/active']
+ const memFolderLabel=f=>({'00_protocol':t('mem.folder.protocol'),'10_user':t('mem.folder.user'),'30_tasks/active':t('mem.folder.tasks')})[f]||f
+ const fmtSize=v=>{const n=Number(v);if(!Number.isFinite(n)||n<0)return '0 B';return n<1024?Math.round(n)+' B':(n/1024).toFixed(1)+' KB'}
+ let memData=null,memQuery='',memEdit=null
+ function confirmBox(title,body,ok){
+  return new Promise(resolve=>{
+   const d=document.createElement('dialog')
+   d.innerHTML='<form method="dialog"><h3>'+e(title)+'</h3><p class="original">'+e(body)+'</p><footer><button type="button" data-cancel>'+e(t('common.cancel'))+'</button><button class="primary danger" type="submit">'+e(ok)+'</button></footer></form>'
+   document.body.append(d)
+   d.addEventListener('close',()=>{const v=d.returnValue==='ok';d.remove();resolve(v)})
+   d.querySelector('[data-cancel]').onclick=()=>d.close('')
+   d.querySelector('form').onsubmit=ev=>{ev.preventDefault();d.close('ok')}
+   d.showModal()
+  })
+ }
  function renderMemory(){
-  const m=memData
-  page(head(t('mem.title'),t('mem.subtitle'))+path('AgentsMemory',m.path)+
-    (m.connected?'<div class="kfilter"><b>'+e(t('mem.userDocs',{count:m.counts.user}))+'</b><b>'+e(t('mem.activeTasks',{count:m.counts.tasks}))+'</b>'+act('unlink',t('mem.unlink'))+'</div><div class="kfilter"><input type="search" id="k-mquery" placeholder="'+e(t('mem.searchPlaceholder'))+'" value="'+e(memQuery)+'">'+act('search',t('mem.searchBtn'),'primary')+'</div><div id="k-results"></div>':'<p>'+e(t('mem.bindPrompt'))+'</p>'))
+  const m=memData,files=m.files||[]
+  const badge=m.connected?'<b class="mem-kind '+(m.kind==='app'?'app':'ext')+'">'+e(t(m.kind==='app'?'mem.kindApp':'mem.kindExternal'))+'</b>':''
+  const actions=m.connected
+   ?(m.kind==='external'?act('useDefault',t('mem.useDefault'))+act('bind',t('mem.connectExternal')):act('bind',t('mem.connectExternal')))
+   :act('bind',t('kb.selectFolder'))
+  let html='<div class="top"><div>'+head(t('mem.title'),t('mem.subtitle'))+'</div>'+(m.connected?act('memNew',t('mem.newFile'),'primary'):'')+'</div>'+
+   '<div class="vault">'+badge+'<span>'+e(m.path||t('kb.notBound'))+'</span>'+actions+'</div>'+
+   (m.notice?'<p class="vault-notice" role="alert">'+e(localize(m.notice))+'</p>':'')+
+   '<p class="mem-note">'+e(t('mem.privacyNote'))+'</p>'+
+   '<details class="mem-rules"><summary>'+e(t('mem.rulesHeading'))+'</summary><p class="original">'+e(t('mem.rules'))+'</p></details>'
+  if(!m.connected)return page(html+'<p>'+e(t('mem.bindPrompt'))+'</p>')
+  html+='<div class="kfilter"><b>'+e(t('mem.userDocs',{count:m.counts?.user??0}))+'</b><b>'+e(t('mem.activeTasks',{count:m.counts?.tasks??0}))+'</b></div>'+
+   '<div class="kfilter"><input type="search" id="k-mquery" placeholder="'+e(t('mem.searchPlaceholder'))+'" value="'+e(memQuery)+'">'+act('search',t('mem.searchBtn'),'primary')+'</div><div id="k-results"></div>'
+  html+=MEM_FOLDERS.map(folder=>{
+   const items=files.filter(f=>f.folder===folder)
+   return '<section class="memory-group"><h3>'+e(memFolderLabel(folder))+' <small>'+items.length+'</small></h3>'+
+    (items.length?'<ul class="memory-list">'+items.map(f=>'<li><button type="button" class="memory-file" data-k="memOpen" data-folder="'+e(f.folder)+'" data-name="'+e(f.name)+'"><strong>'+e(f.name)+'</strong><small>'+e(fmtSize(f.size))+' · '+new Date(f.updated).toLocaleDateString(localeTag())+'</small></button></li>').join('')+'</ul>'
+     :'<p class="empty">'+e(t('mem.emptyFolder'))+'</p>')+
+   '</section>'
+  }).join('')
+  page(html)
+ }
+ function memEditor(){
+  const ed=memEdit
+  const writable=MEM_WRITABLE.includes(ed.folder)
+  const fields=ed.isNew
+   ?'<label>'+e(t('mem.folderField'))+'<select id="k-memfolder">'+MEM_WRITABLE.map(f=>'<option value="'+f+'"'+(f===ed.folder?' selected':'')+'>'+e(memFolderLabel(f))+'</option>').join('')+'</select></label>'+
+    '<label>'+e(t('mem.nameField'))+'<input id="k-memname" maxlength="120" value="'+e(ed.name)+'" placeholder="'+e(t('mem.namePlaceholder'))+'" autocomplete="off"></label>'
+   :'<div class="vault"><span>'+e(ed.path)+'</span></div>'
+  const content='<label>'+e(t('mem.contentField'))+'<textarea id="k-memcontent" maxlength="200000"'+(writable?'':' readonly')+'>'+e(ed.content)+'</textarea></label>'
+  const footer=writable
+   ?'<footer>'+act('memBack',t('common.cancel'))+(ed.isNew?'':act('memDelete',t('mem.delete'),'danger'))+act('memSave',t('mem.save'),'primary')+'</footer>'
+   :'<p class="mem-note">'+e(t('mem.readOnly'))+'</p><footer>'+act('memBack',t('mem.backToList'))+'</footer>'
+  page(head(ed.isNew?t('mem.newTitle'):(ed.name||t('mem.openTitle')),t('mem.editorSubtitle'))+'<div class="kform">'+fields+content+footer+'</div>')
+  if(ed.isNew)find('#k-memname')?.focus()
  }
  async function go(b){
   const key=b.dataset.k
@@ -111,7 +158,34 @@ export async function knowledgeView(root,{rpc,escape:e,tell,desktop,seed,tab='li
     await rpc({op:memory?'memoryBind':'kbBind',path:folder})
     return memory?showMemory():showLibrary()
    }
-   case 'unlink':await rpc({op:'memoryBind',path:''});return showMemory()
+   case 'unlink':case 'useDefault':await rpc({op:'memoryBind',path:''});return showMemory()
+   case 'memNew':
+    ++serial;view='memEdit'
+    memEdit={folder:'10_user',name:'',content:'',isNew:true}
+    return memEditor()
+   case 'memOpen':{
+    const folder=b.dataset.folder,name=b.dataset.name
+    const file=await rpc({op:'memoryRead',folder,name})
+    ++serial;view='memEdit'
+    memEdit={folder,name,path:file.path||folder+'/'+name,content:file.content||'',isNew:false}
+    return memEditor()
+   }
+   case 'memBack':memEdit=null;return showMemory()
+   case 'memSave':{
+    if(!memEdit)return
+    const folder=memEdit.isNew?value('memfolder'):memEdit.folder
+    const name=memEdit.isNew?value('memname'):memEdit.name
+    const content=find('#k-memcontent')?.value??''
+    await rpc({op:'memoryWrite',folder,name,content})
+    memEdit=null;tell(t('mem.saved'));return showMemory()
+   }
+   case 'memDelete':{
+    if(!memEdit)return
+    const rootPath=memData?.path||''
+    if(!await confirmBox(t('mem.deleteTitle'),t('mem.deleteConfirm',{path:rootPath,folder:memEdit.folder,name:memEdit.name}),t('mem.deleteOk')))return
+    await rpc({op:'memoryDelete',folder:memEdit.folder,name:memEdit.name})
+    memEdit=null;tell(t('mem.deleted'));return showMemory()
+   }
    case 'search':{
     memQuery=value('mquery')
     const rows=await rpc({op:'memorySearch',query:memQuery})
@@ -174,10 +248,18 @@ export async function knowledgeView(root,{rpc,escape:e,tell,desktop,seed,tab='li
  root.ondrop=ev=>{ev.preventDefault();if(view==='new')file(ev.dataTransfer.files[0])}
  if(seed)form(seed);else if(tab==='memory')await showMemory();else await showLibrary()
  return {
-  tab:()=>view==='memory'?'memory':'library',
+  tab:()=>view==='memory'||view==='memEdit'?'memory':'library',
   rerender(){
    if(view==='library'&&data)renderLibrary()
    else if(view==='memory'&&memData)renderMemory()
+   else if(view==='memEdit'&&memEdit){
+    const draft={...memEdit}
+    const nameEl=find('#k-memname'),contentEl=find('#k-memcontent'),folderEl=find('#k-memfolder')
+    if(nameEl)draft.name=String(nameEl.value??'').trim()
+    if(contentEl)draft.content=String(contentEl.value??'')
+    if(folderEl)draft.folder=String(folderEl.value??'')||draft.folder
+    memEdit=draft;memEditor()
+   }
    else if(view==='detail'&&item){
     const snapshot={...item,title:value('title')||item.title,topic:value('category')||item.topic,source:value('source')||item.source,summary:value('summary')||item.summary,evidence:value('evidence')||item.evidence}
     detail(snapshot)

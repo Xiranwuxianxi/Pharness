@@ -536,6 +536,61 @@ test('a failed knowledge load leaves the shared memory tab usable', async () => 
   assert.equal(kb.tab(), 'memory')
 })
 
+test('shared memory lists folders and edits markdown files through memory ops', async ctx => {
+  ctx.after(() => setLangValue('en'))
+  setLangValue('en')
+  const base = [
+    {folder: '00_protocol', name: 'README.md', size: 100, updated: 1},
+    {folder: '10_user', name: 'profile.md', size: 2048, updated: 1},
+  ]
+  let files = base.slice()
+  const calls = []
+  const fields = {}
+  const root = {querySelector: sel => fields[sel] || {focus() {}, value: ''}}
+  const rpc = async msg => {
+    calls.push(msg)
+    if (msg.op === 'kbState') return {items: []}
+    if (msg.op === 'memoryList') return {connected: true, kind: 'app', path: 'C:/data/memory', counts: {user: 1, tasks: 0}, files}
+    if (msg.op === 'memoryRead') return {path: msg.folder + '/' + msg.name, content: msg.folder === '00_protocol' ? 'protocol body' : 'user body'}
+    if (msg.op === 'memoryWrite') {
+      files = [...files, {folder: msg.folder, name: msg.name, size: msg.content.length, updated: 2}]
+      return {path: msg.folder + '/' + msg.name}
+    }
+    if (msg.op === 'memorySearch') return []
+    throw Error('unexpected ' + msg.op)
+  }
+  const clicked = dataset => root.onclick({target: {closest: () => ({dataset})}})
+  const kb = await knowledgeView(root, {rpc, escape: String, tell: () => {}})
+  await clicked({k: 'memory'})
+  assert.equal(kb.tab(), 'memory')
+  assert.equal(calls.at(-1).op, 'memoryList')
+  assert.match(root.innerHTML, /In-app folder/)
+  assert.match(root.innerHTML, /C:\/data\/memory/)
+  assert.match(root.innerHTML, /data-k="memory" aria-pressed="true"/)
+  assert.match(root.innerHTML, /data-k="memOpen" data-folder="10_user" data-name="profile.md"/)
+  assert.match(root.innerHTML, /data-k="memOpen" data-folder="00_protocol" data-name="README.md"/)
+  assert.match(root.innerHTML, /data-k="memNew"/)
+  // 只读协议文件：可查看，但不给保存/删除。
+  await clicked({k: 'memOpen', folder: '00_protocol', name: 'README.md'})
+  assert.equal(calls.at(-1).op, 'memoryRead')
+  assert.equal(kb.tab(), 'memory')
+  assert.match(root.innerHTML, /protocol body/)
+  assert.match(root.innerHTML, /readonly>/)
+  assert.match(root.innerHTML, /This protocol file is read-only/)
+  assert.doesNotMatch(root.innerHTML, /data-k="memSave"/)
+  // 新建可写文件：目录与文件名取自输入框，保存后回到列表并显示新文件。
+  await clicked({k: 'memBack'})
+  await clicked({k: 'memNew'})
+  fields['#k-memfolder'] = {value: '30_tasks/active'}
+  fields['#k-memname'] = {value: 'plan.md'}
+  fields['#k-memcontent'] = {value: '# Plan\n- ship it'}
+  await clicked({k: 'memSave'})
+  const save = calls.find(c => c.op === 'memoryWrite')
+  assert.deepEqual(save, {op: 'memoryWrite', folder: '30_tasks/active', name: 'plan.md', content: '# Plan\n- ship it'})
+  assert.equal(kb.tab(), 'memory')
+  assert.match(root.innerHTML, /data-folder="30_tasks\/active" data-name="plan.md"/)
+})
+
 test('global permission, desktop and update controls are outside the settings dialog and workspace', () => {
   const html = readFileSync(join(here, 'public/index.html'), 'utf8')
   for (const id of ['access-slot', 'desktop-slot', 'update-banner']) {

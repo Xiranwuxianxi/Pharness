@@ -197,3 +197,16 @@ aside nav{margin-top:20px;border-bottom:1px solid var(--line);padding-bottom:10p
  .workspace{min-height:220px}
  .context.expanded{max-height:26dvh}
 }
+
+.mem-kind{font-size:12px;border-radius:999px;padding:2px 8px;background:#e8ecf8;color:#334a8a;white-space:nowrap}
+.mem-kind.ext{background:#fdf0e1;color:#8a5a1f}
+.mem-note{font-size:12px;color:#646e85;margin:10px 0}
+.mem-rules{margin:10px 0 16px;font-size:13px}
+.mem-rules summary{cursor:pointer;color:#334a8a}
+.memory-group{margin:18px 0}
+.memory-group h3{font-size:14px;margin:0 0 8px;display:flex;gap:6px;align-items:center}
+.memory-group h3 small{color:#646e85;font-weight:400}
+.memory-list{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.memory-file{display:flex;justify-content:space-between;align-items:center;gap:10px;width:100%;text-align:left;border:1px solid var(--line);background:white;border-radius:9px;padding:10px 13px;white-space:normal}
+.memory-file strong{font-size:14px;overflow-wrap:anywhere}
+.memory-file small{color:#646e85;font-size:12px;white-space:nowrap}
