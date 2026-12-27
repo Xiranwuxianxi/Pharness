@@ -5,10 +5,10 @@ import {execFile} from 'node:child_process'
 import {service} from './service.mjs'
 const initial=fileURLToPath(new URL('../../',import.meta.url))
 // Backend resources are required at startup, and are never added to the HTTP page whitelist.
-for(const name of ['assistants-process.mjs','assistants-acp.mjs','assistants-http.mjs','evidence.mjs'])readFileSync(new URL('./'+name,import.meta.url))
+for(const name of ['assistants-process.mjs','assistants-acp.mjs','assistants-http.mjs','evidence.mjs','vcache.mjs'])readFileSync(new URL('./'+name,import.meta.url))
 // 浏览器版不跑 Bot 15 秒调度循环，避免与桌面版重复执行同一条规则、调用本机助手。
 const api=service(initial,process.env.PHARNESS_TEST_DB||undefined,{botAuto:false})
-// 会运行 Bot、读写本机目录或修改 Bot 的命令只在桌面版可用；只读的 botState / botRuns / botRun 保留。
+// 会运行 Bot、读写本机目录或修改 Bot 的命令只在桌面版可用；只读的 botState / botDetail / botRuns / botRun 保留。
 const DESKTOP_ONLY=new Set(['ask','kbSuggest','kbPoll','botCreate','botUpdate','botDelete','botPause','botScheduleAdd','botScheduleUpdate',
  'botScheduleRemove','botRunNow','botTask','botRetry','botRunReview','botMemoryAppend','botMemoryHistory','botMemoryRestore',
  'botCheckNow','botProposalStart','botProposalDismiss','botTick',
@@ -40,7 +40,7 @@ const server=createServer(async(req,res)=>{
    const msg=JSON.parse(body)
    if(DESKTOP_ONLY.has(msg.op)||String(msg.op).startsWith('model'))throw Error('调用本机助手请使用桌面版')
    const result=await api.handle(msg)
-   res.end(JSON.stringify({result:result??null}))
+   res.end('{"result":'+api.resultText(result??null)+'}')
  }catch(e){res.end(JSON.stringify({error:e.message}))}
 })
 server.listen(Number(process.env.PORT||0),'127.0.0.1',()=>{

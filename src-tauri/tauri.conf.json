@@ -38,6 +38,7 @@
       "../apps/projects/assistants-process.mjs": "apps/projects/assistants-process.mjs",
       "../apps/projects/assistants-acp.mjs": "apps/projects/assistants-acp.mjs",
       "../apps/projects/assistants-http.mjs": "apps/projects/assistants-http.mjs",
+      "../apps/projects/vcache.mjs": "apps/projects/vcache.mjs",
       "../apps/projects/service.mjs": "apps/projects/service.mjs",
       "../apps/projects/evidence.mjs": "apps/projects/evidence.mjs",
       "../apps/projects/items.mjs": "apps/projects/items.mjs",

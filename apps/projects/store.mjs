@@ -77,6 +77,25 @@ function selfStart(pidStart,now){
  }
  return selfStartCache.get(pidStart)
 }
+// Statements are retained only after a successful execution. SQL text is the sole key.
+export function createStatementCache(db,onWrite=()=>{}){
+ const statements=new Map()
+ function execute(method,sql,args){
+   try{
+     const stmt=statements.get(sql)||db.prepare(sql)
+     const value=stmt[method](...args)
+     if(!statements.has(sql)){
+       if(statements.size>=200)statements.delete(statements.keys().next().value)
+       statements.set(sql,stmt)
+     }
+     if(method==='run'&&Number(value.changes)>0)onWrite()
+     return value
+   }catch(e){statements.delete(sql);throw e}
+ }
+ return {one:(sql,...args)=>execute('get',sql,args),all:(sql,...args)=>execute('all',sql,args),
+   run:(sql,...args)=>execute('run',sql,args),clear:()=>statements.clear(),
+   close(){statements.clear();db.close()},get size(){return statements.size}}
+}
 export function openStore(file,initial,options={}){
  const pidStart=options.pidStart??processStartMs
  let ownerStart=null,ownerStartReady=false
@@ -88,7 +107,7 @@ export function openStore(file,initial,options={}){
  const db=new DatabaseSync(file)
  const version=db.prepare('PRAGMA user_version').get().user_version
  if(version>4){db.close();throw Error('数据库版本过高，请升级 Pharness')}
- db.exec('PRAGMA busy_timeout=4000; PRAGMA journal_mode=WAL;')
+ db.exec('PRAGMA busy_timeout=4000; PRAGMA journal_mode=WAL; PRAGMA cache_size=-8000; PRAGMA wal_autocheckpoint=1000;')
  // v2：项目带目录权限；对话可不属于项目并自带工作目录；prefs 记录全局权限与当前视图。
  const chatsTable=name=>`CREATE TABLE IF NOT EXISTS ${name}(id INTEGER PRIMARY KEY AUTOINCREMENT,project INTEGER REFERENCES projects ON DELETE CASCADE,
  title TEXT NOT NULL,draft TEXT DEFAULT '',pin INTEGER DEFAULT 0,archived INTEGER DEFAULT 0,updated INTEGER NOT NULL,workdir TEXT,UNIQUE(project,id));`
@@ -234,10 +253,17 @@ export function openStore(file,initial,options={}){
    db.exec('COMMIT')
  }catch(e){db.exec('ROLLBACK');db.close();throw e}
  // 模型目录只新增表，自身不改变 user_version。
- const models=modelCatalog(db)
- const one=(sql,...a)=>db.prepare(sql).get(...a)
- const all=(sql,...a)=>db.prepare(sql).all(...a)
- const run=(sql,...a)=>db.prepare(sql).run(...a)
+ let dataVersion=0
+ const statements=createStatementCache(db,()=>{dataVersion++})
+ const {one,all,run}=statements
+ const models=modelCatalog(db,statements)
+ let externalVersion=one('PRAGMA data_version').data_version
+ function currentVersion(){
+   // Other connections include the knowledge library and an externally imported database.
+   const next=one('PRAGMA data_version').data_version
+   if(next!==externalVersion){externalVersion=next;dataVersion++}
+   return dataVersion
+ }
  function project(id){
    const p=one('SELECT * FROM projects WHERE id=?',id??0)
    if(!p)throw Error('项目不存在')
@@ -538,7 +564,7 @@ export function openStore(file,initial,options={}){
  function close(){
    if(owned.size)transact(()=>{for(const id of owned)interrupt(id)})
    owned.clear()
-   db.close()
+   statements.close()
  }
  // 首次只登记初始项目，不注入任何示例任务。
  if(initial)transact(()=>{
@@ -722,6 +748,24 @@ export function openStore(file,initial,options={}){
  const clip=(v,max)=>{const s=String(v??'');return s.length>max?s.slice(0,max):s}
  const bots={
    list:()=>all(botSelect+' ORDER BY c.created DESC,c.bot DESC'),
+   listSummary:()=>all(botSelect.replace('c.instructions','substr(c.instructions,1,600) AS instructions')
+     .replace('c.avatar',"CASE WHEN c.avatar LIKE 'bot-_' THEN c.avatar ELSE NULL END AS avatar,c.avatar IS NOT NULL AS hasAvatar")
+     .replace(',c.memory','')+' ORDER BY c.created DESC,c.bot DESC'),
+   configFields:bot=>one('SELECT rules,watch,watch_dismissed FROM bot_config WHERE bot=?',bot)??{},
+   hasProject:id=>!!one('SELECT 1 FROM projects WHERE id=?',id),
+   hasTask:(id,project)=>!!one('SELECT 1 FROM tasks WHERE id=? AND (? IS NULL OR project=?)',id,project??null,project??null),
+   channelSecrets:bot=>all('SELECT secret FROM bot_channels WHERE bot=?',bot).map(row=>row.secret),
+   dailyRuns:(bot,since)=>Number(one("SELECT count(*) AS n FROM bot_runs WHERE bot=? AND status!='skipped' AND started>=?",bot,since).n),
+   activeItemRun:(item,unfinished=false)=>!!one("SELECT 1 FROM bot_runs WHERE item=? AND (status='running' OR (? AND ended IS NULL)) LIMIT 1",item,+unfinished),
+   liveItemRuns:item=>all("SELECT id FROM bot_runs WHERE item=? AND status IN ('running','awaiting_human')",item),
+   runningRun:bot=>!!one("SELECT 1 FROM bot_runs WHERE bot=? AND status='running' LIMIT 1",bot),
+   itemRound:item=>Number(one("SELECT coalesce(max(id),0) AS id FROM bot_runs WHERE item=? AND reason IN ('item.run','answer')",item).id),
+   countsByStatus(bot){
+     const counts={planned:0,working:0,waiting:0,needsYou:0,done:0,canceled:0}
+     for(const row of all('SELECT status,count(*) AS n FROM bot_items WHERE bot=? GROUP BY status',bot??null))
+       counts[row.status==='needs_you'?'needsYou':row.status]=Number(row.n)
+     return counts
+   },
    get(id){const row=one(botSelect+' AND c.bot=?',id??null);if(!row)throw Error('Bot 不存在');return row},
    create({name,instructions='',model='api-auto',workdir=null,avatar=null,role,memory}){
      const patch=botPatch({name,instructions,model,workdir,avatar,role,memory}),now=Date.now()
@@ -1306,7 +1350,7 @@ export function openStore(file,initial,options={}){
      default:throw Error('未知命令')
    }
  }
- return {models,bots,begin,finish,close,access,exportTables,backupRoots,importTables,record:(p,c,role,text)=>transact(()=>{chat(p,c);const now=Date.now();run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,role,text,now);run('UPDATE chats SET updated=? WHERE id=?',now,c)}),call:a=>a.op==='state'?call(a):transact(()=>call(a))}
+ return {models,bots,begin,finish,close,access,exportTables,backupRoots,importTables,dataVersion:currentVersion,record:(p,c,role,text)=>transact(()=>{chat(p,c);const now=Date.now();run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,role,text,now);run('UPDATE chats SET updated=? WHERE id=?',now,c)}),call:a=>a.op==='state'?call(a):transact(()=>call(a))}
 }
 
 const unit=(v,name)=>{
@@ -1319,7 +1363,7 @@ export function modelName(v){
  return v.trim()
 }
 // 连接与模型目录。secret 列只保存本文件末尾密钥保护部分生成的密文或钥匙串引用。
-export function modelCatalog(db){
+export function modelCatalog(db,statements=createStatementCache(db)){
  db.exec(`PRAGMA foreign_keys=ON;
  CREATE TABLE IF NOT EXISTS model_connections(id INTEGER PRIMARY KEY AUTOINCREMENT,base TEXT NOT NULL UNIQUE,label TEXT NOT NULL,
  secret TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','expired')),updated INTEGER NOT NULL);
@@ -1328,9 +1372,7 @@ export function modelCatalog(db){
  source TEXT NOT NULL CHECK(source IN ('discovered','manual')),enabled INTEGER NOT NULL DEFAULT 1,edited INTEGER NOT NULL DEFAULT 0,
  created INTEGER NOT NULL,updated INTEGER NOT NULL,UNIQUE(connection,name));
  CREATE TABLE IF NOT EXISTS model_usage(id INTEGER PRIMARY KEY,uses INTEGER NOT NULL DEFAULT 0,last INTEGER NOT NULL DEFAULT 0);`)
- const one=(sql,...a)=>db.prepare(sql).get(...a)
- const all=(sql,...a)=>db.prepare(sql).all(...a)
- const run=(sql,...a)=>db.prepare(sql).run(...a)
+ const {one,all,run}=statements
  function transact(fn){
    if(db.isTransaction)return fn()
    db.exec('BEGIN IMMEDIATE')

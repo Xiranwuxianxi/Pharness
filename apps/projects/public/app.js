@@ -1,5 +1,6 @@
 import {knowledgeView} from './knowledge.js'
 import {LANGS,getLang,setLangValue,t,localize,applyDocumentLang,isUnknownOp,localeTag,localizeRouteReason,localizeReplyNotice} from './i18n.js'
+// diffkit（stableHash/appendOnly）内联于本文件（与 apps/projects/diffkit.mjs 同算法，i18n.test 校验一致）。
 const $=id=>document.getElementById(id)
 const escape=v=>String(v??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]))
 const paths={folder:'M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',plus:'M12 5v14M5 12h14',board:'M3 4h18v16H3zM9 4v16M15 4v16',chat:'M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3V6a2 2 0 0 1 1-2zM8 9h9M8 13h6',archive:'M3 4h18v5H3zM5 9v11h14V9M10 13h4',search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6',team:'M16 20v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M17 4a3 3 0 0 1 0 6M18 14a5 5 0 0 1 4 5',list:'M4 6h1M9 6h11M4 12h1M9 12h11M4 18h1M9 18h11',edit:'M16 4l4 4M4 20l5-1L21 7l-4-4L5 15z',more:'M5 12h.1M12 12h.1M19 12h.1',close:'M6 6l12 12M18 6L6 18',send:'M12 20V4M5 11l7-7 7 7',down:'M6 9l6 6 6-6',lock:'M12 3l8 3v6c0 4.6-3.2 7.7-8 9-4.8-1.3-8-4.4-8-9V6zM9 12l2 2 4-4',wand:'M12 4l1.7 4.8 4.8 1.7-4.8 1.7L12 17l-1.7-4.8-4.8-1.7 4.8-1.7zM18.5 15l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z'}
@@ -108,6 +109,8 @@ async function sendMessage(item,queued=false){
 function assistantLabel(id){if(id==='api-auto')return t('assistant.autoRoute');return agents.find(a=>a.id===id)?.label||id}
 function schedulePoll(){
  clearTimeout(pollTimer)
+ // v0.21：页面隐藏时停轮询（与 visibilitychange 钩子一致），可见时由 visibilitychange 重新排程。
+ if(typeof document!=='undefined'&&document.hidden)return
  if(activeKb||mode==='board'||!pending())return
  const base=payload('state')
  const ticket=seq
@@ -115,6 +118,7 @@ function schedulePoll(){
   try{
    const update=await rpc({...base,query:q})
    if(ticket!==seq)return
+   if(typeof document!=='undefined'&&document.hidden)return
    if(base.scope==='standalone'){if(update.view!=='standalone'||update.thread?.id!==base.chat)return}
    else if(update.current?.id!==base.project||update.thread?.id!==base.chat)return
    // Never rebuild the composer or search box in a background refresh.
@@ -123,7 +127,8 @@ function schedulePoll(){
     const log=$('log')
     if(!log)return
     const follow=log.scrollHeight-log.clientHeight-log.scrollTop<40
-    log.innerHTML=messages()
+    // v0.21：仅追加（长度+末条 id+末条内容 hash 三条件）时只 append 新节点，否则全量重绘。
+    appendLogMessages(log,state)
     if(follow)log.scrollTop=log.scrollHeight
     updateComposer()
     flushQueue()
@@ -167,6 +172,8 @@ async function refresh(p=state.current?.id,keep=false,chat){
  const chatId=state.thread?.id??null
  if(chatId!==desktopChat)desktopState=null
  if(!activeKb)render(keep)
+ // 全量渲染后把上次消息快照交给 #log：后续轮询据此判定是否仅追加。
+ renderedMessages(state.messages)
  renderGlobalBars()
  renderUpdateBanner()
  renderUpdateSection()
@@ -203,10 +210,129 @@ function board(){
 }
 // 常规聊天布局：用户消息靠右（me），模型与系统消息靠左（ai），两侧同底色，只靠位置区分角色。
 // 消息上不放常驻按钮；「从此处分叉」走右键菜单（msgMenuHtml）。
-export function messages(st=state){
+function messageArticle(m){
+ // v0.21 仅追加：已落 DOM 的旧 <article> 不再重画，故新建的 <article> 不随当前时刻（fmt 的分钟）变化；
+ // 待定轮次（pending）由后端 2 秒轮询原地替换/移除，不走仅追加，可安全带上当前时刻。
+ const atNow=!!m?.pending || m?.role==='pending' || m?.created==null
  const roleLabel=r=>r==='user'?t('chat.role.user'):r==='pending'?t('chat.role.pending'):r==='error'?t('chat.role.error'):assistantLabel(r)
- const bodyText=m=>m.role==='pending'?t('chat.thinking',{name:assistantLabel(m.body)}):m.role==='error'?localize(m.body):localizeReplyNotice(m.body)
- return (st.messages||[]).map(m=>'<article class="msg '+(m.role==='user'?'me':'ai')+(m.role==='pending'?' waiting':m.role==='error'?' failed':'')+'" data-msg="'+escape(m.id)+'"><small class="msg-meta">'+escape(roleLabel(m.role))+' · '+fmt(m.created)+'</small><div class="msg-body">'+escape(bodyText(m))+'</div></article>').join('')||'<div class="empty">'+escape(t('chat.emptyLog'))+'</div>'
+ const bodyText=x=>x.role==='pending'?t('chat.thinking',{name:assistantLabel(x.body)}):x.role==='error'?localize(x.body):localizeReplyNotice(x.body)
+ return '<article class="msg '+(m.role==='user'?'me':'ai')+(m.role==='pending'?' waiting':m.role==='error'?' failed':'')+'" data-msg="'+escape(m.id)+'"><small class="msg-meta">'+escape(roleLabel(m.role))+' · '+fmt(atNow?Date.now():m.created)+'</small><div class="msg-body">'+escape(bodyText(m))+'</div></article>'
+}
+export function messages(st=state){
+ return (st.messages||[]).map(messageArticle).join('')||'<div class="empty">'+escape(t('chat.emptyLog'))+'</div>'
+}
+// diffkit 内联（与 apps/projects/diffkit.mjs 同算法）：键序无关 FNV-1a 32 位稳定哈希与仅追加判定。
+// 只做纯计算，可 node 导出测试；i18n.test 校验两份导出对同一输入的输出一致。
+function dkNum(n){if(Number.isNaN(n))return 'NaN';if(n===Infinity)return 'Inf';if(n===-Infinity)return '-Inf';if(Object.is(n,-0))return '0';return String(n)}
+function dkSerialize(v,seen){
+ if(v===null||v===undefined)return 'null'
+ const t=typeof v
+ if(t==='string')return JSON.stringify(v)
+ if(t==='number')return dkNum(v)
+ if(t==='boolean')return v?'true':'false'
+ if(t!=='object')throw Error('bad_value')
+ if(seen.has(v))throw Error('circular')
+ if(Array.isArray(v)){
+  if(Object.getPrototypeOf(v)!==Array.prototype)throw Error('bad_value')
+  seen.add(v);const parts=[]
+  for(let i=0;i<v.length;i++)parts.push(dkSerialize(v[i],seen))
+  seen.delete(v);return '['+parts.join(',')+']'
+ }
+ const proto=Object.getPrototypeOf(v)
+ if(!(proto===Object.prototype||proto===null)||Object.getOwnPropertySymbols(v).length>0)throw Error('bad_value')
+ seen.add(v);const keys=Object.keys(v).sort(),parts=[]
+ for(const k of keys){const x=v[k];if(x===undefined)continue;parts.push(JSON.stringify(k)+':'+dkSerialize(x,seen))}
+ seen.delete(v);return '{'+parts.join(',')+'}'
+}
+export function stableHash(value){
+ const bytes=new TextEncoder().encode(dkSerialize(value,new Set()))
+ let h=0x811c9dc5
+ for(const b of bytes){h^=b;h=Math.imul(h,0x01000193)>>>0}
+ return h.toString(16).padStart(8,'0')
+}
+function dkValidEntry(e){return e!==null&&typeof e==='object'&&!Array.isArray(e)&&Number.isInteger(e.id)&&typeof e.body==='string'&&(e.role===undefined||typeof e.role==='string')}
+function dkValidate(list){
+ if(!Array.isArray(list))throw Error('bad_input')
+ for(const e of list)if(!dkValidEntry(e))throw Error('bad_input')
+}
+export function appendOnly(prev,next){
+ dkValidate(prev);dkValidate(next)
+ const no={append:false,newIds:[]}
+ if(next.length<=prev.length)return no
+ for(let i=0;i<prev.length;i++){
+  const a=prev[i],b=next[i]
+  if(a.id!==b.id||a.body!==b.body||(a.role??'')!==(b.role??''))return no
+ }
+ return {append:true,newIds:next.slice(prev.length).map(e=>e.id)}
+}
+// v0.21 消息区仅追加判定（纯函数，可 node 测试）：上次渲染的消息列表 → 本次响应。
+// 三条件：长度增长、末条 id 变化、末条 body 稳定 hash 变化；再由 appendOnly 确认前缀逐条一致。
+// 编辑/删除/分叉/归档等任何前缀变化都返回 append:false，由调用方走全量 innerHTML=messages()。
+function messageTail(list){
+ if(!Array.isArray(list)||!list.length)return null
+ const m=list[list.length-1]
+ return {id:Number(m?.id??NaN),hash:stableHash(String(m?.body??''))}
+}
+export function sameJson(a,b){
+ try{return stableHash(a)===stableHash(b)}catch{return false}
+}
+export function appendMessages(prev,next){
+ const no={append:false,articles:'',newIds:[]}
+ if(!Array.isArray(prev)||!Array.isArray(next)||!prev.length)return no
+ const a=messageTail(prev),b=messageTail(next)
+ if(!(a&&b&&next.length>prev.length&&Number.isFinite(a.id)&&a.id!==b.id&&a.hash!==b.hash))return no
+ // 逐条完整字段比较（id/body/role/created）：任何一条被编辑、created 变化都走全量。
+ let r
+ try{r=appendOnly(prev.map(m=>({id:Number(m?.id),body:JSON.stringify([m?.role??null,m?.body??null,m?.created??null]),role:'m'})),next.map(m=>({id:Number(m?.id),body:JSON.stringify([m?.role??null,m?.body??null,m?.created??null]),role:'m'})))}catch{return no}
+ if(!r.append)return no
+ return {append:true,articles:next.slice(prev.length).map(messageArticle).join(''),newIds:r.newIds}
+}
+// 把仅追加出来的新 <article> 拼到 #log 末尾；失败（无 DOM 方法/异常）返回 false，调用方退回全量。
+function messagesAppendDom(log,html){
+ if(!log||typeof log.insertAdjacentHTML!=='function')return false
+ try{log.insertAdjacentHTML('beforeend',html);return true}catch{return false}
+}
+function logHtmlOf(st){return (st?.messages||[]).map(messageArticle).join('')||'<div class="empty">'+escape(t('chat.emptyLog'))+'</div>'}
+// v0.21 仅追加的文件级纯函数（i18n.test 直接 import 断言）：
+// prevLogHtml=上次全量渲染时 #log 内 HTML；prev=上次消息列表；next=本次消息列表。
+// 返回 {mode:'same'|'append'|'full', html, articles, newIds}：append 时 html=prevLogHtml+新 <article>，
+// 保证与 messages() 全量输出逐字节一致（否则回落 full），且新节点可直接 insertAdjacentHTML('beforeend')。
+export function appendLog(prevLogHtml,prev,next){
+ const full={mode:'full',html:logHtmlOf({messages:next}),articles:'',newIds:[]}
+ if(typeof prevLogHtml!=='string'||!Array.isArray(prev)||!Array.isArray(next))return full
+ const html=logHtmlOf({messages:next})
+ if(html===prevLogHtml)return {mode:'same',html:prevLogHtml,articles:'',newIds:[]}
+ if(!prev.length)return full
+ const add=appendMessages(prev,next)
+ if(!add.append)return full
+ // 前缀逐条一致已由 appendMessages/appendOnly 保证；这里再对齐全量输出，避免任何格式偏差。
+ if(prevLogHtml+add.articles!==html)return full
+ return {mode:'append',html,articles:add.articles,newIds:add.newIds}
+}
+// 后台轮询只改消息区节点，不重建 composer/搜索框。上次渲染快照存于 log._msgSnap（全量渲染时同步写入）。
+// 返回 'same' | 'append' | 'full'。
+function appendLogMessages(log,st){
+ if(!log)return 'full'
+ const snap=log._msgSnap
+ const prevHtml=typeof snap?.html==='string'?snap.html:typeof log.innerHTML==='string'?log.innerHTML:null
+ const prev=Array.isArray(snap?.list)?snap.list:null
+ if(prevHtml==null||!prev){
+  const html=logHtmlOf(st)
+  if(typeof log.innerHTML==='string'){log.innerHTML=html;log._msgSnap={html,list:st.messages.slice()}}
+  return 'full'
+ }
+ const r=appendLog(prevHtml,prev,st.messages)
+ if(r.mode==='same')return 'same'
+ if(r.mode==='append'&&messagesAppendDom(log,r.articles)){log._msgSnap={html:r.html,list:st.messages.slice()};return 'append'}
+ if(typeof log.innerHTML==='string'){log.innerHTML=r.html;log._msgSnap={html:r.html,list:st.messages.slice()}}
+ return 'full'
+}
+// 全量渲染把上次渲染快照交给 #log（html 直接读实际写进 #log 的 innerHTML，含空态占位），供后续轮询判定是否仅追加。
+export function renderedMessages(next,root=typeof document!=='undefined'?document:null){
+ const log=root?.querySelector?.('#log')
+ if(!log||next===undefined)return
+ const html=typeof log.innerHTML==='string'&&log.innerHTML?log.innerHTML:logHtmlOf({messages:next})
+ log._msgSnap={html,list:Array.isArray(next)?next.slice():[]}
 }
 // 消息右键菜单：复制 + 从此处分叉，复用 data-go 的点击分发。Bot 会话不弹自定义菜单（保留原生）。
 export function msgMenuHtml(id){
@@ -1566,11 +1692,43 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
  // 单页状态：每个 Bot 的标签、任务列表、已加载的证据、展开的证据、内联笔记框、笔记历史、工作项、事件记录与巡检建议。
  const tabs=new Map(),tasks=new Map(),evidence=new Map(),evidenceOpen=new Set(),noteOpen=new Set(),history=new Map(),workItems=new Map(),itemEvents=new Map(),watchState=new Map()
  let bots=[],models=[],modelsLoaded=false,loaded=false,error='',lastTry=-Infinity,ticket=0,pollId=null,slot=null,overviewDialog=null
+ let lastVersion=null,paintedKey=''
  const find=id=>bots.find(b=>String(b?.id)===String(id))
  const findSchedule=id=>{for(const b of bots)for(const s of b?.schedules||[])if(String(s?.id)===String(id))return s;return null}
  const view=()=>({agents:models,busy,error,loaded})
- function paint(){
-  if(slot&&slot.isConnected!==false){
+ // 渲染跳过键：覆盖全部展示字段（busy/error/loaded/模型列表/Bot 全量/时间取整边界/locale/当前页/概览）。
+ // 显示的时间只精确到分钟，键里带当前分钟与下一个整分钟边界（跨分钟即重画）；宁可多画不可漏画。
+ const minuteBoundary=t=>{
+  const d=new Date(t)
+  return [d.getFullYear(),d.getMonth(),d.getDate(),d.getHours(),d.getMinutes()].join('-')
+ }
+ const paintKey=()=>{
+  // 时间边界：当前本地分钟 + 渲染区下一个整分钟（跨分钟即重画，展示的 minute 字段不会过期）。
+  const nowMs=now()
+  const nextMinute=Math.floor(nowMs/60000)*60000+60000
+  // 渲染区里出现的一切可展示时间戳都取下一个整分钟边界（任一落在本分钟内 → 跨分钟重画）。
+  let next=nextMinute
+  const each=v=>{const b=Math.floor(v/60000)*60000+60000;if(b>nowMs&&b<next)next=b}
+  for(const b of bots){
+   each(botMs(b?.created));each(botMs(b?.updated))
+   for(const s of b?.schedules||[]){each(botMs(s?.nextAt));each(botMs(s?.lastAt))}
+   each(botMs(b?.lastRun?.started));each(botMs(b?.lastRun?.ended))
+  }
+  // 消息区日志节点存在与否会改变 Bot 单页上由 render() 决定的内容，计入键。
+  const hasLog=typeof document!=='undefined'&&document.getElementById?.('log')?1:0
+  return [stableHash({bots,agents:models,busy:[...busy].sort(),error,loaded,locale:localeTag(),page:pageBot(),overview:!!overviewDialog?.open,hasLog}),
+   minuteBoundary(nowMs),minuteBoundary(next)].join('|')
+ }
+ function paint(force=false){
+  const connected=slot&&slot.isConnected!==false
+  const key=paintKey()
+  // 渲染键未变（同一状态、同一分钟边界）→ 整轮跳过：不算重绘、不重算 HTML、不通知外层。
+  if(!force&&key===paintedKey)return false
+  // 输出 HTML 完全一致（如时间边界变化但页面没有相对时间）→ 只更新键，不算一次真实重绘。
+  if(!force&&connected&&slot._botHtml===botSettingsHtml(bots,view())&&(!overviewDialog?.open||overviewDialog._botHtml===botOverviewHtml(bots,view()))){paintedKey=key;return false}
+  paintedKey=key
+  paints++
+  if(connected){
    const html=botSettingsHtml(bots,view())
    if(slot._botHtml!==html)botKeepForms(slot,()=>{slot.innerHTML=html;slot._botHtml=html})
   }
@@ -1579,9 +1737,12 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
    if(overviewDialog._botHtml!==html){overviewDialog.innerHTML=html;overviewDialog._botHtml=html}
   }
   render()
+  return true
  }
  function syncPoll(){
   if(pollId!=null){timer.clear(pollId);pollId=null}
+  // v0.21：页面隐藏时停轮询；可见时由 visibilitychange 钩子调用 syncPoll 恢复。
+  if(typeof document!=='undefined'&&document.hidden)return
   const page=pageBot()
   const runningAny=bots.some(b=>b?.running||b?.lastRun?.status==='running')
   const visible=typeof document==='undefined'||document.visibilityState==='visible'
@@ -1592,31 +1753,52 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
   if(!(active()&&runningAny)&&!pageBusy)return
   pollId=timer.set(async()=>{
    pollId=null
+   if(typeof document!=='undefined'&&document.hidden)return
    try{await load()}catch{}
    syncPoll()
   },BOT_POLL_MS)
  }
+ // 显式刷新/操作后使本地版本失效，保证下一次 load 全量取数（含 Bot 单页轮询）。
+ function invalidate(){lastVersion=null}
+ // v0.21 测试探针：返回 paint 是否真正重绘与当前渲染键。
+ const probe=()=>({lastVersion,paintedKey,paints})
+ let paints=0
  async function load(){
   const mine=++ticket
   lastTry=now()
   const page=pageBot()
-  const [r,list,itemList]=await Promise.all([
-   rpc({op:'botState'}),
+  const pageKey=page==null?'':String(page)
+  // v0.21：先取 botState；version 未变、本地无 busy/error/loaded 变化且当前页没有运行中的 Bot → 跳过 botRuns/botItems 与 paint。
+  const r=await rpc({op:'botState'})
+  if(mine!==ticket)return bots
+  const ver=r&&typeof r==='object'&&'version' in r?r.version:null
+  const sameVersion=ver!=null&&lastVersion!=null&&ver===lastVersion
+  const cur=page==null?null:bots.find(b=>String(b?.id)===pageKey)
+  const pageRunning=!!cur&&(cur.running||cur.lastRun?.status==='running'||
+   (tasks.get(pageKey)?.runs||[]).some(x=>x?.status==='running')||
+   (workItems.get(pageKey)?.items||[]).some(x=>x?.status==='working'))
+  const dataStale=page!=null&&(!tasks.has(pageKey)||!workItems.has(pageKey)||!tasks.get(pageKey)?.runs||!workItems.get(pageKey)?.items)
+  const skip=!!r&&Array.isArray(r.bots)&&sameVersion&&!pageRunning&&!dataStale&&loaded===true&&!error&&busy.size===0
+  if(skip){paint();syncPoll();return bots}
+  const [list,itemList]=await Promise.all([
    page==null?null:rpc({op:'botRuns',bot:page,limit:BOT_TASKS_LIMIT}).catch(e=>({error:message(e)})),
    page==null?null:rpc({op:'botItems',bot:page}).catch(e=>({error:message(e)})),
   ])
   if(mine!==ticket)return bots
   bots=Array.isArray(r?.bots)?r.bots:[]
+  if(ver!=null)lastVersion=ver
   if(page!=null){
    // v0.19：预设挂在每个 Bot 上（botState.bots[].templates），botItems 不返回时用它；旧响应缺失时退为配置的默认预设。
-   const key=String(page),old=tasks.get(key),oldItems=workItems.get(key)
+   const key=pageKey,old=tasks.get(key),oldItems=workItems.get(key)
    const fromBot=bots.find(b=>String(b?.id)===key)?.templates
    const templates=Array.isArray(itemList?.templates)?itemList.templates:Array.isArray(fromBot)?fromBot:Array.isArray(oldItems?.templates)?oldItems.templates:[]
    tasks.set(key,list?.error?{runs:old?.runs??null,error:list.error}:{runs:Array.isArray(list?.runs)?list.runs:[],error:''})
    workItems.set(key,itemList?.error?{items:oldItems?.items??null,error:itemList.error,templates}:{items:Array.isArray(itemList?.items)?itemList.items:[],error:'',templates})
   }
   loaded=true;error=''
-  paint();syncPoll()
+  // 数据与上次一致时 paint 按渲染键（stableHash 全展示字段 + 分钟边界）直接跳过：空轮 0 次真实重绘。
+  paint()
+  syncPoll()
   return bots
  }
  // 显式刷新：失败时提示并在面板中显示错误，不抛出。
@@ -1683,18 +1865,29 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
    await openChat(bid)
   })
  }
+ function botEditDetail(bot){
+  // v0.21：编辑表单按需取 botDetail（列表 botState.bots[] 已瘦身：无 avatar/memory 全文、instructions 截 600）。
+  // 旧后端没有 botDetail 时退回列表项（不清空已有字段）。
+  if(!bot||bot.id==null)return Promise.resolve(bot)
+  return Promise.resolve().then(()=>rpc({op:'botDetail',bot:bot.id})).then(r=>{
+   const detail=r&&typeof r==='object'&&r.bot&&typeof r.bot==='object'?r.bot:null
+   return detail?{...bot,...detail}:bot
+  }).catch(()=>bot)
+ }
  async function editor(b){
   await loadAgents()
   const d=dialog('bot-edit')
   if(!d){tell(t('bot.dialogBusy'));return null}
+  const full=b?await botEditDetail(b):null
+  const base=full||b
   d.className='bot-dialog'
-  d.innerHTML=botFormHtml(b,models)
+  d.innerHTML=botFormHtml(base,models)
   const field=n=>d.querySelector('[name='+n+']')
   const showError=msg=>{const el=d.querySelector('[role=alert]');if(el){el.textContent=msg;el.hidden=!msg}}
   const selectAvatar=val=>{
    const hidden=field('avatar');if(hidden)hidden.value=val
    const preview=d.querySelector?.('.bot-avatar-preview')
-   if(preview)preview.src=botAvatarSrc({id:b?.id??1,avatar:val})
+   if(preview)preview.src=botAvatarSrc({id:base?.id??1,avatar:val})
    for(const btn of d.querySelectorAll?.('[data-bf-avatar]')||[]){
     const on=btn.dataset.bfAvatar===val
     btn.classList?.toggle?.('chosen',on)
@@ -1731,13 +1924,13 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
    if(v.instructions.length>20000)return showError(t('bot.instructionsTooLong'))
    if(v.workdir.length>4096)return showError(t('bot.workdirTooLong'))
    const avatar=String(field('avatar')?.value??'')
-   const avatarChanged=b?avatar!==botAvatarValue(b.avatar):!!avatar
+   const avatarChanged=base?avatar!==botAvatarValue(base.avatar):!!avatar
    const payload=avatarChanged?{...v,avatar}:v
    saving=true
    showError('')
    const release=holdButton(d.querySelector('[type=submit]'),t('common.saving'))
    try{
-    await rpc(b?{op:'botUpdate',id:b.id,...payload}:{op:'botCreate',...payload})
+    await rpc(base?{op:'botUpdate',id:base.id,...payload}:{op:'botCreate',...payload})
    }catch(e){
     saving=false;release()
     const msg=message(e)
@@ -1746,9 +1939,11 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
    }
    saving=false;release()
    d.close()
-   tell(t(b?'bot.saved':'bot.created'))
+   tell(t(base?'bot.saved':'bot.created'))
+   // 保存后本地版本失效，保证下次 load 强制全量。
+   invalidate()
    await reload()
-   if(b)try{await refresh(b.id)}catch(e){tell(message(e))}
+   if(base)try{await refresh(base.id)}catch(e){tell(message(e))}
   }
   d.showModal()
   field('name')?.focus?.()
@@ -2541,6 +2736,7 @@ function reportToggle(bid,opened=true){
   itemEdit,itemEditCancel,applyPreset,tplSave,templatesRemove,notifyTestRun,notifyRemove,notifySend,reportDays,reportToggle,
   templatesOf,itemEditorOf,reportOf,
   get bots(){return bots},get agents(){return models},get busy(){return busy},get polling(){return pollId!=null},
+  get paints(){return paints},get lastVersion(){return lastVersion},invalidate,probe,paintKey,
  }
 }
 // 动态弹窗：同 id 已存在时返回 null，关闭后移除。

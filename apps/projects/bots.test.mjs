@@ -6,7 +6,7 @@ import {join,isAbsolute} from 'node:path'
 import {DatabaseSync} from 'node:sqlite'
 import {setTimeout as wait} from 'node:timers/promises'
 import {service} from './service.mjs'
-import {openStore,memoryBox} from './store.mjs'
+import {openStore,memoryBox,createStatementCache} from './store.mjs'
 import {gateway,PROGRESS_GUIDE} from './gateway.mjs'
 import {promptWithContext} from './cast.mjs'
 import {PARTNER_GUIDE,botLimits,estimateTokens} from './context.mjs'
@@ -36,7 +36,12 @@ function fixture(t,options={}){
    get clock(){return clockNow},set clock(value){clockNow=value},
    async create(args={}){return (await call('botCreate',{name:'Routine',...args})).id},
    async state(bot){return call('state',{scope:'standalone',chat:bot})},
-   async bot(bot){return (await call('botState')).bots.find(x=>x.id===bot)},
+   async bot(bot){
+     const summary=(await call('botState')).bots.find(x=>x.id===bot)
+     if(!summary)return summary
+     const {bot:detail}=await call('botDetail',{bot})
+     return {...summary,avatar:detail.avatar,instructions:detail.instructions,memory:detail.memory}
+   },
    async connect(){await call('modelConnect',{endpoint:'https://example.org/v1',key:'test-key',label:'Test'})},
    sql(fn){const db=new DatabaseSync(file);try{return fn(db)}finally{db.close()}}
  }
@@ -1473,7 +1478,7 @@ test('Bot 2.0 columns are added idempotently to older tables and the schema vers
   for(const col of ['paths','last_result','fails','propose','proposal','proposal_snapshot'])assert.ok(cols.bot_schedules.includes(col),col)
   assert.ok(cols.bot_runs.includes('reason'))
   const bot=(await reopened.handle({op:'botState'})).bots.find(x=>x.id===id)
-  assert.equal(bot.memory,'memo')
+  assert.equal((await reopened.handle({op:'botDetail',bot:id})).bot.memory,'memo')
   const s=bot.schedules[0]
   assert.deepEqual([s.gate,s.paths,s.lastResult,s.fails,s.propose,s.proposal],['workdir_changed',[],'',0,'',null])
   assert.deepEqual(await reopened.handle({op:'botMemoryHistory',id}),{versions:[]})
@@ -2371,4 +2376,273 @@ test('v0.19 all notification status and reason codes have Chinese and English la
   assert.ok(BACKEND_EN[code]&&!/[\u3400-\u9fff]/.test(BACKEND_EN[code]),code)
   assert.equal(BACKEND_EN[BACKEND_ZH[code]],BACKEND_EN[code],code)
  }
+})
+
+test('v0.21 statement cache shares SQL across one/all/run and bounds retained statements at 200',()=>{
+ let prepared=0,writes=0,closed=false
+ const db={prepare(sql){prepared++;return {get:(...args)=>({sql,args}),all:()=>[sql],run:()=>({changes:1})}},
+   close(){assert.equal(cache.size,0);closed=true}}
+ const cache=createStatementCache(db,()=>writes++)
+ assert.deepEqual(cache.one('same',1),{sql:'same',args:[1]})
+ assert.deepEqual(cache.all('same'),['same'])
+ cache.run('same')
+ assert.equal(prepared,1);assert.equal(writes,1)
+ for(let i=0;i<200;i++)cache.one('sql '+i)
+ assert.equal(cache.size,200)
+ const before=prepared
+ cache.one('same')
+ assert.equal(prepared,before+1,'old SQL was evicted')
+ assert.equal(cache.size,200)
+ cache.close();assert.equal(closed,true);assert.equal(cache.size,0)
+})
+
+test('v0.21 failed prepare or execution never leaves a statement cached; no-op writes do not bump',()=>{
+ let prepared=0,failPrepare=true,failRun=false,writes=0
+ const cache=createStatementCache({prepare(){
+   prepared++
+   if(failPrepare)throw Error('prepare failed')
+   return {get:()=>1,run:()=>{if(failRun)throw Error('execute failed');return {changes:0}}}
+ }},()=>writes++)
+ for(let i=0;i<2;i++){assert.throws(()=>cache.one('sql'),/prepare failed/);assert.equal(cache.size,0)}
+ failPrepare=false;cache.one('sql');assert.equal(prepared,3)
+ failRun=true;assert.throws(()=>cache.run('sql'),/execute failed/);assert.equal(cache.size,0)
+ failRun=false;cache.run('sql');assert.equal(prepared,4);assert.equal(writes,0)
+ cache.clear();assert.equal(cache.size,0)
+})
+
+for(const size of [0,200,500])test('v0.21 GROUP BY counts equal traversal for '+size+' randomly distributed items',()=>{
+ const store=openStore(':memory:');try{
+   const bot=store.bots.create({name:'Counts'}).id,other=store.bots.create({name:'Other'}).id
+   store.bots.createItem({bot:other,title:'unrelated'})
+   const statuses=['planned','working','waiting','needs_you','done','canceled']
+   let random=0xabc123
+   for(let i=0;i<size;i++){
+     random=(Math.imul(random,1664525)+1013904223)>>>0
+     const {id}=store.bots.createItem({bot,title:'item '+i})
+     store.bots.updateItem(id,{status:statuses[random%statuses.length]})
+   }
+   const expected={planned:0,working:0,waiting:0,needsYou:0,done:0,canceled:0}
+   for(const item of store.bots.items(bot))expected[item.status==='needs_you'?'needsYou':item.status]++
+   assert.deepEqual(store.bots.countsByStatus(bot),expected)
+   assert.equal(Object.values(expected).reduce((a,b)=>a+b,0),size)
+   if(size===500){
+     assert.throws(()=>store.bots.createItem({bot,title:'over cap'}))
+     assert.deepEqual(store.bots.countsByStatus(bot),expected)
+   }
+ }finally{store.close()}
+})
+
+test('v0.21 store dataVersion covers direct writes, transactions, messages, config, runs, schedules, imports and cascades',()=>{
+ const store=openStore(':memory:');try{
+   let before=store.dataVersion(),bot,item,schedule,run,pending
+   function changed(fn){const result=fn();const after=store.dataVersion();assert.ok(after>before);before=after;return result}
+   bot=changed(()=>store.bots.create({name:'Version'})).id
+   changed(()=>store.bots.update(bot,{name:'Updated'}))
+   changed(()=>store.bots.setPaused(bot,true))
+   changed(()=>store.bots.setBotConfigFields(bot,{rules:{'notify.im':'deny'}}))
+   changed(()=>store.bots.setTemplates([]))
+   item=changed(()=>store.bots.createItem({bot,title:'Item'})).id
+   changed(()=>store.bots.updateItem(item,{status:'needs_you'}))
+   changed(()=>store.bots.addEvent({bot,item,type:'decision',data:{reason:'changed'}}))
+   schedule=changed(()=>store.bots.addSchedule({bot,rule:'every 15m'})).id
+   changed(()=>store.bots.updateSchedule(schedule,{label:'new'}))
+   changed(()=>store.bots.setScheduleNext(schedule,{fails:1,nextAt:Date.now()}))
+   run=changed(()=>store.bots.startRun({bot,schedule,kind:'schedule',started:1})).id
+   changed(()=>store.bots.finishRun(run,{status:'failed',ended:2}))
+   changed(()=>store.bots.appendMemory(bot,'remember'))
+   const at=store.bots.memoryHistory(bot)[0].at
+   changed(()=>store.bots.restoreMemory(bot,at))
+   changed(()=>store.record(null,bot,'assistant','hello'))
+   pending=changed(()=>store.begin({project:null,chat:bot,agent:'pi-direct',text:'next'}))
+   changed(()=>store.finish(null,bot,pending,'assistant','done'))
+   const data=store.exportTables()
+   changed(()=>store.importTables({data}))
+   changed(()=>store.bots.removeSchedule(schedule))
+   changed(()=>store.bots.remove(bot))
+   for(const imported of store.bots.list())changed(()=>store.bots.remove(imported.id))
+   assert.deepEqual(store.bots.list(),[])
+   assert.deepEqual(store.bots.items(bot),[])
+   assert.deepEqual(store.bots.events(bot),[])
+   assert.equal(store.dataVersion(),before,'reads keep the version')
+ }finally{store.close()}
+})
+
+test('v0.21 botState hits preserve identity and text; writes replace the snapshot immediately',async t=>{
+ const f=fixture(t),empty=await f.call('botState')
+ assert.equal(await f.call('botState'),empty)
+ const bot=await f.create({instructions:'x'.repeat(2000),memory:'private notes',avatar:'data:image/png;base64,'+'A'.repeat(100000)})
+ const snapshot=await f.call('botState'),row=snapshot.bots[0]
+ assert.ok(snapshot.version>empty.version)
+ assert.equal(await f.call('botState'),snapshot)
+ assert.equal(row.instructions,'x'.repeat(600));assert.equal(row.avatar,null);assert.equal(row.hasAvatar,true)
+ assert.equal(Object.hasOwn(row,'memory'),false)
+ assert.ok(Buffer.byteLength(JSON.stringify(snapshot))<5000)
+ await f.call('botUpdate',{id:bot,name:'Fresh'})
+ const after=await f.call('botState')
+ assert.notEqual(after,snapshot);assert.ok(after.version>snapshot.version);assert.equal(after.bots[0].name,'Fresh')
+ assert.equal(snapshot.bots[0].name,'Routine','older snapshots remain unchanged')
+ assert.equal(await f.call('botState'),after)
+})
+
+test('v0.21 cached serialization preserves a request snapshot across interleaved writes and reads',async t=>{
+ const root=mkdtempSync(join(TMP_BASE,'pharness-state-wire-')),file=join(root,'test.sqlite')
+ const api=service(null,file,{botAuto:false})
+ t.after(async()=>{await api.close();rmSync(root,{recursive:true,force:true})})
+ const {id}=await api.handle({op:'botCreate',name:'Before'})
+ const before=await api.handle({op:'botState'}),text=api.resultText(before)
+ assert.equal(api.resultText(before),text)
+ await api.handle({op:'botUpdate',id,name:'After'})
+ assert.equal(api.resultText(before),text,'a write alone cannot change the serialized earlier response')
+ const after=await api.handle({op:'botState'})
+ assert.equal(JSON.parse(api.resultText(after)).bots[0].name,'After')
+ assert.equal(api.resultText(before),text,'a newer read also cannot change the earlier response')
+})
+
+test('v0.21 botDetail is read-only, returns full fields and config and rejects conflicting or ordinary chat selectors',async t=>{
+ const f=fixture(t),bot=await f.create({instructions:'i'.repeat(20000),memory:'notes',avatar:'data:image/png;base64,'+'A'.repeat(100000)}),other=await f.create()
+ await f.call('botRulesUpdate',{bot,rules:{'notify.im':'deny'}})
+ const before=await f.call('botState'),detail=(await f.call('botDetail',{bot})).bot
+ assert.equal(detail.instructions.length,20000);assert.equal(detail.memory,'notes');assert.equal(detail.avatar.length,100022)
+ assert.equal(detail.config.rules['notify.im'],'deny')
+ assert.ok(!JSON.stringify(detail).includes('notify_secret'))
+ assert.equal(await f.call('botState'),before)
+ for(const args of [{bot,id:other},{bot:other,id:bot},{bot:0},{bot:'1'},{bot:await f.call('newStandalone')}])
+   await assert.rejects(f.call('botDetail',args),/Bot 不存在/)
+})
+
+test('v0.21 every synchronous display write is visible on the next botState',async t=>{
+ const f=fixture(t),bot=await f.create()
+ let snapshot=await f.call('botState')
+ async function write(op,args,check){
+   const result=await f.call(op,args),next=await f.call('botState')
+   assert.ok(next.version>snapshot.version,op);assert.notEqual(next,snapshot,op)
+   check?.(next.bots.find(b=>b.id===bot),result);assert.equal(await f.call('botState'),next);snapshot=next
+   return result
+ }
+ await write('botUpdate',{id:bot,name:'Renamed'},row=>assert.equal(row.name,'Renamed'))
+ await write('botPause',{id:bot,paused:true},row=>assert.equal(row.paused,true))
+ await write('botPause',{id:bot,paused:false},row=>assert.equal(row.paused,false))
+ const {id:schedule}=await write('botScheduleAdd',{bot,rule:'every 15m'},row=>assert.equal(row.schedules.length,1))
+ await write('botScheduleUpdate',{id:schedule,label:'new label'},row=>assert.equal(row.schedules[0].label,'new label'))
+ await write('botScheduleRemove',{id:schedule},row=>assert.deepEqual(row.schedules,[]))
+ const {item}=await write('botItemCreate',{bot,title:'one'},row=>assert.equal(row.items.planned,1))
+ await write('botItemUpdate',{id:item.id,patch:{title:'two'}})
+ await write('botItemPause',{id:item.id,paused:true})
+ await write('botItemClose',{id:item.id},row=>assert.equal(row.items.canceled,1))
+ await write('botItemReopen',{id:item.id},row=>assert.equal(row.items.planned,1))
+ await write('botRulesUpdate',{bot,rules:{'notify.im':'deny'}},row=>assert.equal(row.rules['notify.im'],'deny'))
+ await write('botWatchDismiss',{bot,key:'ignored'})
+ await write('botWatch',{bot},row=>assert.equal(row.watchCount,0))
+ await write('botTemplatesUpdate',{bot,templates:[{name:'Custom',kind:'task',done_means:'done'}]},row=>assert.equal(row.templates.at(-1).name,'Custom'))
+ await write('botMemoryAppend',{bot,text:'remember'})
+ const {versions}=await f.call('botMemoryHistory',{id:bot})
+ await write('botMemoryRestore',{id:bot,at:versions[0].at})
+ await write('botNotifySave',{bot,provider:'wecom',name:'IM',url:HOOKS.wecom,enabled:true},row=>assert.equal(row.notify.configured,true))
+ await write('botNotifyRemove',{bot},row=>assert.equal(row.notify.configured,false))
+ await write('botDelete',{id:bot},row=>assert.equal(row,undefined))
+})
+
+test('v0.21 real timer and async settlement invalidate running, lastRun, unread and circuit breaker state',async t=>{
+ let rejectRun,entered=false
+ const f=fixture(t,{botAuto:true,botInterval:10,ask:async()=>{entered=true;return new Promise((_,reject)=>{rejectRun=reject})}})
+ const bot=await f.create({model:'pi-direct'}),{id:schedule}=await f.call('botScheduleAdd',{bot,rule:'every 15m'})
+ const before=await f.call('botState')
+ f.clock+=15*60000
+ await startedAsk(()=>entered)
+ const during=await f.call('botState')
+ assert.ok(during.version>before.version);assert.equal(during.bots[0].running,true);assert.equal(during.bots[0].lastRun.status,'running')
+ rejectRun(Error('failure'));await settled(f,bot)
+ const after=await f.call('botState')
+ assert.ok(after.version>during.version);assert.equal(after.bots[0].running,false);assert.equal(after.bots[0].unread,1)
+ assert.equal(after.bots[0].schedules[0].fails,1)
+ // Force the next two ticks through the public timer entry and check each receipt immediately.
+ for(let i=2;i<=3;i++){
+   entered=false;f.clock+=15*60000
+   const prior=await f.call('botState');await f.call('botTick');await startedAsk(()=>entered)
+   rejectRun(Error('failure'));await settled(f,bot)
+   const next=await f.call('botState')
+   assert.ok(next.version>prior.version);assert.equal(next.bots[0].schedules[0].fails,i)
+ }
+ const final=await f.call('botState')
+ assert.equal(final.bots[0].schedules.find(s=>s.id===schedule).enabled,false)
+ assert.equal(final.bots[0].lastRun.reason,'breaker')
+ await f.call('botRunReview',{run:final.bots[0].lastRun.id})
+ assert.equal((await f.call('botState')).bots[0].unread,2)
+})
+
+test('v0.21 async notifyLane receipt replaces a cached lastStatus after the network settles',async t=>{
+ let resolveHttp,entered=false
+ const f=fixture(t,{fetch:async()=>{entered=true;return new Promise(resolve=>{resolveHttp=resolve})}}),target=await notifySetup(f)
+ const before=await f.call('botState'),job=f.call('botNotifySend',target)
+ await startedAsk(()=>entered)
+ assert.equal(await f.call('botState'),before)
+ resolveHttp({status:200})
+ assert.equal((await job).reason,'ok')
+ const after=await f.call('botState')
+ assert.ok(after.version>before.version);assert.equal(after.bots[0].notify.lastStatus,'sent')
+ assert.equal(await f.call('botState'),after)
+})
+
+test('v0.21 backupApply and deletion invalidate cached bots and aggregated items without restarting',async t=>{
+ const source=fixture(t),bot=await source.create({memory:'Imported'})
+ await source.call('botItemCreate',{bot,title:'Imported item'})
+ const {text}=await source.call('backupExport')
+ const target=fixture(t),before=await target.call('botState')
+ await target.call('backupApply',{text})
+ const after=await target.call('botState')
+ assert.ok(after.version>before.version);assert.equal(after.bots.length,1);assert.equal(after.bots[0].items.planned,1)
+ assert.equal((await target.call('botDetail',{bot:after.bots[0].id})).bot.memory,'Imported')
+ await target.call('botDelete',{id:after.bots[0].id})
+ assert.deepEqual((await target.call('botState')).bots,[])
+})
+
+test('v0.21 another SQLite connection invalidates the display cache while execution guards read current runs',async t=>{
+ const f=fixture(t,{botDailyLimit:1}),bot=await f.create(),before=await f.call('botState')
+ f.sql(db=>db.prepare("INSERT INTO bot_runs(bot,kind,status,started,ended) VALUES(?,'manual','done',?,?)").run(bot,f.clock,f.clock))
+ const after=await f.call('botState')
+ assert.ok(after.version>before.version);assert.equal(after.bots[0].unread,1)
+ // Display data is not an authority for the daily budget.
+ after.bots[0].unread=0;after.bots[0].lastRun=null
+ await assert.rejects(f.call('botRunNow',{bot}),/每日运行上限/)
+ assert.equal((await f.call('botRuns',{bot})).runs.length,1)
+})
+
+test('v0.21 lesson filtering stays DB-side and built-in template objects are reused across versions',async t=>{
+ const f=fixture(t),bot=await f.create()
+ f.sql(db=>{
+   const run=Number(db.prepare("INSERT INTO bot_runs(bot,kind,status,started) VALUES(?,'manual','done',?)").run(bot,f.clock).lastInsertRowid)
+   db.prepare("INSERT INTO bot_events(bot,run,type,data,created) VALUES(?,?,'lesson',?,?)").run(bot,run,JSON.stringify({text:'keep',status:'pending'}),f.clock)
+   const add=db.prepare("INSERT INTO bot_events(bot,type,data,created) VALUES(?,'decision','{}',?)")
+   for(let i=0;i<1000;i++)add.run(bot,f.clock+i)
+ })
+ const first=await f.call('botState')
+ assert.equal(first.bots[0].pendingLessons.length,1)
+ const builtin=first.bots[0].templates[0]
+ await f.call('botPause',{id:bot,paused:true})
+ assert.equal((await f.call('botState')).bots[0].templates[0],builtin)
+ assert.ok(Object.isFrozen(builtin.checks[0]))
+})
+
+test('v0.21 failed botState recomputation never serves the earlier cached value and retries the same version',async t=>{
+ const prepare=DatabaseSync.prototype.prepare
+ let fail=false,scans=0
+ DatabaseSync.prototype.prepare=function(sql){
+   const statement=prepare.call(this,sql)
+   if(sql.includes('GROUP BY status')){
+     const all=statement.all
+     statement.all=function(...args){scans++;if(fail)throw Error('injected failure');return all.apply(this,args)}
+   }
+   return statement
+ }
+ t.after(()=>{DatabaseSync.prototype.prepare=prepare})
+ const f=fixture(t),bot=await f.create(),before=await f.call('botState')
+ assert.equal(await f.call('botState'),before);assert.equal(scans,1)
+ await f.call('botUpdate',{id:bot,name:'After failure'})
+ fail=true
+ for(let i=0;i<2;i++)await assert.rejects(f.call('botState'),/injected failure/)
+ fail=false
+ const after=await f.call('botState')
+ assert.notEqual(after,before);assert.ok(after.version>before.version);assert.equal(after.bots[0].name,'After failure')
+ assert.equal(await f.call('botState'),after)
+ assert.equal(scans,4)
 })

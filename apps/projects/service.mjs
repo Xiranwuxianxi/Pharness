@@ -1,3 +1,4 @@
+import {createVersionCache} from './vcache.mjs'
 import {gateway,PROGRESS_GUIDE} from './gateway.mjs'
 import {learning} from './learning.mjs'
 import {assembleContext,botLimits,buildSummaryMessages,normalizeSummary} from './context.mjs'
@@ -25,7 +26,11 @@ import {resolve,dirname,join,relative,isAbsolute,parse,sep,extname} from 'node:p
 // 本进程启动时间（墙钟毫秒）：启动恢复只处理在此之前开始的运行。
 const PROCESS_START=Date.now()-Math.round(process.uptime()*1000)
 const NOTIFY_PLATFORMS=Object.freeze({dingtalk:'a',feishu:'b',wecom:'c'})
-const BUILTIN_TEMPLATES=Object.freeze([
+function freezeTemplate(value){
+ if(value&&typeof value==='object'){for(const child of Object.values(value))freezeTemplate(child);Object.freeze(value)}
+ return value
+}
+const BUILTIN_TEMPLATES=freezeTemplate([
  {name:'改文档',kind:'task',done_means:'文档已更新并通过检查',checks:[{type:'path_changed',path:'README.md'}],budget:{chainMax:3,autoDailyMax:6},source:'builtin'},
  {name:'修缺陷',kind:'task',done_means:'缺陷已修复并通过检查',checks:[{type:'git_clean'}],budget:{chainMax:3,autoDailyMax:6},source:'builtin'},
  {name:'补测试',kind:'task',done_means:'测试已补充并通过检查',checks:[{type:'path_exists',path:'package.json'}],budget:{chainMax:3,autoDailyMax:6},source:'builtin'}
@@ -165,6 +170,21 @@ export function service(initial,file=storagePath(),options={}){
  const botDailyLimit=Number.isFinite(options.botDailyLimit)?options.botDailyLimit:200
  // 单飞：running 为运行中的 Bot，checking 为正在门控检查的规则，pendingBots 为正在准备运行的 Bot。
  const running=new Set(),checking=new Set(),pendingBots=new Set()
+ let runningVersion=0,cachedVersion=-1,stateValue
+ const stateCache=createVersionCache({compute:computeBotState,serialize:JSON.stringify})
+ function setRunning(bot,active){
+   if(running.has(bot)===active)return
+   if(active)running.add(bot);else running.delete(bot)
+   runningVersion++
+ }
+ function botState(){
+   const version=store.dataVersion()+runningVersion
+   if(version!==cachedVersion){stateCache.bump();cachedVersion=version}
+   stateValue=stateCache.get()
+   return stateValue
+ }
+ // Serialize the exact snapshot returned to this request, even if a later request wrote.
+ function resultText(value){return value===stateValue&&stateValue!==undefined?stateCache.getText():JSON.stringify(value)}
  const controllers=new Map()
  const notifyTails=new Map()
  const evidenceOptions=options.evidence||{}
@@ -428,8 +448,6 @@ export function service(initial,file=storagePath(),options={}){
    if(!fit(p))p={...p,files:[],evidence:''}
    return JSON.stringify(p)
  }
- // Raw rows keep this boundary compatible with stores whose config reader uses legacy JSON shapes.
- const botRows=()=>store.exportTables().bot_runs
  function itemOf(id){
    if(!Number.isSafeInteger(id)||id<1)throw itemError('item_missing','任务不存在')
    const item=store.bots.item(id)
@@ -566,7 +584,7 @@ export function service(initial,file=storagePath(),options={}){
    if(Array.isArray(raw))for(const t of raw.slice(0,20)){
      try{custom.push({...checkedTemplate(t,bot),source:'custom'})}catch{}
    }
-   return [...structuredClone(BUILTIN_TEMPLATES),...custom]
+   return [...BUILTIN_TEMPLATES,...custom]
  }
  function checkedTemplate(t,bot){
    if(!object(t)||Object.keys(t).some(k=>!['name','kind','done_means','checks','budget'].includes(k))||
@@ -594,7 +612,7 @@ export function service(initial,file=storagePath(),options={}){
    return updated
  }
  function botConfig(bot,{audit=false}={}){
-   const raw=store.exportTables().bot_config.find(c=>c.bot===bot)||{}
+   const raw=store.bots.configFields(bot)
    function read(key,fallback){
      try{return typeof raw[key]==='string'?JSON.parse(raw[key]):raw[key]??fallback}
      catch{if(audit)event(bot,'decision',{reason:'config_invalid',key});return fallback}
@@ -605,13 +623,23 @@ export function service(initial,file=storagePath(),options={}){
    return {rules:checked.ok?checked.value:{...DEFAULT_RULES},watch:Array.isArray(watch)?watch.slice(0,5):[],
      dismissed:dismissed&&typeof dismissed==='object'&&!Array.isArray(dismissed)?dismissed:{}}
  }
+ function computeBotState(){
+   return {version:store.dataVersion()+runningVersion,bots:store.bots.listSummary().map(bot=>{
+     const counts=store.bots.counts(bot.id),config=botConfig(bot.id),
+       access=workdirAccess(bot),watchCount=config.watch.length||(access.ok&&access.dir?1:0)
+     return {...bot,hasAvatar:!!bot.hasAvatar,paused:!!bot.paused,running:running.has(bot.id),role:bot.role??'',
+       items:store.bots.countsByStatus(bot.id),rules:config.rules,watchCount,pendingLessons:pendingLessons(bot.id),notify:notifySummary(bot.id),templates:templateList(bot.id),
+       unread:Number(counts?.unread??0),awaiting:Number(counts?.awaiting??0),
+       schedules:store.bots.listSchedules(bot.id).map(scheduleState),lastRun:store.bots.lastRun(bot.id)}
+   })}
+ }
  function pendingLessons(bot){
    const latest=new Map()
-   for(const e of store.bots.events(bot,{limit:1000}))if(e.type==='lesson'&&!latest.has(e.run))latest.set(e.run,e)
+   for(const e of store.bots.events(bot,{type:'lesson',limit:1000}))if(!latest.has(e.run))latest.set(e.run,e)
    return [...latest.values()].filter(e=>e.data?.status==='pending').slice(0,3)
  }
  function budgetGuard(bot,item=null){
-   const count=botRows().filter(r=>r.bot===bot&&r.status!=='skipped'&&r.started>=now()-24*3600*1000).length
+   const count=store.bots.dailyRuns(bot,now()-24*3600*1000)
    if(count>=botDailyLimit){
      event(bot,'budget',{reason:'bot_daily_limit',count,limit:botDailyLimit},item)
      if(item!=null){
@@ -628,7 +656,7 @@ export function service(initial,file=storagePath(),options={}){
      throw itemError(item.paused?'item_paused':'bot_paused','助手调用已取消')
    }
    if(['done','canceled'].includes(item.status))throw itemError('item_closed','任务不存在或已过期')
-   if(botRows().some(r=>r.item===item.id&&(r.status==='running'||r.ended==null)))throw itemError('item_running','Bot 正在运行，请稍候')
+   if(store.bots.activeItemRun(item.id,true))throw itemError('item_running','Bot 正在运行，请稍候')
    manualGuard(item.bot)
  }
  function itemBrief(item){
@@ -662,7 +690,7 @@ export function service(initial,file=storagePath(),options={}){
  function itemAttempts(item,limit=1000,currentRound=true){
    // A human start begins a new round. Keep its complete attempt history small enough
    // for the question column; older rounds remain available in the event timeline.
-   const first=currentRound?botRows().reduce((id,r)=>r.item===item.id&&['item.run','answer'].includes(r.reason)?Math.max(id,r.id):id,0):0
+   const first=currentRound?store.bots.itemRound(item.id):0
    return store.bots.events(item.bot,{item:item.id,type:'attempt',limit}).filter(e=>e.run>=first).map(e=>e.data)
  }
  function budgetQuestion(item){
@@ -715,7 +743,7 @@ export function service(initial,file=storagePath(),options={}){
  }
  function continueItem(botId,runId,{item,extraReference,reason='review'}){
    // The old request has settled; release single-flight before starting the next request synchronously.
-   running.delete(botId)
+   setRunning(botId,false)
    try{
      itemGuard(item)
      startBot(botId,'manual',{item:item.id,title:item.title,brief:itemBrief(item),reason,extraReference})
@@ -775,9 +803,8 @@ export function service(initial,file=storagePath(),options={}){
      }
    }
    if(patch.project!=null||patch.task!=null){
-     const tables=store.exportTables()
-     if(patch.project!=null&&!tables.projects.some(p=>p.id===patch.project))throw Error('项目不存在')
-     if(patch.task!=null&&!tables.tasks.some(t=>t.id===patch.task&&(patch.project==null||t.project===patch.project)))throw itemError('task_invalid','任务不存在')
+     if(patch.project!=null&&!store.bots.hasProject(patch.project))throw Error('项目不存在')
+     if(patch.task!=null&&!store.bots.hasTask(patch.task,patch.project))throw itemError('task_invalid','任务不存在')
    }
    return patch
  }
@@ -786,7 +813,7 @@ export function service(initial,file=storagePath(),options={}){
      store.bots.updateItem(item.id,{paused:+paused})
      if(paused&&!['done','canceled'].includes(item.status))boundaryItem({...item,paused:true},'item_paused')
      event(item.bot,'decision',{reason:paused?'item_paused':'item_resumed'},item.id)
-     if(paused)for(const run of botRows().filter(r=>r.item===item.id&&['running','awaiting_human'].includes(r.status))){
+     if(paused)for(const run of store.bots.liveItemRuns(item.id)){
        store.bots.finishRun(run.id,{status:'failed',ended:now(),reason:'item_paused',error:'助手调用已取消'})
        controllers.get(run.id)?.abort()
      }
@@ -852,7 +879,7 @@ export function service(initial,file=storagePath(),options={}){
        failItem(botId,runId,msg,{hardBoundary:failureBoundary(e)})
        if(row&&kind==='schedule')settleRun(row.id,'failed',runId)
      }
-   }finally{controllers.delete(runId);if(!closed&&!botRows().some(r=>r.bot===botId&&r.status==='running'))running.delete(botId)}
+   }finally{controllers.delete(runId);if(!closed&&!store.bots.runningRun(botId))setRunning(botId,false)}
  }
  // 运行前先做确定性的目录授权检查：待授权 → awaiting_human 卡片；被拒绝/无权限 → failed；都不写消息、不调模型、不读文件。
  function startBot(botId,kind,{row=null,title='',brief='',evidence='',preSnapshot=null,head='',started=now(),reason='',item=null,extraReference=''}={}){
@@ -879,7 +906,7 @@ export function service(initial,file=storagePath(),options={}){
    }
    const {id}=store.bots.startRun(base)
    if(item!=null)itemUpdate(itemOf(item),{status:'working',run:id},'run.start',id)
-   running.add(botId)
+   setRunning(botId,true)
    setImmediate(()=>executeBot(botId,id,{row,kind,title,brief,evidence,preSnapshot,dir,head,extraReference}).catch(()=>{}))
    return {id,status:'running'}
  }
@@ -971,7 +998,7 @@ export function service(initial,file=storagePath(),options={}){
    const done=desktopApi.close()
    library.close();store.close()
    return done
- },startIpc:()=>desktopApi.startIpc(),callDesktop:(chat,op,args)=>desktopApi.call(chat,op,args),async handle(a){
+ },resultText,startIpc:()=>desktopApi.startIpc(),callDesktop:(chat,op,args)=>desktopApi.call(chat,op,args),async handle(a){
    if(/^kb|^memory/.test(a.op))return library.handle(a)
    if(a.op==='pick')return pick()
    if(a.op==='updateStatus')return updater.status()
@@ -1126,7 +1153,7 @@ export function service(initial,file=storagePath(),options={}){
    }
    if(a.op==='botItemUpdate'){
      const old=itemOf(a.id)
-     if(botRows().some(r=>r.item===old.id&&r.status==='running'))throw itemError('item_running','Bot 正在运行，请稍候')
+     if(store.bots.activeItemRun(old.id))throw itemError('item_running','Bot 正在运行，请稍候')
      const patch=checkedItemPatch(a.patch,old.bot,old.id)
      const item=itemUpdate(old,patch,'item.update')
      event(old.bot,'decision',{reason:'item.update'},old.id)
@@ -1171,7 +1198,7 @@ export function service(initial,file=storagePath(),options={}){
      if(item.status!=='needs_you'||item.paused)throw itemError('accept_unavailable','没有待批准的提议')
      const checks=await itemChecks(item)
      const fresh=itemOf(item.id)
-     if(fresh.updated!==item.updated||fresh.paused||fresh.status!=='needs_you'||botRows().some(r=>r.item===item.id&&r.status==='running'))throw itemError('item_changed','操作未完成，请重试')
+     if(fresh.updated!==item.updated||fresh.paused||fresh.status!=='needs_you'||store.bots.activeItemRun(item.id))throw itemError('item_changed','操作未完成，请重试')
      item=store.bots.updateItem(item.id,{checks:checks.checks})
      if(!checks.authorized||!checks.results.length||!checks.passAll)throw itemError('checks_failed','只读运行检查发现异常，请核对工作目录和回答')
      return {item:itemUpdate(item,{status:'done',closed:now(),run:null,question:null},'accept')}
@@ -1180,7 +1207,7 @@ export function service(initial,file=storagePath(),options={}){
      const item=itemOf(a.id)
      if(a.note!==undefined&&(typeof a.note!=='string'||a.note.length>500))throw itemError('close_note_invalid')
      const updated=itemUpdate(item,{status:'canceled',closed:now(),close_note:a.note??'',run:null},'close')
-     for(const r of botRows().filter(r=>r.item===item.id&&['running','awaiting_human'].includes(r.status))){store.bots.finishRun(r.id,{status:'failed',ended:now(),reason:'item_closed'});controllers.get(r.id)?.abort()}
+     for(const r of store.bots.liveItemRuns(item.id)){store.bots.finishRun(r.id,{status:'failed',ended:now(),reason:'item_closed'});controllers.get(r.id)?.abort()}
      return {item:updated}
    }
    if(a.op==='botItemReopen'){
@@ -1209,7 +1236,7 @@ export function service(initial,file=storagePath(),options={}){
      store.bots.get(a.bot)
      const run=Number.isSafeInteger(a.run)?store.bots.run(a.run):null
      if(!run||run.bot!==a.bot)throw Error('运行记录不存在或不属于此 Bot')
-     const latest=store.bots.events(a.bot,{limit:1000}).find(e=>e.type==='lesson'&&e.run===a.run)
+     const latest=store.bots.events(a.bot,{type:'lesson',limit:1000}).find(e=>e.run===a.run)
      if(!latest||latest.data?.status!=='pending'||typeof latest.data.text!=='string'||!latest.data.text.trim()||latest.data.text.length>200)throw itemError('lesson_missing','没有待批准的提议')
      const status=a.op==='botLessonAccept'?'accepted':'dismissed'
      let memory
@@ -1240,16 +1267,14 @@ export function service(initial,file=storagePath(),options={}){
      store.bots.setBotConfigFields(a.bot,{watch_dismissed:dismissed})
      return {}
    }
-    if(a.op==='botState')return {bots:store.bots.list().map(bot=>{
-      const counts=store.bots.counts(bot.id)
-      const items={planned:0,working:0,waiting:0,needsYou:0,done:0,canceled:0},config=botConfig(bot.id),
-        access=workdirAccess(bot),watchCount=config.watch.length||(access.ok&&access.dir?1:0)
-      for(const item of store.bots.items(bot.id))items[item.status==='needs_you'?'needsYou':item.status]++
-      return {...bot,paused:!!bot.paused,running:running.has(bot.id),role:bot.role??'',memory:bot.memory??'',
-        items,rules:config.rules,watchCount,pendingLessons:pendingLessons(bot.id),notify:notifySummary(bot.id),templates:templateList(bot.id),
-       unread:Number(counts?.unread??0),awaiting:Number(counts?.awaiting??0),
-       schedules:store.bots.listSchedules(bot.id).map(scheduleState),lastRun:store.bots.lastRun(bot.id)}
-   })}
+   if(a.op==='botState')return botState()
+   if(a.op==='botDetail'){
+     if(!Number.isSafeInteger(a.bot)||a.bot<1)throw Error('Bot 不存在')
+     const bot=store.bots.get(a.bot)
+     // Conflicting selectors cannot select another bot's private configuration.
+     if(a.id!=null&&a.id!==bot.id)throw Error('Bot 不存在')
+     return {bot:{...bot,paused:!!bot.paused,role:bot.role??'',memory:bot.memory??'',config:botConfig(bot.id)}}
+   }
    if(a.op==='botCreate')return store.bots.create({name:a.name,instructions:typeof a.instructions==='string'?a.instructions:'',model:a.model,workdir:a.workdir,avatar:a.avatar,
      ...(Object.hasOwn(a,'role')?{role:a.role}:{}),...(Object.hasOwn(a,'memory')?{memory:a.memory}:{})})
    if(a.op==='botUpdate'){
@@ -1259,7 +1284,7 @@ export function service(initial,file=storagePath(),options={}){
    if(a.op==='botDelete'){
      const bot=store.bots.get(a.id)
      if(botBusy(bot.id))throw Error('Bot 正在运行，请稍候')
-     const refs=[notifyConfig(bot.id).notify_secret,...store.exportTables().bot_channels.filter(c=>c.bot===bot.id).map(c=>c.secret)].filter(Boolean)
+     const refs=[notifyConfig(bot.id).notify_secret,...store.bots.channelSecrets(bot.id)].filter(Boolean)
      store.bots.remove(bot.id)
      for(const ref of refs)try{await secrets.remove(ref)}catch{}
      return {}
@@ -1385,7 +1410,7 @@ export function service(initial,file=storagePath(),options={}){
      // 复用原运行：不新增卡片，按原类型/规则/标题/正文重新执行。
      store.bots.finishRun(run.id,{status:'running',ended:null,error:''})
      if(run.item!=null)itemUpdate(itemOf(run.item),{status:'working',run:run.id},'run.start',run.id)
-     running.add(bot.id)
+     setRunning(bot.id,true)
      setImmediate(()=>executeBot(bot.id,run.id,{row,kind:run.kind,title:run.title,brief:run.brief,recheck:true,dir}).catch(()=>{}))
      return {run:run.id,status:'running'}
    }
@@ -1483,7 +1508,9 @@ export async function serve(api,input,output){
      }
      if(typeof msg?.op!=='string')throw Error('请求格式无效')
      // No await before this call, so synchronous storage operations keep their arrival order.
-     reply=JSON.stringify({...head,result:await run(msg)??null})
+     const result=await run(msg)??null
+     const body=api.resultText?api.resultText(result):JSON.stringify(result)
+     reply='{'+(Object.hasOwn(head,'id')?'"id":'+JSON.stringify(head.id)+',':'')+'"result":'+body+'}'
    }catch(e){reply=JSON.stringify({...head,error:publicError(e),...(e?.itemReason?{reason:e.itemReason}:{})})}
    // One write per reply keeps lines whole. The callback also fires when the host has gone away.
    await new Promise(done=>output.write(reply+'\n',()=>done()))

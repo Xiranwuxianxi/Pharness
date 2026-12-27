@@ -7,7 +7,9 @@ import {fileURLToPath} from 'node:url'
 import {runInNewContext} from 'node:vm'
 import {DatabaseSync} from 'node:sqlite'
 import {openStore} from './store.mjs'
-import {BOT_RULE_ACTIONS, QUEUE_DELAY_MS, queueListHtml, langChoiceHtml, agentsButtonHtml, anyDialogOpen, archivedSectionHtml, backupActions, backupSectionHtml, botActions, botAvatarSrc, botAvatarValue, botDutyBarHtml, botEntryHtml, botHeaderHtml, botLessonsHtml, botMemoryHistoryHtml, botOverviewHtml, botPageHtml, botPageSchedulesHtml, botProposalCardsHtml, botRulesFormHtml, botSettingsHtml, botSettingsPaneHtml, botSidebarHtml, botTime, botWatchHtml, botWorkItemsHtml, chatSearchHtml, chatSearchResultsHtml, contextActions, contextPanelHtml, ctxLevel, ctxRingSvg, folderChip, folderDialogHtml, folderState, highlightSnippet, historyHtml, historyToolsHtml, messages, moveFolderHtml, moveFolders, msgMenuHtml, navigationHtml, normalizeQuestions, optAnswers, optPick, optQuestionsHtml, optResultHtml, parseArchivedId, restoreView, saveBackupFile, settingsButtonHtml, settingsHtml, sidebarHtml, standaloneMain, submitContextLimits, thread} from './public/app.js'
+// v0.21：diffkit.mjs 导出仅在此测试内对照内联版本（app.js 未新增 import，i18n.test 静态断言 no new imports）。
+import {stableHash as dkStableHash, appendOnly as dkAppendOnly} from './diffkit.mjs'
+import {BOT_RULE_ACTIONS, QUEUE_DELAY_MS, queueListHtml, langChoiceHtml, agentsButtonHtml, anyDialogOpen, appendLog, appendMessages, appendOnly, archivedSectionHtml, backupActions, backupSectionHtml, botActions, botAvatarSrc, botAvatarValue, botDutyBarHtml, botEntryHtml, botHeaderHtml, botLessonsHtml, botMemoryHistoryHtml, botOverviewHtml, botPageHtml, botPageSchedulesHtml, botProposalCardsHtml, botRulesFormHtml, botSettingsHtml, botSettingsPaneHtml, botSidebarHtml, botTime, botWatchHtml, botWorkItemsHtml, chatSearchHtml, chatSearchResultsHtml, contextActions, contextPanelHtml, ctxLevel, ctxRingSvg, folderChip, folderDialogHtml, folderState, highlightSnippet, historyHtml, historyToolsHtml, messages, moveFolderHtml, moveFolders, msgMenuHtml, navigationHtml, normalizeQuestions, optAnswers, optPick, optQuestionsHtml, optResultHtml, parseArchivedId, renderedMessages, restoreView, sameJson, saveBackupFile, settingsButtonHtml, settingsHtml, sidebarHtml, stableHash, standaloneMain, submitContextLimits, thread} from './public/app.js'
 import {knowledgeView} from './public/knowledge.js'
 import {
   DICT, LANGS, applyDocumentLang, getLang, isUnknownOp,
@@ -2575,12 +2577,19 @@ function botHarness(handlers = {}, opts = {}) {
   const rpc = async msg => {
     calls.push(msg)
     if (handlers[msg.op]) return handlers[msg.op](msg)
-    if (msg.op === 'botState') return {bots}
+    if (msg.op === 'botState') return {version: handlers.version ?? 1, bots}
     if (msg.op === 'agents') return {agents: [{id: 'api-auto', label: 'Auto'}, {id: 'codex', label: 'Codex CLI'}]}
-    const ok = {open: {}, botCreate: {id: 3}, botUpdate: {id: msg.id}, botDelete: {}, botPause: {paused: msg.paused}, botRunNow: {run: {id: 1}}, botScheduleUpdate: {schedule: {}}, botScheduleRemove: {}, botRuns: {runs: []}}
+    // v0.21 契约：编辑表单按需 botDetail（列表 botState 已瘦身）。默认返回对应 Bot 的完整字段（附加 avatar/instructions/memory/config）。
+    if (msg.op === 'botDetail') {
+      const b = bots.find(x => String(x.id) === String(msg.bot))
+      if (!b) throw Error('Bot not found')
+      return {bot: {...b, avatar: b.avatar ?? '', instructions: b.instructions ?? '', memory: b.memory ?? '', config: b.config ?? {}}}
+    }
+    const ok = {open: {}, botCreate: {id: 3}, botUpdate: {id: msg.id}, botDelete: {}, botPause: {paused: msg.paused}, botRunNow: {run: {id: 1}}, botScheduleUpdate: {schedule: {}}, botScheduleRemove: {}, botRuns: {runs: []}, botItems: {items: []}}
     if (Object.hasOwn(ok, msg.op)) return ok[msg.op]
     throw Error('unexpected ' + msg.op)
   }
+  const page = opts.page || null
   const ui = botActions({
     rpc, tell: m => told.push(m),
     ask: async (...a) => { asked.push(a); return handlers.ask ? handlers.ask(...a) : true },
@@ -2589,10 +2598,21 @@ function botHarness(handlers = {}, opts = {}) {
     openChat: async id => { opened.push(id) },
     openSettings: id => { settingsOpened.push(id) },
     active: opts.active || (() => false),
+    pageBot: () => { const p = ui._page ?? page; return p == null || p === false ? null : Number(p) },
     timer: {set: (fn, ms) => { const x = {ms, cleared: false, fired: false}; x.fn = () => { x.fired = true; return fn() }; timers.push(x); return timers.length - 1 }, clear: i => { timers[i].cleared = true }},
   })
   const ops = () => calls.map(c => c.op)
-  return {ui, calls, ops, told, asked, dialogs, refreshed, opened, settingsOpened, timers}
+  return {ui, calls, ops, told, asked, dialogs, refreshed, opened, settingsOpened, timers, setPage: p => { ui._page = p }}
+}
+// v0.21 空轮探针：记录 paint 真实重绘次数（不触发 render 的类型假节点）。
+function botSlot() {
+  let html = ''
+  const el = {
+    isConnected: true, _paintCount: 0,
+    get innerHTML() { return html }, set innerHTML(v) { html = v; el._paintCount++ },
+    querySelector: () => null, querySelectorAll: () => [],
+  }
+  return el
 }
 
 test('settings Bot tab lists Bots with badges, model, schedules, last result, run history and the schedule form', ctx => {
@@ -2656,6 +2676,8 @@ test('settings Bot tab lists Bots with badges, model, schedules, last result, ru
   assert.ok(botSettingsHtml([], {loaded: false}).includes(htmlEscape(t('common.loading'))))
 })
 
+// v0.21 契约同步：编辑表单现在先按需调用 botDetail 取全量（botHarness 默认响应返回列表项 + 全量字段），
+// 断言本身不变；botCreate 不带 botDetail，botUpdate 仍只发改动字段。
 test('Bot create and edit use an in-app dialog, validate input and call botCreate / botUpdate', async ctx => {
   ctx.after(() => setLangValue('en'))
   setLangValue('en')
@@ -2717,6 +2739,7 @@ test('Bot create and edit use an in-app dialog, validate input and call botCreat
   assert.match(n.innerHTML, /<select name="model"><option value="api-auto" selected>Auto Routing<\/option><\/select>/)
 })
 
+// v0.21 契约同步：avatar 比较基准来自 botDetail（默认返回列表项的 avatar，空值），既有断言不变。
 test('Bot avatar picker offers built-in avatars and uploads, and only changed avatars are sent', async ctx => {
   ctx.after(() => setLangValue('en'))
   setLangValue('en')
@@ -3787,4 +3810,287 @@ test('Bot 3.1 actions: create/edit work items, presets and templates, notify set
   const css = readFileSync(join(here, 'public/style.css'), 'utf8')
   for (const cls of ['.bot-item-form', '.bot-item-new', '.bot-templates', '.bot-tpl-item', '.bot-notify', '.bot-report', '.bot-report-badge', '.bot-report-stats', '.bot-report-top', '.bot-item-tag']) assert.ok(css.includes(cls), cls)
   assert.match(css, /@media\(max-width:760px\)\{[^}]*\.bot-report-stats/)
+})
+
+// ---- v0.21 M2 前端优化：hidden 早退、version 跳过、消息仅追加、渲染跳过、botDetail 编辑取数 ----
+
+test('v0.21 polling stops while document.hidden (chat schedulePoll and Bot syncPoll)', async ctx => {
+  ctx.after(() => { delete globalThis.document })
+  const raw = readFileSync(join(here, 'public/app.js'), 'utf8')
+  // 静态：schedulePoll 开头与 rpc 返回后都有 document.hidden 早退；syncPoll 开头与轮询回调内同样有。
+  const sp = raw.slice(raw.indexOf('function schedulePoll(){'), raw.indexOf('function schedulePoll(){') + 1800)
+  assert.match(sp, /clearTimeout\(pollTimer\)\s*\n\s*\/\/[^\n]*\n\s*if\(typeof document!=='undefined'&&document\.hidden\)return/)
+  assert.match(sp, /const update=await rpc\(\{\.\.\.base,query:q\}\)\s*\n\s*if\(ticket!==seq\)return\s*\n\s*if\(typeof document!=='undefined'&&document\.hidden\)return/)
+  assert.ok(sp.includes('appendLogMessages(log,state)'), 'pending poll uses the append-only log path')
+  assert.equal(/log\.innerHTML=messages\(\)/.test(sp), false, 'pending poll never does a full messages() innerHTML rewrite')
+  const sp2 = raw.slice(raw.indexOf('function syncPoll(){'), raw.indexOf('function invalidate(){', raw.indexOf('function syncPoll(){')))
+  assert.match(sp2, /if\(pollId!=null\)\{timer\.clear\(pollId\);pollId=null\}\s*\n\s*\/\/[^\n]*\n\s*if\(typeof document!=='undefined'&&document\.hidden\)return/)
+  assert.ok(sp2.includes("pollId=null\n   if(typeof document!=='undefined'&&document.hidden)return\n   try{await load()}catch{}"), 'scheduled Bot poll returns early while hidden')
+  // 行为：Bot 轮询在隐藏时立即停（已排程的定时器也被清掉），可见时重新排程。
+  let active = true
+  const h = botHarness({}, {active: () => active})
+  globalThis.document = {hidden: false, visibilityState: 'visible', getElementById: () => null}
+  await h.ui.load()
+  assert.equal(h.timers.filter(x => !x.cleared && !x.fired).length, 1)
+  globalThis.document.hidden = true
+  globalThis.document.visibilityState = 'hidden'
+  h.ui.syncPoll()
+  assert.equal(h.timers.filter(x => !x.cleared && !x.fired).length, 0, 'hidden stops Bot polling')
+  assert.equal(h.ui.polling, false)
+  const before = h.ops().filter(op => op === 'botState').length
+  // 隐藏时手动触发已捕获的轮询回调 → 直接早退，不发 RPC。
+  const stale = h.timers[0]
+  await stale.fn()
+  assert.equal(h.ops().filter(op => op === 'botState').length, before, 'hidden poll callback returns before rpc')
+  globalThis.document.hidden = false
+  globalThis.document.visibilityState = 'visible'
+  h.ui.syncPoll()
+  assert.equal(h.timers.filter(x => !x.cleared && !x.fired).length, 1, 'visible resumes Bot polling')
+})
+
+test('v0.21 Bot load skips botRuns/botItems and paint when version is unchanged (empty poll paints = 0)', async () => {
+  const h = botHarness({}, {active: () => false})
+  const slot = botSlot()
+  h.ui.mount(slot)
+  h.ui.paint() // mount 自己先画一次（此时数据未加载）
+  await h.ui.load()
+  assert.equal(slot._paintCount, 2, 'mount paints an unloaded placeholder, then the first load paints once')
+  const firstPaints = slot._paintCount
+  const firstState = h.ops().filter(o => o === 'botState').length
+  // 空轮（version=1 未变、无 busy/error、无运行中 Bot）：只拉 botState，不拉 botRuns/botItems，不再重绘。
+  const paintsBefore = h.ui.paints
+  for (let i = 0; i < 3; i++) await h.ui.load()
+  assert.equal(h.ops().filter(o => o === 'botState').length, firstState + 3)
+  assert.equal(slot._paintCount, firstPaints, 'empty polls do not repaint the settings slot')
+  assert.equal(h.ui.paints, paintsBefore, 'empty polls cause 0 real paints')
+  assert.equal(h.ui.probe().paints, paintsBefore)
+  assert.equal(h.ops().includes('botRuns'), false)
+  // 单页（pageBot 有值）：首次加载拉 botRuns/botItems；无运行中且 version 未变 → 后续轮次跳过页内数据拉取与重绘。
+  const p = botHarness({}, {page: 1, active: () => false})
+  const pslot = botSlot()
+  p.ui.mount(pslot)
+  await p.ui.load()
+  const p1 = p.ops().filter(o => o === 'botRuns').length
+  assert.equal(p1, 1)
+  assert.equal(p.ops().filter(o => o === 'botItems').length, 1)
+  const pp = pslot._paintCount
+  const pPaints = p.ui.paints
+  await p.ui.load()
+  await p.ui.load()
+  assert.equal(p.ops().filter(o => o === 'botRuns').length, 1, 'unchanged version skips botRuns')
+  assert.equal(p.ops().filter(o => o === 'botItems').length, 1, 'unchanged version skips botItems')
+  assert.equal(pslot._paintCount, pp, 'unchanged page does not repaint')
+  assert.equal(p.ui.paints, pPaints, 'empty page polls cause 0 real paints')
+  // version 未变但 Bot 运行中 → 仍拉页内数据（例外）。
+  const running = botHarness({bots: [botFixtures()[0], botFixtures()[1]]}, {page: 2, active: () => false})
+  await running.ui.load()
+  const r1 = running.ops().filter(o => o === 'botRuns').length
+  await running.ui.load()
+  assert.equal(running.ops().filter(o => o === 'botRuns').length, r1 + 1, 'running Bot still fetches botRuns')
+  // invalidate() 使本地 version 失效 → 下一次 load 重新全量拉取并重画（HTML 变化时才写 DOM）。
+  let ver = 1
+  const v = botHarness({version: 1})
+  const vslot = botSlot()
+  v.ui.mount(vslot)
+  await v.ui.load()
+  const v1 = vslot._paintCount
+  const vPaints = v.ui.paints
+  v.ui.invalidate()
+  assert.equal(v.ui.lastVersion, null)
+  await v.ui.load()
+  assert.equal(v.ui.lastVersion, 1, 'version cached again after the forced load')
+  assert.equal(v.ui.paints, vPaints, 'identical HTML on the forced load → not a real repaint (paint is a no-op)')
+  assert.equal(vslot._paintCount, v1, 'identical HTML → no DOM rewrite on the forced load')
+  // version 变化（新数据）→ 写 DOM 并重画。
+  const vh = botHarness({botState: () => ({version: ver, bots: [...botFixtures(), {id: 3, name: ver === 1 ? 'Third' : 'Fourth', model: 'api-auto', paused: 1, schedules: []}]})})
+  const vhslot = botSlot()
+  vh.ui.mount(vhslot)
+  await vh.ui.load()
+  const hp = vh.ui.paints
+  assert.equal(vhslot._paintCount, 2, 'mount placeholder + first load')
+  assert.match(vhslot.innerHTML, /Third/)
+  await vh.ui.load()
+  assert.equal(vh.ui.paints, hp, 'same version → no repaint')
+  ver = 2
+  await vh.ui.load()
+  assert.equal(vh.ui.paints, hp + 1, 'new version repaints')
+  assert.equal(vhslot._paintCount, 3)
+  assert.match(vhslot.innerHTML, /Fourth/)
+  // 写操作（保存）后本地 version 失效：下一次 load 必定全量。
+  // 保存后本地版本失效：reload 立刻重新取 botState，并把新版本缓存回来。
+  const w = botHarness({version: 5})
+  await w.ui.load()
+  assert.equal(w.ui.lastVersion, 5, 'initial load caches version')
+  const d = await w.ui.edit(1)
+  d.fields['[name=name]'].value = 'Daily'
+  w.calls.length = 0
+  await d.submit()
+  assert.equal(w.ops().filter(o => o === 'botState').length, 1, 'reload after save refetches botState')
+  assert.ok(w.ops().indexOf('botUpdate') < w.ops().indexOf('botState'), 'save then reload')
+  // invalidate() 的语义：清掉版本后下一次 load 不做 version 跳过（即使版本相同也重走全量路径）。
+  w.ui.invalidate()
+  assert.equal(w.ui.lastVersion, null)
+  w.calls.length = 0
+  await w.ui.load()
+  assert.equal(w.ops().filter(o => o === 'botState').length, 1)
+  assert.equal(w.ui.lastVersion, 5)
+})
+
+test('v0.21 render-skip key: stableHash covers every displayed field and is exposed for probing', () => {
+  const h = botHarness()
+  const a = h.ui.paintKey()
+  const b = h.ui.paintKey()
+  // 同一时刻（默认 now=Date.now，分钟边界一致）同一状态 → 同一键。
+  assert.equal(a, b)
+  assert.match(a, /\d{4}-\d{1,2}-\d{1,2}-\d{1,2}-\d{1,2}/, 'key carries the local minute boundary')
+  // stableHash：键序无关、值敏感、与 diffkit.mjs 同算法。
+  const f1 = {bots: [{id: 1, name: 'A', running: false}], agents: [], busy: [], error: '', loaded: true}
+  const f2 = {loaded: true, error: '', busy: [], agents: [], bots: [{running: false, name: 'A', id: 1}]}
+  const f3 = {bots: [{id: 1, name: 'A', running: true}], agents: [], busy: [], error: '', loaded: true}
+  assert.equal(stableHash(f1), stableHash(f2))
+  assert.notEqual(stableHash(f1), stableHash(f3))
+  assert.equal(stableHash(f1), dkStableHash(f1), 'inline stableHash matches diffkit.mjs')
+  assert.equal(sameJson(f1, f2), true)
+  assert.equal(sameJson(f1, f3), false)
+  assert.equal(sameJson(1n, 1n), false, 'unserializable values never throw')
+  // 列表字段覆盖：bots/agents/busy/error/loaded/locale/page 任一变化键必变（用导出纯函数模拟同序列化）。
+  for (const patch of [{bots: [{id: 2}]}, {agents: [{id: 'codex', label: 'X'}]}, {busy: ['run:1']}, {error: 'Boom'}, {loaded: false}]) {
+    assert.notEqual(stableHash({...f1, ...patch}), stableHash(f1), JSON.stringify(patch))
+  }
+  assert.equal(stableHash([1, 2]), dkStableHash([1, 2]))
+  assert.equal(stableHash({n: -0, s: 'a\u4e2d', u: undefined, z: null}), dkStableHash({n: -0, s: 'a\u4e2d', u: undefined, z: null}))
+  assert.equal(appendOnly([{id: 1, body: 'a'}], [{id: 1, body: 'a'}, {id: 2, body: 'b'}]).append, true)
+  assert.deepEqual(appendOnly([{id: 1, body: 'a'}], [{id: 1, body: 'a'}, {id: 2, body: 'b'}]), dkAppendOnly([{id: 1, body: 'a'}], [{id: 1, body: 'a'}, {id: 2, body: 'b'}]))
+})
+
+test('v0.21 message append-only: pure appendMessages/appendLog decide append vs full; edits/deletes/forks go full', () => {
+  const m = (id, body, role = 'assistant', created = BOT_NOW) => ({id, role, body, created})
+  const base = [m(1, 'hi', 'user'), m(2, 'hello')]
+  const removed = [m(1, 'hi', 'user')]
+  // 仅追加：长度增长、末条 id 与 body hash 均变化、前缀逐条一致 → append，新片段仅为新增 article。
+  const added = [...base, m(3, 'new reply')]
+  const r = appendMessages(base, added)
+  assert.equal(r.append, true)
+  assert.deepEqual(r.newIds, [3])
+  assert.match(r.articles, /^<article class="msg ai" data-msg="3">/)
+  assert.equal((r.articles.match(/<article /g) || []).length, 1)
+  assert.equal(r.articles, messages({messages: [added[2]]}), 'new article matches full-render markup')
+  assert.equal(messages({messages: base}) + r.articles, messages({messages: added}), 'append equals full render byte for byte')
+  // 无变化 / 缩短 / 首条变化 / 中间编辑 / 同长度替换 / 分叉（前缀换 id）→ 全部走全量。
+  assert.equal(appendMessages(base, base).append, false)
+  assert.equal(appendMessages(base, base.slice(0, 1)).append, false)
+  assert.equal(appendMessages(base, [m(9, 'hi', 'user'), m(2, 'hello'), m(3, 'x')]).append, false, 'edited first message')
+  assert.equal(appendMessages(base, [m(1, 'hi', 'user'), m(2, 'hello!'), m(3, 'x')]).append, false, 'edited middle message')
+  assert.equal(appendMessages(base, [m(1, 'hi', 'user'), m(2, 'hello'), {id: 2, role: 'assistant', body: 'x'}]).append, false, 'last message replaced in place')
+  assert.equal(appendMessages(base, [m(1, 'hi', 'user'), m(2, 'hello'), m(3, 'a', 'assistant', BOT_NOW + 5000)]).append, true, 'created of the NEW message may differ')
+  assert.equal(appendMessages(base, [m(1, 'hi', 'user'), m(2, 'hello', 'assistant', BOT_NOW + 5000), m(3, 'a')]).append, false, 'created change on a kept message forces full')
+  assert.equal(appendMessages([], added).append, false, 'no previous list → full')
+  // 末条 hash 判定只看 body 文本：新末条 body 与旧末条不同的追加才走仅追加；判定不通过时宁全量不追加。
+  assert.equal(appendMessages([m(1, 'a'), m(2, 'same')], [m(1, 'a'), m(2, 'same'), m(3, 'same')]).append, false, 'same body text as previous tail → full')
+  assert.equal(appendMessages(base, removed).append, false, 'list shorter → full')
+  assert.equal(appendMessages(base, null).append, false)
+  assert.equal(appendMessages(null, added).append, false)
+  // appendLog（实际 DOM 路径的纯判定）：prevLogHtml 与 messages() 全量输出比较。
+  assert.equal(appendLog(messages({messages: base}), base, added).mode, 'append')
+  assert.equal(appendLog(messages({messages: base}), base, base).mode, 'same')
+  assert.equal(appendLog(messages({messages: base}), base, [m(9, 'hi', 'user'), m(2, 'hello'), m(3, 'x')]).mode, 'full')
+  // 新节点从空日志开始的边界：prev 为空列表 → 无快照可追加，走全量。
+  assert.equal(appendLog('', [], added).mode, 'full')
+  // 空日志占位（<div class="empty">）与新增消息：prev 为空 → 全量。
+  assert.equal(appendLog(messages({messages: []}), [], added).mode, 'full')
+  // 待定轮次（pending）：未落定前不走仅追加（role 变化会回退全量），落定后新增回复走仅追加。
+  const withPending = [...base, {id: 3, role: 'pending', body: 'codex', created: null}]
+  assert.equal(appendMessages(base, withPending).append, true, 'pending entry is a brand-new tail (its pending flag keeps its clock stable)')
+  // 已落定后 pending 变 assistant 是同一 id 的替换，不是追加。
+  assert.equal(appendMessages(withPending, [...base, m(3, 'done')]).append, false)
+  // 末条 hash 是 body 文本的 stableHash：两个不同 body 的 hash 不同（防"hash 碰巧相等"）。
+  assert.notEqual(stableHash('done'), stableHash('codex'))
+})
+
+test('v0.21 message append-only path in renderedMessages/appendLog (snapshot + DOM append moves only new nodes)', () => {
+  // 用最小 DOM 假节点：renderedMessages 只经 root.querySelector('#log') 取节点写快照。
+  const mk = () => {
+    const log = {innerHTML: '', appended: [], scrollTop: 0, scrollHeight: 240, clientHeight: 100}
+    log.insertAdjacentHTML = (pos, html) => { log.appended.push([pos, html]); log.innerHTML += html }
+    return log
+  }
+  const m = (id, body, role = 'assistant', created = BOT_NOW) => ({id, role, body, created})
+  const base = [m(1, 'hi', 'user'), m(2, 'hello')]
+  const root = mk()
+  // 全量渲染后的 HTML 已写进 #log（thread()/messages() 的输出），快照由 renderedMessages 从 DOM 读取。
+  root.innerHTML = messages({messages: base})
+  renderedMessages(base, {querySelector: sel => (sel === '#log' ? root : null)})
+  assert.equal(root.innerHTML, messages({messages: base}), 'full render wrote the same markup')
+  assert.deepEqual(root._msgSnap.list, base)
+  assert.equal(root._msgSnap.html, messages({messages: base}))
+  // 追加：appendLog 用快照判定 append，调用方只 insertAdjacentHTML('beforeend', 新节点)，不动旧节点。
+  const added = [...base, m(3, 'new reply')]
+  const r = appendLog(root._msgSnap.html, root._msgSnap.list, added)
+  assert.equal(r.mode, 'append')
+  root.insertAdjacentHTML('beforeend', r.articles)
+  assert.deepEqual(root.appended, [['beforeend', messages({messages: [added[2]]})]])
+  assert.equal(root.innerHTML, messages({messages: added}), 'appended DOM equals full render byte for byte')
+  // 旧节点字符串是前一个 innerHTML 的严格前缀 → 旧 <article> 未被重写。
+  assert.ok(root.innerHTML.startsWith(messages({messages: base})))
+  // 编辑中间消息（非前缀追加）：appendLog 拒绝 → 全量 innerHTML 重写。
+  const edited = [m(1, 'hi', 'user'), m(2, 'hello!'), m(3, 'new reply')]
+  assert.equal(appendLog(root._msgSnap.html, added, edited).mode, 'full')
+  root.innerHTML = appendLog(root._msgSnap.html, added, edited).html
+  assert.equal(root.innerHTML, messages({messages: edited}))
+  // 删除/缩短：全量。
+  assert.equal(appendLog(messages({messages: edited}), edited, edited.slice(0, 2)).mode, 'full')
+  // 同内容轮询：不写 DOM（same）。
+  assert.equal(appendLog(messages({messages: edited}), edited, edited).mode, 'same')
+  // 空日志占位（<div class="empty">）→ 首条消息：无 prev 列表 → 全量。
+  assert.equal(appendLog(messages({messages: []}), [], added).mode, 'full')
+})
+
+test('v0.21 edit form fetches full Bot via botDetail (slim list items), sends only changed avatar, and never truncates instructions', async ctx => {
+  ctx.after(() => setLangValue('en'))
+  setLangValue('en')
+  // v0.21 契约：botState.bots[] 已瘦身（无 avatar 全文 / 无 memory 全文 / instructions 截 600）。
+  // 这里模拟瘦身后的列表项 + botDetail 返回全量：编辑表单必须展示全量字段并用全量做 avatar 比较。
+  const longText = 'Long instructions ' + 'x'.repeat(1500)
+  const slim = {...botFixtures()[0], instructions: longText.slice(0, 600), avatar: undefined, hasAvatar: true}
+  const full = {...slim, instructions: longText, avatar: 'bot-5', memory: 'm'.repeat(500)}
+  const details = []
+  const h = botHarness({
+    bots: [slim],
+    botDetail: msg => { details.push(msg); return {bot: full} },
+  })
+  await h.ui.load()
+  // 列表项不带 avatar 时卡片用默认头像；编辑打开后从 botDetail 取到 bot-5 预览。
+  const e = await h.ui.edit(1)
+  assert.deepEqual(details, [{op: 'botDetail', bot: 1}], 'edit fetches botDetail on demand')
+  assert.match(e.innerHTML, /<input type="hidden" name="avatar" value="bot-5">/)
+  assert.match(e.innerHTML, /<img class="bot-avatar-preview" src="avatars\/bot-5\.svg"/, 'detail avatar shows in the preview')
+  assert.match(e.innerHTML, /data-bf-avatar="bot-5"[^>]*aria-pressed="true"/, 'detail avatar preselected in the picker')
+  assert.match(e.innerHTML, /data-bf-avatar="bot-1"[^>]*aria-pressed="false"/)
+  // instructions 不再被前端二次截断：全量（> 600）原样进 textarea。
+  assert.ok(e.innerHTML.includes('<textarea name="instructions" maxlength="20000">' + longText + '</textarea>'))
+  // 不改 avatar 保存：avatar 字段不进 payload（比较基准来自 botDetail 的 bot-5，而非瘦身列表项的空值）。
+  // fakeBotDialog 的字段表没有 [name=avatar] 槽位：从渲染出的 hidden input 读回当前值（浏览器里就是 field('avatar').value）。
+  const hiddenAvatar = e.innerHTML.match(/<input type="hidden" name="avatar" value="([^"]*)"/)[1]
+  e.fields['[name=avatar]'] = {value: hiddenAvatar}
+  e.fields['[name=name]'].value = 'Daily'
+  await e.submit()
+  const upd = h.calls.find(c => c.op === 'botUpdate')
+  assert.equal('avatar' in upd, false, 'unchanged detail avatar is not re-sent')
+  // 选一个新头像：payload 带 bot-2（与 detail 的 bot-5 不同）。
+  const e3 = await h.ui.edit(1)
+  e3.fields['[name=avatar]'] = {value: 'bot-2'}
+  e3.fields['[name=name]'].value = 'Daily'
+  await e3.submit()
+  assert.equal(h.calls.filter(c => c.op === 'botUpdate').at(-1).avatar, 'bot-2')
+  // botDetail 失败时降级回列表项（不抛错、仍能打开表单并保存）。
+  const f = botHarness({bots: [slim], botDetail: () => { throw Error('offline') }})
+  await f.ui.load()
+  const e2 = await f.ui.edit(1)
+  assert.match(e2.innerHTML, /value="Daily &lt;digest&gt;"/)
+  assert.match(e2.innerHTML, /<input type="hidden" name="avatar" value="">/, 'falls back to the slim item when botDetail fails')
+  // 新建不需要 botDetail。
+  const c = botHarness({})
+  const n = await c.ui.create()
+  assert.equal(c.ops().includes('botDetail'), false)
+  assert.match(n.innerHTML, /<input type="hidden" name="avatar" value="">/)
 })
