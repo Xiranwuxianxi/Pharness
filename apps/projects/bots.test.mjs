@@ -1489,6 +1489,39 @@ async function itemFixture(t,options={}){
  return Object.assign(f,{botId:bot,itemId:item.id})
 }
 
+test('imported running history becomes failed and a resumed item runs without item_running',async t=>{
+ const source=await itemFixture(t),target=await itemFixture(t)
+ const {schedule}=await source.call('botScheduleAdd',{bot:source.botId,rule:'every 1h'})
+ await target.call('botScheduleAdd',{bot:target.botId,rule:'every 1h'})
+ source.sql(db=>{
+  const run=Number(db.prepare("INSERT INTO bot_runs(bot,item,schedule,kind,status,started,error) VALUES(?,?,?,'manual','running',?,'old error')")
+   .run(source.botId,source.itemId,schedule.id,source.clock-1000).lastInsertRowid)
+  db.prepare("UPDATE bot_items SET status='working',run=?,chain=2,stall=1 WHERE id=?").run(run,source.itemId)
+  db.prepare("INSERT INTO messages(chat,role,body,created) VALUES(?,'pending','pi-direct',?)").run(source.botId,source.clock-1000)
+  db.prepare("INSERT INTO bot_runs(bot,item,kind,status,started,ended,error) VALUES(?,?,'manual','done',1,2,'kept')").run(source.botId,source.itemId)
+ })
+ target.sql(db=>db.prepare("INSERT INTO bot_runs(bot,item,kind,status,started,ended) VALUES(?,?,'manual','done',1,2)").run(target.botId,target.itemId))
+ const {text}=await source.call('backupExport'),before=Date.now()
+ await target.call('backupApply',{text})
+ const bot=(await target.call('botState')).bots.find(row=>row.id!==target.botId).id
+ const {items:[item]}=await target.call('botItems',{bot})
+ const runs=(await target.call('botRuns',{bot})).runs,interrupted=runs.find(row=>row.error==='import_interrupted')
+ assert.ok(interrupted)
+ assert.equal(interrupted.status,'failed');assert.ok(interrupted.ended>=before&&interrupted.ended<=Date.now())
+ assert.notEqual(interrupted.id,1);assert.equal(interrupted.item,item.id)
+ assert.notEqual(interrupted.schedule,schedule.id)
+ assert.equal(interrupted.schedule,(await target.bot(bot)).schedules[0].id)
+ assert.deepEqual([item.status,item.paused,item.chain,item.stall,item.run],['planned',1,0,0,null])
+ assert.ok(runs.some(row=>row.status==='done'&&row.ended===2&&row.error==='kept'))
+ assert.equal(target.sql(db=>db.prepare("SELECT count(*) AS n FROM messages WHERE chat=? AND role='pending'").get(bot).n),0)
+ await target.call('botItemPause',{id:item.id,paused:false})
+ const {run}=await target.call('botItemRun',{id:item.id})
+ assert.ok(run)
+ const settledRuns=await settled(target,bot)
+ assert.equal(settledRuns.find(row=>row.id===run).status,'done')
+ assert.equal(settledRuns.find(row=>row.id===interrupted.id).status,'failed')
+})
+
 test('v0.18 item CRUD validates checks, budgets, links and cross-bot parents; read ops stay DB-only',async t=>{
  const f=fixture(t),bot=await f.create(),other=await f.create()
  const {item}=await f.call('botItemCreate',{bot,title:'Parent',kind:'goal'})
@@ -1906,6 +1939,41 @@ test('v0.19 dedupe survives noise and uses UTC day across local midnight',async 
  assert.equal(f.remote.calls.length,2)
  assert.deepEqual(notifyRows(f,target.bot).filter(e=>e.dedupe).map(e=>e.dedupe),[
   `notify:${target.item}:run.failed:2026-12-01`,`notify:${target.item}:run.failed:2026-12-02`])
+})
+
+for(const kind of ['item','schedule'])test(`imported ${kind} notify receipts dedupe on remapped IDs on the same UTC day`,async t=>{
+ const source=fixture(t),target=fixture(t),original=await notifySetup(source),local=await notifySetup(target)
+ let args=original
+ if(kind==='schedule'){
+  const {schedule}=await source.call('botScheduleAdd',{bot:original.bot,rule:'every 1h'})
+  await target.call('botScheduleAdd',{bot:local.bot,rule:'every 1h'})
+  source.sql(db=>db.prepare('UPDATE bot_schedules SET enabled=0,fails=3 WHERE id=?').run(schedule.id))
+  args={bot:original.bot,schedule:schedule.id,reason:'breaker'}
+ }
+ assert.equal((await source.call('botNotifySend',args)).action,'send')
+ const sourceKey=notifyRows(source,original.bot).find(row=>row.dedupe).dedupe
+ const {text}=await source.call('backupExport',{includeKeys:true})
+ target.clock+=120000 // Exclude the 60-second cooldown as a cause of skipping.
+ await target.call('backupApply',{text})
+ const bot=(await target.call('botState')).bots.find(row=>row.id!==local.bot).id
+ let imported
+ if(kind==='item')imported={bot,item:(await target.call('botItems',{bot})).items[0].id,reason:original.reason}
+ else{
+  const schedule=(await target.bot(bot)).schedules[0].id
+  // Import deliberately clears breaker counters; reproduce the same current notification target.
+  target.sql(db=>db.prepare('UPDATE bot_schedules SET enabled=0,fails=3 WHERE id=?').run(schedule))
+  imported={bot,schedule,reason:'breaker'}
+ }
+ const key=`notify:${kind==='item'?imported.item:'s'+imported.schedule}:${imported.reason}:2026-12-01`
+ assert.notEqual(key,sourceKey)
+ assert.deepEqual(notifyRows(target,bot).filter(row=>row.dedupe).map(row=>row.dedupe),[key])
+ const sends=target.remote.calls.length
+ assert.deepEqual(await target.call('botNotifySend',imported),{action:'skip',reason:'dup'})
+ assert.equal(target.remote.calls.length,sends)
+ assert.equal(notifyRows(target,bot).filter(row=>row.data.status==='sent').length,1)
+ target.clock+=24*3600000
+ assert.equal((await target.call('botNotifySend',imported)).action,'send')
+ assert.equal(target.remote.calls.length,sends+1)
 })
 
 test('v0.19 breaker namespace cannot collide with item namespace and schedule ownership is checked',async t=>{

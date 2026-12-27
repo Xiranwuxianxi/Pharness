@@ -155,6 +155,74 @@ test('nonempty imports remap all dependent IDs and preserve local settings and p
  assert.deepEqual(target.sql(db=>db.prepare('PRAGMA foreign_key_check').all()),[])
 })
 
+for(const nonempty of [false,true])test(`pending imports become errors and can continue in a ${nonempty?'nonempty':'empty'} store`,t=>{
+ const source=openStore(':memory:'),target=openStore(':memory:')
+ t.after(()=>{source.close();target.close()})
+ const chat=source.call({op:'newStandalone'})
+ const pending=source.begin({project:null,chat,agent:'local-agent',text:'in flight'})
+ const incoming=source.exportTables()
+ let active,owned
+ if(nonempty){
+  active=target.call({op:'newStandalone'})
+  owned=target.begin({project:null,chat:active,agent:'local-agent',text:'target in flight'})
+ }
+ const before=target.exportTables().messages
+ const result=target.importTables({data:incoming})
+ assert.equal(result.remapped,nonempty)
+ const data=target.exportTables(),imported=data.chats.find(row=>row.id!==active)
+ const message=data.messages.find(row=>row.chat===imported.id&&row.role==='error')
+ assert.ok(message)
+ assert.equal(message.body,'上次调用已中断，未自动重发。')
+ assert.equal(message.created,incoming.messages.find(row=>row.id===pending).created)
+ assert.deepEqual(data.messages.filter(row=>row.chat===active),before)
+ assert.deepEqual(source.exportTables(),incoming)
+ // An imported message never acquires ownership, even if its source ID was owned elsewhere.
+ target.finish(null,imported.id,message.id,'local-agent','foreign reply')
+ assert.equal(target.exportTables().messages.find(row=>row.id===message.id).role,'error')
+ const next=target.begin({project:null,chat:imported.id,agent:'local-agent',text:'continue'})
+ target.finish(null,imported.id,next,'local-agent','continued')
+ assert.equal(target.exportTables().messages.find(row=>row.id===next).body,'continued')
+ if(nonempty){
+  assert.throws(()=>target.begin({project:null,chat:active,agent:'local-agent',text:'overlap'}),/正在回复/)
+  target.finish(null,active,owned,'local-agent','original finished')
+  assert.equal(target.exportTables().messages.find(row=>row.id===owned).body,'original finished')
+ }
+})
+
+test('notify dedupe collisions after remapping retain INSERT OR IGNORE behavior',t=>{
+ const store=openStore(':memory:')
+ t.after(()=>store.close())
+ const bot=store.bots.create({name:'Local'}).id
+ store.bots.createItem({bot,title:'Local item'})
+ const data=buildBackup({data:{
+  chats:[{id:1,project:null,title:'Imported',kind:'bot',updated:1}],
+  bot_config:[{bot:1,name:'Imported',created:1}],bot_items:[{id:1,bot:1,title:'Imported item',created:1,updated:1}],
+  bot_events:[1,2].map(id=>({id,bot:1,item:1,type:'notify',data:'{"status":"sent"}',dedupe:`notify:${id}:run.failed:2026-12-27`,created:1})),
+ }}).data
+ const result=store.importTables({data}),events=store.exportTables().bot_events
+ assert.equal(result.imported.bot_events,1);assert.equal(result.skipped.bot_events,1)
+ assert.equal(events.length,1)
+ assert.equal(events[0].dedupe,`notify:${events[0].item}:run.failed:2026-12-27`)
+})
+
+test('legacy packages without item/event tables or newer optional columns still import',async t=>{
+ const f=fixture(t)
+ const data={chats:[{id:1,project:null,title:'Legacy',kind:'bot',updated:1}],
+  messages:[{id:1,chat:1,role:'pending',body:'local-agent',created:1}],
+  bot_config:[{bot:1,name:'Legacy',created:1}],bot_schedules:[{id:1,bot:1,rule:'every 1h',created:1}],
+  bot_runs:[{id:1,bot:1,schedule:1,kind:'manual',status:'running',started:1}]}
+ const pkg=buildBackup({data})
+ delete pkg.data.bot_items;delete pkg.data.bot_events
+ await f.call('backupApply',{text:JSON.stringify(pkg)})
+ assert.equal(f.rows('messages')[0].role,'error')
+ const run=f.rows('bot_runs')[0]
+ assert.equal(run.status,'failed');assert.ok(run.ended);assert.equal(run.error,'import_interrupted')
+ assert.equal(run.item,null);assert.equal(run.review,null)
+ assert.deepEqual(f.rows('bot_items'),[]);assert.deepEqual(f.rows('bot_events'),[])
+ assert.deepEqual(f.rows('pending_jobs'),[])
+ assert.deepEqual(f.sql(db=>db.prepare('PRAGMA foreign_key_check').all()),[])
+})
+
 test('project decisions default to keep, skip dependent records and overwrite using the existing project ID',async t=>{
  const source=fixture(t),target=fixture(t)
  const ids=await seed(source)
@@ -383,10 +451,13 @@ test('a failed individual file does not prevent later files or database records 
 
 test('database errors roll the whole merge back and no imported files are written',async t=>{
  const f=fixture(t),data={projects:[{id:8,path:f.projectPath,name:'valid',permission:'ask'}],
-   chats:[{id:9,project:8,title:'valid',updated:1}],messages:[{id:10,chat:9,role:null,body:'invalid',created:1}]}
+   chats:[{id:9,project:8,title:'valid',kind:'bot',updated:1}],
+   messages:[{id:10,chat:9,role:'pending',body:'local-agent',created:1}],
+   bot_config:[{bot:9,name:'valid',created:1}],
+   bot_runs:[{id:11,bot:9,item:12,kind:'manual',status:'running',started:1}],
+   bot_items:[{id:12,bot:9,title:null,status:'working',created:1,updated:1}]}
  await assert.rejects(f.call('backupApply',{text:pack(data,[{path:'notes/Pharness/a.md',content:'not written'}])}))
- assert.deepEqual(f.rows('projects'),[])
- assert.deepEqual(f.rows('chats'),[])
+ for(const table of ['projects','chats','messages','bot_config','bot_runs','bot_items','pending_jobs'])assert.deepEqual(f.rows(table),[],table)
  assert.equal(existsSync(join(f.notes,'Pharness','a.md')),false)
  assert.equal(readdirSync(join(dirname(f.file),'backups')).length,1)
 })

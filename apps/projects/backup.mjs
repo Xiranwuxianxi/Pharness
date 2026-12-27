@@ -184,6 +184,15 @@ export function analyzeConflicts({backup, current = {}, exists = () => true} = {
   return {conflicts, missingPaths, counts}
 }
 
+export function remapNotifyDedupe(key, mapped) {
+  if (typeof key !== 'string') return key
+  const match = /^notify:(s?)([1-9]\d*):([^:\r\n]+):(\d{4}-\d{2}-\d{2})$/.exec(key)
+  if (!match || match[0] !== key) return key
+  const [, prefix, source, reason, day] = match
+  const id = mapped(prefix ? 'schedules' : 'items', source)
+  return id == null ? key : `notify:${prefix}${id}:${reason}:${day}`
+}
+
 export function remapBackup(backup, maps = {}) {
   if (!isPlainObject(maps)) throw new Error('导入映射无效')
   // 主键由调用方写入时分配。当前没有引用任务的外键，tasks 只校验映射值。
@@ -233,5 +242,11 @@ export function remapBackup(backup, maps = {}) {
   rewrite('bot_events', 'item', items, 'setNull')
   rewrite('bot_events', 'run', runs, 'setNull')
   rewrite('bot_events', 'channel', channels, 'setNull')
+  for (const row of data.bot_events || []) {
+    if (Object.hasOwn(row, 'dedupe')) row.dedupe = remapNotifyDedupe(row.dedupe, (kind, id) => {
+      const map = kind === 'items' ? items : schedules
+      return Object.hasOwn(map, id) ? map[id] : null
+    })
+  }
   return result
 }

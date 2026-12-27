@@ -343,6 +343,23 @@ test('v0.18 工作项与事件重映射 bot/item/run/channel/project/task，旧�
   assert.deepEqual(remapBackup(old, {}).data.bot_events, [])
 })
 
+test('notify dedupe remaps item and schedule IDs while preserving opaque keys and missing mappings', () => {
+  const keys = [
+    'notify:7:run.failed:2026-12-27', 'notify:s4:breaker:2026-12-27',
+    'notify:999:run.failed:2026-12-27', 'notify:s999:breaker:2026-12-27',
+    'opaque-key', 'notify:7:run.failed:not-a-day', 'notify:7:extra:reason:2026-12-27',
+    'notify:0:run.failed:2026-12-27', 'notify:7:run.failed:2026-12-27\n', '', null,
+  ]
+  const backup = build({data: {bot_events: [...keys.map(dedupe => ({bot: 2, dedupe})), {bot: 2}]}})
+  const before = structuredClone(backup)
+  const result = remapBackup(backup, {chats: {2: 12}, items: {7: 17}, schedules: {4: 14}})
+  assert.deepEqual(result.data.bot_events.map(row => row.dedupe), [
+    'notify:17:run.failed:2026-12-27', 'notify:s14:breaker:2026-12-27', ...keys.slice(2), undefined,
+  ])
+  assert.equal(Object.hasOwn(result.data.bot_events.at(-1), 'dedupe'), false)
+  assert.deepEqual(backup, before)
+})
+
 function tempRoot(t, prefix = 'pharness-v018-') {
   const root = mkdtempSync(join(tmpdir(), prefix))
   t.after(() => rmSync(root, {recursive: true, force: true}))

@@ -5,7 +5,7 @@ import { homedir } from 'node:os'
 import { spawn,execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { assembleContext,contextStatus,normalizeSummary,botLimits,DEFAULT_BUDGET,DEFAULT_MAX_MESSAGES } from './context.mjs'
-import { BACKUP_TABLES } from './backup.mjs'
+import { BACKUP_TABLES,remapNotifyDedupe } from './backup.mjs'
 import { WRITE_FILTER } from './memory.mjs'
 
 export function storagePath(){
@@ -330,6 +330,7 @@ export function openStore(file,initial,options={}){
  }
  function importTables({data,decisions={}}){
    return transact(()=>{
+     const importedAt=Date.now()
      const tables=exportTables()
      const empty=['projects','chats','messages','tasks','kb_items','model_connections','model_entries'].every(t=>!tables[t].length)
      const counterKey=t=>t==='model_connections'?'connections':t==='model_entries'?'entries':t
@@ -375,7 +376,7 @@ export function openStore(file,initial,options={}){
      for(const row of rows('messages')){
        const chat=mapped(maps.chats,row.chat)
        if(chat==null){count('skipped','messages');continue}
-       insert('messages',{...row,chat})
+       insert('messages',{...row,chat,...(row.role==='pending'?{role:'error',body:'上次调用已中断，未自动重发。'}:{})})
      }
       for(const row of rows('tasks')){
         const project=mapped(maps.projects,row.project)
@@ -393,7 +394,8 @@ export function openStore(file,initial,options={}){
        if(bot==null){count('skipped',table);continue}
        // 另一台机器的目录快照与待批准提议不能作为本机基线：导入定时规则时清空快照、检查回执与提议，保留 gate/paths/propose。
        // 旧备份包没有新列时 insert 只写实际给出的键，缺列按 NULL/0 处理。
-        const id=insert(table,{...row,bot,...(table==='bot_runs'?{schedule:mapped(maps.schedules,row.schedule),item:null}:{}),
+        const id=insert(table,{...row,bot,...(table==='bot_runs'?{schedule:mapped(maps.schedules,row.schedule),item:null,
+          ...(row.status==='running'?{status:'failed',ended:importedAt,error:'import_interrupted'}:{})}:{}),
           ...(table==='bot_schedules'?{snapshot:null,last_checked:null,last_result:null,proposal:null,proposal_snapshot:null,fails:0}:{}),
           ...(table==='bot_config'?{memory_log:staleMemoryLog(row.memory_log)}:{})})
         if(table==='bot_schedules')maps.schedules.set(String(row.id),id)
@@ -436,7 +438,7 @@ export function openStore(file,initial,options={}){
       for(const row of rows('bot_events')){
         const bot=mapped(maps.chats,row.bot)
         if(bot==null){count('skipped','bot_events');continue}
-        insert('bot_events',{...row,bot,item:mapped(maps.items,row.item),
+        insert('bot_events',{...row,bot,...(Object.hasOwn(row,'dedupe')?{dedupe:remapNotifyDedupe(row.dedupe,(kind,id)=>mapped(maps[kind],id))}:{}),item:mapped(maps.items,row.item),
           channel:mapped(maps.channels,row.channel),run:mapped(maps.runs,row.run)},'INSERT OR IGNORE')
       }
       const existingConnections=new Map(tables.model_connections.map(r=>[r.base,r]))
