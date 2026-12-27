@@ -94,7 +94,7 @@ function pick(level, list, ranks) {
 }
 
 function buildSystem(level, model, signals) {
-  const parts = ['你是中文问答助手，仅输出文本回答，不调用任何工具或函数。', LEVEL_PROMPT[level]];
+  const parts = ['你是问答助手，仅输出文本回答，不调用任何工具或函数；回应语言跟随用户。', LEVEL_PROMPT[level]];
   if (model) {
     if (level >= 3 && !model.reasoning) parts.push('请先逐步推理，再给出结论。');
     if (model.tools) parts.push('不要输出工具调用格式。');

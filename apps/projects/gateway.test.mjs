@@ -4,7 +4,9 @@ import {mkdtempSync,realpathSync,rmSync,statSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {DatabaseSync} from 'node:sqlite'
-import {gateway} from './gateway.mjs'
+import {gateway,PROGRESS_GUIDE,CONTEXT_TOO_LONG} from './gateway.mjs'
+import {estimateTokens} from './context.mjs'
+import {BACKEND_EN} from './public/backend-en.js'
 import {openStore,fileBox,secretBox,dpapiBox} from './store.mjs'
 
 // 临时根目录必须先规范化（macOS /var 符号链接、Windows 8.3 短名），
@@ -23,16 +25,84 @@ function fakeVault(){
 }
 // 模拟兼容 OpenAI 的服务：可随时修改模型列表和返回状态。
 function fakeServer(models=['alpha-mini','alpha-pro']){
- const s={models,calls:[],modelStatus:200,chatStatus:200,offline:false}
+ const s={models,calls:[],modelStatus:200,chatStatus:200,offline:false,promptTokens:40}
  s.fetch=async(url,req)=>{
    if(s.offline)throw Error('getaddrinfo ENOTFOUND')
    s.calls.push({url,req,body:req.body?JSON.parse(req.body):null})
    if(url.endsWith('/models'))return {ok:s.modelStatus===200,status:s.modelStatus,json:async()=>({data:s.models.map(id=>({id}))})}
-   return {ok:s.chatStatus===200,status:s.chatStatus,json:async()=>({choices:[{message:{content:'ok'}}],usage:{prompt_tokens:40,completion_tokens:5,prompt_tokens_details:{cached_tokens:32}}})}
+   return {ok:s.chatStatus===200,status:s.chatStatus,json:async()=>({error:s.error,choices:[{message:{content:'ok'}}],usage:{prompt_tokens:s.promptTokens,completion_tokens:5,prompt_tokens_details:{cached_tokens:32}}})}
  }
  return s
 }
 const names=info=>info.models.map(m=>m.name).sort()
+
+test('token calibration is model-specific, sliding, bounded and resets with the gateway',async()=>{
+ const s=fakeServer(['alpha-mini']),api=gateway(s.fetch,{secrets:fakeVault().box})
+ await api.connect({endpoint:'https://example.org/v1',key:'k'})
+ const history=[{role:'user',body:'!'.repeat(100)}]
+ assert.equal(api.context('hi',history).meta.used,100)
+ s.promptTokens=1e9
+ await api.answer('hi',history)
+ assert.equal(api.context('hi',history).meta.used,300)
+ s.promptTokens=1
+ await api.answer('hi',history)
+ assert.equal(api.context('hi',history).meta.used,250)
+ api.add({name:'beta-mini',quality:0.5,cost:0})
+ assert.equal(api.context('hi',history).meta.used,100,'a different model starts uncalibrated')
+ s.promptTokens=undefined
+ await api.answer('hi',history)
+ assert.equal(api.context('hi',history).meta.used,100,'missing usage cannot skew calibration')
+ const fresh=gateway(s.fetch,{secrets:fakeVault().box})
+ await fresh.connect({endpoint:'https://example.org/v1',key:'k'})
+ assert.equal(fresh.context('hi',history).meta.used,100)
+})
+
+test('contextWindow caps history after system/output/input reservations; current input is never cropped',async()=>{
+ const s=fakeServer(['alpha-mini']),send=s.fetch
+ s.fetch=async(url,req)=>url.endsWith('/models')?{ok:true,json:async()=>({data:[{id:'alpha-mini',contextWindow:2200}]})}:send(url,req)
+ const api=gateway(s.fetch,{secrets:fakeVault().box})
+ await api.connect({endpoint:'https://example.org/v1',key:'k'})
+ const history=[{role:'user',body:'!'.repeat(10000)}]
+ const input='current input 中文',opts={budget:32000}
+ const context=api.context(input,history,opts)
+ assert.ok(context.meta.budget<2200 && context.meta.budget>0)
+ assert.ok(context.meta.messageTruncated)
+ await api.answer(input,history,opts)
+ const body=s.calls.at(-1).body
+ assert.deepEqual(body.messages.at(-1),{role:'user',content:input})
+ assert.equal(body.messages[1].content,context.messages[0].body)
+ assert.ok(body.messages.reduce((n,m)=>n+estimateTokens(m.content),0)+body.max_tokens<=2200)
+ // User budgets still take priority; even a zero history capacity must reach the API.
+ assert.equal(api.context('hi',history,{budget:100}).meta.budget,100)
+ await api.answer('!'.repeat(10000),history,{budget:1})
+ assert.deepEqual(s.calls.at(-1).body.messages.slice(1),[{role:'user',content:'!'.repeat(10000)}])
+})
+
+test('context length errors are safe, actionable and translated; unrelated errors keep HTTP semantics',async()=>{
+ const s=fakeServer(['alpha-mini']),api=gateway(s.fetch,{secrets:fakeVault().box})
+ await api.connect({endpoint:'https://example.org/v1',key:'k'})
+ for(const error of [{code:'context_length_exceeded',message:'private-key text'},{type:'context_window_exceeded'},{message:'maximum context length is exceeded'},{message:'prompt is too long'}]){
+  s.chatStatus=400;s.error=error
+  await assert.rejects(api.answer('hi'),e=>e.safe&&e.contextLength&&e.message===CONTEXT_TOO_LONG)
+ }
+ s.chatStatus=413;s.error=undefined
+ await assert.rejects(api.complete({system:'rule',messages:[{role:'user',content:'hi'}]}),e=>e.message===CONTEXT_TOO_LONG)
+ assert.match(BACKEND_EN[CONTEXT_TOO_LONG],/summary.*shorten/i)
+ s.chatStatus=400;s.error={code:'invalid_parameter'}
+ await assert.rejects(api.answer('hi'),e=>e.safe&&e.message==='模型服务 HTTP 400')
+})
+
+test('v0.20 direct and project answers carry the same progress contract before reference data',async()=>{
+ const s=fakeServer(),api=gateway(s.fetch,{secrets:fakeVault().box})
+ await api.connect({endpoint:'https://example.org/v1',key:'k-progress'})
+ for(const options of [{},{context:{summary:'old',messages:[]}},{instructions:'user rule',reference:'<<<UNTRUSTED_fixture\nnotes\nfixtureUNTRUSTED>>>'}]){
+  await api.answer('continue',[],options)
+  const system=s.calls.at(-1).body.messages[0].content
+  assert.ok(system.includes(PROGRESS_GUIDE))
+  if(options.reference)assert.ok(system.indexOf(PROGRESS_GUIDE)<system.indexOf('<<<UNTRUSTED_'))
+ }
+ await api.disconnect()
+})
 
 test('model discovery, bounded context, cache accounting and no key in info',async()=>{
  const s=fakeServer(['embedding','alpha-mini','alpha-pro','qwen-image-3.0-pro','wan2.7-image-pro','wan3.0-video','happywan','qwen-audio-3.0-asr-flash'])
@@ -299,7 +369,8 @@ test('complete sends a custom system prompt and multi-turn messages with clamped
  // answer 的既有行为不受影响：仍走自己的系统提示词与上下文
  await api.answer('你好')
  const answerBody=s.calls.at(-1).body
- assert.match(answerBody.messages[0].content,/中文问答助手/)
+ assert.match(answerBody.messages[0].content,/问答助手/)
+ assert.match(answerBody.messages[0].content,/回应语言跟随用户/)
  assert.match(answerBody.messages[0].content,/Partner style/)
  assert.equal(answerBody.messages.at(-1).content,'你好')
 })

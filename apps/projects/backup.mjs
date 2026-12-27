@@ -8,6 +8,7 @@ export const BACKUP_TABLES = Object.freeze([
   'projects', 'chats', 'messages', 'tasks', 'prefs', 'chat_grants', 'desktop_grants',
   'desktop_audit', 'desktop_profile', 'chat_summaries', 'bot_config', 'bot_schedules',
   'bot_channels', 'bot_runs', 'model_connections', 'model_entries', 'kb_items', 'kb_vault',
+  'bot_items', 'bot_events',
 ])
 export const BACKUP_FILE_ROOTS = Object.freeze(['notes', 'memory'])
 
@@ -186,14 +187,18 @@ export function analyzeConflicts({backup, current = {}, exists = () => true} = {
 export function remapBackup(backup, maps = {}) {
   if (!isPlainObject(maps)) throw new Error('导入映射无效')
   // 主键由调用方写入时分配。当前没有引用任务的外键，tasks 只校验映射值。
-  const {projects = {}, chats = {}, tasks = {}, schedules = {}, connections = {}} = maps
-  for (const map of [projects, chats, tasks, schedules, connections]) {
+  const {
+    projects = {}, chats = {}, tasks = {}, schedules = {}, connections = {},
+    items = {}, runs = {}, channels = {},
+  } = maps
+  for (const map of [projects, chats, tasks, schedules, connections, items, runs, channels]) {
     if (!isPlainObject(map) || !Object.values(map).every(positiveInt)) throw new Error('导入映射无效')
   }
   const result = structuredClone(backup)
   const {data} = result
   function rewrite(table, field, map, mode = 'required') {
-    for (const row of data[table]) {
+    // 旧包的 data 可能没有这张表（例如 v0.17 的 bot_items/bot_events），按空数组兼容。
+    for (const row of data[table] || []) {
       const old = row[field]
       if (mode !== 'required' && old == null) continue
       if (typeof old !== 'number' && typeof old !== 'string') throw new Error('导入映射无效')
@@ -214,7 +219,19 @@ export function remapBackup(backup, maps = {}) {
   // 已删除的关联记录不阻断导入。
   rewrite('chat_summaries', 'source', chats, 'setNull')
   rewrite('bot_runs', 'schedule', schedules, 'setNull')
+  rewrite('bot_runs', 'item', items, 'setNull')
+  rewrite('bot_runs', 'channel', channels, 'setNull')
   rewrite('tasks', 'chat', chats, 'setNull')
   rewrite('desktop_audit', 'chat', chats, 'setNull')
+  // v0.18 工作项与事件：bot 必须映射；项目/任务按现有先例；父项、运行、通道可因已删除而置空。
+  rewrite('bot_items', 'bot', chats)
+  rewrite('bot_items', 'project', projects, 'nullable')
+  rewrite('bot_items', 'task', tasks, 'setNull')
+  rewrite('bot_items', 'parent', items, 'setNull')
+  rewrite('bot_items', 'run', runs, 'setNull')
+  rewrite('bot_events', 'bot', chats)
+  rewrite('bot_events', 'item', items, 'setNull')
+  rewrite('bot_events', 'run', runs, 'setNull')
+  rewrite('bot_events', 'channel', channels, 'setNull')
   return result
 }

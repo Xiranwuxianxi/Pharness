@@ -70,7 +70,8 @@ test('service.mjs 递归依赖的所有本地模块与资源都在 bundle.resour
   }
   // 抽查关键依赖确实被收集到，避免解析正则失效时测试空转。
   for (const name of ['gateway.mjs', 'router.mjs', 'learning.mjs', 'knowledge.mjs', 'memory.mjs',
-    'store.mjs', 'context.mjs', 'cast.mjs', 'cast-output.mjs', 'assistants-process.mjs', 'assistants-acp.mjs', 'ocr.ps1']) {
+    'store.mjs', 'context.mjs', 'cast.mjs', 'cast-output.mjs', 'assistants-process.mjs', 'assistants-acp.mjs', 'evidence.mjs',
+    'items.mjs', 'notify.mjs', 'digest.mjs', 'policy.mjs', 'ocr.ps1']) {
     assert.ok(required.has(join(here, name)), '未收集到依赖: ' + name)
   }
 })

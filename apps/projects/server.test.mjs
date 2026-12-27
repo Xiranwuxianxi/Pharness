@@ -35,4 +35,23 @@ test('The browser server keeps its pages, headers and request checks',async t=>{
    assert.equal((await send('POST','/api',{...good,...bad},state)).status,403)
  for(const op of ['ask','kbSuggest','kbPoll','modelInfo','modelConnect'])
    assert.equal(JSON.parse((await send('POST','/api',good,JSON.stringify({op}))).body).error,'调用本机助手请使用桌面版')
+ // Bot 2.0：会运行 Bot、读写目录或修改 Bot 的命令在浏览器版一律拒绝；只读命令保留。
+ for(const op of ['botCreate','botUpdate','botDelete','botPause','botScheduleAdd','botScheduleUpdate','botScheduleRemove','botRunNow','botTask','botRetry','botRunReview','botMemoryAppend','botMemoryHistory','botMemoryRestore','botCheckNow','botProposalStart','botProposalDismiss','botTick'])
+   assert.equal(JSON.parse((await send('POST','/api',good,JSON.stringify({op,bot:1,id:1,run:1,brief:'x',text:'x',name:'x',at:1,schedule:1}))).body).error,'调用本机助手请使用桌面版',op)
+ assert.deepEqual(JSON.parse((await send('POST','/api',good,'{"op":"botState"}')).body),{result:{bots:[]}})
+ assert.deepEqual(JSON.parse((await send('POST','/api',good,'{"op":"botRuns","bot":1}')).body),{result:{runs:[]}})
+ assert.equal(JSON.parse((await send('POST','/api',good,'{"op":"botRun","id":1}')).body).error,'运行记录不存在')
+ // 拦截依赖显式清单，不是前缀匹配。
+ for(const op of ['botItemCreate','botItemUpdate','botItemRun','botItemAnswer','botItemAccept','botItemClose','botItemReopen','botItemPause','botRulesUpdate','botLessonAccept','botLessonDismiss','botWatch','botWatchDismiss','botNotifySave','botNotifyRemove','botNotifyTest','botNotifySend','botTemplatesUpdate'])
+   assert.equal(JSON.parse((await send('POST','/api',good,JSON.stringify({op,bot:1,id:1}))).body).error,'调用本机助手请使用桌面版',op)
+ for(const op of ['botItems','botItem','botEvents','botItemCreateX','botWatchExtra','botNotifySaveX','botTemplatesUpdateX','botReport'])
+   assert.notEqual(JSON.parse((await send('POST','/api',good,JSON.stringify({op,bot:1,id:1}))).body).error,'调用本机助手请使用桌面版',op)
+ assert.notEqual(JSON.parse((await send('POST','/api',good,'{"op":"botStateExtra"}')).body).error,'调用本机助手请使用桌面版')
+})
+
+test('The browser server never starts the Bot scheduler and requires the evidence module at startup',()=>{
+ const source=readFileSync(new URL('./server.mjs',import.meta.url),'utf8')
+ assert.match(source,/service\(initial,process\.env\.PHARNESS_TEST_DB\|\|undefined,\{botAuto:false\}\)/)
+ assert.match(source,/for\(const name of \[[^\]]*'evidence\.mjs'[^\]]*\]\)readFileSync/)
+ assert.doesNotMatch(source,/\['\/evidence\.mjs'/,'backend modules are never served as pages')
 })

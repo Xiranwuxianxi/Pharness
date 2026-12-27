@@ -17,6 +17,8 @@ test('返回结构与类型', () => {
   assert.equal(typeof r.model, 'string');
   assert.ok(Number.isInteger(r.maxTokens) && r.maxTokens > 0);
   assert.match(r.system, /[\u4e00-\u9fff]/);
+  assert.match(r.system, /回应语言跟随用户/);
+  assert.doesNotMatch(r.system, /中文问答助手/);
   assert.ok(r.system.length < 200);
 });
 

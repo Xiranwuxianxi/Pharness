@@ -286,16 +286,22 @@ test('empty import preserves bot IDs, clears missing optional references and rep
    db.exec("INSERT INTO prefs(id,permission,lang) VALUES(1,'full','en')")
    db.exec("INSERT INTO desktop_profile VALUES('local-only','old',1)")
  })
- const backup=await exported(source)
- backup.options.includeKeys=true
+ const channelRef=await source.secrets.seal('channel value')
+ const notifyValue=JSON.stringify({url:'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=private',secret:''})
+ const notifyRef=await source.secrets.seal(notifyValue)
+ assert.notEqual(channelRef,'channel value');assert.equal(await source.secrets.open(channelRef),'channel value')
+ assert.notEqual(notifyRef,notifyValue);assert.equal(await source.secrets.open(notifyRef),notifyValue)
+ source.sql(db=>{
+  db.prepare('INSERT INTO bot_channels(id,bot,kind,name,secret,enabled,created) VALUES(?,?,?,?,?,?,?)').run(41,ids.chat,'in_app','channel',channelRef,0,1)
+  db.prepare('INSERT INTO bot_config(bot,name,created,notify,notify_secret) VALUES(?,?,?,?,?)').run(ids.chat,'bot',1,JSON.stringify({provider:'wecom',name:'IM',enabled:true}),notifyRef)
+ })
+ const backup=parseBackup((await source.call('backupExport',{includeKeys:true})).text)
  backup.data.chats[0].kind='bot'
  backup.data.prefs[0].future_column='ignored'
  backup.data.tasks[0].chat=9999
  backup.data.chat_summaries[0].source=9999
  backup.data.desktop_audit[0].chat=9999
- backup.data.bot_config=[{bot:ids.chat,name:'bot',created:1}]
  backup.data.bot_schedules=[{id:40,bot:ids.chat,rule:'every 1h',created:1}]
- backup.data.bot_channels=[{id:41,bot:ids.chat,kind:'in_app',name:'channel',secret:'channel value',created:1}]
  backup.data.bot_runs=[{id:42,bot:ids.chat,schedule:40,kind:'manual',status:'done',started:1},
    {id:43,bot:ids.chat,schedule:9999,kind:'manual',status:'done',started:1}]
  backup.data.messages.push({id:999,chat:9999,role:'user',body:'orphan',created:1})
@@ -306,7 +312,10 @@ test('empty import preserves bot IDs, clears missing optional references and rep
  assert.equal(target.rows('bot_config')[0].bot,ids.chat)
  assert.equal(target.rows('bot_schedules')[0].id,40)
  assert.equal(target.rows('bot_channels')[0].id,41)
- assert.equal(target.rows('bot_channels')[0].secret,'channel value')
+ assert.notEqual(target.rows('bot_channels')[0].secret,'channel value')
+ assert.equal(await target.secrets.open(target.rows('bot_channels')[0].secret),'channel value')
+ assert.notEqual(target.rows('bot_config')[0].notify_secret,notifyValue)
+ assert.equal(await target.secrets.open(target.rows('bot_config')[0].notify_secret),notifyValue)
  assert.equal(target.rows('bot_runs')[0].id,42)
  assert.equal(target.rows('bot_runs')[0].schedule,40)
  assert.equal(target.rows('bot_runs')[1].schedule,null)
@@ -317,6 +326,45 @@ test('empty import preserves bot IDs, clears missing optional references and rep
  assert.deepEqual(target.rows('desktop_profile'),backup.data.desktop_profile)
  assert.equal(target.rows('prefs')[0].permission,'none')
  assert.deepEqual(target.sql(db=>db.prepare('PRAGMA foreign_key_check').all()),[])
+})
+
+test('v0.19 both bot secret references round trip only with includeKeys and preserve enabled flags',async t=>{
+ const source=fixture(t),bot=(await source.call('botCreate',{name:'Secrets'})).id
+ const channelValue='portable-channel-key',notifyValue=JSON.stringify({url:'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=private',secret:''})
+ const channelRef=await source.secrets.seal(channelValue),notifyRef=await source.secrets.seal(notifyValue)
+ assert.notEqual(channelRef,channelValue);assert.equal(await source.secrets.open(channelRef),channelValue)
+ assert.notEqual(notifyRef,notifyValue);assert.equal(await source.secrets.open(notifyRef),notifyValue)
+ source.sql(db=>{
+  db.prepare('INSERT INTO bot_channels(bot,kind,name,secret,enabled,created) VALUES(?,?,?,?,?,?)').run(bot,'telegram','Channel',channelRef,0,1)
+  db.prepare('UPDATE bot_config SET notify=?,notify_secret=? WHERE bot=?').run(JSON.stringify({provider:'wecom',name:'Hook',enabled:true}),notifyRef,bot)
+ })
+ for(const includeKeys of [true,false]){
+  const target=fixture(t),{text}=await source.call('backupExport',{includeKeys}),pkg=parseBackup(text)
+  assert.equal(pkg.data.bot_channels[0].secret,includeKeys?channelValue:'')
+  assert.equal(pkg.data.bot_config[0].notify_secret,includeKeys?notifyValue:'')
+  await target.call('backupApply',{text})
+  const channel=target.rows('bot_channels')[0],config=target.rows('bot_config')[0]
+  assert.equal(channel.enabled,0);assert.equal(JSON.parse(config.notify).enabled,true)
+  if(includeKeys){
+   assert.notEqual(channel.secret,channelValue);assert.equal(await target.secrets.open(channel.secret),channelValue)
+   assert.notEqual(config.notify_secret,notifyValue);assert.equal(await target.secrets.open(config.notify_secret),notifyValue)
+  }else{assert.equal(channel.secret,'');assert.equal(config.notify_secret,'')}
+ }
+})
+
+test('v0.19 unreadable bot secrets are cleared on export without disabling metadata',async t=>{
+ const source=fixture(t,{secrets:{...memoryBox(),open:async()=>{throw Error('unreadable private detail')}}})
+ const bot=(await source.call('botCreate',{name:'Unreadable'})).id
+ source.sql(db=>{
+  db.prepare('INSERT INTO bot_channels(bot,kind,name,secret,enabled,created) VALUES(?,?,?,?,?,?)').run(bot,'telegram','Channel','bad-ref',1,1)
+  db.prepare('UPDATE bot_config SET notify=?,notify_secret=? WHERE bot=?').run(JSON.stringify({provider:'wecom',name:'IM',enabled:true}),'bad-ref',bot)
+ })
+ for(const includeKeys of [true,false]){
+  const {text}=await source.call('backupExport',{includeKeys}),pkg=parseBackup(text)
+  assert.equal(pkg.data.bot_channels[0].secret,'');assert.equal(pkg.data.bot_channels[0].enabled,1)
+  assert.equal(pkg.data.bot_config[0].notify_secret,'');assert.equal(JSON.parse(pkg.data.bot_config[0].notify).enabled,true)
+  assert.ok(!text.includes('unreadable private detail'))
+ }
 })
 
 test('a failed individual file does not prevent later files or database records from importing',async t=>{

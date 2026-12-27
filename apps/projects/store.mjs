@@ -4,8 +4,9 @@ import { join,isAbsolute,basename,dirname } from 'node:path'
 import { homedir } from 'node:os'
 import { spawn,execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { assembleContext,contextStatus,normalizeSummary,DEFAULT_BUDGET,DEFAULT_MAX_MESSAGES } from './context.mjs'
+import { assembleContext,contextStatus,normalizeSummary,botLimits,DEFAULT_BUDGET,DEFAULT_MAX_MESSAGES } from './context.mjs'
 import { BACKUP_TABLES } from './backup.mjs'
+import { WRITE_FILTER } from './memory.mjs'
 
 export function storagePath(){
  const base=process.platform==='win32'?process.env.LOCALAPPDATA||join(homedir(),'AppData','Local')
@@ -122,7 +123,8 @@ export function openStore(file,initial,options={}){
  const botTables=`CREATE TABLE IF NOT EXISTS chat_summaries(chat INTEGER PRIMARY KEY REFERENCES chats ON DELETE CASCADE,
  summary TEXT NOT NULL,source INTEGER,source_title TEXT NOT NULL DEFAULT '',updated INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS bot_config(bot INTEGER PRIMARY KEY REFERENCES chats ON DELETE CASCADE,
- name TEXT NOT NULL,instructions TEXT NOT NULL DEFAULT '',model TEXT NOT NULL DEFAULT 'api-auto',paused INTEGER NOT NULL DEFAULT 0,workdir TEXT,created INTEGER NOT NULL,avatar TEXT);
+ name TEXT NOT NULL,instructions TEXT NOT NULL DEFAULT '',model TEXT NOT NULL DEFAULT 'api-auto',paused INTEGER NOT NULL DEFAULT 0,workdir TEXT,created INTEGER NOT NULL,avatar TEXT,
+ rules TEXT,watch TEXT,watch_dismissed TEXT,notify TEXT,notify_secret TEXT);
  CREATE TABLE IF NOT EXISTS bot_schedules(id INTEGER PRIMARY KEY AUTOINCREMENT,bot INTEGER NOT NULL REFERENCES chats ON DELETE CASCADE,
  label TEXT NOT NULL DEFAULT '',rule TEXT NOT NULL,timezone TEXT NOT NULL DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1,next_at INTEGER,last_at INTEGER,created INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS bot_channels(id INTEGER PRIMARY KEY AUTOINCREMENT,bot INTEGER NOT NULL REFERENCES chats ON DELETE CASCADE,
@@ -130,9 +132,23 @@ export function openStore(file,initial,options={}){
  CREATE TABLE IF NOT EXISTS bot_runs(id INTEGER PRIMARY KEY AUTOINCREMENT,bot INTEGER NOT NULL REFERENCES chats ON DELETE CASCADE,
  schedule INTEGER REFERENCES bot_schedules ON DELETE SET NULL,kind TEXT NOT NULL CHECK(kind IN ('schedule','manual','channel')),
  status TEXT NOT NULL CHECK(status IN ('running','done','failed','skipped','awaiting_human')),started INTEGER NOT NULL,ended INTEGER,
- error TEXT NOT NULL DEFAULT '',summary TEXT NOT NULL DEFAULT '');
+ error TEXT NOT NULL DEFAULT '',summary TEXT NOT NULL DEFAULT '',item INTEGER,review TEXT);
  CREATE INDEX IF NOT EXISTS bot_schedules_due ON bot_schedules(enabled,next_at);
  CREATE INDEX IF NOT EXISTS bot_runs_bot ON bot_runs(bot,id DESC);`
+  // v0.18：工作项与统一事件流水。可空引用不做外键，备份导入时按表单独重映射。
+  const itemTables=`CREATE TABLE IF NOT EXISTS bot_items(id INTEGER PRIMARY KEY AUTOINCREMENT,bot INTEGER NOT NULL REFERENCES chats ON DELETE CASCADE,
+ project INTEGER,task INTEGER,parent INTEGER,kind TEXT NOT NULL DEFAULT 'task' CHECK(kind IN ('goal','task')),title TEXT NOT NULL,
+ note TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT 'planned' CHECK(status IN ('planned','working','waiting','needs_you','done','canceled')),
+ origin TEXT NOT NULL DEFAULT 'user',done_means TEXT NOT NULL DEFAULT '',checks TEXT NOT NULL DEFAULT '[]',budget TEXT NOT NULL DEFAULT '{}',
+ review TEXT,question TEXT,chain INTEGER NOT NULL DEFAULT 0,stall INTEGER NOT NULL DEFAULT 0,paused INTEGER NOT NULL DEFAULT 0,run INTEGER,
+ created INTEGER NOT NULL,updated INTEGER NOT NULL,closed INTEGER,close_note TEXT NOT NULL DEFAULT '');
+ CREATE INDEX IF NOT EXISTS bot_items_status ON bot_items(bot,status,updated DESC);
+ CREATE INDEX IF NOT EXISTS bot_items_bot ON bot_items(bot,id DESC);
+ CREATE INDEX IF NOT EXISTS bot_items_parent ON bot_items(bot,parent);
+ CREATE TABLE IF NOT EXISTS bot_events(id INTEGER PRIMARY KEY AUTOINCREMENT,bot INTEGER NOT NULL REFERENCES chats ON DELETE CASCADE,
+ item INTEGER,channel INTEGER,run INTEGER,type TEXT NOT NULL,actor TEXT NOT NULL DEFAULT 'system',data TEXT NOT NULL DEFAULT '{}',dedupe TEXT,created INTEGER NOT NULL);
+ CREATE INDEX IF NOT EXISTS bot_events_bot ON bot_events(bot,id DESC);
+ CREATE UNIQUE INDEX IF NOT EXISTS bot_events_dedupe ON bot_events(bot,dedupe) WHERE dedupe IS NOT NULL;`
  if(version<2){
    // v1→v2 在单个事务内完成：重建 chats 并保留全部 id，projects/prefs 只增列，不触碰模型表。
    // 每一步都先看实际列，两个进程同时升级时后到的一方不会重复迁移。
@@ -182,7 +198,7 @@ export function openStore(file,initial,options={}){
    db.exec('PRAGMA user_version=4; COMMIT')
   }catch(e){db.exec('ROLLBACK');db.close();throw e}
  }
- db.exec('PRAGMA foreign_keys=ON;'+schema+indexes+desktopTables+botTables)
+  db.exec('PRAGMA foreign_keys=ON;'+schema+indexes+desktopTables+botTables)
  // 向后兼容补列：owner_start 记录所有者进程启动时间（毫秒），prefs.lang 记录界面语言，NULL 表示旧版本写入。
  // 可空列不提升 user_version：旧版本不含此列的 INSERT/SELECT 仍能正常读写。
  // 必须放在所有迁移之后：v1→v2 的 CREATE TABLE IF NOT EXISTS 不会改已有表，这里统一补上。
@@ -195,13 +211,27 @@ export function openStore(file,initial,options={}){
    db.exec('ALTER TABLE prefs ADD COLUMN lang TEXT')
   if(!db.prepare('PRAGMA table_info(prefs)').all().some(x=>x.name==='context_budget'))
    db.exec('ALTER TABLE prefs ADD COLUMN context_budget INTEGER')
+  if(!db.prepare('PRAGMA table_info(prefs)').all().some(x=>x.name==='context_budget_unit'))
+   db.exec('ALTER TABLE prefs ADD COLUMN context_budget_unit TEXT')
   if(!db.prepare('PRAGMA table_info(prefs)').all().some(x=>x.name==='context_max_messages'))
    db.exec('ALTER TABLE prefs ADD COLUMN context_max_messages INTEGER')
   if(!db.prepare('PRAGMA table_info(prefs)').all().some(x=>x.name==='close_action'))
    db.exec("ALTER TABLE prefs ADD COLUMN close_action TEXT CHECK(close_action IS NULL OR close_action IN ('minimize','quit'))")
   if(!db.prepare('PRAGMA table_info(bot_config)').all().some(x=>x.name==='avatar'))
    db.exec('ALTER TABLE bot_config ADD COLUMN avatar TEXT')
-  db.exec('COMMIT')
+  // v0.17 Bot 2.0：角色、长期笔记（含可撤销账本）、变化门控与路径盯梢、值班回执、熔断、提议闸门、运行来源/标题/交办正文/证据/已阅，均为可空列。
+   for(const [table,column,type] of [['prefs','bot_templates','TEXT'],['bot_config','notify','TEXT'],['bot_config','notify_secret','TEXT'],
+    ['bot_config','role','TEXT'],['bot_config','memory','TEXT'],['bot_config','memory_log','TEXT'],
+    ['bot_config','rules','TEXT'],['bot_config','watch','TEXT'],['bot_config','watch_dismissed','TEXT'],
+    ['bot_schedules','gate','TEXT'],['bot_schedules','snapshot','TEXT'],['bot_schedules','last_checked','INTEGER'],
+    ['bot_schedules','paths','TEXT'],['bot_schedules','last_result','TEXT'],['bot_schedules','fails','INTEGER'],
+    ['bot_schedules','propose','TEXT'],['bot_schedules','proposal','TEXT'],['bot_schedules','proposal_snapshot','TEXT'],
+    ['bot_runs','reason','TEXT'],['bot_runs','title','TEXT'],['bot_runs','brief','TEXT'],['bot_runs','evidence','TEXT'],['bot_runs','reviewed','INTEGER'],
+    ['bot_runs','item','INTEGER'],['bot_runs','review','TEXT']])
+    if(!db.prepare('PRAGMA table_info('+table+')').all().some(x=>x.name===column))db.exec('ALTER TABLE '+table+' ADD COLUMN '+column+' '+type)
+   // 新表也放在同一事务内，失败时与补列一起回滚；IF NOT EXISTS 保证重复启动安全。
+   db.exec(itemTables)
+   db.exec('COMMIT')
  }catch(e){db.exec('ROLLBACK');db.close();throw e}
  // 模型目录只新增表，自身不改变 user_version。
  const models=modelCatalog(db)
@@ -231,7 +261,13 @@ export function openStore(file,initial,options={}){
  }
  // 上下文预算与条数：存入 prefs，可空；缺失或非法时回到默认值。
  function contextLimits(){
-   const row=one('SELECT context_budget,context_max_messages FROM prefs WHERE id=1')
+   const row=one('SELECT context_budget,context_budget_unit,context_max_messages FROM prefs WHERE id=1')
+   // 仅迁移未标记的旧字符预算；显式设置 token 时立即写标记，重启不会重复除三。
+   if(row&&row.context_budget_unit!=='tokens'){
+     if(Number.isInteger(row.context_budget)&&row.context_budget>0&&row.context_budget<100000)
+       row.context_budget=Math.max(1,Math.floor(row.context_budget/3))
+     prefsSet({context_budget:row.context_budget,context_budget_unit:'tokens'})
+   }
    const budget=Number.isInteger(row?.context_budget)&&row.context_budget>0?row.context_budget:DEFAULT_BUDGET
    const maxMessages=Number.isInteger(row?.context_max_messages)&&row.context_max_messages>0?row.context_max_messages:DEFAULT_MAX_MESSAGES
    return {budget,maxMessages}
@@ -304,7 +340,8 @@ export function openStore(file,initial,options={}){
        if(counterKey(table)!==table)result[category][counterKey(table)]+=n
      }
      const rows=table=>data[table]||[]
-     const maps={projects:new Map(),chats:new Map(),schedules:new Map(),connections:new Map()}
+      const maps={projects:new Map(),chats:new Map(),tasks:new Map(),schedules:new Map(),connections:new Map(),
+        items:new Map(),runs:new Map(),channels:new Map()}
      const mapped=(map,id)=>id==null?null:map.get(String(id))??null
      const overwrite=(kind,key)=>Object.hasOwn(decisions,kind+':'+key)&&decisions[kind+':'+key]==='overwrite'
      const columns=new Map(BACKUP_TABLES.map(t=>[t,tableColumns(t).map(c=>c.name)]))
@@ -340,10 +377,10 @@ export function openStore(file,initial,options={}){
        if(chat==null){count('skipped','messages');continue}
        insert('messages',{...row,chat})
      }
-     for(const row of rows('tasks')){
-       const project=mapped(maps.projects,row.project)
-       if(project==null){count('skipped','tasks');continue}
-       insert('tasks',{...row,project,chat:mapped(maps.chats,row.chat)})
+      for(const row of rows('tasks')){
+        const project=mapped(maps.projects,row.project)
+        if(project==null){count('skipped','tasks');continue}
+        maps.tasks.set(String(row.id),insert('tasks',{...row,project,chat:mapped(maps.chats,row.chat)}))
      }
      for(const table of ['chat_grants','desktop_grants','chat_summaries'])for(const row of rows(table)){
        const chat=mapped(maps.chats,row.chat)
@@ -354,10 +391,55 @@ export function openStore(file,initial,options={}){
      for(const table of ['bot_config','bot_schedules','bot_channels','bot_runs'])for(const row of rows(table)){
        const bot=mapped(maps.chats,row.bot)
        if(bot==null){count('skipped',table);continue}
-       const id=insert(table,{...row,bot,...(table==='bot_runs'?{schedule:mapped(maps.schedules,row.schedule)}:{})})
-       if(table==='bot_schedules')maps.schedules.set(String(row.id),id)
-     }
-     const existingConnections=new Map(tables.model_connections.map(r=>[r.base,r]))
+       // 另一台机器的目录快照与待批准提议不能作为本机基线：导入定时规则时清空快照、检查回执与提议，保留 gate/paths/propose。
+       // 旧备份包没有新列时 insert 只写实际给出的键，缺列按 NULL/0 处理。
+        const id=insert(table,{...row,bot,...(table==='bot_runs'?{schedule:mapped(maps.schedules,row.schedule),item:null}:{}),
+          ...(table==='bot_schedules'?{snapshot:null,last_checked:null,last_result:null,proposal:null,proposal_snapshot:null,fails:0}:{}),
+          ...(table==='bot_config'?{memory_log:staleMemoryLog(row.memory_log)}:{})})
+        if(table==='bot_schedules')maps.schedules.set(String(row.id),id)
+        if(table==='bot_channels')maps.channels.set(String(row.id),id)
+        if(table==='bot_runs')maps.runs.set(String(row.id),id)
+      }
+      // 工作项：在途状态（working）导入后转为待办并暂停，避免在另一台机器上自动续跑；
+      // chain/stall/run 是上一台机器的自治状态，不随包迁移，其余字段保留。
+      for(const row of rows('bot_items')){
+        const bot=mapped(maps.chats,row.bot)
+        if(bot==null){count('skipped','bot_items');continue}
+        if(one('SELECT count(*) AS n FROM bot_items WHERE bot=?',bot).n>=500)throw Object.assign(Error('工作项已达到 500 条上限'),{code:'item_limit',itemReason:'item_limit'})
+        const checks=jsonValue(row.checks,[])
+        const portableChecks=Array.isArray(checks)?checks.map(c=>{
+          if(!c||typeof c!=='object'||Array.isArray(c))return c
+          const {baseline,last,...check}=c;return check
+        }):[]
+        const working=row.status==='working'
+        const id=insert('bot_items',{...row,bot,checks:JSON.stringify(portableChecks),
+          project:mapped(maps.projects,row.project),
+          task:mapped(maps.tasks,row.task),
+          parent:null,
+          run:working?null:mapped(maps.runs,row.run),
+          ...(working?{status:'planned',paused:1,chain:0,stall:0}:{})})
+        maps.items.set(String(row.id),id)
+      }
+      // 父项可能在数组里排在子项之后，全部插入后再按映射补一次。
+      for(const row of rows('bot_items')){
+        if(row.parent==null)continue
+        const id=mapped(maps.items,row.id)
+        if(id!=null)run('UPDATE bot_items SET parent=? WHERE id=?',mapped(maps.items,row.parent),id)
+      }
+      // bot_runs.item 在插入运行时还不知道新工作项编号，工作项导入完成后回填。
+      for(const row of rows('bot_runs')){
+        if(row.item==null)continue
+        const id=mapped(maps.runs,row.id)
+        if(id!=null)run('UPDATE bot_runs SET item=? WHERE id=?',mapped(maps.items,row.item),id)
+      }
+      // 事件只重映射引用，不改变 created/type/actor/data；同 bot 的 dedupe 冲突按已存在处理。
+      for(const row of rows('bot_events')){
+        const bot=mapped(maps.chats,row.bot)
+        if(bot==null){count('skipped','bot_events');continue}
+        insert('bot_events',{...row,bot,item:mapped(maps.items,row.item),
+          channel:mapped(maps.channels,row.channel),run:mapped(maps.runs,row.run)},'INSERT OR IGNORE')
+      }
+      const existingConnections=new Map(tables.model_connections.map(r=>[r.base,r]))
      const existingEntries=new Map(tables.model_entries.map(r=>[String(r.connection)+' / '+r.name,r]))
      const incomingConnections=new Map(rows('model_connections').map(r=>[String(r.id),r]))
      for(const row of rows('model_connections')){
@@ -468,8 +550,124 @@ export function openStore(file,initial,options={}){
    return id
  }
  const profileNames=()=>all('SELECT name FROM desktop_profile ORDER BY name').map(x=>x.name)
- const botSelect="SELECT c.bot AS id,c.name,t.title,c.instructions,c.model,c.paused,c.workdir,c.created,c.avatar,t.updated FROM bot_config c JOIN chats t ON t.id=c.bot WHERE t.kind='bot'"
- const runColumns='id,schedule,kind,status,started,ended,error,summary'
+ const botSelect="SELECT c.bot AS id,c.name,t.title,c.instructions,c.model,c.paused,c.workdir,c.created,c.avatar,c.role,c.memory,t.updated FROM bot_config c JOIN chats t ON t.id=c.bot WHERE t.kind='bot'"
+ // 列表不含证据正文（evidence 只在单条 run 查询里返回）与笔记账本（memory_log 只在 botMemoryHistory 返回）。NULL 统一成默认值。
+  const runColumns="id,bot,schedule,kind,status,started,ended,error,summary,coalesce(title,'') AS title,coalesce(brief,'') AS brief,coalesce(reviewed,0) AS reviewed,coalesce(reason,'') AS reason,item,review"
+  const scheduleColumns="id,bot,label,rule,timezone,enabled,next_at,last_at,created,coalesce(gate,'') AS gate,snapshot,last_checked,coalesce(paths,'') AS paths,coalesce(last_result,'') AS last_result,coalesce(fails,0) AS fails,coalesce(propose,'') AS propose,proposal,proposal_snapshot"
+  const BOT_ROLE_MAX=200,BOT_MEMORY_MAX=4000,BOT_MEMORY_LOG_MAX=10,BOT_MEMORY_LOG_CHARS=20000
+  const ITEM_STATUSES=['planned','working','waiting','needs_you','done','canceled']
+  const ITEM_TITLE_MAX=200,ITEM_NOTE_MAX=4000,ITEM_DONE_MEANS_MAX=2000,ITEM_CHECKS_MAX=5,ITEM_JSON_MAX=8000,ITEM_CLOSE_NOTE_MAX=2000
+  // 可空 JSON 列：坏 JSON/旧包空值一律回退，不因历史损坏阻断读取。
+  function jsonValue(text,fallback){
+    if(typeof text!=='string'||!text)return fallback
+    try{return JSON.parse(text)}catch{return fallback}
+  }
+  function jsonColumn(value,fallback,label,max=ITEM_JSON_MAX){
+    if(value===undefined)value=fallback
+    let text
+    try{text=JSON.stringify(value)}catch{throw Error(label+'格式无效')}
+    if(typeof text!=='string'||text.length>max)throw Error(label+'过长')
+    return text
+  }
+  function itemChecks(value){
+    if(value===undefined)return '[]'
+    let list=value
+    if(typeof value==='string'){
+      try{list=JSON.parse(value)}catch{throw Error('检查项格式无效')}
+    }
+    if(!Array.isArray(list))throw Error('检查项需为数组')
+    if(list.length>ITEM_CHECKS_MAX)throw Error('检查项不能超过 5 条')
+    return jsonColumn(list,[],'检查项')
+  }
+  function itemBudget(value){
+    if(value===undefined)return '{}'
+    let data=value
+    if(typeof value==='string'){
+      try{data=JSON.parse(value)}catch{throw Error('预算格式无效')}
+    }
+    if(data===null||typeof data!=='object'||Array.isArray(data))throw Error('预算需为对象')
+    return jsonColumn(data,{},'预算')
+  }
+  function itemRow(row){
+    if(!row)return null
+    const checks=jsonValue(row.checks,[]),budget=jsonValue(row.budget,{}),review=jsonValue(row.review,null)
+    return {...row,
+      checks:Array.isArray(checks)?checks:[],
+      budget:budget&&typeof budget==='object'&&!Array.isArray(budget)?budget:{},
+      review,question:jsonValue(row.question,null)}
+  }
+  function eventRow(row){
+    return row?{...row,data:jsonValue(row.data,{})}:null
+  }
+  function itemRef(value,label){
+    if(value==null)return null
+    if(!Number.isSafeInteger(value)||value<1)throw Error(label+'无效')
+    return value
+  }
+  function botConfigRow(row){
+    if(!row)return null
+    const rules=jsonValue(row.rules,[]),watch=jsonValue(row.watch,{}),dismissed=jsonValue(row.watch_dismissed,{})
+    return {...row,notify:notifyMetadata(row.notify),
+      rules:Array.isArray(rules)?rules:[],
+      watch:watch&&typeof watch==='object'&&!Array.isArray(watch)?watch:{},
+      watch_dismissed:dismissed&&typeof dismissed==='object'&&!Array.isArray(dismissed)?dismissed:{}}
+  }
+  function notifyMetadata(text){
+    const value=jsonValue(text,null)
+    return text?.length<=1000&&value&&['feishu','dingtalk','wecom'].includes(value.provider)&&typeof value.name==='string'&&value.name.trim().length>=1&&value.name.length<=80&&
+      typeof value.enabled==='boolean'&&Object.keys(value).every(k=>['provider','name','enabled'].includes(k))?value:null
+  }
+ function botMemoryText(v){
+   if(typeof v!=='string'||v.length>BOT_MEMORY_MAX)throw Error('Bot 笔记过长')
+   if(WRITE_FILTER.test(v))throw Error('Bot 笔记包含疑似密钥，请删除后再保存')
+   return v.trim()?v:null
+ }
+ // 笔记账本：JSON 数组 [{at,run,stale?,text}]，at 严格递增。坏 JSON/坏条目按空处理，不因历史损坏阻断笔记读写。
+ function parseMemoryLog(v){
+   if(typeof v!=='string'||!v)return []
+   let list
+   try{list=JSON.parse(v)}catch{return []}
+   if(!Array.isArray(list))return []
+   const out=[]
+   for(const item of list){
+     if(!item||typeof item!=='object'||!Number.isSafeInteger(item.at)||typeof item.text!=='string'||item.text.length>BOT_MEMORY_MAX)continue
+     const run=Number.isSafeInteger(item.run)?item.run:null
+     out.push({at:item.at,run,text:item.text,...(item.stale===true?{stale:true}:{})})
+   }
+   return out.sort((a,b)=>a.at-b.at)
+ }
+ function packMemoryLog(list){
+   while(list.length&&(list.length>BOT_MEMORY_LOG_MAX||JSON.stringify(list).length>BOT_MEMORY_LOG_CHARS))list.shift()
+   if(!list.length)return null
+   return JSON.stringify(list.map(x=>({at:x.at,run:x.run??null,text:x.text,...(x.stale===true?{stale:true}:{})})))
+ }
+ // 追加一条历史：若账本为空而旧笔记非空，先补一条基线（来源未知，run=null），避免首次修改丢失原文。
+ function appendLog(logText,oldMemory,nextText,{run=null,at=Date.now()}={}){
+   const list=parseMemoryLog(logText)
+   let stamp=at
+   if(!list.length&&oldMemory)list.push({at:Math.max(0,stamp-1),run:null,text:oldMemory})
+   const lastAt=list.length?list.at(-1).at:0
+   stamp=Math.max(stamp,lastAt+1)
+   list.push({at:stamp,run:Number.isSafeInteger(run)?run:null,text:nextText??''})
+   return packMemoryLog(list)
+ }
+ // 导入另一台机器的备份：run 编号会重新分配，全部标记为来源失效（stale），坏 JSON 置 NULL；仍满足 10 条/20000 字上限。
+ function staleMemoryLog(v){
+   if(typeof v!=='string'||!v)return null
+   let list
+   try{list=JSON.parse(v)}catch{return null}
+   if(!Array.isArray(list))return null
+   const out=[]
+   for(const item of list){
+     if(!item||typeof item!=='object'||!Number.isSafeInteger(item.at)||typeof item.text!=='string')continue
+     out.push({at:item.at,run:null,text:item.text.slice(0,BOT_MEMORY_MAX),stale:true})
+   }
+   return packMemoryLog(out.sort((a,b)=>a.at-b.at))
+ }
+ function memoryLogOf(botId){
+   const row=one('SELECT memory_log FROM bot_config WHERE bot=?',botId)
+   return row?.memory_log??null
+ }
  function botPatch(input){
    const patch={}
    if(Object.hasOwn(input,'name')){
@@ -487,7 +685,8 @@ export function openStore(file,initial,options={}){
    }
    if(Object.hasOwn(input,'workdir')){
      if(input.workdir!=null&&(typeof input.workdir!=='string'||input.workdir.trim().length>4096))throw Error('工作目录路径无效')
-     patch.workdir=input.workdir?.trim()||null
+     // 与 setWorkdir 一致：规范化为真实目录后再存，授权按精确路径匹配。
+     patch.workdir=input.workdir?.trim()?canonical(input.workdir.trim()):null
    }
    if(Object.hasOwn(input,'avatar')){
      const v=input.avatar
@@ -500,6 +699,11 @@ export function openStore(file,initial,options={}){
        else throw Error('无效的 Bot 头像')
      }
    }
+   if(Object.hasOwn(input,'role')&&input.role!==undefined){
+     if(input.role!==null&&(typeof input.role!=='string'||input.role.trim().length>BOT_ROLE_MAX))throw Error('Bot 定位过长')
+     patch.role=input.role?.trim()||null
+   }
+   if(Object.hasOwn(input,'memory')&&input.memory!==undefined)patch.memory=input.memory===null?null:botMemoryText(input.memory)
    if(Object.hasOwn(input,'paused'))patch.paused=+!!input.paused
    return patch
  }
@@ -513,63 +717,319 @@ export function openStore(file,initial,options={}){
    if(!row)throw Error('定时规则不存在')
    return row
  }
+ const clip=(v,max)=>{const s=String(v??'');return s.length>max?s.slice(0,max):s}
  const bots={
    list:()=>all(botSelect+' ORDER BY c.created DESC,c.bot DESC'),
    get(id){const row=one(botSelect+' AND c.bot=?',id??null);if(!row)throw Error('Bot 不存在');return row},
-   create({name,instructions='',model='api-auto',workdir=null,avatar=null}){
-     const patch=botPatch({name,instructions,model,workdir,avatar}),now=Date.now()
+   create({name,instructions='',model='api-auto',workdir=null,avatar=null,role,memory}){
+     const patch=botPatch({name,instructions,model,workdir,avatar,role,memory}),now=Date.now()
      return transact(()=>{
        const id=Number(run("INSERT INTO chats(project,kind,title,draft,pin,archived,updated,workdir) VALUES(NULL,'bot',?,'',0,0,?,?)",patch.name,now,patch.workdir).lastInsertRowid)
-       run('INSERT INTO bot_config(bot,name,instructions,model,paused,workdir,created,avatar) VALUES(?,?,?,?,0,?,?,?)',id,patch.name,patch.instructions,patch.model,patch.workdir,now,patch.avatar??null)
+       const log=patch.memory?JSON.stringify([{at:now,run:null,text:patch.memory}]):null
+       run('INSERT INTO bot_config(bot,name,instructions,model,paused,workdir,created,avatar,role,memory,memory_log) VALUES(?,?,?,?,0,?,?,?,?,?,?)',id,patch.name,patch.instructions,patch.model,patch.workdir,now,patch.avatar??null,patch.role??null,patch.memory??null,log)
        return {id}
      })
    },
    update(id,input){
      return transact(()=>{
-       bots.get(id)
+       const old=bots.get(id)
        const patch=botPatch(input)
-       botWrite('bot_config',id,patch,['name','instructions','model','workdir','paused','avatar'])
-       const chatPatch={updated:Date.now()}
+       const updated=Date.now()
+       // 笔记实际变化才记账；未变化不追加历史（清空留一条空文本历史，可恢复）。
+       if(Object.hasOwn(patch,'memory')&&patch.memory!==(old.memory??null)){
+         const log=appendLog(memoryLogOf(id),old.memory??null,patch.memory??'',{at:updated})
+         run('UPDATE bot_config SET memory=?,memory_log=? WHERE bot=?',patch.memory??null,log,id)
+         delete patch.memory
+       }
+       botWrite('bot_config',id,patch,['name','instructions','model','workdir','paused','avatar','role','memory'])
+       const chatPatch={updated}
        if(Object.hasOwn(patch,'name'))chatPatch.title=patch.name
        if(Object.hasOwn(patch,'workdir'))chatPatch.workdir=patch.workdir
        botWrite('chats',id,chatPatch,['title','workdir','updated'])
+       // 换目录：旧授权、旧基线与未处理的提议一律作废；清空目录时门控、路径与提议模式一并关闭；未处理的等待卡片一并取消。
+       if(Object.hasOwn(patch,'workdir')&&patch.workdir!==old.workdir){
+         run('DELETE FROM chat_grants WHERE chat=?',id)
+         run('UPDATE bot_schedules SET snapshot=NULL,last_checked=NULL,last_result=NULL,proposal=NULL,proposal_snapshot=NULL,fails=0 WHERE bot=?',id)
+         if(!patch.workdir)run("UPDATE bot_schedules SET gate='',paths=NULL,propose=NULL WHERE bot=?",id)
+         run("UPDATE bot_runs SET status='failed',ended=?,error=? WHERE bot=? AND status='awaiting_human'",updated,'工作目录已变更，原等待已取消',id)
+       }
        return {id}
+     })
+   },
+   appendMemory(id,text,{run:runId=null}={}){
+     return transact(()=>{
+       const old=bots.get(id)
+       if(typeof text!=='string'||!text.trim())throw Error('笔记内容不能为空')
+       if(runId!=null){
+         const row=Number.isSafeInteger(runId)?one('SELECT bot FROM bot_runs WHERE id=?',runId):null
+         if(!row||row.bot!==id)throw Error('运行记录不存在或不属于此 Bot')
+       }
+       const add=text.trim(),merged=old.memory?old.memory.replace(/\s+$/,'')+'\n\n'+add:add
+       if(merged.length>BOT_MEMORY_MAX)throw Error('Bot 笔记已达 4000 字上限，请先精简')
+       const memory=botMemoryText(merged)
+       const log=appendLog(memoryLogOf(id),old.memory??null,memory??'',{run:runId,at:Date.now()})
+       run('UPDATE bot_config SET memory=?,memory_log=? WHERE bot=?',memory,log,id)
+       return {memory}
+     })
+   },
+   // 历史版本列表：只读校验每条来源是否仍属于本 Bot；悬空的 run 标 stale 并隐藏编号（不跳到别的运行）。
+   memoryHistory(id){
+     bots.get(id)
+     const list=parseMemoryLog(memoryLogOf(id))
+     return list.map(item=>{
+       let stale=item.stale===true
+       let title=''
+       if(item.run!=null){
+         const row=one('SELECT bot,coalesce(title,\'\') AS title FROM bot_runs WHERE id=?',item.run)
+         if(!row||row.bot!==id){stale=true;title=''}else title=row.title||''
+       }
+       return {at:item.at,run:stale&&item.run!=null?null:item.run,stale,title,text:item.text}
+     })
+   },
+   // 恢复到指定历史版本：生成一条新历史（文本精确，可再恢复），同样经过密钥与长度校验；空文本归一为 NULL。
+   restoreMemory(id,at){
+     return transact(()=>{
+       const old=bots.get(id)
+       const target=parseMemoryLog(memoryLogOf(id)).find(x=>x.at===at)
+       if(!target)throw Error('历史版本不存在或已被清理')
+       if(typeof target.text!=='string'||target.text.length>BOT_MEMORY_MAX)throw Error('Bot 笔记过长')
+       if(WRITE_FILTER.test(target.text))throw Error('Bot 笔记包含疑似密钥，请删除后再保存')
+       const memory=target.text.trim()?target.text:null,stamp=Date.now()
+       const log=appendLog(memoryLogOf(id),old.memory??null,memory??'',{at:stamp})
+       const last=parseMemoryLog(log).at(-1)
+       run('UPDATE bot_config SET memory=?,memory_log=? WHERE bot=?',memory,log,id)
+       return {memory,at:last?.at??stamp}
      })
    },
    remove(id){bots.get(id);run('DELETE FROM chats WHERE id=?',id)},
    setPaused(id,paused){bots.get(id);run('UPDATE bot_config SET paused=? WHERE bot=?',+!!paused,id);return {paused:!!paused}},
-   listSchedules:bot=>all('SELECT id,bot,label,rule,timezone,enabled,next_at,last_at,created FROM bot_schedules WHERE bot=? ORDER BY id ASC',bot??null),
-   schedule:id=>one('SELECT id,bot,label,rule,timezone,enabled,next_at,last_at,created FROM bot_schedules WHERE id=?',id??null)??null,
-   addSchedule({bot,label='',rule,timezone='',enabled=true,nextAt=null,created=Date.now()}){
+   listSchedules:bot=>all('SELECT '+scheduleColumns+' FROM bot_schedules WHERE bot=? ORDER BY id ASC',bot??null),
+   schedule:id=>one('SELECT '+scheduleColumns+' FROM bot_schedules WHERE id=?',id??null)??null,
+   addSchedule({bot,label='',rule,timezone='',enabled=true,nextAt=null,created=Date.now(),gate='',paths='',propose=''}){
      bots.get(bot)
-     return {id:Number(run('INSERT INTO bot_schedules(bot,label,rule,timezone,enabled,next_at,created) VALUES(?,?,?,?,?,?,?)',bot,label,rule,timezone,+!!enabled,nextAt,created).lastInsertRowid)}
+     return {id:Number(run('INSERT INTO bot_schedules(bot,label,rule,timezone,enabled,next_at,created,gate,paths,propose) VALUES(?,?,?,?,?,?,?,?,?,?)',bot,label,rule,timezone,+!!enabled,nextAt,created,gate||'',paths||'',propose||'').lastInsertRowid)}
    },
    updateSchedule(id,patch){
      requireSchedule(id)
      const values={...patch}
      if(Object.hasOwn(values,'enabled'))values.enabled=+!!values.enabled
-     botWrite('bot_schedules',id,values,['label','rule','timezone','enabled','next_at','last_at'])
+     botWrite('bot_schedules',id,values,['label','rule','timezone','enabled','next_at','last_at','gate','snapshot','last_checked',
+       'paths','last_result','fails','propose','proposal','proposal_snapshot'])
      return {id}
    },
    removeSchedule(id){requireSchedule(id);run('DELETE FROM bot_schedules WHERE id=?',id)},
    setScheduleNext(id,patch){
      const values={}
-     for(const [from,to] of [['nextAt','next_at'],['lastAt','last_at'],['enabled','enabled']])if(Object.hasOwn(patch,from))values[to]=patch[from]
+     for(const [from,to] of [['nextAt','next_at'],['lastAt','last_at'],['enabled','enabled'],['lastChecked','last_checked'],['snapshot','snapshot'],
+       ['lastResult','last_result'],['fails','fails'],['proposal','proposal'],['proposalSnapshot','proposal_snapshot'],['propose','propose'],['paths','paths']])
+       if(Object.hasOwn(patch,from))values[to]=patch[from]
      return bots.updateSchedule(id,values)
    },
    due:now=>all('SELECT s.* FROM bot_schedules s JOIN bot_config c ON c.bot=s.bot WHERE s.enabled=1 AND s.next_at IS NOT NULL AND s.next_at<=? AND c.paused=0 ORDER BY s.next_at ASC,s.id ASC',now),
+   // 启动与恢复暂停时用于“不补跑”：已过期的启用规则（含暂停的 Bot），可按 Bot 过滤。
+   overdue:(now,bot=null)=>all('SELECT '+scheduleColumns+' FROM bot_schedules WHERE enabled=1 AND next_at IS NOT NULL AND next_at<? AND (? IS NULL OR bot=?) ORDER BY id',now,bot,bot),
    runs(bot,limit=20){
      const count=Number.isFinite(limit)?Math.min(100,Math.max(1,Math.trunc(limit))):20
      return all('SELECT '+runColumns+' FROM bot_runs WHERE bot=? ORDER BY id DESC LIMIT ?',bot??null,count)
    },
+   run:id=>one('SELECT '+runColumns+",coalesce(evidence,'') AS evidence FROM bot_runs WHERE id=?",id??null)??null,
    lastRun:bot=>one('SELECT '+runColumns+' FROM bot_runs WHERE bot=? ORDER BY id DESC LIMIT 1',bot??null)??null,
    lastScheduledRun:bot=>one("SELECT "+runColumns+" FROM bot_runs WHERE bot=? AND kind='schedule' AND status!='skipped' ORDER BY id DESC LIMIT 1",bot??null)??null,
-   startRun({bot,schedule=null,kind,status='running',started,ended=null,error='',summary=''}){
-     return {id:Number(run('INSERT INTO bot_runs(bot,schedule,kind,status,started,ended,error,summary) VALUES(?,?,?,?,?,?,?,?)',bot,schedule,kind,status,started,ended,error,summary).lastInsertRowid)}
+   awaiting:bot=>one("SELECT "+runColumns+" FROM bot_runs WHERE bot=? AND status='awaiting_human' ORDER BY id DESC LIMIT 1",bot??null)??null,
+   counts:bot=>one(`SELECT coalesce(sum(CASE WHEN coalesce(reviewed,0)=0 AND status IN ('done','failed','awaiting_human') THEN 1 ELSE 0 END),0) AS unread,
+     coalesce(sum(CASE WHEN status='awaiting_human' THEN 1 ELSE 0 END),0) AS awaiting FROM bot_runs WHERE bot=?`,bot??null),
+   // 最近已完成运行的标题与结论，供触发运行的参考层使用。
+   priorRuns:(bot,exclude=null,limit=2)=>all("SELECT id,kind,coalesce(title,'') AS title,summary,ended FROM bot_runs WHERE bot=? AND status='done' AND summary!='' AND id IS NOT ? ORDER BY id DESC LIMIT ?",bot??null,exclude,limit),
+    startRun({bot,schedule=null,kind,status='running',started,ended=null,error='',summary='',title='',brief='',evidence='',reason='',item:itemId=null,review=null}){
+      return {id:Number(run('INSERT INTO bot_runs(bot,schedule,kind,status,started,ended,error,summary,title,brief,evidence,reviewed,reason,item,review) VALUES(?,?,?,?,?,?,?,?,?,?,?,0,?,?,?)',
+        bot,schedule,kind,status,started,ended,error,summary,clip(title,200),clip(brief,4000),clip(evidence,6000),clip(reason,40),
+        itemRef(itemId,'工作项'),review??null).lastInsertRowid)}
    },
    recordRun(row){return bots.startRun({...row,ended:row.ended??row.started})},
-   finishRun(id,patch){botWrite('bot_runs',id,patch,['status','ended','error','summary'])},
-   runsSince:(bot,since)=>Number(one("SELECT count(*) AS n FROM bot_runs WHERE bot=? AND kind='schedule' AND status!='skipped' AND started>=?",bot,since).n),
+   finishRun(id,patch){
+     const values={...patch}
+     if(Object.hasOwn(values,'evidence'))values.evidence=clip(values.evidence,6000)
+     if(Object.hasOwn(values,'reviewed'))values.reviewed=+!!values.reviewed
+     if(Object.hasOwn(values,'reason'))values.reason=clip(values.reason,40)
+      if(Object.hasOwn(values,'item'))values.item=itemRef(values.item,'工作项')
+      botWrite('bot_runs',id,values,['status','ended','error','summary','evidence','reviewed','reason','item','review'])
+    },
+    runsSince:(bot,since)=>Number(one("SELECT count(*) AS n FROM bot_runs WHERE bot=? AND kind='schedule' AND status!='skipped' AND started>=?",bot,since).n),
+    // 每项每日运行上限：按 bot_runs.item 统计（含所有来源，调用方自行决定窗口）。
+    itemRunsSince(itemId,since){
+      if(!Number.isSafeInteger(itemId))return 0
+      return Number(one('SELECT count(*) AS n FROM bot_runs WHERE item=? AND started>=?',itemId,Number.isFinite(since)?since:0).n)
+    },
+    items(botId){
+      return all(`SELECT * FROM bot_items WHERE bot=? ORDER BY CASE status
+        WHEN 'needs_you' THEN 0 WHEN 'working' THEN 1 WHEN 'planned' THEN 2
+        WHEN 'waiting' THEN 3 WHEN 'done' THEN 4 WHEN 'canceled' THEN 5 ELSE 6 END,
+        updated DESC,id DESC`,botId??null).map(itemRow)
+    },
+    item:id=>itemRow(one('SELECT * FROM bot_items WHERE id=?',id??null)),
+    createItem({bot,title,note='',done_means='',checks,budget,kind='task',parent=null,project=null,task=null,origin='user'}={}){
+      if(!Number.isSafeInteger(bot))throw Error('Bot 不存在')
+      bots.get(bot)
+      if(typeof title!=='string'||!title.trim()||title.trim().length>ITEM_TITLE_MAX)throw Error('工作项标题需为 1 至 200 个字符')
+      if(typeof note!=='string'||note.length>ITEM_NOTE_MAX)throw Error('工作项备注不能超过 4000 字')
+      if(typeof done_means!=='string'||done_means.length>ITEM_DONE_MEANS_MAX)throw Error('完成标准不能超过 2000 字')
+      if(typeof kind!=='string'||!['goal','task'].includes(kind))throw Error('工作项类型无效')
+      if(typeof origin!=='string'||!origin.trim()||origin.trim().length>40)throw Error('工作项来源无效')
+      const parentId=itemRef(parent,'父工作项'),projectId=itemRef(project,'项目'),taskId=itemRef(task,'任务')
+      if(parentId!=null){
+        const row=one('SELECT bot FROM bot_items WHERE id=?',parentId)
+        if(!row||row.bot!==bot)throw Error('父工作项不存在或不属于此 Bot')
+      }
+      const checksText=itemChecks(checks),budgetText=itemBudget(budget),now=Date.now()
+      return transact(()=>{
+        if(one('SELECT count(*) AS n FROM bot_items WHERE bot=?',bot).n>=500)throw Object.assign(Error('工作项已达到 500 条上限'),{code:'item_limit',itemReason:'item_limit'})
+        const id=Number(run(`INSERT INTO bot_items(bot,project,task,parent,kind,title,note,status,origin,done_means,checks,budget,created,updated)
+          VALUES(?,?,?,?,?,?,?,'planned',?,?,?,?,?,?)`,bot,projectId,taskId,parentId,kind,title.trim(),note,origin.trim(),done_means,checksText,budgetText,now,now).lastInsertRowid)
+        return bots.item(id)
+      })
+    },
+    updateItem(id,patch={}){
+      if(!patch||typeof patch!=='object'||Array.isArray(patch))throw Error('工作项更新无效')
+      return transact(()=>{
+        if(!itemRef(id,'工作项')||!one('SELECT 1 FROM bot_items WHERE id=?',id))throw Error('工作项不存在')
+        const values={}
+        if(Object.hasOwn(patch,'kind')){
+          if(!['goal','task'].includes(patch.kind))throw Error('工作项类型无效')
+          values.kind=patch.kind
+        }
+        if(Object.hasOwn(patch,'title')){
+          if(typeof patch.title!=='string'||!patch.title.trim()||patch.title.trim().length>ITEM_TITLE_MAX)throw Error('工作项标题需为 1 至 200 个字符')
+          values.title=patch.title.trim()
+        }
+        if(Object.hasOwn(patch,'note')){
+          if(typeof patch.note!=='string'||patch.note.length>ITEM_NOTE_MAX)throw Error('工作项备注不能超过 4000 字')
+          values.note=patch.note
+        }
+        if(Object.hasOwn(patch,'status')){
+          if(!ITEM_STATUSES.includes(patch.status))throw Error('工作项状态无效')
+          values.status=patch.status
+        }
+        if(Object.hasOwn(patch,'done_means')){
+          if(typeof patch.done_means!=='string'||patch.done_means.length>ITEM_DONE_MEANS_MAX)throw Error('完成标准不能超过 2000 字')
+          values.done_means=patch.done_means
+        }
+        if(Object.hasOwn(patch,'checks'))values.checks=itemChecks(patch.checks)
+        if(Object.hasOwn(patch,'budget'))values.budget=itemBudget(patch.budget)
+        for(const key of ['review','question']){
+          if(!Object.hasOwn(patch,key))continue
+          values[key]=patch[key]==null?null:jsonColumn(patch[key],null,key==='review'?'复核结果':'问题')
+        }
+        for(const key of ['chain','stall']){
+          if(!Object.hasOwn(patch,key))continue
+          if(!Number.isSafeInteger(patch[key])||patch[key]<0)throw Error(key==='chain'?'链路深度无效':'停滞计数无效')
+          values[key]=patch[key]
+        }
+        if(Object.hasOwn(patch,'paused'))values.paused=+!!patch.paused
+        for(const [key,label] of [['run','关联运行'],['closed','关闭时间'],['parent','父工作项'],['project','项目'],['task','任务']]){
+          if(Object.hasOwn(patch,key))values[key]=itemRef(patch[key],label)
+        }
+        if(Object.hasOwn(patch,'close_note')){
+          if(typeof patch.close_note!=='string'||patch.close_note.length>ITEM_CLOSE_NOTE_MAX)throw Error('关闭说明不能超过 2000 字')
+          values.close_note=patch.close_note
+        }
+        values.updated=Date.now()
+        const keys=Object.keys(values)
+        run('UPDATE bot_items SET '+keys.map(k=>k+'=?').join(',')+' WHERE id=?',...keys.map(k=>values[k]),id)
+        return bots.item(id)
+      })
+    },
+    addEvent({bot,item:itemId=null,channel=null,run:runId=null,type,actor='system',data={},dedupe=null,created=Date.now()}={}){
+      if(!Number.isSafeInteger(bot))throw Error('Bot 不存在')
+      bots.get(bot)
+      if(typeof type!=='string'||!type.trim()||type.trim().length>80)throw Error('事件类型无效')
+      if(typeof actor!=='string'||!actor.trim()||actor.trim().length>40)throw Error('事件来源无效')
+      let payload
+      if(typeof data==='string'){
+        try{payload=JSON.stringify(JSON.parse(data))}catch{throw Error('事件数据格式无效')}
+      }else{
+        try{payload=JSON.stringify(data)}catch{throw Error('事件数据格式无效')}
+      }
+      if(typeof payload!=='string'||payload.length>4000)throw Error('事件数据过长')
+      let dedupeValue=null
+      if(dedupe!=null){
+        if(typeof dedupe!=='string'||dedupe.length>200)throw Error('事件去重键无效')
+        dedupeValue=dedupe.trim()||null
+      }
+      const itemValue=itemRef(itemId,'工作项'),channelValue=itemRef(channel,'通道'),runValue=itemRef(runId,'运行')
+      return transact(()=>{
+        const info=run('INSERT OR IGNORE INTO bot_events(bot,item,channel,run,type,actor,data,dedupe,created) VALUES(?,?,?,?,?,?,?,?,?)',
+          bot,itemValue,channelValue,runValue,type.trim(),actor.trim(),payload,dedupeValue,created)
+        if(!info.changes)return false
+        // Keep sent receipts for quotas and UTC-day dedupe even when ordinary events are noisy.
+        run(`DELETE FROM bot_events WHERE bot=? AND id NOT IN
+          (SELECT id FROM bot_events WHERE bot=? ORDER BY id DESC LIMIT 1000)
+          AND NOT(type='notify' AND CASE WHEN json_valid(data) THEN json_extract(data,'$.status')='sent' ELSE 0 END AND created>=?)`,bot,bot,created-31*86400000)
+        return eventRow(one('SELECT * FROM bot_events WHERE id=?',info.lastInsertRowid))
+      })
+    },
+    events(botId,options={}){
+      const {limit=500,item:itemId,type}={...options}
+      const requested=Number(limit)
+      const count=Number.isFinite(requested)?Math.min(1000,Math.max(1,Math.trunc(requested))):500
+      let sql='SELECT * FROM bot_events WHERE bot=?',params=[botId??null]
+      if(itemId!=null){
+        if(!Number.isSafeInteger(itemId)||itemId<1)throw Error('工作项无效')
+        sql+=' AND item=?';params.push(itemId)
+      }
+      if(type!=null){sql+=' AND type=?';params.push(String(type))}
+      return all(sql+' ORDER BY id DESC LIMIT ?',...params,count).map(eventRow)
+    },
+    notifyCount(bot,since){
+      return Number(one(`SELECT count(*) AS n FROM bot_events WHERE bot=? AND type='notify' AND created>=?
+        AND CASE WHEN json_valid(data) THEN json_extract(data,'$.status')='sent' ELSE 0 END`,bot,since).n)
+    },
+    notifyLast(bot,sent=false){
+      return eventRow(one(`SELECT * FROM bot_events WHERE bot=? AND type='notify'
+        ${sent?"AND CASE WHEN json_valid(data) THEN json_extract(data,'$.status')='sent' ELSE 0 END":''}
+        ORDER BY created DESC,id DESC LIMIT 1`,bot))
+    },
+    seenDedupe:(bot,key)=>!!one('SELECT 1 FROM bot_events WHERE bot=? AND dedupe=?',bot,key),
+    reportData(bot,since){
+      bots.get(bot)
+      const runs=all('SELECT item,status,started,ended FROM bot_runs WHERE bot=? AND coalesce(ended,started)>=? ORDER BY coalesce(ended,started) DESC,id DESC LIMIT 1001',bot,since)
+      const events=all('SELECT type,data,created FROM bot_events WHERE bot=? AND created>=? ORDER BY created DESC,id DESC LIMIT 1001',bot,since)
+      // Exactly 1000 runs are complete; 1000 events may already have lost older rows to retention.
+      return {runs:runs.slice(0,1000),events:events.slice(0,1000),truncated:runs.length>1000||events.length>=1000}
+    },
+    templates:()=>jsonValue(one('SELECT bot_templates FROM prefs WHERE id=1')?.bot_templates,[]),
+    setTemplates(templates){prefsSet({bot_templates:jsonColumn(templates,[],'Bot 配置',20000)})},
+    getBotConfig(botId){
+      bots.get(botId)
+      return botConfigRow(one(`SELECT bot,name,instructions,model,paused,workdir,created,avatar,role,memory,rules,watch,watch_dismissed,notify,notify_secret
+        FROM bot_config WHERE bot=?`,botId))
+    },
+    setBotConfigFields(botId,patch={}){
+      bots.get(botId)
+      if(!patch||typeof patch!=='object'||Array.isArray(patch))throw Error('Bot 配置无效')
+      const values={}
+      if(Object.hasOwn(patch,'notify')){
+        values.notify=patch.notify===null?null:jsonColumn(patch.notify,null,'Bot 配置',1000)
+        if(values.notify!==null&&!notifyMetadata(values.notify))throw Error('Bot 配置无效')
+      }
+      if(Object.hasOwn(patch,'notify_secret')){
+        if(patch.notify_secret!==null&&typeof patch.notify_secret!=='string')throw Error('Bot 配置无效')
+        values.notify_secret=patch.notify_secret
+      }
+      for(const key of ['rules','watch','watch_dismissed']){
+        if(!Object.hasOwn(patch,key)||patch[key]===undefined)continue
+        values[key]=patch[key]===null?null:jsonColumn(patch[key],key==='rules'?[]:{},'Bot 配置',20000)
+      }
+      if(Object.keys(values).length){
+        const keys=Object.keys(values)
+        run('UPDATE bot_config SET '+keys.map(k=>k+'=?').join(',')+' WHERE bot=?',...keys.map(k=>values[k]),botId)
+      }
+      return bots.getBotConfig(botId)
+    },
+    // 只恢复已退出进程遗留的运行：会话里仍有 pending 消息（可能属于其他活进程）或本进程启动后开始的运行都不动。
+   recoverRuns(before,ended,error){
+     return Number(run(`UPDATE bot_runs SET status='failed',ended=?,error=? WHERE status='running' AND started<?
+       AND NOT EXISTS(SELECT 1 FROM messages WHERE chat=bot_runs.bot AND role='pending')`,ended,error,before).changes)
+   },
    language:()=>one('SELECT lang FROM prefs WHERE id=1')?.lang==='zh'?'zh':'en'
  }
  function desktopPrefs(){
@@ -645,7 +1105,7 @@ export function openStore(file,initial,options={}){
      const budget=Number(a.budget),maxMessages=Number(a.maxMessages)
      if(!Number.isInteger(budget)||budget<100||budget>200000)throw Error('上下文预算需为 100 至 200000 的整数')
      if(!Number.isInteger(maxMessages)||maxMessages<1||maxMessages>50)throw Error('上下文消息条数需为 1 至 50 的整数')
-     prefsSet({context_budget:budget,context_max_messages:maxMessages})
+     prefsSet({context_budget:budget,context_budget_unit:'tokens',context_max_messages:maxMessages})
      return {settings:{context:{budget,maxMessages}}}
    }
    if(a.op==='newStandalone'){
@@ -713,6 +1173,7 @@ export function openStore(file,initial,options={}){
      const projects=all('SELECT id,path,name,permission,(SELECT count(*) FROM tasks WHERE project=projects.id AND status!=2) AS pending FROM projects ORDER BY id')
      const prefs=one('SELECT * FROM prefs WHERE id=1')
      const limits=contextLimits()
+     const threadLimits=thread=>thread?.kind==='bot'?botLimits(limits):limits
      const settings={permission:prefs?.permission||'ask',lang:prefs?.lang==='zh'?'zh':'en',langChosen:prefs?.lang==='zh'||prefs?.lang==='en',context:limits}
      const standaloneChats=all("SELECT id,title,pin,archived,updated,workdir FROM chats WHERE project IS NULL AND archived=0 AND (kind IS NULL OR kind='chat') ORDER BY pin DESC,updated DESC,id DESC")
      const view=['project','standalone'].includes(a.scope)?a.scope:(p!=null?'project':prefs?.view||'project')
@@ -727,8 +1188,8 @@ export function openStore(file,initial,options={}){
        const thread=active?{...chat(null,active.id),scope:view,access:access(null,active.id)}:null
        const messages=thread?all('SELECT * FROM messages WHERE chat=? ORDER BY id',thread.id):[]
        const summary=thread?summaryRow(thread.id):null
-       const context=thread?threadContext(messages,summary,limits):null
-       const bot=thread?.kind==='bot'?one('SELECT bot,name,instructions,model,paused,workdir,created,avatar FROM bot_config WHERE bot=?',thread.id)??null:null
+       const context=thread?threadContext(messages,summary,threadLimits(thread)):null
+       const bot=thread?.kind==='bot'?one('SELECT bot,name,instructions,model,paused,workdir,created,avatar,role,memory FROM bot_config WHERE bot=?',thread.id)??null:null
        return {projects,current:null,tasks:[],chats,thread,messages,summary,context,settings,view,standaloneChats,bot}
      }
      const id=p??prefs?.active??projects[0]?.id
@@ -743,7 +1204,7 @@ export function openStore(file,initial,options={}){
      const thread=active?{...chat(id,active.id),scope:view,access:access(id,active.id)}:null
      const messages=thread?all('SELECT * FROM messages WHERE chat=? ORDER BY id',thread.id):[]
      const summary=thread?summaryRow(thread.id):null
-     const context=thread?threadContext(messages,summary,limits):null
+     const context=thread?threadContext(messages,summary,threadLimits(thread)):null
      return {projects,current,tasks,chats,thread,messages,summary,context,settings,view,standaloneChats,bot:null}
    }
    if(a.op==='select'){project(p);select(p);return}
@@ -784,7 +1245,7 @@ export function openStore(file,initial,options={}){
    }
    if(a.op==='setWorkdir'){
      if(p!=null)throw Error('项目对话使用项目目录，不能单独设置')
-     chat(null,c)
+     if(chat(null,c).kind==='bot')throw Error('Bot 的工作目录只能在 Bot 设置中修改')
      const path=String(a.path??'').trim()?canonical(required(a.path,4096)):null
      run('UPDATE chats SET workdir=? WHERE id=?',path,c)
      // 设置、更换或清除目录后都要重新授权。

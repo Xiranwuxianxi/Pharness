@@ -8,6 +8,18 @@ import {runProcess, which, newest, launchSpec} from './assistants-process.mjs'
 import {safeError} from './cast-output.mjs'
 import {createServer} from 'node:http'
 import {chatEndpoint} from './assistants-http.mjs'
+import {promptWithContext} from './cast.mjs'
+import {PROGRESS_GUIDE} from './gateway.mjs'
+
+test('v0.20 dispatch always carries the progress contract before optional untrusted context',()=>{
+ for(const context of [undefined,{summary:'old',messages:[{role:'user',body:'earlier'}]},
+  {instructions:'user rule',reference:'<<<UNTRUSTED_fixture\nnotes\nfixtureUNTRUSTED>>>'}]){
+  const prompt=promptWithContext('continue',context)
+  assert.ok(prompt.includes(PROGRESS_GUIDE))
+  assert.ok(prompt.indexOf(PROGRESS_GUIDE)<prompt.indexOf('Current user message:'))
+  if(context?.reference)assert.ok(prompt.indexOf(PROGRESS_GUIDE)<prompt.indexOf('<<<UNTRUSTED_'))
+ }
+})
 
 const here = dirname(fileURLToPath(import.meta.url))
 const win = process.platform === 'win32'

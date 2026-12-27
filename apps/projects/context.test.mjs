@@ -4,6 +4,8 @@ import {readFileSync} from 'node:fs'
 
 import {
   DEFAULT_BUDGET,
+  estimateTokens,
+  calibrateTokens,
   DEFAULT_MAX_MESSAGES,
   DEFAULT_SUMMARY_MAX_CHARS,
   DEFAULT_WARN_RATIO,
@@ -18,10 +20,46 @@ import {
   summaryTemplate,
 } from './context.mjs'
 
-const SEP = CONTEXT_SEPARATOR.length
+// v0.19.x: whitespace costs no tokens; punctuation fixtures test exact budget boundaries.
+const SEP = estimateTokens(CONTEXT_SEPARATOR)
 const msg = (id, body, role = 'user', extra = {}) => ({id, role, body, ...extra})
 const isLoneSurrogate = s => /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s)
 const HAN = /\p{Script=Han}/u
+
+test('estimateTokens: fixed vectors for CJK, ASCII, mixed text, punctuation and long identifiers', () => {
+  for (const [text, expected] of [
+    ['', 0], [' \n\t', 0], ['hello', 2], ['hello world', 3], ['hello, world!', 5],
+    ['中文', 3], ['你好，world!', 6], ['中文 API test: 42.', 9],
+    ['日本語 カタカナ 한글', 11], ['😀', 2], ['abcdefghijklmnop', 4],
+  ]) {
+    assert.equal(estimateTokens(text), expected, JSON.stringify(text))
+    assert.equal(estimateTokens(text), estimateTokens(text))
+  }
+  assert.equal(estimateTokens(null), 0)
+})
+
+test('calibration uses a sliding factor, clamps outliers, and ignores missing usage', () => {
+  assert.equal(calibrateTokens(undefined, 200, 100), 2)
+  assert.equal(calibrateTokens(1, 200, 100), 1.2)
+  assert.equal(calibrateTokens(undefined, 1e9, 1), 3)
+  assert.equal(calibrateTokens(undefined, 1, 1e9), 0.5)
+  assert.equal(calibrateTokens(3, 1e9, 1), 3)
+  assert.equal(calibrateTokens(0.5, 1, 1e9), 0.5)
+  for (const actual of [null, undefined, NaN, Infinity, -1, 0]) assert.equal(calibrateTokens(1.5, actual, 100), 1.5)
+  assert.equal(calibrateTokens(1.5, 100, 0), 1.5)
+})
+
+test('tokenFactor changes assembly, used, status and Unicode truncation together', () => {
+  for (const tokenFactor of [0.5, 1, 2, 3]) {
+    const opts = {messages: [msg(1, '中文 hello! '.repeat(30))], budget: 37, tokenFactor}
+    const result = assembleContext(opts)
+    assert.ok(result.messages[0].truncated)
+    assert.equal(result.meta.used, Math.ceil(estimateTokens(result.messages[0].body) * tokenFactor))
+    assert.ok(result.meta.used <= 37)
+    assert.equal(contextStatus(opts).used, result.meta.used)
+    assert.equal(isLoneSurrogate(result.messages[0].body), false)
+  }
+})
 
 describe('伙伴型人格准则', () => {
   test('始终温暖但客观：不编造、不奉承、指出不足并给具体下一步', () => {
@@ -35,7 +73,7 @@ describe('伙伴型人格准则', () => {
 
 describe('常量', () => {
   test('默认值与小标题', () => {
-    assert.equal(DEFAULT_BUDGET, 8000)
+    assert.equal(DEFAULT_BUDGET, 32000)
     assert.equal(DEFAULT_MAX_MESSAGES, 8)
     assert.equal(DEFAULT_SUMMARY_MAX_CHARS, 2000)
     assert.equal(DEFAULT_WARN_RATIO, 0.8)
@@ -107,7 +145,7 @@ describe('assembleContext', () => {
     assert.deepEqual(r, {
       summary: '',
       messages: [],
-      meta: {budget: 8000, used: 0, summaryChars: 0, summaryTruncated: false, includedIds: [], droppedCount: 0, messageTruncated: false},
+      meta: {budget: 32000, used: 0, summaryChars: 0, summaryTruncated: false, includedIds: [], droppedCount: 0, messageTruncated: false},
     })
     assert.deepEqual(assembleContext({messages: null}).messages, [])
   })
@@ -122,7 +160,7 @@ describe('assembleContext', () => {
       {role: 'user', body: 'c', id: 3},
     ])
     assert.deepEqual(r.meta, {
-      budget: 8000, used: 6, summaryChars: 0, summaryTruncated: false,
+      budget: 32000, used: 6, summaryChars: 0, summaryTruncated: false,
       includedIds: [1, 2, 3], droppedCount: 0, messageTruncated: false,
     })
   })
@@ -131,13 +169,13 @@ describe('assembleContext', () => {
     const r = assembleContext({summary: '  ## 目标\r\n\r\n\r\n- 做完  ', messages: [msg('a', 'hi')]})
     assert.equal(r.summary, '## 目标\n\n- 做完')
     assert.equal(r.meta.summaryChars, r.summary.length)
-    assert.equal(r.meta.used, r.summary.length + 2)
+    assert.equal(r.meta.used, estimateTokens(r.summary) + estimateTokens('hi'))
     assert.equal(r.meta.summaryTruncated, false)
     assert.deepEqual(r.meta.includedIds, ['a'])
   })
 
   test('摘要超过 summaryMaxChars 被截断并标记', () => {
-    const r = assembleContext({summary: 'x'.repeat(50), summaryMaxChars: 10, messages: [msg(1, 'ok')]})
+    const r = assembleContext({summary: '#'.repeat(50), summaryMaxChars: 10, messages: [msg(1, 'ok')]})
     assert.equal(r.summary.length, 10)
     assert.ok(r.summary.endsWith('…'))
     assert.equal(r.meta.summaryTruncated, true)
@@ -152,7 +190,7 @@ describe('assembleContext', () => {
   })
 
   test('总预算小于摘要上限：摘要用满总预算，消息全部丢弃', () => {
-    const r = assembleContext({summary: 'z'.repeat(100), budget: 20, messages: [msg(1, 'a'), msg(2, 'b')]})
+    const r = assembleContext({summary: '@'.repeat(100), budget: 20, messages: [msg(1, 'a'), msg(2, 'b')]})
     assert.equal(r.summary.length, 20)
     assert.equal(r.meta.summaryTruncated, true)
     assert.deepEqual(r.messages, [])
@@ -162,8 +200,8 @@ describe('assembleContext', () => {
     })
   })
 
-  test('预算刚好：含分隔符恰好等于预算时全部纳入，少 1 则丢最旧整条', () => {
-    const messages = [msg(1, 'aaaa'), msg(2, 'bbbb'), msg(3, 'cccc')]
+  test('token 预算刚好时全部纳入，少 1 则丢最旧整条', () => {
+    const messages = [msg(1, '!!!!'), msg(2, '????'), msg(3, '####')]
     const exact = 4 * 3 + SEP * 2
     const r = assembleContext({messages, budget: exact})
     assert.deepEqual(r.meta.includedIds, [1, 2, 3])
@@ -174,27 +212,27 @@ describe('assembleContext', () => {
     assert.deepEqual(r2.meta.includedIds, [2, 3])
     assert.equal(r2.meta.droppedCount, 1)
     assert.equal(r2.meta.messageTruncated, false)
-    assert.deepEqual(r2.messages.map(m => m.body), ['bbbb', 'cccc'])
+    assert.deepEqual(r2.messages.map(m => m.body), ['????', '####'])
   })
 
-  test('摘要与消息之间也算分隔符', () => {
-    const r = assembleContext({summary: 'ssss', messages: [msg(1, 'mmmm')], budget: 4 + SEP + 4})
+  test('摘要与消息按 token 合计，空白分隔符不单独计费', () => {
+    const r = assembleContext({summary: '$$$$', messages: [msg(1, '&&&&')], budget: 4 + SEP + 4})
     assert.deepEqual(r.meta.includedIds, [1])
-    const r2 = assembleContext({summary: 'ssss', messages: [msg(1, 'mmmm')], budget: 4 + SEP + 3})
+    const r2 = assembleContext({summary: '$$$$', messages: [msg(1, '&&&&')], budget: 4 + SEP + 3})
     // 最新一条放不下 → 截断到剩余 3
     assert.equal(r2.messages[0].body.length, 3)
     assert.equal(r2.messages[0].truncated, true)
   })
 
   test('预算不足：遇到放不下的旧消息就停止，不跳过去纳入更旧的短消息', () => {
-    const messages = [msg(1, 'a'), msg(2, 'x'.repeat(50)), msg(3, 'ccc')]
+    const messages = [msg(1, 'a'), msg(2, '#'.repeat(50)), msg(3, 'ccc')]
     const r = assembleContext({messages, budget: 20})
     assert.deepEqual(r.meta.includedIds, [3])
     assert.equal(r.meta.droppedCount, 2)
   })
 
   test('最新一条超预算：截断、标记并丢弃全部更旧消息', () => {
-    const messages = [msg(1, 'old'), msg(2, 'n'.repeat(100))]
+    const messages = [msg(1, 'old'), msg(2, '%'.repeat(100))]
     const r = assembleContext({messages, budget: 30})
     assert.equal(r.messages.length, 1)
     assert.equal(r.messages[0].id, 2)
@@ -209,30 +247,30 @@ describe('assembleContext', () => {
 
   test('最新一条截断时不切坏代理对', () => {
     const r = assembleContext({messages: [msg(1, '😀'.repeat(20))], budget: 8})
-    assert.ok(r.messages[0].body.length <= 8)
+    assert.ok(estimateTokens(r.messages[0].body) <= 8)
     assert.equal(isLoneSurrogate(r.messages[0].body), false)
     assert.equal(r.meta.messageTruncated, true)
   })
 
   test('有摘要且最新一条超预算：截断到剩余预算', () => {
-    const r = assembleContext({summary: 's'.repeat(10), messages: [msg(1, 'm'.repeat(100))], budget: 20})
+    const r = assembleContext({summary: '$'.repeat(10), messages: [msg(1, '&'.repeat(100))], budget: 20})
     assert.equal(r.meta.summaryChars, 10)
     assert.equal(r.messages[0].body.length, 20 - 10 - SEP)
-    assert.equal(r.meta.used, 10 + 8)
+    assert.equal(r.meta.used, 20) // token whitespace separators cost zero
     assert.ok(r.meta.used <= 20)
   })
 
   test('连最新一条都没有空间：只返回摘要，meta 如实说明', () => {
     // 摘要占满 10，剩余 0
-    const r = assembleContext({summary: 's'.repeat(10), messages: [msg(1, 'a'), msg(2, 'b')], budget: 10})
+    const r = assembleContext({summary: '$'.repeat(10), messages: [msg(1, 'a'), msg(2, 'b')], budget: 10})
     assert.equal(r.summary.length, 10)
     assert.deepEqual(r.messages, [])
     assert.deepEqual(r.meta, {
       budget: 10, used: 10, summaryChars: 10, summaryTruncated: false,
       includedIds: [], droppedCount: 2, messageTruncated: false,
     })
-    // 剩余空间恰好只够分隔符
-    const r2 = assembleContext({summary: 's'.repeat(8), messages: [msg(1, 'abc')], budget: 8 + SEP})
+    // token 预算被摘要用满，空白不单独计费
+    const r2 = assembleContext({summary: '$'.repeat(8), messages: [msg(1, 'abc')], budget: 8 + SEP})
     assert.deepEqual(r2.messages, [])
     assert.equal(r2.meta.droppedCount, 1)
     assert.equal(r2.meta.messageTruncated, false)
@@ -265,7 +303,7 @@ describe('assembleContext', () => {
     ])
     assert.deepEqual(r.meta.includedIds, [7])
     assert.equal(r.meta.droppedCount, 0)
-    assert.equal(r.meta.used, 'only body'.length + 1)
+    assert.equal(r.meta.used, estimateTokens('only body') + estimateTokens('x'))
   })
 
   test('不修改输入，输出不带多余字段', () => {
@@ -310,28 +348,28 @@ describe('assembleContext', () => {
 
 describe('contextStatus', () => {
   test('空对话', () => {
-    assert.deepEqual(contextStatus(), {used: 0, budget: 8000, ratio: 0, shouldWarn: false, droppedCount: 0, overBudget: false})
+    assert.deepEqual(contextStatus(), {used: 0, budget: 32000, ratio: 0, shouldWarn: false, droppedCount: 0, overBudget: false})
     assert.deepEqual(contextStatus({messages: []}), contextStatus({}))
   })
 
   test('未到阈值', () => {
-    const s = contextStatus({messages: [msg(1, 'a'.repeat(79))], budget: 100})
+    const s = contextStatus({messages: [msg(1, '!'.repeat(79))], budget: 100})
     assert.deepEqual(s, {used: 79, budget: 100, ratio: 0.79, shouldWarn: false, droppedCount: 0, overBudget: false})
   })
 
   test('刚好 0.8 与超过阈值时提醒', () => {
-    const s = contextStatus({messages: [msg(1, 'a'.repeat(80))], budget: 100})
+    const s = contextStatus({messages: [msg(1, '!'.repeat(80))], budget: 100})
     assert.equal(s.ratio, 0.8)
     assert.equal(s.shouldWarn, true)
     assert.equal(s.overBudget, false)
-    const s2 = contextStatus({summary: 's'.repeat(40), messages: [msg(1, 'a'.repeat(50))], budget: 100})
+    const s2 = contextStatus({summary: '$'.repeat(40), messages: [msg(1, '!'.repeat(50))], budget: 100})
     assert.equal(s2.used, 90)
     assert.equal(s2.shouldWarn, true)
     assert.equal(s2.overBudget, false)
   })
 
   test('自定义 warnRatio', () => {
-    const base = {messages: [msg(1, 'a'.repeat(50))], budget: 100}
+    const base = {messages: [msg(1, '!'.repeat(50))], budget: 100}
     assert.equal(contextStatus({...base, warnRatio: 0.5}).shouldWarn, true)
     assert.equal(contextStatus({...base, warnRatio: 0.51}).shouldWarn, false)
     assert.equal(contextStatus({...base, warnRatio: 1}).shouldWarn, false)
@@ -348,22 +386,22 @@ describe('contextStatus', () => {
   })
 
   test('因预算丢弃或截断：overBudget 为 true', () => {
-    const s = contextStatus({messages: [msg(1, 'a'.repeat(30)), msg(2, 'b'.repeat(30))], budget: 40})
+    const s = contextStatus({messages: [msg(1, '!'.repeat(30)), msg(2, '?'.repeat(30))], budget: 40})
     assert.equal(s.droppedCount, 1)
     assert.equal(s.shouldWarn, true)
     assert.equal(s.overBudget, true)
-    const t = contextStatus({messages: [msg(1, 'a'.repeat(300))], budget: 100})
+    const t = contextStatus({messages: [msg(1, '!'.repeat(300))], budget: 100})
     assert.equal(t.droppedCount, 0)
     assert.equal(t.used, 100)
     assert.equal(t.ratio, 1)
     assert.equal(t.shouldWarn, true)
     assert.equal(t.overBudget, true)
-    const u = contextStatus({summary: 'x'.repeat(30), summaryMaxChars: 10})
+    const u = contextStatus({summary: '#'.repeat(30), summaryMaxChars: 10})
     assert.equal(u.overBudget, true)
   })
 
   test('与 assembleContext 结果一致', () => {
-    const args = {summary: 'abc', messages: [msg(1, 'x'.repeat(20)), msg(2, 'y'.repeat(20))], budget: 30}
+    const args = {summary: 'abc', messages: [msg(1, '#'.repeat(20)), msg(2, 'y'.repeat(20))], budget: 30}
     const a = assembleContext(args)
     const s = contextStatus(args)
     assert.equal(s.used, a.meta.used)
@@ -479,17 +517,17 @@ describe('buildSummaryMessages', () => {
   })
 
   test('超长消息裁剪：总量不超过预算，标注截断与省略', () => {
-    const long = 'L'.repeat(20000)
+    const long = '!'.repeat(DEFAULT_BUDGET + 1000)
     const user = buildSummaryMessages({messages: [msg(1, 'old message'), msg(2, long)]})[1].content
     assert.ok(user.length < DEFAULT_BUDGET + 2000)
-    assert.ok(!user.includes('L'.repeat(DEFAULT_BUDGET + 1)))
+    assert.ok(!user.includes('!'.repeat(DEFAULT_BUDGET + 1)))
     assert.ok(user.includes('| truncated'))
     assert.ok(user.includes('1 older message(s) were omitted'))
     assert.equal(user.includes('old message'), false)
 
-    const small = buildSummaryMessages({messages: [msg(1, 'a'.repeat(30)), msg(2, 'b'.repeat(30))], budget: 40})[1].content
-    assert.ok(small.includes('b'.repeat(30)))
-    assert.equal(small.includes('a'.repeat(30)), false)
+    const small = buildSummaryMessages({messages: [msg(1, '!'.repeat(30)), msg(2, '?'.repeat(30))], budget: 40})[1].content
+    assert.ok(small.includes('?'.repeat(30)))
+    assert.equal(small.includes('!'.repeat(30)), false)
   })
 
   test('默认纳入多于 8 条最近消息，maxMessages 可调', () => {

@@ -7,7 +7,7 @@ import {fileURLToPath} from 'node:url'
 import {runInNewContext} from 'node:vm'
 import {DatabaseSync} from 'node:sqlite'
 import {openStore} from './store.mjs'
-import {QUEUE_DELAY_MS, queueListHtml, langChoiceHtml, agentsButtonHtml, anyDialogOpen, archivedSectionHtml, backupActions, backupSectionHtml, botActions, botAvatarSrc, botAvatarValue, botEntryHtml, botHeaderHtml, botOverviewHtml, botSettingsHtml, botSidebarHtml, botTime, chatSearchHtml, chatSearchResultsHtml, contextActions, contextPanelHtml, ctxLevel, ctxRingSvg, folderChip, folderDialogHtml, folderState, highlightSnippet, historyHtml, historyToolsHtml, messages, moveFolderHtml, moveFolders, msgMenuHtml, navigationHtml, normalizeQuestions, optAnswers, optPick, optQuestionsHtml, optResultHtml, parseArchivedId, restoreView, saveBackupFile, settingsButtonHtml, settingsHtml, sidebarHtml, standaloneMain, submitContextLimits, thread} from './public/app.js'
+import {BOT_RULE_ACTIONS, QUEUE_DELAY_MS, queueListHtml, langChoiceHtml, agentsButtonHtml, anyDialogOpen, archivedSectionHtml, backupActions, backupSectionHtml, botActions, botAvatarSrc, botAvatarValue, botDutyBarHtml, botEntryHtml, botHeaderHtml, botLessonsHtml, botMemoryHistoryHtml, botOverviewHtml, botPageHtml, botPageSchedulesHtml, botProposalCardsHtml, botRulesFormHtml, botSettingsHtml, botSettingsPaneHtml, botSidebarHtml, botTime, botWatchHtml, botWorkItemsHtml, chatSearchHtml, chatSearchResultsHtml, contextActions, contextPanelHtml, ctxLevel, ctxRingSvg, folderChip, folderDialogHtml, folderState, highlightSnippet, historyHtml, historyToolsHtml, messages, moveFolderHtml, moveFolders, msgMenuHtml, navigationHtml, normalizeQuestions, optAnswers, optPick, optQuestionsHtml, optResultHtml, parseArchivedId, restoreView, saveBackupFile, settingsButtonHtml, settingsHtml, sidebarHtml, standaloneMain, submitContextLimits, thread} from './public/app.js'
 import {knowledgeView} from './public/knowledge.js'
 import {
   DICT, LANGS, applyDocumentLang, getLang, isUnknownOp,
@@ -974,7 +974,10 @@ test('composer folder chip opens the folder dialog; project folders attach the c
     assert.match(n, new RegExp(`data-go="folder" class="folder-chip"[^>]*>.*<span>${htmlEscape(t('folder.choose'))}</span>`))
     for (const html of [a, b, n]) assert.doesNotMatch(html, /scope-switch|aria-pressed/, 'no chat/project segmented switch')
     assert.ok(a.includes('>' + htmlEscape(t('chat.archive')) + '</button>'))
-    assert.doesNotMatch(thread({...solo, thread: {...solo.thread, kind: 'bot'}}), /data-go="folder"/, 'Bot chats keep their own working folder setting')
+    const botThread = thread({...solo, bot: {id: 5, name: 'Solo', model: 'api-auto'}, thread: {...solo.thread, kind: 'bot'}})
+    assert.match(botThread, /data-go="folder" class="folder-chip ask"[^>]*>.*<span>work<\/span>/, 'Bot chats show their own working folder chip')
+    assert.match(botThread, /class="bot-model-lock"/, 'Bot chats lock the model chip instead of offering the assistant picker')
+    assert.ok(botThread.includes('data-bot="edit"') || botThread.includes('data-bot="settings"'), 'Bot chat header keeps quick actions')
     assert.doesNotMatch(thread({...solo, thread: {...solo.thread, archived: 1}}), /data-go="folder"/)
     // 独立对话：已有项目文件夹作为候选，当前文件夹填在路径框里，权限行可允许/拒绝。
     const d = folderDialogHtml(solo)
@@ -1122,7 +1125,8 @@ test('messages read like a chat: user right, model left, no per-message buttons,
     assert.doesNotMatch(html, /<button|data-go=|<p>/, 'no fork/collect buttons on messages')
     assert.ok(messages({messages: []}).includes(htmlEscape(t('chat.emptyLog'))))
     const menu = msgMenuHtml(2)
-    assert.match(menu, /^<div class="msg-menu" id="msg-menu" role="menu" aria-label="[^"]+"><button type="button" role="menuitem" data-go="fork" data-id="2">([^<]+)<\/button><\/div>$/)
+    assert.match(menu, /^<div class="msg-menu" id="msg-menu" role="menu" aria-label="[^"]+"><button type="button" role="menuitem" data-go="copy" data-id="2">([^<]+)<\/button><button type="button" role="menuitem" data-go="fork" data-id="2">([^<]+)<\/button><\/div>$/)
+    assert.ok(menu.includes('>' + htmlEscape(t('chat.copyMsg')) + '<'))
     assert.ok(menu.includes('>' + htmlEscape(t('chat.fork')) + '<'))
   }
   assert.equal(Object.hasOwn(DICT.en, 'chat.collect') || Object.hasOwn(DICT.zh, 'chat.collect'), false)
@@ -1351,6 +1355,24 @@ const DYNAMIC_FRAGMENTS = new Map([
   ['不支持的语言：“', 'schedule.mjs: assembled with an interpolated value, covered by BACKEND_PATTERNS /^不支持的语言：.../'],
   ['”，只支持 zh 或 en', 'schedule.mjs: assembled with an interpolated value, covered by BACKEND_PATTERNS /^不支持的语言：.../'],
   [' 时间表需要 0-23 的整数 hour 与 0-59 的整数 minute', 'schedule.mjs: assembled with the schedule type, covered by BACKEND_PATTERNS /^(\\S+) 时间表需要 0-23 的整数 hour 与 0-59 的整数 minute$/'],
+
+  // store.mjs v0.18: labels and suffixes assembled in jsonColumn() and itemRef(), covered by exact BACKEND_EN entries
+  ['格式无效', 'store.mjs: suffix assembled with field label in jsonColumn(), covered by BACKEND_EN'],
+  ['过长', 'store.mjs: suffix assembled with field label in jsonColumn(), covered by BACKEND_EN'],
+  ['无效', 'store.mjs: suffix assembled with field label in itemRef(), covered by BACKEND_EN'],
+  ['检查项', 'store.mjs: label passed to jsonColumn(), covered by BACKEND_EN'],
+  ['预算', 'store.mjs: label passed to jsonColumn(), covered by BACKEND_EN'],
+  ['复核结果', 'store.mjs: label passed to jsonColumn(), covered by BACKEND_EN'],
+  ['问题', 'store.mjs: label passed to jsonColumn(), covered by BACKEND_EN'],
+  ['Bot 配置', 'store.mjs: label passed to jsonColumn(), covered by BACKEND_EN'],
+  ['工作项', 'store.mjs: label passed to itemRef(), covered by BACKEND_EN'],
+  ['父工作项', 'store.mjs: label passed to itemRef(), covered by BACKEND_EN'],
+  ['项目', 'store.mjs: label passed to itemRef(), covered by BACKEND_EN'],
+  ['任务', 'store.mjs: label passed to itemRef(), covered by BACKEND_EN'],
+  ['关联运行', 'store.mjs: label passed to itemRef(), covered by BACKEND_EN'],
+  ['关闭时间', 'store.mjs: label passed to itemRef(), covered by BACKEND_EN'],
+  ['通道', 'store.mjs: label passed to itemRef(), covered by BACKEND_EN'],
+  ['运行', 'store.mjs: label passed to itemRef(), covered by BACKEND_EN'],
 ])
 
 // Non-UI / internal / MCP schema / LLM prompt / exported note / data / Rust test literals with explicit reasons.
@@ -1439,7 +1461,7 @@ const ALLOW = new Map([
   ['条理清晰，必要时分点，控制篇幅。', 'router.mjs: internal LLM level system prompt'],
   ['先理清思路再作答；涉及代码时给出可运行片段并简要说明。', 'router.mjs: internal LLM level system prompt'],
   ['先分析需求与约束，分步推理；给出完整健壮的方案或代码，注明边界情况、风险与测试要点。', 'router.mjs: internal LLM level system prompt'],
-  ['你是中文问答助手，仅输出文本回答，不调用任何工具或函数。', 'router.mjs: internal LLM system prompt'],
+  ['你是问答助手，仅输出文本回答，不调用任何工具或函数；回应语言跟随用户。', 'router.mjs: internal LLM system prompt'],
   ['请先逐步推理，再给出结论。', 'router.mjs: internal LLM system prompt'],
   ['不要输出工具调用格式。', 'router.mjs: internal LLM system prompt'],
   ['不确定处请明确说明，勿编造。', 'router.mjs: internal LLM system prompt'],
@@ -2536,6 +2558,17 @@ function fakeScheduleForm(bid, values = {}) {
   return {dataset: {botForm: 'schedule', bid: String(bid)}, fields, querySelector: sel => fields[sel] || null}
 }
 
+function fakePageScheduleForm(bid, values = {}) {
+  const fields = {
+    '[name=label]': {value: values.label ?? ''}, '[name=rule]': {value: values.rule ?? ''},
+    '[name=timezone]': {value: values.timezone ?? ''}, '[name=gate]': {checked: values.gate ?? false},
+    '[name=paths]': {value: values.paths ?? ''}, '[name=propose]': {value: values.propose ?? 'auto'},
+    '[name=enabled]': {checked: values.enabled ?? true},
+    '[role=alert]': {textContent: '', hidden: true}, '[type=submit]': {textContent: 'Add', disabled: false},
+  }
+  return {dataset: {botForm: 'pageSchedule', bid: String(bid)}, fields, querySelector: sel => fields[sel] || null}
+}
+
 function botHarness(handlers = {}, opts = {}) {
   const calls = [], told = [], asked = [], dialogs = [], refreshed = [], opened = [], settingsOpened = [], timers = []
   const bots = handlers.bots || botFixtures()
@@ -2586,10 +2619,9 @@ test('settings Bot tab lists Bots with badges, model, schedules, last result, ru
     assert.ok(html.includes(htmlEscape(t('bot.status.done'))) && html.includes('All good &lt;ok&gt;'))
     assert.match(html, /data-bot="runs" data-bid="1"/)
     assert.match(html, /data-bot="runs" data-bid="2"/)
-    assert.match(html, /data-bot="run" data-bid="2"[^>]*disabled/, 'running Bot cannot be started again')
-    assert.doesNotMatch(html, /data-bot="run" data-bid="1"[^>]*disabled/)
+    assert.doesNotMatch(html, /data-bot="run"/, 'run/pause pair removed; single state toggle lives in settings')
     assert.match(html, /data-bot="pause" data-bid="1" data-paused="1"[^>]*>[^<]*<\/button>/)
-    assert.ok(html.includes('>' + htmlEscape(t('bot.resume')) + '</button>') && html.includes('>' + htmlEscape(t('bot.pause')) + '</button>'))
+    assert.ok(html.includes('>' + htmlEscape(t('bot.toggleEnable')) + '</button>') && html.includes('>' + htmlEscape(t('bot.togglePause')) + '</button>'))
     for (const act of ['open', 'edit', 'delete']) assert.match(html, new RegExp(`data-bot="${act}" data-bid="1"`))
     // 定时规则：空 label 用 description，停用规则显示「已停用」，时区与上次运行。
     assert.ok(html.includes('<strong>Every day at 09:00 &lt;tz&gt;</strong>'))
@@ -2609,10 +2641,10 @@ test('settings Bot tab lists Bots with badges, model, schedules, last result, ru
   }
   setLangValue('zh')
   const zh = botSettingsHtml(botFixtures(), {agents})
-  for (const text of ['常驻 Bot', '新建 Bot', '已暂停', '运行中', '自动路由', '下次运行', '最后运行', '运行记录', '现在运行', '定时规则', '添加定时规则', '失败', '已完成']) assert.ok(zh.includes(text), text)
+  for (const text of ['常驻 Bot', '新建 Bot', '已暂停', '运行中', '自动路由', '下次运行', '最后运行', '运行记录', '启用', '定时规则', '添加定时规则', '失败', '已完成']) assert.ok(zh.includes(text), text)
   setLangValue('en')
   const en = botSettingsHtml(botFixtures(), {agents})
-  for (const text of ['New Bot', 'Paused', 'Running', 'Auto Routing', 'Next run', 'Last run', 'Run History', 'Run Now', 'Schedules', 'Add Schedule', 'Failed', 'Done']) assert.ok(en.includes(text), text)
+  for (const text of ['New Bot', 'Paused', 'Running', 'Auto Routing', 'Next run', 'Last run', 'Run History', 'Enable', 'Schedules', 'Add Schedule', 'Failed', 'Done']) assert.ok(en.includes(text), text)
   // 空列表、加载失败、无运行记录。
   const empty = botSettingsHtml([])
   assert.ok(empty.includes(htmlEscape(t('bot.empty'))) && empty.includes(htmlEscape(t('bot.emptyNote'))))
@@ -2740,7 +2772,7 @@ test('Bot pause, run now, delete, open and run history call the documented ops a
   const pending = slow.ui.click({dataset: {bot: 'run', bid: '1'}})
   await new Promise(r => setImmediate(r))
   assert.ok(slow.ui.busy.has('run:1'))
-  assert.match(botSettingsHtml(slow.ui.bots, {busy: slow.ui.busy}), /data-bot="run" data-bid="1"[^>]*disabled aria-busy="true">/)
+  assert.doesNotMatch(botSettingsHtml(slow.ui.bots, {busy: slow.ui.busy}), /data-bot="run"/, 'run/pause pair removed; toggle lives in settings')
   assert.equal(await slow.ui.runNow(1), false)
   release()
   assert.equal(await pending, true)
@@ -2912,7 +2944,8 @@ test('sidebar shows a Bot entry above the lists and the overview dialog lists Bo
   assert.equal(anyDialogOpen(), true, 'overview counts as an open dialog')
   assert.ok(d.innerHTML.includes('Daily &lt;digest&gt;') && !d.innerHTML.includes('<digest>'))
   for (const bid of ['1', '2']) {
-    for (const act of ['open', 'run', 'pause', 'settings']) assert.match(d.innerHTML, new RegExp(`data-bot="${act}" data-bid="${bid}"`))
+    for (const act of ['open', 'settings']) assert.match(d.innerHTML, new RegExp(`data-bot="${act}" data-bid="${bid}"`))
+    assert.doesNotMatch(d.innerHTML, /data-bot="run"|data-bot="pause"/, 'overview keeps only open/settings; toggle lives in settings')
   }
   assert.ok(d.innerHTML.includes(htmlEscape(t('bot.nextRunAt', {time: botTime(BOT_NOW + 3600000) + ' · Every day at 09:00 <tz>'}))))
   assert.ok(d.innerHTML.includes(htmlEscape(t('bot.nextRunAt', {time: t('bot.noNextRun')}))))
@@ -2956,8 +2989,8 @@ test('Bot chat header shows the Bot avatar, name, status and quick actions; ordi
     assert.equal(html.includes('bot-tag'), false, 'no extra Bot label in front of the name')
     assert.ok(html.includes('<strong>Daily &lt;digest&gt;</strong>'))
     assert.ok(html.includes('<b class="bot-badge paused">' + htmlEscape(t('bot.paused')) + '</b>'))
-    assert.match(html, new RegExp(`data-bot="pause" data-bid="1" data-paused="1" class="small">${htmlEscape(t('bot.resume'))}</button>`))
-    assert.match(html, new RegExp(`data-bot="run" data-bid="1"[^>]*>${htmlEscape(t('bot.runNow'))}</button>`))
+    assert.doesNotMatch(html, /data-bot="pause"|data-bot="run"/, 'header keeps edit/settings only; toggle lives in settings')
+    assert.match(html, /data-bot="edit" data-bid="1"/)
     assert.match(html, /data-bot="settings" data-bid="1"/)
     // 现有会话操作与输入框保留。
     for (const go of ['pin', 'rename', 'archive', 'export', 'delete', 'save']) assert.match(html, new RegExp(`data-go="${go}"`))
@@ -2969,11 +3002,11 @@ test('Bot chat header shows the Bot avatar, name, status and quick actions; ordi
   // state.bot 为空时用会话标题。
   const fallback = thread({...botState, bot: null})
   assert.ok(fallback.includes('<strong>Thread &lt;t&gt;</strong>'))
-  assert.match(fallback, /data-bot="pause" data-bid="1" data-paused="0" class="small">Pause<\/button>/)
+  assert.doesNotMatch(fallback, /data-bot="pause"|data-bot="run"/)
   // 缓存显示运行中：运行按钮禁用并显示运行徽标。
   const running = botHeaderHtml({...botState, bot: null}, [{id: 1, name: 'Daily', paused: 0, running: true}])
   assert.match(running, /<b class="bot-badge run">Running<\/b>/)
-  assert.match(running, /data-bot="run" data-bid="1"[^>]*disabled/)
+  assert.doesNotMatch(running, /data-bot="run"/)
   // 普通对话没有 Bot 头部。
   const plain = thread({...base, thread: {id: 5, title: 'Plan <A>', archived: 0, draft: ''}, bot: null})
   assert.match(plain, /^<div class="thread"><header><strong>Plan &lt;A&gt;<\/strong>/)
@@ -2981,14 +3014,15 @@ test('Bot chat header shows the Bot avatar, name, status and quick actions; ordi
   assert.equal(botHeaderHtml({thread: {id: 5, kind: 'chat', title: 'x'}}), '')
   assert.equal(botHeaderHtml({thread: null}), '')
   setLangValue('zh')
-  assert.ok(thread(botState).includes('现在运行') && thread(botState).includes('Bot 设置'))
+  assert.ok(thread(botState).includes('已暂停') && thread(botState).includes('Bot 设置'))
 })
 
 test('Bot UI keeps native dialogs out, registers its dialogs, adds no external resources and has en/zh copy', () => {
   const app = stripJsComments(readFileSync(join(here, 'public/app.js'), 'utf8'))
   assert.equal(/(?<![.\w$])(confirm|alert|prompt)\s*\(/.test(app), false)
   assert.match(app, /function anyDialogOpen\(\)\{return \[[^\]]*'bot-overview','bot-edit','bot-runs'[^\]]*\]/)
-  for (const op of ['botState', 'botCreate', 'botUpdate', 'botDelete', 'botPause', 'botScheduleAdd', 'botScheduleUpdate', 'botScheduleRemove', 'botRunNow', 'botRuns']) assert.ok(app.includes(`op:'${op}'`), op)
+  for (const op of ['botState', 'botCreate', 'botUpdate', 'botDelete', 'botPause', 'botScheduleAdd', 'botScheduleUpdate', 'botScheduleRemove', 'botRunNow', 'botRuns',
+    'botMemoryHistory', 'botMemoryRestore', 'botMemoryAppend', 'botCheckNow', 'botProposalStart', 'botProposalDismiss']) assert.ok(app.includes(`op:'${op}'`), op)
   assert.ok(app.includes("case 'openBots':"), 'sidebar entry is wired')
   assert.ok(app.includes("if(tab==='bot')return '<div id=\"bot-settings\""))
   const raw = readFileSync(join(here, 'public/app.js'), 'utf8')
@@ -3015,6 +3049,742 @@ test('Bot UI keeps native dialogs out, registers its dialogs, adds no external r
   const css = readFileSync(join(here, 'public/style.css'), 'utf8')
   assert.doesNotMatch(css, /@import|url\(\s*['"]?https?:/i)
   assert.match(css, /@media\(max-width:740px\)\{\.bot-entry/)
+  for (const cls of ['.bot-duty', '.bot-proposals', '.bot-memory-history', '.bot-memory-list', '.bot-proposal-head', '.bot-danger-tag']) assert.ok(css.includes(cls), cls)
   const html = readFileSync(join(here, 'public/index.html'), 'utf8')
   assert.doesNotMatch(html, /bot-/, 'index.html is unchanged by the Bot UI')
+})
+
+test('Bot chats use a three-tab single page (tasks, chat, settings) with inline forms and no extra dialogs', ctx => {
+  ctx.after(() => setLangValue('en'))
+  const bots = botFixtures()
+  const st = {
+    view: 'standalone', current: null, projects: [], settings: {lang: 'en', permission: 'ask'},
+    messages: [{id: 1, role: 'user', body: 'hi', created: 1}], summary: null, context: null,
+    thread: {id: 1, title: 'Daily', kind: 'bot', archived: 0, draft: '', pin: 0, workdir: 'D:\\work', access: {dir: 'D:\\work', mode: 'ask', decision: 'none'}},
+    bot: {bot: 1, name: 'Daily', instructions: 'x', model: 'api-auto', paused: 0, workdir: 'D:\\work', role: '', memory: ''},
+  }
+  const tasks = {runs: [{id: 100, schedule: 11, kind: 'schedule', status: 'failed', started: BOT_NOW - 7200000, ended: BOT_NOW - 7100000, error: 'Model <timeout>', summary: '<b>x</b>'}]}
+  for (const {id} of LANGS) {
+    setLangValue(id)
+    const a = botPageHtml(st, 'tasks', tasks, {bots, busy: new Set()})
+    assert.ok(a.includes('data-bot-tab="tasks"') && a.includes('data-bot-form="task"') && a.includes('data-bot-tasks="1"'))
+    assert.ok(a.includes(htmlEscape(t('bot.taskSubmit'))))
+    const c = botPageHtml(st, 'chat', tasks, {bots})
+    assert.ok(c.includes('data-bot-tab="chat"') && c.includes('id="draft"') && c.includes('data-go="save"'), 'chat tab embeds the composer')
+    assert.ok(c.includes('class="bot-model-lock"'), 'chat tab locks the Bot model')
+    assert.doesNotMatch(c, /<header><strong>/, 'embedded chat does not repeat the chat header')
+    const s = botPageHtml(st, 'settings', tasks, {bots})
+    assert.ok(s.includes('data-bot-tab="settings"') && s.includes('data-bot-form="memory"') && s.includes('data-bot-access="1"') && s.includes('data-bot-form="pageSchedule"'))
+    for (const html of [a, c, s]) {
+      assert.equal((html.match(/data-bot="tab"/g) || []).length, 3, 'three tabs in every view')
+      assert.doesNotMatch(html, /<dialog|window\.alert|window\.confirm|(?<![\w.])prompt\(/)
+    }
+    // 所有用户/模型文本转义，不把 run 内容当 HTML 注入
+    assert.equal(a.includes('<timeout>') || a.includes('<b>x</b>'), false)
+    // 单页走 standaloneMain；普通对话仍走 thread()
+    const main = standaloneMain(st, {tab: 'chat', tasks, bots})
+    assert.ok(main.includes('class="workspace chat-page bot-workspace"') && main.includes('data-bot-tab="chat"'))
+    const plain = standaloneMain({...st, thread: {...st.thread, kind: 'chat'}, bot: null})
+    assert.equal(plain.includes('data-bot-tab'), false)
+    // 切换标签只重绘面板，分类表单 data-key 唯一
+    const keys = [...a.matchAll(/data-key="([^"]+)"/g)].map(m => m[1])
+    assert.equal(new Set(keys).size, keys.length)
+  }
+  setLangValue('en')
+})
+
+function bot2Fixtures() {
+  const [a] = botFixtures()
+  return [{
+    ...a,
+    schedules: [
+      {id: 21, bot: 1, label: 'Watch <src>', rule: 'every 15m', timezone: '', enabled: 1, nextAt: BOT_NOW + 600000, lastAt: BOT_NOW - 300000, created: 1,
+        description: 'Every 15 minutes <watch>', lastChecked: BOT_NOW - 300000, lastResult: 'none', fails: 0, gate: 'workdir_changed', paths: ['src/**', 'docs/*.md'], propose: 'propose',
+        proposal: {at: BOT_NOW - 120000, head: 'Workdir changes: 2 file(s) (+3 -1)\n- src/a<js>\n', files: ['src/a<js>', 'docs/b.md'], adds: 3, dels: 1, sensitive: 1, evidence: 'Untrusted <evidence> token=SECRET'}},
+      {id: 22, bot: 1, label: '', rule: 'every 1h', timezone: '', enabled: 0, nextAt: null, lastAt: null, created: 1, description: 'Every hour',
+        lastChecked: BOT_NOW - 900000, lastResult: 'failed', fails: 3, gate: 'workdir_changed', paths: [], propose: ''},
+      {id: 23, bot: 1, label: 'Plain', rule: 'daily 09:00', timezone: '', enabled: 1, nextAt: BOT_NOW + 3600000, lastAt: null, created: 1, description: '', gate: '', paths: [], propose: ''},
+    ],
+  }]
+}
+
+const BOT2_HISTORY = {versions: [
+  {at: 1000, run: 55, stale: false, title: 'Task <55>', text: 'from <run>'},
+  {at: 2000, run: null, stale: false, title: '', text: ''},
+  {at: 3000, run: 9, stale: true, title: '', text: 'stale text'},
+  {at: 4000, run: 77, stale: false, title: '', text: 'no title'},
+]}
+
+test('Bot 2.0 duty bar, proposal cards and note history render safely in both languages', ctx => {
+  ctx.after(() => setLangValue('en'))
+  const [b] = bot2Fixtures()
+  for (const {id} of LANGS) {
+    setLangValue(id)
+    const duty = botDutyBarHtml(b)
+    assert.ok(duty.includes('data-bot-duty="1"'))
+    assert.match(duty, /data-bot="checkNow" data-bid="1" class="small"[^>]*>[^<]*<\/button>/)
+    assert.ok(duty.includes(htmlEscape(t('bot.dutyHeading'))))
+    assert.ok(duty.includes('Watch &lt;src&gt;'))
+    assert.equal(duty.includes('<src>'), false)
+    assert.ok(duty.includes(htmlEscape(t('bot.pathsTag', {count: 2}))))
+    assert.ok(duty.includes(htmlEscape(t('bot.proposeTag'))))
+    assert.ok(duty.includes(htmlEscape(t('bot.dutyResult', {result: t('bot.schedResult.none')}))))
+    assert.ok(duty.includes(htmlEscape(t('bot.lastChecked', {time: botTime(BOT_NOW - 300000)}))))
+    assert.ok(duty.includes('src/**, docs/*.md'))
+    assert.ok(duty.includes(htmlEscape(t('bot.breakerTag'))) && duty.includes(htmlEscape(t('bot.breakerHelp'))))
+    assert.ok(duty.includes(htmlEscape(t('bot.dutyResult', {result: t('bot.schedResult.failed')}))))
+    assert.equal(duty.includes('Plain'), false, 'non-gated schedules stay out of the duty bar')
+    assert.doesNotMatch(duty, /bot\.\w+/, 'no raw i18n keys')
+    const busyDuty = botDutyBarHtml(b, {busy: new Set(['check:1'])})
+    assert.ok(busyDuty.includes(htmlEscape(t('bot.checking'))) && /data-bot="checkNow"[^>]*disabled/.test(busyDuty))
+
+    const cards = botProposalCardsHtml(b)
+    assert.ok(cards.includes('data-bot-proposals="1"'))
+    assert.match(cards, /data-bot="proposalStart" data-bid="1" data-schedule="21"[^>]*>[^<]*<\/button>/)
+    assert.match(cards, /data-bot="proposalDismiss" data-bid="1" data-schedule="21"/)
+    assert.ok(cards.includes(htmlEscape(t('bot.proposalApprove'))) && cards.includes(htmlEscape(t('bot.proposalDismiss'))))
+    assert.ok(cards.includes('src/a&lt;js&gt;') && cards.includes('docs/b.md'))
+    assert.ok(cards.includes(htmlEscape(t('bot.proposalDiff', {adds: 3, dels: 1}))))
+    assert.ok(cards.includes(htmlEscape(t('bot.proposalSensitive', {count: 1}))))
+    assert.ok(cards.includes(htmlEscape(t('bot.evidence'))) && cards.includes('Untrusted &lt;evidence&gt; token=SECRET'))
+    assert.equal(cards.includes('src/a<js>') || cards.includes('<evidence>'), false)
+    assert.equal((cards.match(/<article class="bot-proposal"/g) || []).length, 1, 'only schedules with a pending proposal render')
+    assert.equal(botProposalCardsHtml({id: 1, schedules: [{id: 1, proposal: null}, {id: 2, proposal: 'not-an-object'}]}), '')
+    assert.doesNotMatch(cards, /bot\.\w+/)
+
+    const mh = botMemoryHistoryHtml(1, BOT2_HISTORY)
+    assert.ok(mh.includes('data-bot-memory-history="1"'))
+    assert.ok(mh.includes(htmlEscape(t('bot.memoryHistoryHeading'))) && mh.includes(htmlEscape(t('bot.memoryHistoryHint'))))
+    assert.match(mh, /data-bot="memoryRestore" data-bid="1" data-at="4000"/)
+    assert.ok(mh.includes(htmlEscape(t('bot.memoryRestore'))))
+    const order = [4000, 3000, 2000, 1000].map(n => mh.indexOf('data-at="' + n + '"'))
+    assert.ok(order.every((v, i) => v >= 0 && (i === 0 || v > order[i - 1])), 'newest versions come first')
+    assert.ok(mh.includes('Task &lt;55&gt;'))
+    assert.ok(mh.includes(htmlEscape(t('bot.memoryFromRun', {id: 77}))))
+    assert.ok(mh.includes(htmlEscape(t('bot.memoryManual'))))
+    assert.ok(mh.includes(htmlEscape(t('bot.memoryStale'))))
+    assert.ok(mh.includes(htmlEscape(t('bot.memoryWasEmpty'))))
+    assert.ok(mh.includes(htmlEscape(t('bot.memoryPreview'))))
+    assert.ok(mh.includes('from &lt;run&gt;'))
+    assert.ok(mh.includes(htmlEscape(t('bot.memoryChars', {count: 10}))))
+    assert.doesNotMatch(mh, /bot\.\w+/)
+    assert.ok(botMemoryHistoryHtml(1, {versions: []}).includes(htmlEscape(t('bot.memoryHistoryEmpty'))))
+    assert.ok(botMemoryHistoryHtml(1, null).includes(htmlEscape(t('common.loading'))))
+    assert.ok(botMemoryHistoryHtml(1, {loading: true}).includes(htmlEscape(t('common.loading'))))
+    const failed = botMemoryHistoryHtml(1, {versions: [], error: 'Boom <x>'})
+    assert.ok(failed.includes(htmlEscape(t('bot.memoryHistoryFailed', {reason: 'Boom <x>'}))))
+    assert.equal(failed.includes('<x>'), false)
+
+    const st = {
+      view: 'standalone', current: null, projects: [], settings: {lang: id, permission: 'ask'},
+      messages: [], summary: null, context: null,
+      thread: {id: 1, title: 'Daily', kind: 'bot', archived: 0, draft: '', pin: 0, workdir: 'D:\\work', access: {dir: 'D:\\work', mode: 'ask', decision: 'allow'}},
+      bot: {bot: 1, name: 'Daily', instructions: 'x', model: 'api-auto', paused: 0, workdir: 'D:\\work', role: '', memory: 'memo'},
+    }
+    const tasks = botPageHtml(st, 'tasks', {runs: []}, {bots: [b], busy: new Set()})
+    assert.ok(tasks.includes('data-bot-duty="1"') && tasks.includes('data-bot-proposals="1"'))
+    const settings = botPageHtml(st, 'settings', {runs: []}, {bots: [b], busy: new Set(), history: BOT2_HISTORY})
+    assert.ok(settings.includes('data-bot-memory-history="1"') && settings.includes('Task &lt;55&gt;'))
+    assert.match(settings, /<textarea name="paths" rows="2" maxlength="3000"/)
+    assert.match(settings, /<select name="propose"><option value="auto">[^<]*<\/option><option value="propose">[^<]*<\/option><\/select>/)
+    const sched = botPageSchedulesHtml(b)
+    assert.ok(sched.includes(htmlEscape(t('bot.pathsTag', {count: 2}))) && sched.includes('src/**, docs/*.md'))
+    assert.ok(sched.includes(htmlEscape(t('bot.breakerHelp'))))
+    assert.match(sched, /data-bot="schedGate" data-bid="21"/)
+    assert.ok(sched.includes(htmlEscape(t('bot.lastChecked', {time: botTime(BOT_NOW - 300000)}))))
+    assert.ok(sched.includes(htmlEscape(t('bot.dutyResult', {result: t('bot.schedResult.none')}))))
+    assert.doesNotMatch(tasks + settings + sched, /bot\.\w+/)
+    if (id === 'en') assert.equal(HAN.test(duty + cards + mh + tasks + settings + sched), false, 'English Bot 2.0 views contain no Han')
+  }
+  setLangValue('zh')
+  const zh = botDutyBarHtml(bot2Fixtures()[0]) + botProposalCardsHtml(bot2Fixtures()[0]) + botMemoryHistoryHtml(1, BOT2_HISTORY) + botPageSchedulesHtml(bot2Fixtures()[0])
+  for (const text of ['值班回执', '立即检查', '先提议后运行', '同意并运行', '忽略', '历史版本', '恢复此版本', '来源已失效', '已熔断']) assert.ok(zh.includes(text), text)
+  setLangValue('en')
+  const en = botDutyBarHtml(bot2Fixtures()[0]) + botProposalCardsHtml(bot2Fixtures()[0]) + botMemoryHistoryHtml(1, BOT2_HISTORY) + botPageSchedulesHtml(bot2Fixtures()[0])
+  for (const text of ['Change watch', 'Check now', 'Propose first', 'Approve &amp; run', 'Dismiss', 'Version history', 'Restore', 'Source unavailable', 'Circuit breaker']) assert.ok(en.includes(text), text)
+})
+
+test('Bot 2.0 page schedule form sends path rules and propose mode, trims text and resets after success', async ctx => {
+  ctx.after(() => setLangValue('en'))
+  setLangValue('en')
+  const h = botHarness({botScheduleAdd: msg => ({id: 30, schedule: msg})})
+  await h.ui.load()
+  const empty = fakePageScheduleForm(1, {rule: '   '})
+  assert.equal(await h.ui.submit(empty), false)
+  assert.equal(empty.fields['[role=alert]'].textContent, t('bot.ruleRequired'))
+  assert.equal(h.ops().includes('botScheduleAdd'), false)
+  const form = fakePageScheduleForm(1, {label: ' Morning ', rule: ' every 15m ', timezone: ' Asia/Shanghai ', gate: true, paths: ' src/**\n*.md ', propose: 'propose', enabled: false})
+  assert.equal(await h.ui.submit(form), true)
+  assert.deepEqual(h.calls.find(c => c.op === 'botScheduleAdd'),
+    {op: 'botScheduleAdd', bot: 1, label: 'Morning', rule: 'every 15m', timezone: 'Asia/Shanghai', enabled: false, gate: 'workdir_changed', paths: ' src/**\n*.md ', propose: 'propose'})
+  for (const n of ['label', 'rule', 'timezone', 'paths']) assert.equal(form.fields['[name=' + n + ']'].value, '', n + ' resets after success')
+  assert.equal(form.fields['[name=enabled]'].checked, true)
+  assert.equal(form.fields['[name=gate]'].checked, false)
+  assert.equal(form.fields['[name=propose]'].value, 'auto')
+  assert.ok(h.told.includes(t('bot.schedAdded')))
+  assert.equal(h.ops().at(-1), 'botState')
+  // 后端的校验错误留在表单里，不清空草稿；默认 auto 提议模式随请求发送。
+  const bad = botHarness({botScheduleAdd: () => { throw Error('路径过滤规则无效') }})
+  await bad.ui.load()
+  const f2 = fakePageScheduleForm(1, {rule: 'every 5m', gate: true, paths: '../x'})
+  assert.equal(await bad.ui.submit(f2), false)
+  assert.equal(f2.fields['[role=alert]'].textContent, 'Invalid path filter rule.')
+  assert.equal(f2.fields['[name=paths]'].value, '../x')
+  assert.deepEqual(bad.calls.find(c => c.op === 'botScheduleAdd'), {op: 'botScheduleAdd', bot: 1, label: '', rule: 'every 5m', timezone: '', enabled: true, gate: 'workdir_changed', paths: '../x', propose: 'auto'})
+})
+
+test('Bot 2.0 actions wire duty checks, proposal approval/dismiss and note history with restore', async ctx => {
+  ctx.after(() => setLangValue('en'))
+  setLangValue('en')
+  const h = botHarness({
+    botCheckNow: () => ({schedules: []}),
+    botProposalStart: () => ({status: 'running'}),
+    botProposalDismiss: () => ({schedule: {}}),
+    botMemoryHistory: () => ({versions: [{at: 5, run: null, stale: false, title: '', text: 'old <memo>'}]}),
+    botMemoryRestore: () => ({memory: 'restored <text>'}),
+  })
+  await h.ui.load()
+  assert.equal(h.ui.view(1).history, null, 'history loads lazily')
+  assert.equal(await h.ui.click({dataset: {bot: 'checkNow', bid: '1'}}), true)
+  assert.deepEqual(h.calls.find(c => c.op === 'botCheckNow'), {op: 'botCheckNow', id: 1})
+  assert.ok(h.told.includes(t('bot.checkDone')))
+  await h.ui.click({dataset: {bot: 'proposalStart', bid: '1', schedule: '21'}})
+  assert.deepEqual(h.calls.find(c => c.op === 'botProposalStart'), {op: 'botProposalStart', id: 1, schedule: 21})
+  assert.ok(h.told.includes(t('bot.proposalStarted')))
+  await h.ui.click({dataset: {bot: 'proposalDismiss', bid: '1', schedule: '21'}})
+  assert.deepEqual(h.calls.find(c => c.op === 'botProposalDismiss'), {op: 'botProposalDismiss', id: 1, schedule: 21})
+  assert.ok(h.told.includes(t('bot.proposalDismissed')))
+  assert.equal(await h.ui.click({dataset: {bot: 'memoryRestore', bid: '1', at: '5'}}), true)
+  assert.deepEqual(h.calls.find(c => c.op === 'botMemoryRestore'), {op: 'botMemoryRestore', id: 1, at: 5})
+  assert.ok(h.told.includes(t('bot.memoryRestored')))
+  const seq = h.ops().join(',')
+  assert.match(seq, /botMemoryRestore,botState,botMemoryHistory/, 'restore refreshes the bot and reloads history')
+  const entry = await h.ui.loadHistory(1)
+  assert.equal(entry.loading, false)
+  assert.deepEqual(entry.versions.map(v => v.text), ['old <memo>'])
+  assert.deepEqual(h.ui.view(1).history, entry)
+  const before = h.ops().filter(op => op === 'botMemoryHistory').length
+  await h.ui.loadHistory(1)
+  assert.equal(h.ops().filter(op => op === 'botMemoryHistory').length, before, 'cached history is not refetched')
+  // 等待授权时使用不同的提示文案。
+  const waiting = botHarness({botProposalStart: () => ({status: 'awaiting_human'})})
+  await waiting.ui.load()
+  await waiting.ui.click({dataset: {bot: 'proposalStart', bid: '1', schedule: '21'}})
+  assert.ok(waiting.told.includes(t('bot.proposalWaiting')))
+  // 历史读取失败会缓存在 view 中并显示错误，不抛出。
+  const failing = botHarness({botMemoryHistory: () => { throw Error('offline <oops>') }})
+  await failing.ui.load()
+  const failed = await failing.ui.loadHistory(1)
+  assert.equal(failed.loading, false)
+  assert.ok(failed.error.includes('offline <oops>'))
+  assert.deepEqual(failing.ui.view(1).history, failed)
+})
+
+function bot3ItemsFixture() {
+  return [
+    {id: 1, bot: 1, status: 'planned', title: 'Plan <task>', note: 'Note <p>', done_means: 'Criteria <d>', checks: [{type: 'path_exists', path: 'a.txt'}], paused: 0, project: 7, task: 12, updated: 100},
+    {id: 2, bot: 1, status: 'needs_you', title: 'Accept <goal>', note: '', done_means: '', checks: [{type: 'git_clean'}], paused: 0, project: null, task: null, updated: 200,
+      question: {kind: 'accept', text: 'All checks passed <ok>?', options: ['Continue <opt>', 'Stop'], checks: [{type: 'git_clean', pass: true, detail: 'clean <git>'}]},
+      review: {verdict: 'done', evidence: ['Proof <1>'], lesson: 'Keep <les>', next: {title: 'Follow <next>', brief: 'Details <brief>'}}},
+    {id: 3, bot: 1, status: 'working', title: 'Work <active>', note: '', done_means: '', checks: [], paused: 1, updated: 150},
+    {id: 4, bot: 1, status: 'waiting', title: 'Wait <hold>', note: '', done_means: '', checks: [], paused: 0, updated: 120},
+    {id: 5, bot: 1, status: 'done', title: 'Done 1', updated: 50},
+    {id: 6, bot: 1, status: 'done', title: 'Done 2', updated: 60},
+    {id: 7, bot: 1, status: 'done', title: 'Done 3', updated: 70},
+    {id: 8, bot: 1, status: 'done', title: 'Done 4 old', updated: 40},
+    {id: 9, bot: 1, status: 'canceled', title: 'Canceled 1', updated: 55},
+    {id: 10, bot: 1, status: 'canceled', title: 'Canceled 2', updated: 65},
+    {id: 11, bot: 1, status: 'canceled', title: 'Canceled 3', updated: 75},
+    {id: 12, bot: 1, status: 'canceled', title: 'Canceled 4 old', updated: 35},
+  ]
+}
+
+test('Bot 3.0 work items, watch suggestions, pending lessons and autonomy rules render safely in both languages', ctx => {
+  ctx.after(() => setLangValue('en'))
+  const manyEvents = Array.from({length: 105}, (_, i) => ({
+    id: i + 1, bot: 1, item: 2, type: i ? 'review' : 'decision<x>', actor: i ? 'system' : 'bot<a>',
+    created: BOT_NOW - i * 1000, data: i ? {verdict: 'progress'} : {nested: {k: '<v>'}, reason: 'check<r>'},
+  }))
+  const itemEvents = new Map([['2', {loading: false, events: manyEvents, error: ''}]])
+  const watchData = {suggestions: [{key: 'wt:dirty:1', kind: 'worktree', title: 'Dirty <repo>', why: '2 files <changed>', ref: {label: 'app <main>', path: 'D:\\repo'}}]}
+  const botWithExtras = {
+    ...botFixtures()[0],
+    rules: {'run.continue': 'allow', 'notify.im': 'deny', 'ask.im': 'approve', 'agent.dispatch': 'approve', 'memory.lesson': 'allow', 'check.review': 'deny'},
+    pendingLessons: [{id: 50, run: 99, item: 2, type: 'lesson', data: {text: 'Prefer <tests>', run: 99, status: 'pending'}}],
+  }
+  const st = {
+    view: 'standalone', current: null, projects: [], settings: {lang: 'en', permission: 'ask'},
+    messages: [], summary: null, context: null,
+    thread: {id: 1, title: 'Daily', kind: 'bot', archived: 0, draft: '', pin: 0, workdir: 'D:\\work', access: {dir: 'D:\\work', mode: 'ask', decision: 'allow'}},
+    bot: {bot: 1, name: 'Daily', instructions: 'x', model: 'api-auto', paused: 0, workdir: 'D:\\work', role: '', memory: ''},
+  }
+  for (const {id} of LANGS) {
+    setLangValue(id)
+    const itemsHtml = botWorkItemsHtml(1, {items: bot3ItemsFixture()}, {itemEvents})
+    // 分组顺序：needs_you 置顶，其次 working、planned、waiting，最后折叠的 done/canceled（各最多 3 条）。
+    const pos = ['needs_you', 'working', 'planned', 'waiting'].map(g => itemsHtml.indexOf('data-group="' + g + '"'))
+    assert.ok(pos.every((v, i) => v >= 0 && (i === 0 || v > pos[i - 1])), 'active groups are ordered')
+    assert.ok(itemsHtml.includes('data-bot="itemPauseAll" data-bid="1" data-paused="1"'))
+    assert.ok(itemsHtml.includes('data-bot="itemPauseAll" data-bid="1" data-paused="0"'))
+    assert.ok(itemsHtml.includes('Done 3') && itemsHtml.includes('Done 2') && itemsHtml.includes('Done 1'))
+    assert.equal(itemsHtml.includes('Done 4 old'), false, 'at most 3 recent done items shown')
+    assert.ok(itemsHtml.includes('Canceled 3') && itemsHtml.includes('Canceled 2') && itemsHtml.includes('Canceled 1'))
+    assert.equal(itemsHtml.includes('Canceled 4 old'), false, 'at most 3 recent canceled items shown')
+    assert.ok(itemsHtml.includes(htmlEscape(t('bot.itemsClosedHeading', {done: 4, canceled: 4}))))
+    assert.ok(itemsHtml.includes(htmlEscape(t('bot.itemProject', {id: 7}))) && itemsHtml.includes(htmlEscape(t('bot.itemTask', {id: 12}))))
+    assert.ok(itemsHtml.includes(htmlEscape(t('bot.itemChecksCount', {count: 1}))))
+    assert.ok(itemsHtml.includes(htmlEscape(t('bot.itemChecksResult', {passed: 1, total: 1}))))
+    assert.match(itemsHtml, /data-bot="itemAccept" data-bid="1" data-item="2"/)
+    assert.match(itemsHtml, /data-bot="itemOption" data-bid="1" data-item="2" data-answer="Continue &lt;opt&gt;"/)
+    assert.match(itemsHtml, /data-bot-form="itemAnswer" data-bid="1" data-item="2"/)
+    assert.match(itemsHtml, /<textarea name="answer"[^>]*maxlength="2000"/)
+    assert.match(itemsHtml, /data-bot="itemRun" data-bid="1" data-item="1"/)
+    assert.match(itemsHtml, /data-bot="itemPause" data-bid="1" data-item="3" data-paused="1"/)
+    assert.match(itemsHtml, /data-bot="itemClose" data-bid="1" data-item="1"/)
+    assert.match(itemsHtml, /data-bot="itemReopen" data-bid="1" data-item="7"/)
+    assert.match(itemsHtml, /data-bot="itemEvents" data-bid="1" data-item="2"/)
+    // 转义、review、事件时间线上限 ≤100 及对象 JSON 摘要。
+    assert.equal((itemsHtml.match(/<div class="bot-event-head">/g) || []).length, 100, 'events capped at 100')
+    assert.ok(itemsHtml.includes('decision&lt;x&gt;') && itemsHtml.includes('bot&lt;a&gt;') && itemsHtml.includes('{&quot;k&quot;:&quot;&lt;v&gt;&quot;}'))
+    assert.ok(itemsHtml.includes('Note &lt;p&gt;') && itemsHtml.includes('Criteria &lt;d&gt;'))
+    assert.ok(itemsHtml.includes('Proof &lt;1&gt;') && itemsHtml.includes('Keep &lt;les&gt;') && itemsHtml.includes('Follow &lt;next&gt;') && itemsHtml.includes('Details &lt;brief&gt;'))
+    for (const raw of ['<task>', '<goal>', '<p>', '<d>', '<ok>', '<opt>', '<git>', '<1>', '<les>', '<next>', '<brief>', '<x>', '<a>', '<v>', '<r>']) {
+      assert.equal(itemsHtml.includes(raw), false, 'escaped: ' + raw)
+    }
+
+    const watchHtml = botWatchHtml(1, watchData)
+    assert.match(watchHtml, /data-bot="watchScan" data-bid="1"/)
+    assert.ok(watchHtml.includes('Dirty &lt;repo&gt;') && watchHtml.includes('2 files &lt;changed&gt;') && watchHtml.includes('app &lt;main&gt;'))
+    assert.match(watchHtml, /data-bot="watchCreate" data-bid="1" data-watch-key="wt:dirty:1"/)
+    assert.match(watchHtml, /data-bot="watchDismiss" data-bid="1" data-watch-key="wt:dirty:1"/)
+    assert.equal(watchHtml.includes('<repo>') || watchHtml.includes('<changed>') || watchHtml.includes('<main>'), false)
+    assert.doesNotMatch(botWatchHtml(1, {suggestions: []}), /bot-watch-list/, 'empty watch list is hidden')
+
+    const lessonsHtml = botLessonsHtml(botWithExtras)
+    assert.ok(lessonsHtml.includes('Prefer &lt;tests&gt;') && lessonsHtml.includes(htmlEscape(t('bot.memoryFromRun', {id: 99}))))
+    assert.match(lessonsHtml, /data-bot="lessonAccept" data-bid="1" data-run="99"/)
+    assert.match(lessonsHtml, /data-bot="lessonDismiss" data-bid="1" data-run="99"/)
+    assert.equal(lessonsHtml.includes('<tests>'), false)
+    assert.equal(botLessonsHtml({...botWithExtras, pendingLessons: []}), '', 'empty pendingLessons section is hidden')
+
+    const rulesHtml = botRulesFormHtml(1, botWithExtras)
+    assert.equal(BOT_RULE_ACTIONS.length, 6)
+    for (const act of BOT_RULE_ACTIONS) {
+      assert.ok(rulesHtml.includes('name="' + act + '"'), act)
+    }
+    assert.match(rulesHtml, /name="run\.continue"><option value="allow" selected>/)
+    assert.match(rulesHtml, /name="notify\.im"><option value="allow">[^<]*<\/option><option value="approve">[^<]*<\/option><option value="deny" selected>/)
+    assert.ok(rulesHtml.includes(htmlEscape(t('bot.rulesHint'))))
+
+    const pageTasks = botPageHtml(st, 'tasks', {runs: []}, {bots: [botWithExtras], items: {items: bot3ItemsFixture()}, itemEvents, watch: watchData})
+    const pageSettings = botPageHtml(st, 'settings', {runs: []}, {bots: [botWithExtras]})
+    assert.ok(pageTasks.includes('data-bot-items="1"') && pageTasks.includes('data-bot-watch="1"') && pageTasks.includes('data-bot-lessons="1"'))
+    assert.ok(pageSettings.includes('data-bot-form="rules"'))
+    assert.doesNotMatch(pageSettings, /data-bot-form="watch"/, 'no watch directory config form in settings')
+    const all = itemsHtml + watchHtml + lessonsHtml + rulesHtml + pageTasks + pageSettings
+    assert.doesNotMatch(all, /bot\.\w+/, 'no raw i18n keys')
+    if (id === 'en') assert.equal(HAN.test(all), false, 'English Bot 3.0 views contain no Han')
+  }
+  setLangValue('en')
+})
+
+test('Bot 3.0 actions wire botItems, work item controls, watch, lessons and autonomy rules', async ctx => {
+  ctx.after(() => setLangValue('en'))
+  setLangValue('en')
+  const calls = [], told = [], refreshed = []
+  const rpc = async msg => {
+    calls.push(msg)
+    if (msg.op === 'botState') return {bots: [{...botFixtures()[0], rules: {'run.continue': 'approve'}, pendingLessons: [{id: 1, run: 42, data: {text: 'Tip', run: 42, status: 'pending'}}]}]}
+    if (msg.op === 'botRuns') return {runs: []}
+    if (msg.op === 'botItems') return {items: [{id: 10, bot: 1, status: 'needs_you', title: 'T', paused: 0}]}
+    if (msg.op === 'botItem') return {item: {id: 10, bot: 1, status: 'needs_you', title: 'T'}, events: [{id: 1, type: 'ask', actor: 'system', created: BOT_NOW, data: {q: 'ok'}}]}
+    if (msg.op === 'botWatch') return {suggestions: [{key: 'k1', title: 'Fix dirty', why: 'Uncommitted files', ref: {label: 'repo'}}]}
+    if (msg.op === 'botLessonAccept') return {status: 'accepted', memory: 'Updated memo'}
+    return {ok: true}
+  }
+  const ui = botActions({rpc, tell: m => told.push(m), ask: async () => true, dialog: () => null, refresh: async id => refreshed.push(id), pageBot: () => 1})
+  await ui.load()
+  assert.ok(calls.some(c => c.op === 'botItems' && c.bot === 1), 'load fetches botItems for active Bot page')
+  assert.equal(ui.itemsOf(1).items.length, 1)
+
+  await ui.click({dataset: {bot: 'itemRun', bid: '1', item: '10'}})
+  assert.deepEqual(calls.find(c => c.op === 'botItemRun'), {op: 'botItemRun', id: 10})
+  await ui.click({dataset: {bot: 'itemOption', bid: '1', item: '10', answer: 'Option A'}})
+  assert.deepEqual(calls.find(c => c.op === 'botItemAnswer'), {op: 'botItemAnswer', id: 10, answer: 'Option A'})
+
+  const ansFields = {'[name=answer]': {value: '   '}, '[role=alert]': {textContent: '', hidden: true}, '[type=submit]': {textContent: 'Send', disabled: false}}
+  const ansForm = {dataset: {botForm: 'itemAnswer', bid: '1', item: '10'}, querySelector: sel => ansFields[sel] || null}
+  assert.equal(await ui.submit(ansForm), false)
+  assert.equal(ansFields['[role=alert]'].textContent, t('bot.itemAnswerEmpty'))
+  ansFields['[name=answer]'].value = 'x'.repeat(2001)
+  assert.equal(await ui.submit(ansForm), false)
+  assert.equal(ansFields['[role=alert]'].textContent, t('bot.itemAnswerTooLong'))
+  ansFields['[name=answer]'].value = 'Custom reply'
+  assert.equal(await ui.submit(ansForm), true)
+  assert.deepEqual(calls.filter(c => c.op === 'botItemAnswer').at(-1), {op: 'botItemAnswer', id: 10, answer: 'Custom reply'})
+  assert.equal(ansFields['[name=answer]'].value, '')
+
+  await ui.click({dataset: {bot: 'itemAccept', bid: '1', item: '10'}})
+  assert.deepEqual(calls.find(c => c.op === 'botItemAccept'), {op: 'botItemAccept', id: 10})
+  await ui.click({dataset: {bot: 'itemPause', bid: '1', item: '10', paused: '0'}})
+  assert.deepEqual(calls.find(c => c.op === 'botItemPause' && c.id === 10), {op: 'botItemPause', id: 10, paused: true})
+  await ui.click({dataset: {bot: 'itemPauseAll', bid: '1', paused: '1'}})
+  assert.deepEqual(calls.find(c => c.op === 'botItemPause' && c.bot === 1), {op: 'botItemPause', bot: 1, paused: true})
+  await ui.click({dataset: {bot: 'itemClose', bid: '1', item: '10'}})
+  assert.deepEqual(calls.find(c => c.op === 'botItemClose'), {op: 'botItemClose', id: 10})
+  await ui.click({dataset: {bot: 'itemReopen', bid: '1', item: '10'}})
+  assert.deepEqual(calls.find(c => c.op === 'botItemReopen'), {op: 'botItemReopen', id: 10})
+  await ui.click({dataset: {bot: 'itemEvents', bid: '1', item: '10'}})
+  assert.deepEqual(calls.find(c => c.op === 'botItem'), {op: 'botItem', id: 10})
+  assert.equal(ui.view(1).itemEvents.get('10').events.length, 1)
+
+  await ui.click({dataset: {bot: 'watchScan', bid: '1'}})
+  assert.deepEqual(calls.find(c => c.op === 'botWatch'), {op: 'botWatch', bot: 1})
+  assert.equal(ui.watchOf(1).suggestions.length, 1)
+  await ui.click({dataset: {bot: 'watchCreate', bid: '1', watchKey: 'k1'}})
+  assert.deepEqual(calls.find(c => c.op === 'botItemCreate'), {op: 'botItemCreate', bot: 1, title: 'Fix dirty', note: 'Uncommitted files'})
+  await ui.click({dataset: {bot: 'watchDismiss', bid: '1', watchKey: 'k2'}})
+  assert.deepEqual(calls.find(c => c.op === 'botWatchDismiss'), {op: 'botWatchDismiss', bot: 1, key: 'k2'})
+
+  await ui.click({dataset: {bot: 'lessonAccept', bid: '1', run: '42'}})
+  assert.deepEqual(calls.find(c => c.op === 'botLessonAccept'), {op: 'botLessonAccept', bot: 1, run: 42})
+  await ui.click({dataset: {bot: 'lessonDismiss', bid: '1', run: '42'}})
+  assert.deepEqual(calls.find(c => c.op === 'botLessonDismiss'), {op: 'botLessonDismiss', bot: 1, run: 42})
+
+  const ruleFields = Object.fromEntries(BOT_RULE_ACTIONS.map(a => ['[name="' + a + '"]', {value: a === 'run.continue' ? 'allow' : 'approve'}]))
+  ruleFields['[role=alert]'] = {textContent: '', hidden: true}
+  ruleFields['[type=submit]'] = {textContent: 'Save', disabled: false}
+  const rulesForm = {dataset: {botForm: 'rules', bid: '1'}, querySelector: sel => ruleFields[sel] || null}
+  assert.equal(await ui.submit(rulesForm), true)
+  assert.deepEqual(calls.find(c => c.op === 'botRulesUpdate'), {
+    op: 'botRulesUpdate', bot: 1,
+    rules: {'run.continue': 'allow', 'notify.im': 'approve', 'ask.im': 'approve', 'agent.dispatch': 'approve', 'memory.lesson': 'approve', 'check.review': 'approve'},
+  })
+
+  // 静态结构与 CSS 检查。
+  const raw = readFileSync(join(here, 'public/app.js'), 'utf8')
+  const block = raw.slice(raw.indexOf('// ===== 常驻 Bot'), raw.indexOf('// ===== 桌面操控'))
+  for (const op of ['botItems', 'botItem', 'botItemCreate', 'botItemRun', 'botItemAnswer', 'botItemAccept', 'botItemClose', 'botItemReopen', 'botItemPause', 'botRulesUpdate', 'botLessonAccept', 'botLessonDismiss', 'botWatch', 'botWatchDismiss']) {
+    assert.ok(block.includes("op:'" + op + "'"), op + ' lives inside Bot block')
+  }
+  const css = readFileSync(join(here, 'public/style.css'), 'utf8')
+  for (const cls of ['.bot-items', '.bot-watch', '.bot-lessons', 'form.bot-rules', '.bot-item-events', '.bot-rules-grid']) {
+    assert.ok(css.includes(cls), cls)
+  }
+})
+
+// ---- 10. Bot 3.1 (v0.19): work-item forms, presets, IM notification channel and activity report ----
+
+const v019Templates = () => [
+  {name: '改文档', kind: 'task', done_means: '文档已更新并通过检查', checks: [{type: 'path_changed', path: 'README.md'}], budget: {chainMax: 3, autoDailyMax: 6}, source: 'builtin'},
+  {name: 'My <tpl>', kind: 'goal', done_means: 'Done when <ok>', checks: [{type: 'git_clean'}, {type: 'file_contains', path: 'a.txt', text: 'ok'}], budget: {autoDailyMax: 4}, source: 'custom'},
+]
+
+function fakeItemForm(values = {}, dataset = {}) {
+  const fields = {
+    title: {value: values.title ?? ''}, note: {value: values.note ?? ''},
+    done_means: {value: values.done_means ?? ''}, kind: {value: values.kind ?? 'task'},
+    checks: {value: values.checks ?? ''}, budget: {value: values.budget ?? ''},
+    preset: {value: values.preset ?? ''},
+    '[data-item-error]': {textContent: '', hidden: true}, '[role=alert]': {textContent: '', hidden: true},
+    '[type=submit]': {textContent: 'Save', disabled: false},
+  }
+  const alias = sel => { const m = /^\[name="?([^"\]]+)"?\]$/.exec(sel); return m ? (fields[m[1]] ?? fields[sel]) : fields[sel] }
+  const proxy = new Proxy(fields, {get: (o, k) => typeof k === 'string' && k.startsWith('[name=') ? (o[k.slice(6, -1).replace(/"/g, '')] ?? o[k]) : o[k]})
+  return {dataset: {botForm: 'item', bid: '1', ...dataset}, fields: proxy, querySelector: sel => alias(sel) || null}
+}
+
+function fakeNotifyForm(values = {}) {
+  const fields = {
+    '[name=provider]': {value: values.provider ?? 'feishu'}, '[name=name]': {value: values.name ?? ''},
+    '[name=url]': {value: values.url ?? ''}, '[name=secret]': {value: values.secret ?? ''},
+    '[name=enabled]': {checked: values.enabled ?? true},
+    '[role=alert]': {textContent: '', hidden: true},
+    '[type=submit]': {textContent: 'Save', disabled: false},
+  }
+  // the form code reads [name="x"]; bare-name keys and bare [role=alert] stay valid.
+  // (attached lazily: `fields` is in scope by the time querySelector is first called)
+  const alias = sel => { const m = /^\[name="?([^"\]]+)"?\]$/.exec(sel); return m ? fields[sel] || fields['[name=' + m[1] + ']'] : fields[sel] }
+  return {dataset: {botForm: 'notify', bid: String(values.bid ?? 1)}, fields, querySelector: sel => alias(sel) || null}
+}
+
+function v019Harness(handlers = {}, opts = {}) {
+  const calls = [], told = [], refreshed = [], timers = []
+  const bots = handlers.bots || botFixtures()
+  const rpc = async msg => {
+    calls.push(msg)
+    if (handlers[msg.op]) return handlers[msg.op](msg)
+    if (msg.op === 'botState') return {bots}
+    if (msg.op === 'botRuns') return {runs: []}
+    if (msg.op === 'botItems') return {items: handlers.items ?? []}
+    throw Error('unexpected ' + msg.op)
+  }
+  const ui = botActions({rpc, tell: m => told.push(m), ask: async () => true, dialog: () => null, refresh: async id => refreshed.push(id), pageBot: () => 1,
+    timer: {set: (fn, ms) => { const x = {ms, cleared: false, fired: false}; x.fn = () => { x.fired = true; return fn() }; timers.push(x); return timers.length - 1 }, clear: i => { timers[i].cleared = true }},
+    ...opts})
+  return {ui, calls, told, refreshed, timers}
+}
+
+test('Bot 3.1 work-item form, presets, notify channel and report render safely in both languages', ctx => {
+  ctx.after(() => setLangValue('en'))
+  const templates = v019Templates()
+  const bots = [
+    {...botFixtures()[0], rules: {'notify.im': 'approve'}, notify: {configured: true, provider: 'feishu', name: 'IM <name>', hasSecret: true, enabled: true, lastStatus: 'sent'}, templates},
+    {...botFixtures()[1], rules: {'notify.im': 'deny'}, notify: {configured: false, provider: null, name: '', hasSecret: false, enabled: false, lastStatus: null}, templates},
+  ]
+  const items = [
+    {id: 10, bot: 1, status: 'needs_you', title: 'Item <x>', note: 'n', done_means: 'd', checks: [{type: 'git_clean'}], budget: {autoDailyMax: 2}, paused: 0},
+    {id: 11, bot: 1, status: 'working', title: 'Busy', paused: 0, checks: []},
+  ]
+  const report = {
+    window: {from: BOT_NOW - 7 * 86400000, to: BOT_NOW},
+    runs: {total: 3, ok: 2, failed: 1}, items: {done: 1, needsYou: 1}, decisions: 4, budgetEvents: 2,
+    lessons: {accepted: 1, pending: 2, dismissed: 3}, asks: 5, activeItems: 6, topItems: [{item: 'Item <x>', runs: 2}], skipped: 7, truncated: true,
+  }
+  for (const {id} of LANGS) {
+    setLangValue(id)
+    const chat = {view: 'standalone', current: null, projects: [], settings: {lang: id, permission: 'ask'}, messages: [], summary: null, context: null,
+      thread: {id: 1, title: 'Daily', kind: 'bot', workdir: 'D:\\w', access: null}, bot: null}
+    const pageTasks = botPageHtml(chat, 'tasks', {runs: []}, {
+      bots, busy: new Set(), templates, items: {items}, notifyRule: 'approve', notifyConfigured: true,
+      notifyMessages: new Map([['item:1:10', {text: 'Sent ok'}]]), report: {days: 7, report, open: true}, editor: 10,
+    })
+    const denyChat = {...chat, thread: {...chat.thread, id: 2, title: 'Watcher'}}
+    const denyItems = {...items, items: items.map(x => ({...x, bot: 2}))}
+    const pageDeny = botPageHtml(denyChat, 'tasks', {runs: []}, {bots, busy: new Set(), templates, items: denyItems})
+    const pageSettings = botPageHtml(chat, 'settings', {runs: []}, {bots, busy: new Set()})
+    // 新建表单：标题必填，检查 textarea 与提示、类型/优先级、预设下拉；编辑态表单带 data-item。
+    assert.ok(pageTasks.includes('data-bot-form="item"') && pageTasks.includes('data-key="item-new-1"'))
+    assert.ok(pageTasks.includes('data-key="item-edit-10"'), 'edit form for the edited item')
+    assert.match(pageTasks, /<textarea name="checks"/)
+    assert.ok(pageTasks.includes(htmlEscape(t('bot.itemChecksHint'))))
+    for (const k of ['task', 'goal']) assert.ok(pageTasks.includes('>' + htmlEscape(t('bot.itemKind.' + k)) + '</option>'))
+    // 预设：内置 + 自定义选项，管理区只列出可删除的自定义预设。
+    assert.ok(pageTasks.includes('<option value="改文档">改文档</option>') && pageTasks.includes('<option value="My &lt;tpl&gt;">My &lt;tpl&gt;</option>'))
+    assert.ok(pageTasks.includes('data-bot="tplRemove"') && pageTasks.includes('data-bot-templates="1"'))
+    assert.equal(pageTasks.includes('data-tpl="改文档"'), false, 'built-in presets cannot be removed')
+    assert.ok(pageTasks.includes('data-tpl="My &lt;tpl&gt;"') && pageTasks.includes('data-bot="tplSave"'), 'custom preset row with remove, and save-as-preset on the new form')
+    assert.ok(pageTasks.includes('data-bot-templates="1"><h4>' + htmlEscape(t('bot.tplManage'))))
+    // 手动发送通知按钮：needs_you + approve + 已配置才出现；deny 规则下不出现。
+    assert.ok(pageTasks.includes('data-bot="itemNotify"') && pageTasks.includes('data-item="10"'))
+    assert.ok(pageDeny.includes('data-item="10"'), 'deny bot renders the same items')
+    assert.equal(pageDeny.includes('data-bot="itemNotify"'), false, 'no manual notify when rule is deny')
+    assert.equal(pageTasks.includes('data-bot="itemEdit"'), true)
+    // 通知渠道表单：不回填链接与密钥，显示状态行与测试/移除按钮。
+    assert.ok(pageSettings.includes('data-bot-form="notify"') && pageSettings.includes('name="provider"'))
+    for (const p of ['feishu', 'dingtalk', 'wecom']) assert.ok(pageSettings.includes('<option value="' + p + '"'))
+    const notifyHtml = pageSettings.slice(pageSettings.indexOf('data-bot-form="notify"'))
+    assert.match(notifyHtml, /<input name="url" maxlength="2000" autocomplete="off" placeholder=/)
+    assert.match(notifyHtml, /<input type="password" name="secret"[^>]*placeholder=/)
+    assert.equal(/name="(url|secret)"[^>]*value=/.test(notifyHtml), false, 'url and secret are never prefilled')
+    assert.ok(pageSettings.includes(htmlEscape(t('bot.notifyState.secret'))))
+    assert.ok(pageSettings.includes(htmlEscape(t('bot.notifyState.last', {status: t('bot.notifyState.sent')}))), 'last send status is localized')
+    assert.ok(pageSettings.includes('data-bot="notifyTest"') && pageSettings.includes('data-bot="notifyRemove"'))
+    // 周报：只展示 digest 字段，不出现成功率；截断时显示部分数据标记；顶部与活跃工作项。
+    assert.ok(pageTasks.includes('data-bot-report="1"') && pageTasks.includes('data-bot="reportDays"'))
+    assert.ok(pageTasks.includes(htmlEscape(t('bot.reportPartial'))) && pageTasks.includes(htmlEscape(t('bot.reportTruncatedNote'))))
+    assert.ok(pageTasks.includes(htmlEscape(t('bot.reportRunsValue', {total: 3, ok: 2, failed: 1}))))
+    assert.ok(pageTasks.includes(htmlEscape(t('bot.reportTopLine', {item: 'Item <x>', runs: 2}))))
+    assert.equal(/success rate|成功率/i.test(pageTasks), false, 'no success rate')
+    // 错误/空周报
+    const errPage = botPageHtml(chat, 'tasks', {runs: []}, {bots, busy: new Set(), templates, report: {days: 30, report: {ok: false, reason: 'bad_window'}, open: false}})
+    assert.ok(errPage.includes(htmlEscape(t('bot.reportFailed', {reason: t('bot.report.reason.bad_window')}))))
+    const all = pageTasks + pageDeny + pageSettings + errPage
+    assert.doesNotMatch(all, /bot\.\w+/, 'no raw i18n keys')
+    assert.equal(all.includes('<x>') || all.includes('<tpl>') || all.includes('<name>'), false, 'all user text escaped')
+    if (id === 'en') assert.equal(HAN.test(all.replace(/改文档/g, '')), false, 'English Bot 3.1 views contain no Han')
+  }
+  setLangValue('en')
+})
+
+test('Bot 3.1 actions: create/edit work items, presets and templates, notify settings, manual notify and report', async ctx => {
+  ctx.after(() => setLangValue('en'))
+  setLangValue('en')
+  const templates = v019Templates()
+  let templateCalls = []
+  const h = v019Harness({
+    bots: [
+      {...botFixtures()[0], rules: {'notify.im': 'approve'}, notify: {configured: false, provider: null, name: '', hasSecret: false, enabled: false, lastStatus: null}, templates},
+      {...botFixtures()[1], rules: {'notify.im': 'approve'}, notify: {configured: true, provider: 'wecom', name: 'IM', hasSecret: true, enabled: true, lastStatus: null}, templates},
+    ],
+    items: [{id: 10, bot: 1, status: 'needs_you', title: 'Old', note: 'n', done_means: 'd', kind: 'task', checks: [{type: 'git_clean'}], budget: {chainMax: 2, autoDailyMax: 3}, paused: 0}],
+    botItemCreate: msg => ({item: {id: 12, ...msg}}),
+    botItemUpdate: msg => ({item: {id: msg.id, ...msg.patch}}),
+    botItemRun: () => ({ok: true}),
+    botTemplatesUpdate: msg => { templateCalls.push(msg); return {ok: true, templates} },
+    botNotifySave: msg => ({ok: true, configured: true, hasSecret: true}),
+    botNotifyTest: () => ({ok: true, http: 200}),
+    botNotifyRemove: () => ({ok: true, configured: false}),
+    botNotifySend: msg => ({action: 'send', reason: 'ok'}),
+    botReport: msg => ({window: {from: BOT_NOW - msg.days * 86400000, to: BOT_NOW}, runs: {total: 1, ok: 1, failed: 0}, items: {done: 0, needsYou: 0}, decisions: 0, budgetEvents: 0, lessons: {accepted: 0, pending: 0, dismissed: 0}, asks: 0, activeItems: 1, topItems: [], skipped: 0, truncated: false}),
+  })
+  const {ui, calls, told} = h
+  await ui.load()
+  assert.deepEqual(ui.itemsOf(1).templates.map(x => x.name), ['改文档', 'My <tpl>'], 'per-Bot templates from botState reach the page even when botItems omits them')
+  assert.equal(ui.view(1).templates, undefined, 'botState templates are not a global list')
+
+  // --- new work item: validation keeps the draft and reports inline ---
+  const nf = fakeItemForm({title: '   '})
+  assert.equal(await ui.submit(nf), false)
+  assert.equal(nf.fields['[data-item-error]'].textContent, t('bot.itemTitleInvalid'))
+  assert.equal(calls.some(c => c.op === 'botItemCreate'), false)
+  nf.fields['[name=title]'].value = 'Fix <bug>'
+  nf.fields['[name=budget]'].value = '9'
+  assert.equal(await ui.submit(nf), false)
+  assert.equal(nf.fields['[data-item-error]'].textContent, t('bot.itemBudgetInvalid'))
+  nf.fields['[name=checks]'].value = 'path_exists'
+  nf.fields['[name=budget]'].value = '2'
+  assert.equal(await ui.submit(nf), false)
+  assert.equal(nf.fields['[data-item-error]'].textContent, t('bot.itemCheckPathRequired'))
+  nf.fields['[name=checks]'].value = 'file_contains\tnotes.txt'
+  assert.equal(await ui.submit(nf), false)
+  assert.equal(nf.fields['[data-item-error]'].textContent, t('bot.itemCheckTextRequired'))
+  nf.fields['[name=checks]'].value = Array.from({length: 6}, () => 'git_clean').join('\n')
+  assert.equal(await ui.submit(nf), false)
+  assert.equal(nf.fields['[data-item-error]'].textContent, t('bot.itemChecksTooMany'))
+  nf.fields['[name=note]'].value = 'x'.repeat(4001)
+  nf.fields['[name=checks]'].value = ''
+  assert.equal(await ui.submit(nf), false)
+  assert.equal(nf.fields['[data-item-error]'].textContent, t('bot.itemNoteTooLong'))
+  nf.fields['[name=note]'].value = '  Note  '
+  nf.fields['[name=done_means]'].value = 'x'.repeat(1001)
+  assert.equal(await ui.submit(nf), false)
+  assert.equal(nf.fields['[data-item-error]'].textContent, t('bot.itemDoneMeansTooLong'))
+  assert.equal(nf.fields['[name=title]'].value, 'Fix <bug>', 'draft stays in the form after validation errors')
+
+  nf.fields['[name=done_means]'].value = ' Tests pass '
+  nf.fields['[name=kind]'].value = 'goal'
+  nf.fields['[name=checks]'].value = 'git_clean\npath_changed\tREADME.md\nfile_contains\ta.txt\tok'
+  nf.fields['[name=budget]'].value = '4'
+  assert.equal(await ui.submit(nf), true)
+  assert.deepEqual(calls.find(c => c.op === 'botItemCreate'), {
+    op: 'botItemCreate', bot: 1, title: 'Fix <bug>', kind: 'goal', checks: [{type: 'git_clean'}, {type: 'path_changed', path: 'README.md'}, {type: 'file_contains', path: 'a.txt', text: 'ok'}],
+    note: 'Note', done_means: 'Tests pass', budget: {autoDailyMax: 4},
+  })
+  assert.equal(nf.fields['[name=title]'].value, '', 'form resets after create')
+  assert.equal(nf.fields['[name=checks]'].value, '')
+
+  // --- edit work item: only provided fields, merged budget, editor closes ---
+  await ui.click({dataset: {bot: 'itemEdit', bid: '1', item: '10'}})
+  assert.equal(ui.view(1).editor, '10')
+  assert.equal(ui.view(1).itemEditor.running, false)
+  const ef = fakeItemForm({title: ' New title ', note: 'n2', done_means: 'd2', kind: 'task', checks: 'git_clean', budget: '5'}, {item: '10', key: 'item-edit-10'})
+  assert.equal(await ui.submit(ef), true)
+  assert.deepEqual(calls.find(c => c.op === 'botItemUpdate'), {
+    op: 'botItemUpdate', id: 10, patch: {title: 'New title', note: 'n2', done_means: 'd2', kind: 'task', checks: [{type: 'git_clean'}], budget: {chainMax: 2, autoDailyMax: 5}},
+  })
+  assert.equal(ui.view(1).editor, null, 'editor closes after a successful save')
+  await ui.click({dataset: {bot: 'itemEdit', bid: '1', item: '10'}})
+  await ui.click({dataset: {bot: 'itemEditCancel', bid: '1'}})
+  assert.equal(ui.view(1).editor, null, 'cancel closes the editor')
+  // running item: edit is refused client-side
+  // running item: the server snapshot says working, so editing is refused with the inline note
+  const running = v019Harness({
+    bots: [{...botFixtures()[0], rules: {'notify.im': 'approve'}, notify: {configured: false, provider: null, name: '', hasSecret: false, enabled: false, lastStatus: null}, templates}],
+    items: [{id: 10, bot: 1, status: 'working', title: 'Old', checks: [], paused: 0}],
+  })
+  await running.ui.load()
+  await running.ui.click({dataset: {bot: 'itemEdit', bid: '1', item: '10'}})
+  assert.equal(running.ui.view(1).itemEditor.running, true)
+  const rf = fakeItemForm({title: 'X'}, {item: '10'})
+  assert.equal(await running.ui.submit(rf), false)
+  assert.equal(rf.fields['[data-item-error]'].textContent, t('bot.itemRunningEdit'))
+  await running.ui.click({dataset: {bot: 'itemEditCancel', bid: '1'}})
+
+  // --- presets: apply fills template fields, never the title ---
+  const pf = fakeItemForm({title: 'Keep me', note: 'Keep note', kind: 'task', preset: 'My <tpl>'})
+  // the global click listener passes the enclosing form as the 2nd argument
+  assert.equal(await ui.click({dataset: {bot: 'itemPresetApply', bid: '1', itemForm: 'new'}}, pf), true)
+  assert.equal(pf.fields['[name=title]'].value, 'Keep me')
+  assert.equal(pf.fields['[name=note]'].value, 'Keep note')
+  assert.equal(pf.fields['[name=kind]'].value, 'goal')
+  assert.equal(pf.fields['[name=done_means]'].value, 'Done when <ok>')
+  assert.equal(pf.fields['[name=checks]'].value, 'git_clean\nfile_contains\ta.txt\tok')
+  assert.equal(pf.fields['[name=budget]'].value, '4')
+  pf.fields['[name=preset]'].value = '改文档'
+  await ui.click({dataset: {bot: 'itemPresetApply', bid: '1', itemForm: 'new'}}, pf)
+  assert.equal(pf.fields['[name=title]'].value, 'Keep me', 'switching presets still keeps the title')
+  assert.equal(pf.fields['[name=kind]'].value, 'task')
+  assert.equal(pf.fields['[name=checks]'].value, 'path_changed\tREADME.md')
+  assert.equal(pf.fields['[name=budget]'].value, '6')
+
+  // --- save as preset: only custom presets are sent; name checks ---
+  const sf = fakeItemForm({title: 'T', done_means: 'Work done', checks: 'path_exists\tpackage.json', budget: '3', kind: 'task'})
+  assert.equal(await ui.click({dataset: {bot: 'tplSave', bid: '1', itemForm: 'new'}}, sf), false, 'without the in-page prompt dialog the save is cancelled')
+  assert.equal(templateCalls.length, 0)
+  sf.fields['[name=checks]'].value = 'path_exists'
+  assert.equal(await ui.click({dataset: {bot: 'tplSave', bid: '1', itemForm: 'new'}}, sf), false)
+  assert.equal(sf.fields['[data-item-error]'].textContent, t('bot.itemCheckPathRequired'), 'invalid fields are rejected before asking for a preset name')
+  sf.fields['[name=checks]'].value = 'path_exists\tpackage.json'
+
+  // --- remove custom preset only ---
+  const removeCall = calls.length
+  assert.equal(await ui.click({dataset: {bot: 'tplRemove', bid: '1', tpl: 'My <tpl>'}}), true)
+  assert.deepEqual(calls[removeCall], {op: 'botTemplatesUpdate', bot: 1, templates: []}, 'only custom presets are written back')
+  assert.equal(told.at(-1), t('bot.tplRemoved'))
+
+  // --- notify settings: url + secret sent once, inputs cleared, never prefilled ---
+  const nform = fakeNotifyForm({provider: 'dingtalk', name: ' IM ', url: ' https://oapi.dingtalk.com/robot/send?access_token=x ', secret: ' s3 ', enabled: true})
+  assert.equal(await ui.submit(nform), true)
+  assert.deepEqual(calls.find(c => c.op === 'botNotifySave'), {op: 'botNotifySave', bot: 1, provider: 'dingtalk', name: 'IM', url: 'https://oapi.dingtalk.com/robot/send?access_token=x', secret: 's3', enabled: true})
+  assert.equal(nform.fields['[name=url]'].value, '', 'url input is cleared after save')
+  assert.equal(nform.fields['[name=secret]'].value, '', 'secret input is cleared after save')
+  const keep = fakeNotifyForm({bid: 2, provider: 'wecom', name: 'IM', enabled: false})
+  assert.equal(await ui.submit(keep), true)
+  assert.deepEqual(calls.filter(c => c.op === 'botNotifySave').at(-1), {op: 'botNotifySave', bot: 2, provider: 'wecom', name: 'IM', url: '', secret: '', enabled: false}, 'blank url/secret keep the saved credentials')
+  const bad = fakeNotifyForm({name: ''})
+  assert.equal(await ui.submit(bad), false)
+  assert.equal(bad.fields['[role=alert]'].textContent, t('bot.notifyNameInvalid'))
+  const nourl = fakeNotifyForm({name: 'IM'})
+  assert.equal(await ui.submit(nourl), false)
+  assert.equal(nourl.fields['[role=alert]'].textContent, t('bot.notifyUrlRequired'))
+  assert.equal(await ui.click({dataset: {bot: 'notifyTest', bid: '1'}}), true)
+  assert.equal(ui.view(1).notifyTest.msg, t('bot.notifyTestOk', {http: 200}))
+  assert.equal(await ui.click({dataset: {bot: 'notifyRemove', bid: '1'}}), true)
+  assert.deepEqual(calls.find(c => c.op === 'botNotifyRemove'), {op: 'botNotifyRemove', bot: 1})
+
+  // --- manual send from needs_you card ---
+  assert.equal(await ui.click({dataset: {bot: 'itemNotify', bid: '1', item: '10', reason: 'needs_you'}}), true)
+  assert.deepEqual(calls.find(c => c.op === 'botNotifySend'), {op: 'botNotifySend', bot: 1, item: 10, reason: 'needs_you'})
+  assert.equal(ui.view(1).notifyMessages.get('item:1:10').text, t('bot.sendNotifyOk'))
+  const skipped = v019Harness({botNotifySend: () => ({action: 'skip', reason: 'cooldown'})})
+  await skipped.ui.load()
+  await skipped.ui.click({dataset: {bot: 'itemNotify', bid: '1', item: '10', reason: 'needs_you'}})
+  assert.equal(skipped.ui.view(1).notifyMessages.get('item:1:10').text, t('bot.sendNotifySkipped', {reason: t('bot.notifyReason.cooldown')}))
+  assert.equal(skipped.ui.view(1).notifyMessages.get('item:1:10').err, true)
+  const queued = v019Harness({botNotifySend: () => ({action: 'queue', reason: 'ok'})})
+  await queued.ui.load()
+  await queued.ui.click({dataset: {bot: 'itemNotify', bid: '1', item: '10', reason: 'needs_you'}})
+  assert.equal(queued.ui.view(1).notifyMessages.get('item:1:10').text, t('bot.sendNotifyQueued'))
+  assert.ok(!queued.ui.view(1).notifyMessages.get('item:1:10').err, 'queued is not an error')
+
+  // --- report: 7/30 day cache, errors inline, no success rate ---
+  assert.equal(await ui.click({dataset: {bot: 'reportDays', bid: '1', days: '30'}}), true)
+  const last = calls.filter(c => c.op === 'botReport')
+  assert.deepEqual(last.map(c => ({op: c.op, bot: c.bot, days: c.days})), [{op: 'botReport', bot: 1, days: 30}])
+  assert.equal(ui.view(1).report.days, 30)
+  assert.equal(ui.view(1).report.report.runs.total, 1)
+  await ui.click({dataset: {bot: 'reportDays', bid: '1', days: '30'}})
+  assert.equal(calls.filter(c => c.op === 'botReport').length, 1, 'cached window is not refetched')
+  await ui.click({dataset: {bot: 'reportDays', bid: '1', days: '7'}})
+  assert.equal(calls.filter(c => c.op === 'botReport').length, 2)
+  const failing = v019Harness({botReport: () => { throw Error('report failure') }})
+  await failing.ui.load()
+  await failing.ui.click({dataset: {bot: 'reportDays', bid: '1', days: '7'}})
+  assert.equal(failing.ui.view(1).report.report.error, 'report failure')
+  const badWin = v019Harness({botReport: () => ({ok: false, reason: 'bad_window'})})
+  await badWin.ui.load()
+  await badWin.ui.click({dataset: {bot: 'reportDays', bid: '1', days: '7'}})
+  assert.equal(badWin.ui.view(1).report.report.reason, 'bad_window')
+
+  // 静态结构与 CSS 检查。
+  const raw = readFileSync(join(here, 'public/app.js'), 'utf8')
+  const block = raw.slice(raw.indexOf('// ===== 常驻 Bot'), raw.indexOf('// ===== 桌面操控'))
+  for (const op of ['botItemUpdate', 'botTemplatesUpdate', 'botNotifySave', 'botNotifyTest', 'botNotifyRemove', 'botNotifySend', 'botReport']) {
+    assert.ok(block.includes("op:'" + op + "'"), op + ' lives inside Bot block')
+  }
+  assert.doesNotMatch(stripJsComments(raw), /(?<![.\w$])(confirm|alert|prompt)\s*\(/, 'no native dialogs')
+  const css = readFileSync(join(here, 'public/style.css'), 'utf8')
+  for (const cls of ['.bot-item-form', '.bot-item-new', '.bot-templates', '.bot-tpl-item', '.bot-notify', '.bot-report', '.bot-report-badge', '.bot-report-stats', '.bot-report-top', '.bot-item-tag']) assert.ok(css.includes(cls), cls)
+  assert.match(css, /@media\(max-width:760px\)\{[^}]*\.bot-report-stats/)
 })

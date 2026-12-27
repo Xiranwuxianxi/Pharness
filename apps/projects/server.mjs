@@ -5,8 +5,16 @@ import {execFile} from 'node:child_process'
 import {service} from './service.mjs'
 const initial=fileURLToPath(new URL('../../',import.meta.url))
 // Backend resources are required at startup, and are never added to the HTTP page whitelist.
-for(const name of ['assistants-process.mjs','assistants-acp.mjs','assistants-http.mjs'])readFileSync(new URL('./'+name,import.meta.url))
-const api=service(initial,process.env.PHARNESS_TEST_DB||undefined)
+for(const name of ['assistants-process.mjs','assistants-acp.mjs','assistants-http.mjs','evidence.mjs'])readFileSync(new URL('./'+name,import.meta.url))
+// 浏览器版不跑 Bot 15 秒调度循环，避免与桌面版重复执行同一条规则、调用本机助手。
+const api=service(initial,process.env.PHARNESS_TEST_DB||undefined,{botAuto:false})
+// 会运行 Bot、读写本机目录或修改 Bot 的命令只在桌面版可用；只读的 botState / botRuns / botRun 保留。
+const DESKTOP_ONLY=new Set(['ask','kbSuggest','kbPoll','botCreate','botUpdate','botDelete','botPause','botScheduleAdd','botScheduleUpdate',
+ 'botScheduleRemove','botRunNow','botTask','botRetry','botRunReview','botMemoryAppend','botMemoryHistory','botMemoryRestore',
+ 'botCheckNow','botProposalStart','botProposalDismiss','botTick',
+ 'botItemCreate','botItemUpdate','botItemRun','botItemAnswer','botItemAccept','botItemClose','botItemReopen','botItemPause',
+ 'botRulesUpdate','botLessonAccept','botLessonDismiss','botWatch','botWatchDismiss',
+ 'botNotifySave','botNotifyRemove','botNotifyTest','botNotifySend','botTemplatesUpdate'])
 // The page set is fixed and small, so read it once. Restart to pick up edits.
 const pages=new Map([['/','index.html','text/html'],['/style.css','style.css','text/css'],['/app.js','app.js','text/javascript'],
  ['/knowledge.js','knowledge.js','text/javascript'],['/i18n.js','i18n.js','text/javascript'],['/backend-en.js','backend-en.js','text/javascript'],
@@ -30,7 +38,7 @@ const server=createServer(async(req,res)=>{
    let body='';req.setEncoding('utf8')
    for await(const part of req){body+=part;if(body.length>8500000)throw Error('请求过大')}
    const msg=JSON.parse(body)
-   if(['ask','kbSuggest','kbPoll'].includes(msg.op)||String(msg.op).startsWith('model'))throw Error('调用本机助手请使用桌面版')
+   if(DESKTOP_ONLY.has(msg.op)||String(msg.op).startsWith('model'))throw Error('调用本机助手请使用桌面版')
    const result=await api.handle(msg)
    res.end(JSON.stringify({result:result??null}))
  }catch(e){res.end(JSON.stringify({error:e.message}))}

@@ -173,6 +173,8 @@ async function refresh(p=state.current?.id,keep=false,chat){
  schedulePoll()
  // 侧栏 Bot 入口与 Bot 会话头部的状态：限频预取，失败静默。
  if(!activeKb&&section!=='knowledge')botUi.prefetch()
+ // 进入 Bot 单页时任务列表随首次渲染拉取（轮询由 botUi.syncPoll 接管）。
+ if(!activeKb&&state.thread?.kind==='bot'&&!botUi.tasksOf(state.thread.id))botUi.loadTasks(state.thread.id)
  if(desktop&&!updateInitStarted&&!updateStopped){
   updateInitStarted=true
   if(document.visibilityState==='visible')loadUpdateStatus().then(syncUpdatePolling)
@@ -206,9 +208,9 @@ export function messages(st=state){
  const bodyText=m=>m.role==='pending'?t('chat.thinking',{name:assistantLabel(m.body)}):m.role==='error'?localize(m.body):localizeReplyNotice(m.body)
  return (st.messages||[]).map(m=>'<article class="msg '+(m.role==='user'?'me':'ai')+(m.role==='pending'?' waiting':m.role==='error'?' failed':'')+'" data-msg="'+escape(m.id)+'"><small class="msg-meta">'+escape(roleLabel(m.role))+' · '+fmt(m.created)+'</small><div class="msg-body">'+escape(bodyText(m))+'</div></article>').join('')||'<div class="empty">'+escape(t('chat.emptyLog'))+'</div>'
 }
-// 消息右键菜单：只有一个「从此处分叉」菜单项，复用 data-go="fork" 的点击分发。
+// 消息右键菜单：复制 + 从此处分叉，复用 data-go 的点击分发。Bot 会话不弹自定义菜单（保留原生）。
 export function msgMenuHtml(id){
- return '<div class="msg-menu" id="msg-menu" role="menu" aria-label="'+escape(t('chat.msgMenu'))+'"><button type="button" role="menuitem" data-go="fork" data-id="'+escape(id)+'">'+escape(t('chat.fork'))+'</button></div>'
+ return '<div class="msg-menu" id="msg-menu" role="menu" aria-label="'+escape(t('chat.msgMenu'))+'"><button type="button" role="menuitem" data-go="copy" data-id="'+escape(id)+'">'+escape(t('chat.copyMsg'))+'</button><button type="button" role="menuitem" data-go="fork" data-id="'+escape(id)+'">'+escape(t('chat.fork'))+'</button></div>'
 }
 function updateComposer(){
  if(!$('draft'))return
@@ -228,12 +230,16 @@ export function agentsButtonHtml(sel=selected){
  return btn('agents',label,'team','','',label+' · '+note)
 }
 // Bot 长会话（thread.kind==='bot'）在头部换成 Bot 标识、名称、状态与快捷操作；普通对话不变。
-export function thread(st=state){
+export function thread(st=state,embedded=false){
  const th=st.thread
  if(!th)return '<div class="blank">'+icon('chat')+'<h2>'+escape(q?t('chat.emptySearch'):t('chat.emptyNone'))+'</h2>'+btn(st.view==='standalone'?'newStandalone':'new',t('nav.newChat'),'plus','primary')+'</div>'
  const bot=th.kind==='bot'
- return '<div class="thread'+(bot?' bot-thread':'')+'"><header>'+(bot?botHeaderHtml(st,botUi.bots,botUi.busy):'<strong>'+escape(th.title)+'</strong>')+btn('pin',th.pin?t('chat.unpin'):t('chat.pin'))+btn('rename',t('chat.rename'))+btn('archive',t('chat.archive'))+btn('export',t('common.export'))+btn('delete',t('common.delete'),'','danger')+'</header><div id="log" role="log">'+messages(st)+'</div>'+
- (th.archived?'':('<div class="compose"><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="message-queue" aria-live="polite"></div><header>'+folderChip(st)+agentsButtonHtml(selected)+btn('optimize',t('chat.optimize'),'wand','','',t('chat.optimizeHint'))+'<small id="saving"></small>'+contextPanelHtml(st,ctxOpen)+btn('save',selected?t('chat.ask'):t('common.save'),'send','primary')+'</header></div>'))+'</div>'
+ const modelId=bot?String(st.bot?.model||botUi.bots.find(b=>String(b?.id)===String(th.id))?.model||'api-auto'):selected
+ const picker=bot?botModelChipHtml(modelId,botUi.agents):agentsButtonHtml(selected)
+ const chip=bot?'':folderChip(st)
+ const head='<header>'+(bot?botHeaderHtml(st,botUi.bots,botUi.busy):'<strong>'+escape(th.title)+'</strong>')+btn('pin',th.pin?t('chat.unpin'):t('chat.pin'))+btn('rename',t('chat.rename'))+btn('archive',t('chat.archive'))+btn('export',t('common.export'))+btn('delete',t('common.delete'),'','danger')+'</header>'
+ return '<div class="thread'+(bot?' bot-thread':'')+'">'+(embedded?'':head)+'<div id="log" role="log">'+messages(st)+'</div>'+
+ (th.archived?'':('<div class="compose"><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="message-queue" aria-live="polite"></div><header>'+chip+picker+btn('optimize',t('chat.optimize'),'wand','','',t('chat.optimizeHint'))+'<small id="saving"></small>'+contextPanelHtml(st,ctxOpen)+btn('save',bot||selected?t('chat.ask'):t('common.save'),'send','primary')+'</header></div>'))+'</div>'
 }
 // 「本轮上下文」：发送按钮旁的小圆环（<summary>），点击展开靠近输入框的浮层（.ctx-body）。
 // 圆环颜色三档：正常 ctx-ok（蓝）、status.shouldWarn 时 ctx-mid（琥珀）、overBudget 或用量比 ≥ 0.9 时 ctx-high（红）。
@@ -606,7 +612,7 @@ export function folderState(st=state){
 }
 export function folderChip(st=state){
  const th=st?.thread
- if(!th||th.kind==='bot'||th.archived)return ''
+ if(!th||th.archived)return ''
  const f=folderState(st)
  const label=f.dir?folderName(f.dir):t('folder.choose')
  const hint=(f.dir?f.dir+' · ':'')+t('folder.hint')
@@ -628,9 +634,9 @@ function accessDetail(ac){
 // 所选目录已有对应项目就并入该项目，否则成为本对话的工作目录。弹窗内也能处理目录授权。
 export function folderDialogHtml(st=state){
  const th=st?.thread||{},ac=th.access||{},f=folderState(st),sa=st?.view==='standalone'
- if(!th.id||th.kind==='bot'||th.archived)return ''
+ if(!th.id||th.archived)return ''
  const status=f.dir&&ac.dir?accessDetail(ac):''
- if(!sa)return status+'<small>'+escape(t('folder.projectNote'))+'</small>'
+ if(!sa&&th.kind!=='bot')return status+'<small>'+escape(t('folder.projectNote'))+'</small>'
  const folders=moveFolders(st).filter(x=>folderKey(x.path)!==folderKey(f.dir))
  return status+moveFolderHtml(folders,f.dir)
 }
@@ -687,6 +693,8 @@ export function botSidebarHtml(bots=[],activeId=null){
   return '<button type="button" class="bot-nav-item'+(on?' active':'')+(b?.running?' is-running':'')+(b?.paused?' is-paused':'')+'" data-bot="open" data-bid="'+escape(b?.id)+'" title="'+escape(tip)+'"'+(on?' aria-current="true"':'')+'>'+
    botAvatarHtml(b,'bot-nav-avatar',22)+
    '<span class="bot-nav-name">'+escape(name)+'</span>'+
+   (Number(b?.awaiting)>0?'<b class="bot-count warn" title="'+escape(t('bot.awaitingCount',{count:b.awaiting}))+'">'+Number(b.awaiting)+'</b>':
+    Number(b?.unread)>0?'<b class="bot-count" title="'+escape(t('bot.unreadCount',{count:b.unread}))+'">'+Number(b.unread)+'</b>':'')+
    (b?.running?'<i class="bot-live" aria-hidden="true"></i>':'')+
    (b?.paused?'<i class="bot-paused" aria-hidden="true"></i>':'')+'</button>'
  }).join('')+'</div>'
@@ -757,8 +765,7 @@ function botCardHtml(b,o={}){
   '<div class="bot-actions">'+
   botBtn('open',t('bot.open'),id,'primary',{busy:has('open')})+
   botBtn('edit',t('bot.edit'),id)+
-  botBtn('pause',t(b.paused?'bot.resume':'bot.pause'),id,'',{busy:has('pause'),attrs:' data-paused="'+(b.paused?1:0)+'"'})+
-  botBtn('run',t(running?'bot.runningBtn':'bot.runNow'),id,'',{busy:has('run'),disabled:running,busyLabel:t('bot.runningBtn'),attrs:' data-name="'+escape(b.name)+'"'})+
+  botBtn('pause',t(b.paused?'bot.toggleEnable':'bot.togglePause'),id,'',{busy:has('pause'),attrs:' data-paused="'+(b.paused?1:0)+'"'})+
   botBtn('runs',t('bot.runs'),id)+
   botBtn('delete',t('common.delete'),id,'danger',{busy:has('delete')})+'</div>'+
   '<div class="bot-schedules"><h4>'+escape(t('bot.schedules'))+'</h4>'+
@@ -790,8 +797,6 @@ export function botOverviewHtml(bots=[],o={}){
    '<small class="bot-mini-next">'+escape(t('bot.nextRunAt',{time:botNextText(b)}))+'</small>'+botLastHtml(b.lastRun,140)+
    '<div class="bot-actions">'+
    botBtn('open',t('bot.open'),id,'primary small',{busy:has('open')})+
-   botBtn('run',t(running?'bot.runningBtn':'bot.runNow'),id,'small',{busy:has('run'),disabled:running,busyLabel:t('bot.runningBtn'),attrs:' data-name="'+escape(b.name)+'"'})+
-   botBtn('pause',t(b.paused?'bot.resume':'bot.pause'),id,'small',{busy:has('pause'),attrs:' data-paused="'+(b.paused?1:0)+'"'})+
    botBtn('settings',t('bot.settings'),id,'small',{title:t('bot.settingsHint')})+'</div></li>'
  }).join('')
  const body=items?'<ul class="bot-mini-list">'+items+'</ul>':
@@ -812,11 +817,13 @@ export function botHeaderHtml(st,bots=[],busy=new Set()){
  const paused=!!(info?info.paused:cached?.paused),running=!!cached?.running
  const has=k=>busy.has(k+':'+id)
  const avatar=info?.avatar||cached?.avatar||''
+ const role=String(info?.role??cached?.role??'').trim()
  return '<div class="bot-head">'+botAvatarHtml({id,avatar},'bot-head-avatar',22)+'<strong>'+escape(name)+'</strong>'+
+  (role?'<span class="bot-role" title="'+escape(role)+'">'+escape(role)+'</span>':'')+
   (paused?'<b class="bot-badge paused">'+escape(t('bot.paused'))+'</b>':'')+(running?'<b class="bot-badge run">'+escape(t('bot.running'))+'</b>':'')+
+  (th.archived?'':folderChip(st))+
   '<span class="bot-head-actions">'+
-  botBtn('pause',t(paused?'bot.resume':'bot.pause'),id,'small',{busy:has('pause'),attrs:' data-paused="'+(paused?1:0)+'"'})+
-  botBtn('run',t(running?'bot.runningBtn':'bot.runNow'),id,'small',{busy:has('run'),disabled:running,busyLabel:t('bot.runningBtn'),attrs:' data-name="'+escape(name)+'"'})+
+  botBtn('edit',t('bot.edit'),id,'small')+
   botBtn('settings',t('bot.settings'),id,'small',{title:t('bot.settingsHint')})+'</span></div>'
 }
 function botAvatarPickerHtml(b){
@@ -857,49 +864,707 @@ function botRunsHtml(name,runs,error=''){
   (error?'<small class="danger" role="alert">'+escape(error)+'</small>':'')+
   '<footer><button type="button" data-br="close" class="primary">'+escape(t('common.close'))+'</button></footer></div>'
 }
-// 重绘时保留添加规则表单里已输入的内容、提示与焦点（轮询刷新不能吞掉用户输入）。
-function botKeepForms(root,paint){
- if(typeof root?.querySelectorAll!=='function'){paint();return}
+// ===== Bot 2.0 单页三段视图：任务 | 对话 | 设置与笔记（v0.17）=====
+// 所有后端与用户文本都经 escape() 输出；证据只在 <pre> 中转义显示。
+export const BOT_TABS=['tasks','chat','settings']
+export const BOT_RULE_ACTIONS=['run.continue','notify.im','ask.im','agent.dispatch','memory.lesson','check.review']
+const BOT_RULE_VALUES=['allow','approve','deny']
+const BOT_ITEM_STATUS_CLASS={needs_you:'warn',working:'run',planned:'',waiting:'warn',done:'ok',canceled:''}
+const BOT_ITEM_ACTIVE_GROUPS=['needs_you','working','planned','waiting']
+const BOT_ITEMS_CLOSED_MAX=3
+const BOT_ITEM_EVENTS_MAX=100
+const BOT_TASKS_LIMIT=50
+const BOT_PRESETS=[['daily','daily 09:00'],['weekdays','weekdays 18:00'],['hourly','every 1h'],['half','every 30m']]
+const BOT_UNREAD_STATUS=new Set(['done','failed','awaiting_human'])
+// v0.19 常量：工作项表单、模板、通知通道与周报。上限与 service checkedItemPatch / items 校验一致，服务端仍是权威。
+const BOT_CHECK_TYPES=['path_exists','path_changed','git_clean','file_contains']
+const BOT_CHECKS_MAX=5
+const BOT_TITLE_MAX=120
+const BOT_NOTE_MAX=4000
+const BOT_DONE_MEANS_MAX=1000
+const BOT_BUDGET_MAX=6
+const BOT_KINDS=['task','goal']
+const BOT_TEMPLATES_MAX=20
+const BOT_TPL_NAME_MAX=40
+const BOT_NOTIFY_PROVIDERS=['feishu','dingtalk','wecom']
+const BOT_REPORT_DAYS=[7,30]
+const botNotifyLabel=p=>botLabel('bot.notifyProvider.',p)
+const botCheckTypeLabel=v=>botLabel('bot.itemCheck.type.',v)
+const botNotifyStateLabel=v=>botLabel('bot.notifyState.',v)
+export const botRunUnread=r=>!Number(r?.reviewed)&&BOT_UNREAD_STATUS.has(String(r?.status||''))
+// 任务收件箱排序：等待授权置顶，其次未阅，再按编号倒序。
+export function sortBotRuns(runs=[]){
+ const rank=r=>r?.status==='awaiting_human'?0:botRunUnread(r)?1:2
+ return (Array.isArray(runs)?runs:[]).slice().sort((a,b)=>rank(a)-rank(b)||Number(b?.id)-Number(a?.id))
+}
+export function botRunTitle(r){
+ const title=String(r?.title??'').trim()
+ if(title)return title
+ const k='bot.taskTitle.'+r?.kind,s=t(k)
+ return s===k?t('bot.taskTitle.manual'):s
+}
+// Bot 会话的模型只读显示：发送固定走 bot.model，不提供全局模型下拉。
+export function botModelChipHtml(id,models=[]){
+ const label=botModelLabel(id,models),hint=t('bot.modelLocked',{model:label})
+ return '<span class="bot-model-lock" title="'+escape(hint)+'" aria-label="'+escape(hint)+'">'+icon('team')+'<span>'+escape(label)+'</span></span>'
+}
+// 目录权限状态：未设置 / 待授权 / 已允许 / 已拒绝 / 已关闭（全局或项目权限为 none）。
+export function botAccessState(st){
+ const th=st?.thread||{},ac=th.access||{},dir=ac.dir||th.workdir||''
+ if(!dir)return 'unset'
+ if(ac.mode==='none')return 'none'
+ if(ac.mode==='full'||ac.decision==='allow')return 'allow'
+ if(ac.decision==='deny')return 'deny'
+ return 'ask'
+}
+const BOT_ACCESS_TONE={unset:'',none:'none',allow:'ok',deny:'deny',ask:'ask'}
+export function botTabsHtml(tab='tasks',b={}){
+ const unread=Number(b?.unread)||0,awaiting=Number(b?.awaiting)||0
+ return '<div class="bot-tabs" role="tablist" aria-label="'+escape(t('bot.tabsLabel'))+'">'+BOT_TABS.map(k=>{
+  const on=k===tab
+  const badge=k==='tasks'&&awaiting?'<b class="bot-count warn" title="'+escape(t('bot.awaitingCount',{count:awaiting}))+'">'+awaiting+'</b>':
+   k==='tasks'&&unread?'<b class="bot-count" title="'+escape(t('bot.unreadCount',{count:unread}))+'">'+unread+'</b>':''
+  return '<button type="button" role="tab" data-bot="tab" data-tab="'+k+'" class="bot-tab'+(on?' on':'')+'" aria-selected="'+on+'">'+escape(t('bot.tab.'+k))+badge+'</button>'
+ }).join('')+'</div>'
+}
+export function botTaskFormHtml(id,o={}){
+ return '<form class="bot-task-form" data-bot-form="task" data-bid="'+escape(id)+'" data-key="task-'+escape(id)+'" novalidate>'+
+  '<label><span class="bot-field-label">'+escape(t('bot.taskHeading'))+'</span><textarea name="brief" maxlength="4000" rows="3" placeholder="'+escape(t('bot.taskPlaceholder'))+'"></textarea></label>'+
+  '<footer><small class="danger" role="alert" hidden></small><button type="submit" class="primary"'+(o.busy?' disabled':'')+'>'+escape(o.busy?t('common.saving'):t('bot.taskSubmit'))+'</button></footer></form>'
+}
+function botEvidenceHtml(r,o){
+ const id=String(r.id),open=o.evidenceOpen?.has(id),cache=o.evidence?.get(id)
+ const body=!open?'':!cache||cache.loading?'<small>'+escape(t('bot.evidenceLoading'))+'</small>':
+  cache.error?'<small class="danger">'+escape(t('bot.evidenceFailed',{reason:cache.error}))+'</small>':
+  cache.text?'<pre class="bot-evidence-text">'+escape(cache.text)+'</pre>':'<small>'+escape(t('bot.evidenceEmpty'))+'</small>'
+ return '<details class="bot-evidence"'+(open?' open':'')+'><summary data-bot="evidence" data-run="'+escape(id)+'">'+escape(t('bot.evidence'))+'</summary>'+body+'</details>'
+}
+function botNoteFormHtml(r,bid){
+ const prefill=[botRunTitle(r),oneLine(r.summary,300)].filter(Boolean).join('\n')
+ return '<form class="bot-note-form" data-bot-form="note" data-bid="'+escape(bid)+'" data-run="'+escape(r.id)+'" data-key="note-'+escape(r.id)+'" novalidate>'+
+  '<textarea name="note" rows="3" maxlength="4000" aria-label="'+escape(t('bot.addToNotes'))+'">'+escape(prefill)+'</textarea>'+
+  '<footer><small class="danger" role="alert" hidden></small>'+botBtn('noteCancel',t('common.cancel'),bid,'small',{attrs:' data-run="'+escape(r.id)+'"'})+
+  '<button type="submit" class="primary small">'+escape(t('bot.noteSave'))+'</button></footer></form>'
+}
+export function botTaskCardHtml(r,o={}){
+ const bid=o.bot??r?.bot,id=r.id,st=String(r?.status||''),cls=BOT_STATUS_CLASS[st]||'',unread=botRunUnread(r),busy=o.busy||new Set()
+ const has=k=>busy.has(k+':'+id),attrs=' data-run="'+escape(id)+'"'
+ const meta=[botKindLabel(r.kind),botTime(r.ended||r.started)].filter(Boolean).join(' · ')
+ const title=botRunTitle(r),brief=String(r.brief||'').trim()
+ const actions=[
+  st==='awaiting_human'?botBtn('allowRetry',t('bot.allowRetry'),bid,'primary small',{busy:has('retry'),attrs}):'',
+  st==='running'?'':botBtn('review',t(Number(r.reviewed)?'bot.markUnread':'bot.markRead'),bid,'small',{busy:has('review'),attrs:attrs+' data-reviewed="'+(Number(r.reviewed)?1:0)+'"'}),
+  r.summary||title?botBtn('note',t('bot.addToNotes'),bid,'small',{attrs}):'',
+  botBtn('followUp',t('bot.followUp'),bid,'small',{attrs}),
+  botBtn('locate',t('bot.openInChat'),bid,'small',{attrs})].join('')
+ return '<article class="bot-task'+(cls?' '+cls:'')+(unread?' unread':'')+(st==='awaiting_human'?' awaiting':'')+'" data-run="'+escape(id)+'">'+
+  '<header><b class="bot-status '+cls+'">'+escape(botStatusLabel(st))+'</b>'+(unread?'<b class="bot-badge unread">'+escape(t(st==='awaiting_human'?'bot.awaitingBadge':'bot.unread'))+'</b>':'')+
+  '<button type="button" class="bot-task-title" data-bot="locate" data-bid="'+escape(bid)+'"'+attrs+' title="'+escape(title)+'">'+escape(title)+'</button><small>'+escape(meta)+'</small></header>'+
+  (brief&&brief!==title?'<p class="bot-task-brief">'+escape(oneLine(brief,400))+'</p>':'')+
+  (r.error?'<p class="bot-detail danger">'+escape(oneLine(localize(String(r.error)),500))+'</p>':'')+
+  (r.summary?'<p class="bot-detail">'+escape(r.summary)+'</p>':'')+
+  (r.kind==='schedule'&&st!=='skipped'?botEvidenceHtml(r,o):'')+
+  '<div class="bot-task-actions">'+actions+'</div>'+
+  (o.noteOpen?.has(String(id))?botNoteFormHtml(r,bid):'')+'</article>'
+}
+export function botTasksHtml(bid,data,o={}){
+ const runs=data?.runs
+ const body=runs==null?(data?.error?'<small class="danger" role="alert">'+escape(t('bot.tasksLoadFailed',{reason:data.error}))+'</small>':'<small>'+escape(t('common.loading'))+'</small>'):
+  runs.length?sortBotRuns(runs).map(r=>botTaskCardHtml(r,{...o,bot:bid})).join(''):'<p class="bot-tasks-empty">'+escape(t('bot.tasksEmpty'))+'</p>'
+ return '<div class="bot-task-list" data-bot-tasks="'+escape(bid)+'">'+body+(runs!=null&&data?.error?'<small class="danger" role="alert">'+escape(t('bot.tasksLoadFailed',{reason:data.error}))+'</small>':'')+'</div>'
+}
+// 值班回执条：列出所有启用了变化门控的规则（含仅有 workdir_changed 的既有规则），只读展示 + 立即检查。
+export function botDutyBarHtml(b,o={}){
+ const busy=o.busy||new Set(),id=b?.id
+ const rows=(Array.isArray(b?.schedules)?b.schedules:[]).filter(botGate)
+ if(!rows.length)return ''
+ const key='check:'+id
+ const items=rows.map(s=>{
+  const desc=s.label||s.description||s.rule||''
+  const meta=[s.lastChecked?t('bot.lastChecked',{time:botTime(s.lastChecked)}):t('bot.dutyNever'),
+   t('bot.dutyResult',{result:botResultText(s.lastResult)}),
+   s.nextAt?t('bot.schedNext',{time:botTime(s.nextAt)}):t('bot.schedOff')].join(' · ')
+  return '<li class="bot-duty-row'+(botBreaker(s)?' breaker':'')+(s.enabled?'':' off')+'"><div class="bot-duty-head"><strong>'+escape(desc)+'</strong>'+botScheduleTagsHtml(s)+
+   '<b class="'+(s.enabled?'ok':'bot-off')+'">'+escape(t(s.enabled?'bot.schedEnabled':'bot.schedPaused'))+'</b></div>'+
+   '<small>'+escape(meta)+'</small>'+
+   (botHasPaths(s)?'<small class="bot-duty-paths"><code>'+escape(s.paths.join(', '))+'</code></small>':'')+
+   (botBreaker(s)?'<small class="danger">'+escape(t('bot.breakerHelp'))+'</small>':'')+'</li>'
+ }).join('')
+ return '<section class="bot-duty" data-bot-duty="'+escape(id)+'"><header><h4>'+escape(t('bot.dutyHeading'))+'</h4>'+
+  botBtn('checkNow',t('bot.checkNow'),id,'small',{busy:busy.has(key),busyLabel:t('bot.checking')})+'</header>'+
+  '<ul class="bot-duty-list">'+items+'</ul></section>'
+}
+// 提议卡：内联在任务页，展示证据头与时间，同意/忽略都由后端校验归属。
+export function botProposalCardsHtml(b,o={}){
+ const busy=o.busy||new Set(),id=b?.id
+ const rows=(Array.isArray(b?.schedules)?b.schedules:[]).filter(s=>s?.proposal&&typeof s.proposal==='object')
+ if(!rows.length)return ''
+ return '<section class="bot-proposals" data-bot-proposals="'+escape(id)+'">'+rows.map(s=>{
+  const p=s.proposal,sid=String(s.id),key='proposal:'+s.id
+  const files=Array.isArray(p.files)?p.files.slice(0,10).map(String):[]
+  const meta=[p.at?botTime(p.at):'',t('bot.proposalDiff',{adds:Number(p.adds)||0,dels:Number(p.dels)||0}),
+   Number(p.sensitive)>0?t('bot.proposalSensitive',{count:Number(p.sensitive)}):''].filter(Boolean).join(' · ')
+  const desc=s.label||s.description||s.rule||''
+  const attrs=' data-schedule="'+escape(sid)+'"'
+  return '<article class="bot-proposal" data-schedule="'+escape(sid)+'"><header><strong>'+escape(desc)+'</strong><b class="bot-gate-tag">'+escape(t('bot.proposeTag'))+'</b></header>'+
+   '<small>'+escape(meta)+'</small>'+
+   (p.head?'<pre class="bot-proposal-head">'+escape(String(p.head))+'</pre>':'')+
+   (files.length?'<ul class="bot-proposal-files">'+files.map(f=>'<li>'+escape(f)+'</li>').join('')+'</ul>':'')+
+   (p.evidence?'<details class="bot-evidence"><summary>'+escape(t('bot.evidence'))+'</summary><pre class="bot-evidence-text">'+escape(String(p.evidence))+'</pre></details>':'')+
+   '<div class="bot-task-actions">'+botBtn('proposalStart',t('bot.proposalApprove'),id,'primary small',{busy:busy.has(key),attrs})+
+   botBtn('proposalDismiss',t('bot.proposalDismiss'),id,'small',{busy:busy.has(key),attrs})+'</div></article>'
+ }).join('')+'</section>'
+}
+// ===== Bot 3.0（v0.18）：工作项、巡检建议、经验建议与自主规则 =====
+const botParseJson=(v,fallback=null)=>{
+ if(v==null||v==='')return fallback
+ if(typeof v==='object')return v
+ if(typeof v==='string'){try{return JSON.parse(v)}catch{return fallback}}
+ return fallback
+}
+const botItemStatusLabel=s=>botLabel('bot.itemStatus.',s)
+const botReviewVerdictLabel=v=>botLabel('bot.reviewVerdict.',v)
+function botEventSummary(data,max=240){
+ const obj=botParseJson(data,null)
+ if(obj==null)return data==null||data===''?'':oneLine(String(data),max)
+ if(typeof obj!=='object')return oneLine(String(obj),max)
+ if(Array.isArray(obj))return oneLine(JSON.stringify(obj),max)
+ const parts=[]
+ for(const [k,v] of Object.entries(obj)){
+  if(v===undefined||v===null||v==='')continue
+  parts.push(k+': '+(typeof v==='object'?JSON.stringify(v):String(v)))
+ }
+ return oneLine(parts.join(' · '),max)
+}
+function botItemReviewHtml(review){
+ if(!review||typeof review!=='object'||Array.isArray(review))return ''
+ const ev=Array.isArray(review.evidence)?review.evidence.map(x=>String(x??'').trim()).filter(Boolean):[]
+ const lesson=typeof review.lesson==='string'?review.lesson.trim():''
+ const next=review.next&&typeof review.next==='object'?review.next:null
+ const nextTitle=typeof next?.title==='string'?next.title.trim():''
+ const nextBrief=typeof next?.brief==='string'?next.brief.trim():''
+ return '<div class="bot-item-review"><strong>'+escape(t('bot.itemReviewHeading'))+'</strong>'+
+  (review.verdict?' <b class="bot-item-tag">'+escape(botReviewVerdictLabel(review.verdict))+'</b>':'')+
+  (ev.length?'<div class="bot-item-sub"><small>'+escape(t('bot.itemReviewEvidence'))+'</small><ul class="bot-item-evidence">'+ev.map(x=>'<li>'+escape(x)+'</li>').join('')+'</ul></div>':'')+
+  (lesson?'<p class="bot-item-field"><strong>'+escape(t('bot.itemReviewLesson'))+': </strong>'+escape(lesson)+'</p>':'')+
+  (nextTitle||nextBrief?'<p class="bot-item-field"><strong>'+escape(t('bot.itemReviewNext'))+': </strong>'+escape(nextTitle)+(nextTitle&&nextBrief?' — ':'')+escape(nextBrief)+'</p>':'')+'</div>'
+}
+function botItemEventsHtml(bid,itemId,evState){
+ const loading=!!evState?.loading
+ const btnHtml=botBtn('itemEvents',t('bot.itemLoadEvents'),bid,'small',{busy:loading,busyLabel:t('bot.itemEventsLoading'),attrs:' data-item="'+escape(itemId)+'"'})
+ let body=''
+ if(evState){
+  if(evState.error)body='<small class="danger" role="alert">'+escape(t('bot.itemEventsFailed',{reason:evState.error}))+'</small>'
+  else if(loading&&!evState.events?.length)body='<small>'+escape(t('bot.itemEventsLoading'))+'</small>'
+  else{
+   const rows=(Array.isArray(evState.events)?evState.events:[]).slice(0,BOT_ITEM_EVENTS_MAX)
+   body=rows.length?'<ol class="bot-item-events">'+rows.map(ev=>{
+    const sum=botEventSummary(ev?.data)
+    return '<li><div class="bot-event-head"><code>'+escape(ev?.type)+'</code><span class="bot-event-actor">'+escape(ev?.actor)+'</span><small>'+escape(botTime(ev?.created))+'</small></div>'+
+     (sum?'<p class="bot-event-data">'+escape(sum)+'</p>':'')+'</li>'
+   }).join('')+'</ol>':'<small>'+escape(t('bot.itemEventsEmpty'))+'</small>'
+  }
+ }
+ return '<div class="bot-item-activity">'+btnHtml+body+'</div>'
+}
+// v0.19：工作项手动表单 / 模板 / 通知 / 周报的纯逻辑辅助（不做 DOM 操作，便于测试）。
+function botBudgetOf(item){
+ const b=botParseJson(item?.budget,null)
+ const n=Number(b?.autoDailyMax),m=Number(b?.chainMax)
+ const out={}
+ if(Number.isInteger(m)&&m>=1&&m<=3)out.chainMax=m
+ if(Number.isInteger(n)&&n>=1&&n<=BOT_BUDGET_MAX)out.autoDailyMax=n
+ return out
+}
+// <textarea name="checks"> 的文本形态：每行 \t 分隔 type/path/text（git_clean 允许空 path）。
+function botChecksToText(checks){
+ const list=Array.isArray(checks)?checks:[]
+ return list.map(c=>{
+  const type=String(c?.type??''),path=String(c?.path??''),text=String(c?.text??'')
+  if(type==='git_clean')return type
+  return type==='file_contains'?[type,path,text].join('\t'):[type,path].join('\t')
+ }).join('\n')
+}
+// 解析表单文本为 checks 数组；空行跳过。返回 {ok} 或 {error:'checks_too_many'|'path'|'text'}。
+function botChecksFromText(text){
+ const lines=String(text??'').split(/\r?\n/).map(l=>l.trim()).filter(Boolean)
+ if(lines.length>BOT_CHECKS_MAX)return {ok:false,error:'checks_too_many'}
+ const out=[]
+ for(const line of lines){
+  const parts=line.split('\t'),type=parts[0]?.trim()||''
+  if(!BOT_CHECK_TYPES.includes(type))return {ok:false,error:'path'}
+  const path=parts[1]?.trim()||''
+  if(type==='git_clean'){out.push(path?{type,path}:{type});continue}
+  if(!path)return {ok:false,error:'path'}
+  if(type==='file_contains'){
+   const t=parts[2]?.trim()||''
+   if(!t)return {ok:false,error:'text'}
+   out.push({type,path,text:t});continue
+  }
+  out.push({type,path})
+ }
+ return {ok:true,checks:out}
+}
+// 手动发送通知的结果（item:<bot>:<item>）既给卡片内联显示，也给单页 view 用。
+const notifyMessages=new Map()
+const itemNotifyMessage=(bid,itemId)=>{const m=notifyMessages.get('item:'+String(bid)+':'+String(itemId));return m?{err:false,...m}:null}
+function botPresetsOf(list){
+ const all=Array.isArray(list)?list:[]
+ const builtin=all.filter(t=>t?.source==='builtin'),user=all.filter(t=>t?.source!=='builtin')
+ return [...builtin,...user]
+}
+function botWorkItemFormHtml(bid,item,o={}){
+ const editing=item!=null,id=editing?item.id:null,busy=o.busy||new Set(),running=!!o.running,open=!!o.open
+ const fields=editing?(o.fields||{}):{}
+ const title=editing?String(fields.title??item?.title??''):''
+ const note=editing?String(fields.note??item?.note??''):''
+ const doneMeans=editing?String(fields.done_means??item?.done_means??''):''
+ const kind=BOT_KINDS.includes(fields.kind)?fields.kind:(BOT_KINDS.includes(item?.kind)?item.kind:'task')
+ const checksText=editing?botChecksToText(item?.checks):''
+ const budget=botBudgetOf(item)
+ const autoDaily=editing?String(fields.budget??(budget.autoDailyMax??'')):''
+ const presets=botPresetsOf(o.templates)
+ const presetOptions=presets.length?'<option value="">'+escape(t('bot.tplNone'))+'</option>'+presets.map(p=>'<option value="'+escape(p?.name)+'">'+escape(String(p?.name??''))+'</option>').join(''):''
+ const key=editing?'item-edit-'+item.id:'item-new-'+bid
+ const saving=busy.has(editing?'itemSave:'+item.id:'itemSave:'+bid)
+ const disabled=running?' disabled':''
+ const body='<div class="bot-item-form-grid">'+
+  '<label>'+escape(t('bot.itemTitleField'))+'<input name="title" maxlength="'+BOT_TITLE_MAX+'" autocomplete="off" required value="'+escape(title)+'"'+disabled+'></label>'+
+  '<label>'+escape(t('bot.itemKindField'))+'<select name="kind"'+disabled+'>'+BOT_KINDS.map(k=>'<option value="'+k+'"'+(k===kind?' selected':'')+'>'+escape(t('bot.itemKind.'+k))+'</option>').join('')+'</select></label>'+
+  '<label class="bot-item-form-wide">'+escape(t('bot.itemNoteField'))+'<textarea name="note" rows="2" maxlength="'+BOT_NOTE_MAX+'"'+disabled+'>'+escape(note)+'</textarea></label>'+
+  '<label class="bot-item-form-wide">'+escape(t('bot.itemDoneMeansField'))+'<textarea name="done_means" rows="2" maxlength="'+BOT_DONE_MEANS_MAX+'"'+disabled+'>'+escape(doneMeans)+'</textarea></label>'+
+  '<label class="bot-item-form-wide">'+escape(t('bot.itemChecksField'))+'<textarea name="checks" rows="3" maxlength="1600" placeholder="'+escape(t('bot.itemChecksPlaceholder'))+'"'+disabled+'>'+escape(checksText)+'</textarea></label>'+
+  '<small class="bot-item-form-hint">'+escape(t('bot.itemChecksHint'))+'</small>'+
+  '<label>'+escape(t('bot.itemBudgetField'))+'<input name="budget" type="number" min="1" max="'+BOT_BUDGET_MAX+'" step="1" inputmode="numeric" value="'+escape(autoDaily)+'"'+disabled+'></label>'+
+  '<small class="bot-item-form-hint">'+escape(t('bot.itemBudgetHint'))+'</small></div>'
+ const presetRow=presets.length?'<div class="bot-presets bot-item-presets" role="group" aria-label="'+escape(t('bot.tplField'))+'"><label>'+escape(t('bot.tplField'))+
+  '<select name="preset">'+presetOptions+'</select></label>'+botBtn('itemPresetApply',t('bot.tplApply'),bid,'small',{attrs:' data-item-form="'+(editing?escape(id):'new')+'"'})+'</div>':''
+ const customCount=presets.filter(p=>p?.source!=='builtin').length
+ const tplSave=!editing&&customCount<BOT_TEMPLATES_MAX?botBtn('tplSave',t('bot.tplSave'),bid,'small',{attrs:' data-item-form="new"'}):''
+ const foot='<footer><small class="danger bot-item-error" data-item-error role="alert" hidden></small>'+tplSave+
+  (editing?botBtn('itemEditCancel',t('bot.itemCancel'),bid,'small',{attrs:' data-item="'+escape(id)+'"'}):'')+
+  '<button type="submit" class="primary"'+(saving||running?' disabled':'')+'>'+escape(saving?t('common.saving'):t('bot.itemSave'))+'</button></footer>'
+ const form='<form class="bot-item-form" data-bot-form="item" data-bid="'+escape(bid)+'"'+(editing?' data-item="'+escape(id)+'"':'')+' data-key="'+escape(key)+'" novalidate>'+
+  '<h4>'+escape(t(editing?'bot.itemFormEditHeading':'bot.itemFormHeading'))+'</h4>'+body+presetRow+
+  (running?'<small class="danger" data-item-running role="alert">'+escape(t('bot.itemRunningEdit'))+'</small>':'')+foot+'</form>'
+ return form
+}
+function botItemNewDetailsHtml(bid,o={}){
+ const form=botWorkItemFormHtml(bid,null,o)
+ return '<details class="bot-item-new" data-bot-details="itemnew-'+escape(bid)+'"'+(o.open?' open':'')+'><summary>'+escape(t('bot.itemNew'))+'</summary>'+form+'</details>'
+}
+function botTemplatesHtml(id,templates,o={}){
+ const list=(Array.isArray(templates)?templates:[]).filter(p=>p&&p.source!=='builtin')
+ if(!list.length)return ''
+ const busy=o.busy||new Set()
+ return '<section class="bot-templates" data-bot-templates="'+escape(id)+'"><h4>'+escape(t('bot.tplManage'))+'</h4>'+
+  '<ul class="bot-tpl-list">'+list.map((p,i)=>{
+   const name=String(p?.name??''),user=p?.source!=='builtin'
+   return '<li class="bot-tpl-item" data-tpl="'+escape(name)+'"><strong>'+escape(name)+'</strong>'+
+    '<b class="bot-item-tag">'+escape(t(user?'bot.tplUser':'bot.tplBuiltin'))+'</b>'+
+    (user?botBtn('tplRemove',t('bot.tplRemove'),id,'small danger',{busy:busy.has('tplRemove:'+id+':'+name),attrs:' data-tpl="'+escape(name)+'"'}):'')+'</li>'
+  }).join('')+'</ul></section>'
+}
+function botNotifyFormHtml(id,b,o={}){
+ const n=b?.notify&&typeof b.notify==='object'?b.notify:{}
+ const busy=o.busy||new Set(),saving=busy.has('notify:'+id),testing=busy.has('notifyTest:'+id),removing=busy.has('notifyRemove:'+id)
+ const configured=!!n.configured,provider=BOT_NOTIFY_PROVIDERS.includes(n.provider)?n.provider:'feishu'
+ const name=String(n.name??''),enabled=n.enabled!==false
+ const state=[configured?t('bot.notifyState.configured'):t('bot.notifyState.missing'),
+  n.hasSecret?t('bot.notifyState.secret'):t('bot.notifyState.noSecret'),
+  enabled?t('bot.notifyState.enabled'):t('bot.notifyState.disabled'),
+  t('bot.notifyState.last',{status:n.lastStatus?botNotifyStateLabel(n.lastStatus):t('bot.notifyState.never')})].join(' · ')
+ const opts=BOT_NOTIFY_PROVIDERS.map(p=>'<option value="'+p+'"'+(p===provider?' selected':'')+'>'+escape(botNotifyLabel(p))+'</option>').join('')
+ const alert=o.testMsg?'<small class="'+(o.testErr?'danger':'ok')+'" role="status" data-bot-notify-result>'+escape(o.testMsg)+'</small>':''
+ return '<form class="bot-notify" data-bot-form="notify" data-bid="'+escape(id)+'" data-key="notify-'+escape(id)+'" novalidate>'+
+  '<h4>'+escape(t('bot.notifyHeading'))+'</h4>'+
+  '<p class="bot-notify-state'+(configured?' ok':'')+'">'+escape(state)+'</p>'+
+  '<small class="bot-notify-note">'+escape(t('bot.notifyNote'))+'</small>'+
+  '<div class="bot-notify-grid">'+
+  '<label>'+escape(t('bot.notifyProvider'))+'<select name="provider">'+opts+'</select></label>'+
+  '<label>'+escape(t('bot.notifyNameField'))+'<input name="name" maxlength="80" autocomplete="off" value="'+escape(name)+'" required></label>'+
+  '<label class="bot-notify-wide">'+escape(t('bot.notifyUrlField'))+'<input name="url" maxlength="2000" autocomplete="off" placeholder="'+escape(configured?t('bot.notifyUrlKeep'):'')+'"></label>'+
+  '<label class="bot-notify-wide">'+escape(t('bot.notifySecretField'))+'<input type="password" name="secret" maxlength="500" autocomplete="new-password" placeholder="'+escape(n.hasSecret?t('bot.notifySecretKeep'):'')+'"></label>'+
+  '<label class="bot-check bot-notify-wide"><input type="checkbox" name="enabled"'+(enabled?' checked':'')+'> <span>'+escape(t('bot.notifyEnabledField'))+'</span></label></div>'+
+  alert+'<footer><small class="danger" role="alert" hidden></small>'+
+  '<button type="submit" class="small"'+(saving?' disabled':'')+'>'+escape(saving?t('common.saving'):t('bot.notifySave'))+'</button>'+
+  botBtn('notifyTest',t('bot.notifyTest'),id,'small',{busy:testing,busyLabel:t('bot.notifyTesting'),disabled:!configured})+
+  (configured?botBtn('notifyRemove',t('bot.notifyRemove'),id,'small danger',{busy:removing}):'')+
+  '</footer></form>'
+}
+const botReportReason=r=>{const k='bot.report.reason.'+r,v=t(k);return v===k?localize(String(r)):v}
+function botReportHtml(id,report,o={}){
+ const view=report&&typeof report==='object'&&'report' in report&&('days' in report||'open' in report)
+ if(view){o={days:report.days??o.days,open:report.open??o.open};report=report.report??null}
+ const days=BOT_REPORT_DAYS.includes(Number(o.days))?Number(o.days):7
+ const tabs='<div class="bot-report-tabs" role="group" aria-label="'+escape(t('bot.reportHeading'))+'">'+BOT_REPORT_DAYS.map(d=>
+  '<button type="button" class="small'+(d===days?' primary':'')+'" data-bot="reportDays" data-bid="'+escape(id)+'" data-days="'+d+'" aria-pressed="'+(d===days)+'">'+escape(t('bot.reportDays'+d))+'</button>').join('')+'</div>'
+ const err=r=>'<small class="danger" role="alert">'+escape(t('bot.reportFailed',{reason:r}))+'</small>'
+ const partial=!!report&&(report.truncated||report.partial===true||report.completeness==='partial')
+ const badge=partial?'<b class="bot-report-badge">'+escape(t('bot.reportPartial'))+'</b>':''
+ const head='<summary>'+escape(t('bot.reportHeading'))+badge+'</summary><div class="bot-report-body">'+tabs
+ let body=''
+ if(report==null)body='<small>'+escape(t('bot.reportLoading'))+'</small>'
+ else if(report.error)body=err(String(report.error))
+ else if(report.bad_window||report.ok===false)body=err(report.reason?botReportReason(report.reason):t('bot.reportEmpty'))
+ else{
+  const r=report.runs||{},it=report.items||{},ls=report.lessons||{}
+  const row=(label,value)=>'<div class="bot-report-row"><dt>'+escape(label)+'</dt><dd>'+value+'</dd></div>'
+  const num=v=>Number.isFinite(Number(v))?Number(v):0
+  const win=report.window&&typeof report.window==='object'?(report.window.from?escape(botTime(report.window.from))+' – ':'')+(report.window.to?escape(botTime(report.window.to)):''):''
+  const top=Array.isArray(report.topItems)?report.topItems.filter(x=>x&&x.item!=null).slice(0,10):[]
+  body='<dl class="bot-report-stats">'+
+   (win?row(t('bot.reportWindow'),escape(win)):'')+
+   row(t('bot.reportRuns'),escape(t('bot.reportRunsValue',{total:num(r.total),ok:num(r.ok),failed:num(r.failed)})))+
+   row(t('bot.reportItems'),escape(t('bot.reportItemsValue',{done:num(it.done),needsYou:num(it.needsYou)})))+
+   row(t('bot.reportDecisions'),String(num(report.decisions)))+
+   row(t('bot.reportBudget'),String(num(report.budgetEvents)))+
+   row(t('bot.reportLessons'),escape(t('bot.reportLessonsValue',{accepted:num(ls.accepted),pending:num(ls.pending),dismissed:num(ls.dismissed)})))+
+   row(t('bot.reportAsks'),String(num(report.asks)))+
+   row(t('bot.reportActive'),String(num(report.activeItems)))+
+   row(t('bot.reportSkipped'),String(num(report.skipped)))+'</dl>'+
+   (partial?'<small class="bot-report-truncated">'+escape(t('bot.reportTruncatedNote'))+'</small>':'')+
+   (top.length?'<h5>'+escape(t('bot.reportTop'))+'</h5><ul class="bot-report-top">'+top.map(x=>'<li>'+escape(t('bot.reportTopLine',{item:String(x.item),runs:num(x.runs)}))+'</li>').join('')+'</ul>':'')+
+   (num(r.total)===0&&!top.length?'<small class="bot-report-empty">'+escape(t('bot.reportEmpty'))+'</small>':'')
+ }
+ return '<details class="bot-report" data-bot-report="'+escape(id)+'" data-report-days="'+days+'"'+(o.open?' open':'')+'>'+head+body+'</dl></details>'
+}
+function botWorkItemCardHtml(item,bid,o={}){
+ const id=item?.id,st=String(item?.status||'planned'),cls=BOT_ITEM_STATUS_CLASS[st]||''
+ const paused=!!item?.paused,closed=st==='done'||st==='canceled',busy=o.busy||new Set()
+ const rawChecks=botParseJson(item?.checks,[]),checks=Array.isArray(rawChecks)?rawChecks:[]
+ const q=botParseJson(item?.question,null),review=botParseJson(item?.review,null)
+ const qChecks=Array.isArray(q?.checks)?q.checks:null
+ const hasPendingQ=!!(q&&typeof q==='object'&&!Array.isArray(q)&&!q.answeredAt&&!Object.hasOwn(q,'answered'))
+ const attrs=' data-item="'+escape(id)+'"'
+ const checksBadge=qChecks&&qChecks.length?(()=>{
+  const passed=qChecks.filter(c=>c?.pass).length
+  return '<b class="bot-item-checks'+(passed===qChecks.length?' ok':' warn')+'">'+escape(t('bot.itemChecksResult',{passed,total:qChecks.length}))+'</b>'
+ })():checks.length?'<b class="bot-item-checks">'+escape(t('bot.itemChecksCount',{count:checks.length}))+'</b>':''
+ const links=(item?.project!=null?'<b class="bot-item-tag">'+escape(t('bot.itemProject',{id:item.project}))+'</b>':'')+
+  (item?.task!=null?'<b class="bot-item-tag">'+escape(t('bot.itemTask',{id:item.task}))+'</b>':'')
+ let qHtml=''
+ if(hasPendingQ){
+  const qText=String(q.text??q.question??'').trim()
+  const opts=Array.isArray(q.options)?q.options.map(x=>String(x??'').trim()).filter(Boolean):[]
+  const checkList=qChecks&&qChecks.length?'<ul class="bot-item-check-list">'+qChecks.map(c=>
+   '<li class="'+(c?.pass?'ok':'bad')+'"><code>'+escape(c?.type)+'</code><span>'+escape(t(c?.pass?'bot.itemCheckPass':'bot.itemCheckFail'))+(c?.detail?' · '+escape(c.detail):'')+'</span></li>'
+  ).join('')+'</ul>':''
+  const acceptBtn=q.kind==='accept'?botBtn('itemAccept',t('bot.itemAccept'),bid,'primary small',{busy:busy.has('itemAccept:'+id),attrs}):''
+  const optBtns=opts.map(opt=>botBtn('itemOption',opt,bid,'small bot-item-opt',{busy:busy.has('itemAnswer:'+id),attrs:attrs+' data-answer="'+escape(opt)+'"'})).join('')
+  const answerForm=st==='needs_you'?'<form class="bot-item-answer-form" data-bot-form="itemAnswer" data-bid="'+escape(bid)+'" data-item="'+escape(id)+'" data-key="item-answer-'+escape(id)+'" novalidate>'+
+   '<textarea name="answer" rows="2" maxlength="2000" placeholder="'+escape(t('bot.itemAnswerPlaceholder'))+'"></textarea>'+
+   '<footer><small class="danger" role="alert" hidden></small><button type="submit" class="primary small"'+(busy.has('itemAnswer:'+id)?' disabled':'')+'>'+escape(busy.has('itemAnswer:'+id)?t('common.saving'):t('bot.itemAnswerSubmit'))+'</button></footer></form>':''
+  qHtml='<div class="bot-item-question">'+(qText?'<p class="bot-item-question-text">'+escape(qText)+'</p>':'')+checkList+
+   (acceptBtn||optBtns?'<div class="bot-item-options">'+acceptBtn+optBtns+'</div>':'')+answerForm+'</div>'
+ }
+ const editing=!!o.editor&&String(o.editor)===String(id),running=!!o.running||busy.has('itemRun:'+id)
+ const rule=o.notifyRule,canNotify=st==='needs_you'&&(rule==null||rule==='approve')&&!!o.notifyConfigured
+ const notifyKey='notifySend:'+id,notifyMsg=itemNotifyMessage(bid,id)
+ const notifyBtn=canNotify?botBtn('itemNotify',t('bot.sendNotify'),bid,'small',{busy:busy.has(notifyKey),busyLabel:t('bot.sendNotifySending'),attrs}):''
+ const notifyResult=notifyMsg?'<small class="'+(notifyMsg.err?'danger':'ok')+'" role="status" data-bot-notify-send="'+escape(id)+'">'+escape(notifyMsg.text)+'</small>':''
+ const editBtn=editing?'':botBtn('itemEdit',t('bot.itemEdit'),bid,'small',{disabled:running,title:running?t('bot.itemRunningEdit'):'',attrs})
+ const actions=closed?
+   botBtn('itemReopen',t('bot.itemReopen'),bid,'small',{busy:busy.has('itemReopen:'+id),attrs}):
+   [st==='working'?'':botBtn('itemRun',t('bot.itemRun'),bid,'small',{busy:busy.has('itemRun:'+id),disabled:paused,attrs}),
+    botBtn('itemPause',t(paused?'bot.toggleEnable':'bot.togglePause'),bid,'small',{busy:busy.has('itemPause:'+id),attrs:attrs+' data-paused="'+(paused?1:0)+'"'}),
+    botBtn('itemClose',t('bot.itemClose'),bid,'small danger',{busy:busy.has('itemClose:'+id),attrs}),
+    editBtn,notifyBtn].join('')
+  const evState=o.itemEvents?.get?.(String(id))||null
+  const note=String(item?.note??'').trim(),doneMeans=String(item?.done_means??'').trim(),closeNote=String(item?.close_note??'').trim()
+  const details='<details class="bot-item-details" data-bot-details="item-'+escape(id)+'"'+(evState?' open':'')+'><summary>'+escape(t('bot.itemDetails'))+'</summary>'+
+   '<div class="bot-item-details-body">'+
+   (note?'<p class="bot-item-field"><strong>'+escape(t('bot.itemNoteLabel'))+': </strong>'+escape(note)+'</p>':'')+
+   (doneMeans?'<p class="bot-item-field"><strong>'+escape(t('bot.itemDoneMeansLabel'))+': </strong>'+escape(doneMeans)+'</p>':'')+
+   (closeNote?'<p class="bot-item-field"><strong>'+escape(t('bot.itemCloseNoteLabel'))+': </strong>'+escape(closeNote)+'</p>':'')+
+   botItemReviewHtml(review)+botItemEventsHtml(bid,id,evState)+'</div></details>'
+  const editor=editing&&!running?botWorkItemFormHtml(bid,item,{busy,running:false,templates:o.templates}):''
+  const runningNote=editing&&running?'<small class="danger" data-item-running role="alert">'+escape(t('bot.itemRunningEdit'))+'</small>':''
+  return '<article class="bot-item'+(cls?' '+cls:'')+(paused?' is-paused':'')+'" data-item="'+escape(id)+'">'+
+   '<header><b class="bot-status '+cls+'">'+escape(botItemStatusLabel(st))+'</b>'+
+   (paused?'<b class="bot-badge paused">'+escape(t('bot.paused'))+'</b>':'')+
+   (item?.kind==='goal'?'<b class="bot-item-tag">'+escape(t('bot.itemKind.goal'))+'</b>':'')+
+   '<strong>'+escape(item?.title)+'</strong>'+links+checksBadge+'</header>'+
+   qHtml+'<div class="bot-item-actions">'+actions+'</div>'+notifyResult+runningNote+editor+details+'</article>'
+}
+export function botWorkItemsHtml(bid,data,o={}){
+ const busy=o.busy||new Set()
+ const header='<header><h4>'+escape(t('bot.itemsHeading'))+'</h4><div class="bot-items-bulk">'+
+  botBtn('itemPauseAll',t('bot.itemsPauseAll'),bid,'small',{busy:busy.has('itemPauseAll:'+bid),attrs:' data-paused="1"'})+
+  botBtn('itemPauseAll',t('bot.itemsResumeAll'),bid,'small',{busy:busy.has('itemPauseAll:'+bid),attrs:' data-paused="0"'})+'</div></header>'
+ const list=data?.items
+ let body=''
+ if(list===null){
+  body=data?.error?'<small class="danger" role="alert">'+escape(t('bot.itemsLoadFailed',{reason:data.error}))+'</small>':'<small>'+escape(t('common.loading'))+'</small>'
+ }else if(!Array.isArray(list)||!list.length){
+  body='<p class="bot-items-empty">'+escape(t('bot.itemsEmpty'))+'</p>'+(data?.error?'<small class="danger" role="alert">'+escape(t('bot.itemsLoadFailed',{reason:data.error}))+'</small>':'')
+ }else{
+  const byTime=(a,b)=>Number(b?.updated||0)-Number(a?.updated||0)||Number(b?.id||0)-Number(a?.id||0)
+  const activeGroups=BOT_ITEM_ACTIVE_GROUPS.map(st=>{
+   const rows=list.filter(x=>String(x?.status)===st).sort(byTime)
+   if(!rows.length)return ''
+   return '<div class="bot-items-group" data-group="'+st+'"><h5 class="bot-items-group-title">'+escape(botItemStatusLabel(st))+' ('+rows.length+')</h5>'+
+    '<div class="bot-items-list">'+rows.map(x=>botWorkItemCardHtml(x,bid,o)).join('')+'</div></div>'
+  }).filter(Boolean).join('')
+  const doneAll=list.filter(x=>String(x?.status)==='done').sort(byTime)
+  const canceledAll=list.filter(x=>String(x?.status)==='canceled').sort(byTime)
+  const recentClosed=[...doneAll.slice(0,BOT_ITEMS_CLOSED_MAX),...canceledAll.slice(0,BOT_ITEMS_CLOSED_MAX)]
+  const closedHtml=doneAll.length||canceledAll.length?'<details class="bot-items-closed" data-bot-details="closed-'+escape(bid)+'"><summary>'+
+   escape(t('bot.itemsClosedHeading',{done:doneAll.length,canceled:canceledAll.length}))+'</summary>'+
+   '<div class="bot-items-list">'+recentClosed.map(x=>botWorkItemCardHtml(x,bid,o)).join('')+'</div></details>':''
+  body=activeGroups+closedHtml+(data?.error?'<small class="danger" role="alert">'+escape(t('bot.itemsLoadFailed',{reason:data.error}))+'</small>':'')
+ }
+ const newDetails=botItemNewDetailsHtml(bid,{busy,templates:data?.templates,open:!!data?.open})
+ const templates=botTemplatesHtml(bid,data?.templates,{busy})
+ return '<section class="bot-items" data-bot-items="'+escape(bid)+'">'+header+body+newDetails+templates+'</section>'
+}
+export function botWatchHtml(bid,watchData,o={}){
+ const busy=o.busy||new Set()
+ const list=Array.isArray(watchData?.suggestions)?watchData.suggestions:[]
+ const header='<header><h4>'+escape(t('bot.watchHeading'))+'</h4>'+
+  botBtn('watchScan',t('bot.watchScan'),bid,'small',{busy:busy.has('watchScan:'+bid),busyLabel:t('bot.watchScanning')})+'</header>'
+ const err=watchData?.error?'<small class="danger" role="alert">'+escape(watchData.error)+'</small>':''
+ const body=list.length?'<ul class="bot-watch-list">'+list.map(s=>{
+  const key=String(s?.key??''),attrs=' data-watch-key="'+escape(key)+'"',kBusy=busy.has('watchItem:'+key)
+  const label=s?.ref?.label?String(s.ref.label):''
+  return '<li class="bot-watch-item"><div class="bot-watch-head"><strong>'+escape(s?.title)+'</strong>'+
+   (label?'<b class="bot-watch-ref">'+escape(label)+'</b>':'')+'</div>'+
+   (s?.why?'<p class="bot-watch-why">'+escape(s.why)+'</p>':'')+
+   '<div class="bot-task-actions">'+botBtn('watchCreate',t('bot.watchCreate'),bid,'primary small',{busy:kBusy,attrs})+
+   botBtn('watchDismiss',t('bot.watchDismiss'),bid,'small',{busy:kBusy,attrs})+'</div></li>'
+ }).join('')+'</ul>':''
+ return '<section class="bot-watch" data-bot-watch="'+escape(bid)+'">'+header+err+body+'</section>'
+}
+export function botLessonsHtml(b,o={}){
+ const busy=o.busy||new Set(),bid=b?.id
+ const rows=(Array.isArray(b?.pendingLessons)?b.pendingLessons:[]).filter(e=>e&&typeof e.data?.text==='string'&&e.data.text.trim())
+ if(!rows.length)return ''
+ return '<section class="bot-lessons" data-bot-lessons="'+escape(bid)+'"><h4>'+escape(t('bot.lessonsHeading'))+'</h4><ul class="bot-lesson-list">'+rows.map(e=>{
+  const runId=e.run??e.data?.run,key='lesson:'+bid+':'+runId,attrs=' data-run="'+escape(runId)+'"'
+  return '<li class="bot-lesson-item"><p class="bot-lesson-text">'+escape(e.data.text)+'</p>'+
+   '<div class="bot-lesson-foot"><small>'+escape(t('bot.memoryFromRun',{id:runId}))+'</small><div class="bot-task-actions">'+
+   botBtn('lessonAccept',t('bot.lessonAccept'),bid,'primary small',{busy:busy.has(key),attrs})+
+   botBtn('lessonDismiss',t('bot.lessonDismiss'),bid,'small',{busy:busy.has(key),attrs})+'</div></div></li>'
+ }).join('')+'</ul></section>'
+}
+export function botRulesFormHtml(id,b,o={}){
+ const busy=o.busy||new Set(),saving=busy.has('rules:'+id)
+ const cur=b?.rules&&typeof b.rules==='object'&&!Array.isArray(b.rules)?b.rules:{}
+ const fields=BOT_RULE_ACTIONS.map(act=>{
+  const val=BOT_RULE_VALUES.includes(cur[act])?cur[act]:'approve'
+  const opts=BOT_RULE_VALUES.map(v=>'<option value="'+v+'"'+(v===val?' selected':'')+'>'+escape(t('bot.ruleVal.'+v))+'</option>').join('')
+  return '<label class="bot-rule-row"><span>'+escape(t('bot.rule.'+act))+' <code>'+escape(act)+'</code></span><select name="'+escape(act)+'">'+opts+'</select></label>'
+ }).join('')
+ return '<form class="bot-rules" data-bot-form="rules" data-bid="'+escape(id)+'" data-key="rules-'+escape(id)+'" novalidate>'+
+  '<h4>'+escape(t('bot.rulesHeading'))+'</h4><small class="bot-rules-hint">'+escape(t('bot.rulesHint'))+'</small>'+
+  '<div class="bot-rules-grid">'+fields+'</div>'+
+  '<footer><small class="danger" role="alert" hidden></small><button type="submit" class="small"'+(saving?' disabled':'')+'>'+escape(saving?t('common.saving'):t('bot.rulesSave'))+'</button></footer></form>'
+}
+// 笔记历史：只显示最近版本（时间、来源 run 标题或手动、字数）与恢复按钮；悬空来源显示“来源已失效”。
+export function botMemoryHistoryHtml(id,hist,o={}){
+ const busy=o.busy||new Set(),list=Array.isArray(hist?.versions)?hist.versions.slice().reverse():[]
+ const body=hist?.error?'<small class="danger" role="alert">'+escape(t('bot.memoryHistoryFailed',{reason:hist.error}))+'</small>':
+  !list.length&&(hist?.loading||!hist)?'<small>'+escape(t('common.loading'))+'</small>':
+  !list.length?'<small>'+escape(t('bot.memoryHistoryEmpty'))+'</small>':
+  '<ul class="bot-memory-list">'+list.map(v=>{
+   const at=String(v.at),key='memRestore:'+id+':'+at,text=String(v.text??'')
+   const src=v.stale?t('bot.memoryStale'):(v.run!=null?(v.title||t('bot.memoryFromRun',{id:v.run})):t('bot.memoryManual'))
+   const meta=[botTime(v.at),src,t('bot.memoryChars',{count:text.length})].join(' · ')
+   return '<li><div class="bot-memory-head"><small>'+escape(meta)+'</small>'+
+    botBtn('memoryRestore',t('bot.memoryRestore'),id,'small',{busy:busy.has(key),attrs:' data-at="'+escape(at)+'"'})+'</div>'+
+    (text?'<details><summary>'+escape(t('bot.memoryPreview'))+'</summary><pre class="bot-memory-text">'+escape(text)+'</pre></details>':
+     '<small class="bot-memory-empty">'+escape(t('bot.memoryWasEmpty'))+'</small>')+'</li>'
+  }).join('')+'</ul>'
+ return '<div class="bot-memory-history" data-bot-memory-history="'+escape(id)+'"><h4>'+escape(t('bot.memoryHistoryHeading'))+'</h4>'+
+  '<small>'+escape(t('bot.memoryHistoryHint'))+'</small>'+body+'</div>'
+}
+export function botAccessHtml(st,bid){
+ const s=botAccessState(st),th=st?.thread||{},ac=th.access||{},dir=ac.dir||th.workdir||''
+ const label='<b class="bot-access-state '+(BOT_ACCESS_TONE[s]||'')+'">'+escape(t('bot.access.'+s))+'</b>'
+ return '<div class="bot-access" data-bot-access="'+escape(bid)+'"><h4>'+escape(t('bot.accessHeading'))+'</h4>'+
+  '<p class="bot-access-row">'+label+(dir?'<code>'+escape(dir)+'</code>':'')+'</p>'+
+  (dir&&ac.dir?accessDetail(ac):'')+
+  '<div class="bot-actions">'+btn('folder',dir?t('bot.changeFolder'):t('bot.chooseFolder'),'folder','small')+(dir?btn('clearWorkdir',t('workdir.clear'),'','small danger'):'')+'</div>'+
+  '<small>'+escape(t('bot.accessHint'))+'</small></div>'
+}
+const botGate= s=>s?.gate==='workdir_changed'
+const botBreaker=s=>!s?.enabled&&Number(s?.fails||0)>=3
+const botHasPaths=s=>Array.isArray(s?.paths)&&s.paths.length>0
+function botResultText(r){
+ const v=String(r||'')
+ return v?t('bot.schedResult.'+(['none','baseline','changed','failed'].includes(v)?v:'none')):t('bot.schedResult.empty')
+}
+function botScheduleTagsHtml(s){
+ return (botHasPaths(s)?'<b class="bot-gate-tag" title="'+escape((s.paths||[]).join(', '))+'">'+escape(t('bot.pathsTag',{count:s.paths.length}))+'</b>':'')+
+  (s.propose==='propose'?'<b class="bot-gate-tag">'+escape(t('bot.proposeTag'))+'</b>':'')+
+  (botBreaker(s)?'<b class="bot-danger-tag">'+escape(t('bot.breakerTag'))+'</b>':'')
+}
+function botPageScheduleHtml(s,busy,hasDir){
+ const on=!!s.enabled,desc=s.description||s.rule||'',key='sched:'+s.id,gate=botGate(s),breaker=botBreaker(s)
+ const next=s.nextAt?t('bot.schedNext',{time:botTime(s.nextAt)}):t(on?'bot.schedNoMore':'bot.schedOff')
+ const meta=[next,s.lastAt?t('bot.schedLast',{time:botTime(s.lastAt)}):'',gate&&s.lastChecked?t('bot.lastChecked',{time:botTime(s.lastChecked)}):'',gate?t('bot.dutyResult',{result:botResultText(s.lastResult)}):''].filter(Boolean).join(' · ')
+ return '<li class="bot-sched'+(on?'':' off')+(breaker?' breaker':'')+'"><div class="bot-sched-head"><strong>'+escape(s.label||desc)+'</strong>'+(gate?'<b class="bot-gate-tag">'+escape(t('bot.gateTag'))+'</b>':'')+botScheduleTagsHtml(s)+'<b class="'+(on?'ok':'bot-off')+'">'+escape(t(on?'bot.schedEnabled':'bot.schedPaused'))+'</b></div>'+
+  '<small class="bot-sched-rule">'+escape(desc)+(s.description&&s.rule&&s.description!==s.rule?' · <code>'+escape(s.rule)+'</code>':'')+(s.timezone?' · '+escape(t('bot.schedTimezone',{zone:s.timezone})):'')+'</small>'+
+  (botHasPaths(s)?'<small class="bot-duty-paths"><code>'+escape(s.paths.join(', '))+'</code></small>':'')+
+  (breaker?'<small class="danger">'+escape(t('bot.breakerHelp'))+'</small>':'')+
+  '<small>'+escape(meta)+'</small><div class="bot-sched-actions">'+
+  botBtn('schedToggle',t(on?'bot.schedDisable':'bot.schedEnable'),s.id,'small',{busy:busy.has(key)})+
+  botBtn('schedGate',t(gate?'bot.gateOff':'bot.gateOn'),s.id,'small',{busy:busy.has(key),disabled:!gate&&!hasDir,title:!gate&&!hasDir?t('bot.gateNeedsDir'):''})+
+  botBtn('schedRemove',t('common.delete'),s.id,'small danger',{busy:busy.has(key)})+'</div></li>'
+}
+export function botPageSchedulesHtml(b,busy=new Set()){
+ const scheds=Array.isArray(b?.schedules)?b.schedules:[]
+ return '<div class="bot-page-scheds" data-bot-scheds="'+escape(b?.id)+'">'+(scheds.length?'<ul class="bot-sched-list">'+scheds.map(s=>botPageScheduleHtml(s,busy,!!b?.workdir)).join('')+'</ul>':'<small>'+escape(t('bot.noSchedules'))+'</small>')+'</div>'
+}
+function botPageScheduleFormHtml(id,hasDir,busy){
+ const adding=busy.has('schedAdd:'+id)
+ return '<form class="bot-sched-form" data-bot-form="pageSchedule" data-bid="'+escape(id)+'" data-key="psched-'+escape(id)+'" novalidate><h4>'+escape(t('bot.schedAddHeading'))+'</h4>'+
+  '<div class="bot-presets" role="group" aria-label="'+escape(t('bot.presets'))+'"><small>'+escape(t('bot.presets'))+'</small>'+BOT_PRESETS.map(([k,rule])=>'<button type="button" class="small" data-bot="preset" data-rule="'+escape(rule)+'">'+escape(t('bot.preset.'+k))+'</button>').join('')+'</div>'+
+  '<div class="bot-sched-fields">'+
+  '<label>'+escape(t('bot.schedLabel'))+'<input name="label" maxlength="80" autocomplete="off"></label>'+
+  '<label>'+escape(t('bot.schedRule'))+'<input name="rule" maxlength="200" autocomplete="off" aria-required="true" placeholder="'+escape(t('bot.schedRulePlaceholder'))+'"></label>'+
+  '<label>'+escape(t('bot.schedZoneField'))+'<input name="timezone" maxlength="64" autocomplete="off" placeholder="'+escape(t('bot.schedZonePlaceholder'))+'"></label></div>'+
+  '<label class="bot-check bot-gate-check"><input type="checkbox" name="gate"'+(hasDir?'':' disabled')+'> <span>'+escape(t('bot.gateField'))+'</span></label>'+
+  '<small class="bot-gate-hint">'+escape(hasDir?t('bot.gateHint'):t('bot.gateNeedsDir'))+'</small>'+
+  '<div class="bot-sched-fields">'+
+  '<label>'+escape(t('bot.pathsField'))+'<textarea name="paths" rows="2" maxlength="3000" placeholder="'+escape(t('bot.pathsPlaceholder'))+'"></textarea></label>'+
+  '<label>'+escape(t('bot.proposeField'))+'<select name="propose"><option value="auto">'+escape(t('bot.proposeAuto'))+'</option><option value="propose">'+escape(t('bot.proposeOnly'))+'</option></select></label></div>'+
+  '<small class="bot-gate-hint">'+escape(t('bot.pathsHint'))+'</small>'+
+  '<div class="bot-sched-submit"><label class="bot-check"><input type="checkbox" name="enabled" checked> <span>'+escape(t('bot.schedEnabledField'))+'</span></label>'+
+  '<button type="submit" class="primary"'+(adding?' disabled':'')+'>'+escape(adding?t('common.saving'):t('bot.schedAdd'))+'</button></div>'+
+  '<small class="danger" role="alert" hidden></small></form>'
+}
+export function botSettingsPaneHtml(st,b,o={}){
+ const info=st?.bot||{},id=info.bot??b?.id??st?.thread?.id,busy=o.busy||new Set()
+ const role=String(info.role??b?.role??''),memory=String(info.memory??b?.memory??'')
+ const paused=!!(info.bot!=null?info.paused:b?.paused)
+ const hasDir=!!(st?.thread?.workdir||b?.workdir)
+ const scheds={...(b||{}),id,workdir:hasDir?(st?.thread?.workdir||b?.workdir):''}
+ return '<div class="bot-settings-pane">'+
+  '<form class="bot-role" data-bot-form="role" data-bid="'+escape(id)+'" data-key="role-'+escape(id)+'" novalidate><label><span class="bot-field-label">'+escape(t('bot.roleField'))+'</span>'+
+  '<input name="role" maxlength="200" autocomplete="off" value="'+escape(role)+'" placeholder="'+escape(t('bot.rolePlaceholder'))+'"></label><small>'+escape(t('bot.roleHint'))+'</small>'+
+  '<footer><small class="danger" role="alert" hidden></small><button type="submit" class="small">'+escape(t('bot.roleSave'))+'</button></footer></form>'+
+  '<form class="bot-memo" data-bot-form="memory" data-bid="'+escape(id)+'" data-key="memory-'+escape(id)+'" novalidate><label><span class="bot-field-label">'+escape(t('bot.memoryField'))+'</span>'+
+  '<textarea name="memory" maxlength="4000" rows="8">'+escape(memory)+'</textarea></label>'+
+  '<small class="bot-memo-count" data-bot-count>'+escape(t('bot.memoryCount',{count:memory.length}))+'</small><small>'+escape(t('bot.memoryHint'))+'</small>'+
+  '<footer><small class="danger" role="alert" hidden></small><button type="submit" class="small">'+escape(t('bot.memorySave'))+'</button></footer></form>'+
+  botMemoryHistoryHtml(id,o.history,{busy})+
+  botAccessHtml(st,id)+
+  botRulesFormHtml(id,b,{busy})+
+  botNotifyFormHtml(id,b,{busy,testMsg:o.notifyTest?.msg,testErr:o.notifyTest?.err})+
+  '<div class="bot-schedules"><h4>'+escape(t('bot.schedules'))+'</h4>'+botPageSchedulesHtml(scheds,busy)+botPageScheduleFormHtml(id,hasDir,busy)+'</div>'+
+  '<div class="bot-actions bot-page-actions">'+botBtn('edit',t('bot.editFull'),id)+
+  botBtn('delete',t('common.delete'),id,'danger',{busy:busy.has('delete:'+id)})+'</div></div>'
+}
+// 单页三段视图：头部沿用 botHeaderHtml，标签栏 tasks|chat|settings；chat 段直接嵌入现有消息区与输入框。
+// data 为 {runs,error}（未加载时可为 null），o: {bots,busy,evidence,evidenceOpen,noteOpen}。
+export function botPageHtml(st=state,tab='tasks',data={},o={}){
+ const th=st?.thread
+ if(th?.kind!=='bot')return ''
+ const bid=th.id,bots=Array.isArray(o.bots)?o.bots:[],busy=o.busy||new Set()
+ const cached=bots.find(x=>String(x?.id)===String(bid))||null
+ const b={...(cached||{}),id:bid,workdir:th.workdir||cached?.workdir||''}
+ const cur=BOT_TABS.includes(tab)?tab:'tasks'
+ const actions=th.archived?'':btn('pin',th.pin?t('chat.unpin'):t('chat.pin'))+btn('rename',t('chat.rename'))+btn('archive',t('chat.archive'))+btn('export',t('common.export'))+btn('delete',t('common.delete'),'','danger')
+ const head='<header class="bot-page-head">'+botHeaderHtml(st,bots,busy)+actions+'</header>'
+ const panel=cur==='chat'?thread(st,true):
+  cur==='settings'?'<section class="bot-panel bot-panel-settings">'+botSettingsPaneHtml(st,b,{busy,history:o.history,notifyTest:o.notifyTest})+'</section>':
+  '<section class="bot-panel bot-panel-tasks">'+botDutyBarHtml(b,{busy})+botProposalCardsHtml(b,{busy})+
+   botLessonsHtml(b,{busy})+
+   botWorkItemsHtml(bid,{...(o.items||{}),templates:o.templates},{busy,itemEvents:o.itemEvents,editor:o.editor,running:o.itemEditor?.running,templates:o.templates,notifyRule:b.rules?.['notify.im'],notifyConfigured:!!b.notify?.configured,notifyMessages:o.notifyMessages})+
+   botWatchHtml(bid,o.watch||null,{busy})+
+   botReportHtml(bid,o.report??null,{days:o.report?.days,open:o.report?.open})+
+   botTaskFormHtml(bid,{busy:busy.has('task:'+bid)})+
+   botTasksHtml(bid,data||{},{bot:bid,busy,evidence:o.evidence,evidenceOpen:o.evidenceOpen,noteOpen:o.noteOpen})+'</section>'
+ return '<div class="bot-page" data-bot-page="'+escape(bid)+'" data-bot-tab="'+cur+'">'+head+'<div class="bot-tabbar">'+botTabsHtml(cur,b)+'</div>'+panel+'</div>'
+}
+// 重绘时保留表单里已输入的内容、提示与焦点（轮询刷新不能吞掉用户输入）。
+// 表单以 data-key（缺省用 data-bid）配对，Bot 单页里的交办、笔记、规则表单各自独立。
+function botSaveForms(root){
  const active=root.ownerDocument?.activeElement,saved=[]
  let focus=null
  for(const f of root.querySelectorAll('[data-bot-form]')){
-  const entry={bid:f.dataset.bid,fields:{},alert:null}
+  const entry={bid:f.dataset.key||f.dataset.bid,fields:{},alert:null}
   for(const el of f.querySelectorAll('input,textarea,select')){
    if(!el.name)continue
    entry.fields[el.name]=el.type==='checkbox'?el.checked:el.value
    if(el===active)focus={bid:entry.bid,name:el.name,start:el.selectionStart,end:el.selectionEnd}
   }
-  const a=f.querySelector('[role=alert]')
-  if(a&&!a.hidden)entry.alert=a.textContent
+  const alerts=[...f.querySelectorAll?.('[role=alert]')||[]].filter(a=>a&&!a.hidden)
+  if(alerts.length){
+   entry.alert=alerts.map(a=>String(a.textContent??'')).join(' · ')
+   entry.alertSel=alerts.length===1?null:'[data-item-error]'
+  }
   saved.push(entry)
  }
- const scroller=root.closest?.('#settings-body'),top=scroller?.scrollTop
- paint()
- const forms=[...root.querySelectorAll('[data-bot-form]')]
- for(const entry of saved){
-  const f=forms.find(x=>x.dataset.bid===entry.bid)
+ const draft=root.querySelector?.('#draft')
+ const log=root.querySelector?.('#log')
+ const scroller=root.closest?.('#settings-body')
+ const details=[]
+ for(const d of root.querySelectorAll('details[data-bot-details]'))if(d.open)details.push(d.dataset.botDetails)
+ return {saved,focus,details,draft:draft?{value:draft.value,start:draft.selectionStart,end:draft.selectionEnd,focus:draft===active}:null,
+  log:log?{top:log.scrollTop,follow:log.scrollHeight-log.clientHeight-log.scrollTop<40}:null,top:scroller?.scrollTop}
+}
+function botLoadForms(root,s,{draft=true}={}){
+ if(!root||!s)return
+ const forms=[...root.querySelectorAll?.('[data-bot-form]')||[]]
+ for(const entry of s.saved||[]){
+  const f=forms.find(x=>(x.dataset.key||x.dataset.bid)===entry.bid)
   if(!f)continue
   for(const [name,v] of Object.entries(entry.fields)){
    const el=f.querySelector('[name="'+name+'"]')
    if(!el)continue
    if(el.type==='checkbox')el.checked=v;else el.value=v
   }
-  if(entry.alert){const a=f.querySelector('[role=alert]');if(a){a.textContent=entry.alert;a.hidden=false}}
-  if(focus?.bid===entry.bid){
-   const el=f.querySelector('[name="'+focus.name+'"]')
+  if(entry.alert){
+   const a=(entry.alertSel&&f.querySelector(entry.alertSel))||f.querySelector('[role=alert]')
+   if(a){a.textContent=entry.alert;a.hidden=false}
+  }
+  if(s.focus?.bid===entry.bid){
+   const el=f.querySelector('[name="'+s.focus.name+'"]')
    el?.focus?.()
-   try{if(focus.start!=null)el?.setSelectionRange?.(focus.start,focus.end)}catch{}
+   try{if(s.focus.start!=null)el?.setSelectionRange?.(s.focus.start,s.focus.end)}catch{}
   }
  }
- if(scroller&&top!=null)scroller.scrollTop=top
+ if(s.details?.length){
+  const openSet=new Set(s.details)
+  for(const d of root.querySelectorAll?.('details[data-bot-details]')||[])if(openSet.has(d.dataset.botDetails))d.open=true
+ }
+ if(draft&&s.draft){
+  const d=root.querySelector?.('#draft')
+  if(d){
+   d.value=s.draft.value
+   if(s.draft.focus){d.focus?.();try{d.setSelectionRange?.(s.draft.start,s.draft.end)}catch{}}
+  }
+ }
+ if(s.log){
+  const log=root.querySelector?.('#log')
+  if(log)log.scrollTop=s.log.follow?log.scrollHeight:s.log.top
+ }
+ const scroller=root.closest?.('#settings-body')
+ if(scroller&&s.top!=null)scroller.scrollTop=s.top
+}
+function botKeepForms(root,paint){
+ if(typeof root?.querySelectorAll!=='function'){paint();return}
+ const s=botSaveForms(root)
+ paint()
+ botLoadForms(root,s)
 }
 // Bot 操作与缓存。依赖注入，便于测试：
 // dialog(id) 返回新的 <dialog>（同 id 已存在时返回 null）；refresh(botId,{deleted}) 刷新当前会话（如为 Bot 会话）；
 // openChat(botId) 在 rpc open 之后切到独立对话并刷新；openSettings(botId) 打开设置的 Bot 标签；
 // render() 在数据或忙碌状态变化后更新侧栏入口与会话头部；active() 表示是否应轮询（设置 Bot 标签或概览可见）。
-export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=async()=>{},openSettings=()=>{},render=()=>{},active=()=>false,timer={set:(fn,ms)=>setTimeout(fn,ms),clear:id=>clearTimeout(id)},now=()=>Date.now()}){
+// Bot 单页（v0.17）：pageBot() 返回当前可见的 Bot 单页编号（任务/对话页可见时）；locate(bid,run) 切到对话页并定位消息；
+// followUp(bid,text) 切到对话页并预填输入框；access(bid) 返回该 Bot 会话当前的目录权限（含 dir）。
+export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=async()=>{},openSettings=()=>{},render=()=>{},active=()=>false,
+ pageBot=()=>null,locate=async()=>{},followUp=()=>{},access=()=>null,onTab=async()=>{},
+ timer={set:(fn,ms)=>setTimeout(fn,ms),clear:id=>clearTimeout(id)},now=()=>Date.now()}){
  const message=e=>localize(e?.message||String(e))
+ // 预设命名走页内 <dialog>（bot-prompt），不使用原生 prompt；无 DOM 时 askPrompt 立即返回 null。
+ const promptName=label=>askPrompt(label)
  const busy=new Set()
+ // 单页状态：每个 Bot 的标签、任务列表、已加载的证据、展开的证据、内联笔记框、笔记历史、工作项、事件记录与巡检建议。
+ const tabs=new Map(),tasks=new Map(),evidence=new Map(),evidenceOpen=new Set(),noteOpen=new Set(),history=new Map(),workItems=new Map(),itemEvents=new Map(),watchState=new Map()
  let bots=[],models=[],modelsLoaded=false,loaded=false,error='',lastTry=-Infinity,ticket=0,pollId=null,slot=null,overviewDialog=null
  const find=id=>bots.find(b=>String(b?.id)===String(id))
  const findSchedule=id=>{for(const b of bots)for(const s of b?.schedules||[])if(String(s?.id)===String(id))return s;return null}
@@ -917,7 +1582,14 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
  }
  function syncPoll(){
   if(pollId!=null){timer.clear(pollId);pollId=null}
-  if(!active()||!bots.some(b=>b?.running||b?.lastRun?.status==='running'))return
+  const page=pageBot()
+  const runningAny=bots.some(b=>b?.running||b?.lastRun?.status==='running')
+  const visible=typeof document==='undefined'||document.visibilityState==='visible'
+  // 单页任务/对话可见时：有运行中或等待授权的任务（或进行中的工作项）也轮询；否则沿用原条件（设置 Bot 标签或概览可见且有 Bot 在运行）。
+  const pageBusy=page!=null&&visible&&(runningAny||Number(find(page)?.awaiting)>0||Number(find(page)?.items?.working)>0||
+   (tasks.get(String(page))?.runs||[]).some(r=>r?.status==='running')||
+   (workItems.get(String(page))?.items||[]).some(x=>x?.status==='working'))
+  if(!(active()&&runningAny)&&!pageBusy)return
   pollId=timer.set(async()=>{
    pollId=null
    try{await load()}catch{}
@@ -927,9 +1599,22 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
  async function load(){
   const mine=++ticket
   lastTry=now()
-  const r=await rpc({op:'botState'})
+  const page=pageBot()
+  const [r,list,itemList]=await Promise.all([
+   rpc({op:'botState'}),
+   page==null?null:rpc({op:'botRuns',bot:page,limit:BOT_TASKS_LIMIT}).catch(e=>({error:message(e)})),
+   page==null?null:rpc({op:'botItems',bot:page}).catch(e=>({error:message(e)})),
+  ])
   if(mine!==ticket)return bots
   bots=Array.isArray(r?.bots)?r.bots:[]
+  if(page!=null){
+   // v0.19：预设挂在每个 Bot 上（botState.bots[].templates），botItems 不返回时用它；旧响应缺失时退为配置的默认预设。
+   const key=String(page),old=tasks.get(key),oldItems=workItems.get(key)
+   const fromBot=bots.find(b=>String(b?.id)===key)?.templates
+   const templates=Array.isArray(itemList?.templates)?itemList.templates:Array.isArray(fromBot)?fromBot:Array.isArray(oldItems?.templates)?oldItems.templates:[]
+   tasks.set(key,list?.error?{runs:old?.runs??null,error:list.error}:{runs:Array.isArray(list?.runs)?list.runs:[],error:''})
+   workItems.set(key,itemList?.error?{items:oldItems?.items??null,error:itemList.error,templates}:{items:Array.isArray(itemList?.items)?itemList.items:[],error:'',templates})
+  }
   loaded=true;error=''
   paint();syncPoll()
   return bots
@@ -1141,8 +1826,638 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
   paint()
   return d
  }
- function click(el){
-  const act=el?.dataset?.bot,id=el?.dataset?.bid
+ // ---- Bot 单页动作 ----
+ const tabOf=bid=>tabs.get(String(bid))||'tasks'
+ async function setTab(bid,tab){
+  if(!BOT_TABS.includes(tab))return false
+  tabs.set(String(bid),tab)
+  if(tab==='settings'&&!history.has(String(bid)))ensureHistory(bid)
+  paint();syncPoll()
+  if(tab==='tasks'&&(!tasks.get(String(bid))?.runs||!workItems.get(String(bid))?.items)){await reload();await onTab(bid,tab);return true}
+  await onTab(bid,tab)
+  return true
+ }
+ async function loadHistory(bid,force=false){
+  const key=String(bid),cur=history.get(key)
+  if(cur?.loading&&!force)return cur
+  if(!force&&cur&&!cur.error)return cur
+  history.set(key,{loading:true,versions:Array.isArray(cur?.versions)?cur.versions:[],error:''})
+  paint()
+  try{
+   const r=await rpc({op:'botMemoryHistory',id:botIdOf(bid)})
+   const entry={loading:false,versions:Array.isArray(r?.versions)?r.versions:[],error:''}
+   history.set(key,entry);paint();return entry
+  }catch(e){
+   const entry={loading:false,versions:Array.isArray(cur?.versions)?cur.versions:[],error:message(e)}
+   history.set(key,entry);paint();return entry
+  }
+ }
+ function ensureHistory(bid){
+  const key=String(bid)
+  if(history.has(key))return
+  history.set(key,{loading:true,versions:[],error:''})
+  loadHistory(bid,true).catch(()=>{})
+ }
+ function setMemoryField(bid,value){
+  const doc=slot?.ownerDocument||(typeof document!=='undefined'?document:null)
+  const el=doc?.querySelector?.('[data-bot-form="memory"][data-bid="'+escape(bid)+'"] [name=memory]')
+  if(el)el.value=value
+ }
+ function checkNow(id){
+  const bid=botIdOf(id)
+  return op('check:'+bid,async()=>{
+   await rpc({op:'botCheckNow',id:bid})
+   tell(t('bot.checkDone'))
+   await reload()
+   await refresh(bid)
+  })
+ }
+ function proposalStart(bid,schedule){
+  const ref=botIdOf(bid),sid=botIdOf(schedule),key='proposal:'+sid
+  return op(key,async()=>{
+   const r=await rpc({op:'botProposalStart',id:ref,schedule:sid})
+   tell(t(r?.status==='awaiting_human'?'bot.proposalWaiting':'bot.proposalStarted'))
+   await reload()
+   await refresh(ref)
+  })
+ }
+ function proposalDismiss(bid,schedule){
+  const ref=botIdOf(bid),sid=botIdOf(schedule),key='proposal:'+sid
+  return op(key,async()=>{
+   await rpc({op:'botProposalDismiss',id:ref,schedule:sid})
+   tell(t('bot.proposalDismissed'))
+   await reload()
+  })
+ }
+ function restoreMemory(bid,at){
+  const ref=botIdOf(bid),key='memRestore:'+ref+':'+at
+  return op(key,async()=>{
+   const r=await rpc({op:'botMemoryRestore',id:ref,at:Number(at)})
+   setMemoryField(ref,String(r?.memory??''))
+   tell(t('bot.memoryRestored'))
+   await reload()
+   await loadHistory(ref,true)
+   await refresh(ref)
+  })
+ }
+ const runOf=(bid,id)=>(tasks.get(String(bid))?.runs||[]).find(r=>String(r?.id)===String(id))||null
+ async function loadTasks(bid){
+  try{
+   const r=await rpc({op:'botRuns',bot:botIdOf(bid),limit:BOT_TASKS_LIMIT})
+   tasks.set(String(bid),{runs:Array.isArray(r?.runs)?r.runs:[],error:''})
+  }catch(e){const old=tasks.get(String(bid));tasks.set(String(bid),{runs:old?.runs??null,error:message(e)})}
+  paint();syncPoll()
+ }
+ async function toggleEvidence(id){
+  const key=String(id)
+  if(evidenceOpen.has(key)){evidenceOpen.delete(key);paint();return true}
+  evidenceOpen.add(key)
+  if(!evidence.has(key)||evidence.get(key).error){
+   evidence.set(key,{loading:true});paint()
+   try{const r=await rpc({op:'botRun',id:botIdOf(id)});evidence.set(key,{text:String(r?.run?.evidence??'')})}
+   catch(e){evidence.set(key,{error:message(e)})}
+  }
+  paint()
+  return true
+ }
+ function review(bid,id,current){
+  const run=runOf(bid,id),was=current??!!Number(run?.reviewed)
+  return op('review:'+id,async()=>{
+   await rpc({op:'botRunReview',run:botIdOf(id),reviewed:!was})
+   await reload()
+  })
+ }
+ function allowRetry(bid,id){
+  return op('retry:'+id,async()=>{
+   const ac=access(botIdOf(bid))
+   if(ac?.dir&&ac.mode==='ask'&&ac.decision!=='allow')await rpc({op:'decideDir',project:null,chat:botIdOf(bid),allow:true,path:ac.dir})
+   await rpc({op:'botRetry',run:botIdOf(id)})
+   tell(t('bot.retried'))
+   await reload()
+   await refresh(botIdOf(bid))
+  })
+ }
+ function showFormError(form,msg){const el=form?.querySelector?.('[role=alert]');if(el){el.textContent=msg;el.hidden=!msg}}
+ async function formOp(key,form,fn){
+  if(busy.has(key))return false
+  busy.add(key)
+  showFormError(form,'')
+  const release=holdButton(form?.querySelector?.('[type=submit]'),t('common.saving'))
+  try{await fn();return true}
+  catch(e){const msg=message(e);showFormError(form,msg);tell(msg);return false}
+  finally{busy.delete(key);release();paint()}
+ }
+ function submitTask(form){
+  const bid=botIdOf(form.dataset.bid),field=form.querySelector('[name=brief]'),brief=String(field?.value??'').trim()
+  if(!brief){showFormError(form,t('bot.taskEmpty'));return Promise.resolve(false)}
+  if(brief.length>4000){showFormError(form,t('bot.taskTooLong'));return Promise.resolve(false)}
+  if(Number(find(bid)?.awaiting)>0){showFormError(form,t('bot.awaitingFirst'));return Promise.resolve(false)}
+  return formOp('task:'+bid,form,async()=>{
+   await rpc({op:'botTask',bot:bid,brief})
+   // 成功后先清空再重绘，保留逻辑不会把旧草稿带回来。
+   if(field)field.value=''
+   tell(t('bot.taskAssigned'))
+   await reload()
+   await refresh(bid)
+  })
+ }
+ function submitRole(form){
+  const bid=botIdOf(form.dataset.bid),role=String(form.querySelector('[name=role]')?.value??'').trim()
+  if(role.length>200){showFormError(form,t('bot.roleTooLong'));return Promise.resolve(false)}
+  return formOp('role:'+bid,form,async()=>{
+   await rpc({op:'botUpdate',id:bid,role})
+   tell(t('bot.roleSaved'))
+   await reload()
+   await refresh(bid)
+  })
+ }
+ function submitMemory(form){
+  const bid=botIdOf(form.dataset.bid),memory=String(form.querySelector('[name=memory]')?.value??'')
+  if(memory.length>4000){showFormError(form,t('bot.memoryTooLong'));return Promise.resolve(false)}
+  return formOp('memory:'+bid,form,async()=>{
+   await rpc({op:'botUpdate',id:bid,memory})
+   tell(t('bot.memorySaved'))
+   await reload()
+   if(history.has(String(bid)))await loadHistory(bid,true)
+   await refresh(bid)
+  })
+ }
+ function submitNote(form){
+  const bid=botIdOf(form.dataset.bid),run=String(form.dataset.run),text=String(form.querySelector('[name=note]')?.value??'').trim()
+  if(!text){showFormError(form,t('bot.noteEmpty'));return Promise.resolve(false)}
+  return formOp('note:'+run,form,async()=>{
+   const r=await rpc({op:'botMemoryAppend',bot:bid,text,run:/^\d+$/.test(run)?Number(run):null})
+   noteOpen.delete(run)
+   // 设置页的笔记框会在重绘时保留用户输入，这里直接写入追加后的内容。
+   setMemoryField(bid,String(r?.memory??''))
+   tell(t('bot.noteSaved'))
+   await reload()
+   if(history.has(String(bid)))await loadHistory(bid,true)
+  })
+ }
+ async function submitPageSchedule(form){
+  const bid=botIdOf(form.dataset.bid),val=n=>form.querySelector('[name='+n+']')
+  const rule=String(val('rule')?.value??'').trim()
+  if(!rule){showFormError(form,t('bot.ruleRequired'));return false}
+  const ok=await formOp('schedAdd:'+bid,form,async()=>{
+   await rpc({op:'botScheduleAdd',bot:bid,label:String(val('label')?.value??'').trim(),rule,timezone:String(val('timezone')?.value??'').trim(),
+    enabled:!!val('enabled')?.checked,gate:val('gate')?.checked?'workdir_changed':'',
+    paths:String(val('paths')?.value??''),propose:String(val('propose')?.value||'auto')})
+   for(const n of ['label','rule','timezone','paths']){const el=val(n);if(el)el.value=''}
+   const en=val('enabled');if(en)en.checked=true
+   const gate=val('gate');if(gate)gate.checked=false
+   const propose=val('propose');if(propose)propose.value='auto'
+   tell(t('bot.schedAdded'))
+  })
+  if(ok)await reload()
+  return ok
+ }
+ function toggleGate(id){
+  const s=findSchedule(id)
+  if(!s)return Promise.resolve(false)
+  return op('sched:'+s.id,async()=>{
+   await rpc({op:'botScheduleUpdate',id:s.id,gate:s.gate==='workdir_changed'?'':'workdir_changed'})
+   await reload()
+  })
+ }
+ // ---- Bot 3.0 工作项 / 巡检建议 / 经验建议 / 自主规则动作 ----
+ async function loadItems(bid){
+  const ref=botIdOf(bid),key=String(ref)
+  try{
+   const r=await rpc({op:'botItems',bot:ref})
+   workItems.set(key,{items:Array.isArray(r?.items)?r.items:[],error:''})
+  }catch(e){const old=workItems.get(key);workItems.set(key,{items:old?.items??null,error:message(e)})}
+  paint();syncPoll()
+ }
+ async function loadItemEvents(itemId){
+  const iid=botIdOf(itemId),key=String(iid),cur=itemEvents.get(key)
+  if(cur?.loading)return cur
+  itemEvents.set(key,{loading:true,events:Array.isArray(cur?.events)?cur.events:[],error:''})
+  paint()
+  try{
+   const r=await rpc({op:'botItem',id:iid})
+   const entry={loading:false,events:(Array.isArray(r?.events)?r.events:[]).slice(0,BOT_ITEM_EVENTS_MAX),error:''}
+   itemEvents.set(key,entry)
+   if(r?.item&&r.item.bot!=null){
+    const bKey=String(r.item.bot),curItems=workItems.get(bKey)
+    if(Array.isArray(curItems?.items)){
+     workItems.set(bKey,{...curItems,items:curItems.items.map(x=>String(x?.id)===String(r.item.id)?r.item:x)})
+    }
+   }
+   paint()
+   return entry
+  }catch(e){
+   const msg=message(e)
+   const entry={loading:false,events:Array.isArray(cur?.events)?cur.events:[],error:msg}
+   itemEvents.set(key,entry);paint();tell(msg)
+   return entry
+  }
+ }
+ function itemRun(bid,itemId){
+  const iid=botIdOf(itemId),ref=botIdOf(bid)
+  return op('itemRun:'+iid,async()=>{
+   await rpc({op:'botItemRun',id:iid})
+   tell(t('bot.itemRunStarted'))
+   await reload()
+   await refresh(ref)
+  })
+ }
+ function itemAnswer(bid,itemId,answer){
+  const iid=botIdOf(itemId),ref=botIdOf(bid),text=String(answer??'').trim()
+  if(!text||text.length>2000){tell(t('bot.itemAnswerInvalid'));return Promise.resolve(false)}
+  return op('itemAnswer:'+iid,async()=>{
+   await rpc({op:'botItemAnswer',id:iid,answer:text})
+   tell(t('bot.itemAnswered'))
+   await reload()
+   await refresh(ref)
+  })
+ }
+ function submitItemAnswer(form){
+  const bid=botIdOf(form.dataset.bid),iid=botIdOf(form.dataset.item),field=form.querySelector('[name=answer]')
+  const answer=String(field?.value??'').trim()
+  if(!answer){showFormError(form,t('bot.itemAnswerEmpty'));return Promise.resolve(false)}
+  if(answer.length>2000){showFormError(form,t('bot.itemAnswerTooLong'));return Promise.resolve(false)}
+  return formOp('itemAnswer:'+iid,form,async()=>{
+   await rpc({op:'botItemAnswer',id:iid,answer})
+   if(field)field.value=''
+   tell(t('bot.itemAnswered'))
+   await reload()
+   await refresh(bid)
+  })
+ }
+ function itemAccept(bid,itemId){
+  const iid=botIdOf(itemId),ref=botIdOf(bid)
+  return op('itemAccept:'+iid,async()=>{
+   await rpc({op:'botItemAccept',id:iid})
+   tell(t('bot.itemAccepted'))
+   await reload()
+   await refresh(ref)
+  })
+ }
+ function itemClose(bid,itemId){
+  const iid=botIdOf(itemId),ref=botIdOf(bid)
+  return op('itemClose:'+iid,async()=>{
+   await rpc({op:'botItemClose',id:iid})
+   tell(t('bot.itemClosed'))
+   await reload()
+   await refresh(ref)
+  })
+ }
+ function itemReopen(bid,itemId){
+  const iid=botIdOf(itemId),ref=botIdOf(bid)
+  return op('itemReopen:'+iid,async()=>{
+   await rpc({op:'botItemReopen',id:iid})
+   tell(t('bot.itemReopened'))
+   await reload()
+   await refresh(ref)
+  })
+ }
+ function itemPause(bid,itemId,currentPaused){
+  const iid=botIdOf(itemId),ref=botIdOf(bid),was=!!currentPaused
+  return op('itemPause:'+iid,async()=>{
+   await rpc({op:'botItemPause',id:iid,paused:!was})
+   tell(t(was?'bot.itemResumed':'bot.itemPaused'))
+   await reload()
+   await refresh(ref)
+  })
+ }
+ function itemPauseAll(bid,paused){
+  const ref=botIdOf(bid),target=!!paused
+  return op('itemPauseAll:'+ref,async()=>{
+   await rpc({op:'botItemPause',bot:ref,paused:target})
+   tell(t(target?'bot.itemsPausedAll':'bot.itemsResumedAll'))
+   await reload()
+   await refresh(ref)
+  })
+ }
+ function watchScan(bid){
+  const ref=botIdOf(bid),key=String(ref)
+  return op('watchScan:'+ref,async()=>{
+   try{
+    const r=await rpc({op:'botWatch',bot:ref})
+    const suggestions=Array.isArray(r?.suggestions)?r.suggestions:[]
+    watchState.set(key,{suggestions,error:''})
+    tell(t(suggestions.length?'bot.watchFound':'bot.watchEmpty',{count:suggestions.length}))
+   }catch(e){
+    const cur=watchState.get(key)
+    watchState.set(key,{suggestions:Array.isArray(cur?.suggestions)?cur.suggestions:[],error:message(e)})
+    throw e
+   }
+  })
+ }
+ function watchCreate(bid,watchKey){
+  const ref=botIdOf(bid),key=String(ref),cur=watchState.get(key)
+  const s=(cur?.suggestions||[]).find(x=>String(x?.key)===String(watchKey))
+  if(!s)return Promise.resolve(false)
+  return op('watchItem:'+watchKey,async()=>{
+   await rpc({op:'botItemCreate',bot:ref,title:String(s.title??''),note:String(s.why??'')})
+   const latest=watchState.get(key)
+   if(latest)watchState.set(key,{...latest,suggestions:latest.suggestions.filter(x=>String(x?.key)!==String(watchKey))})
+   tell(t('bot.watchCreated'))
+   await reload()
+   await refresh(ref)
+  })
+ }
+ function watchDismiss(bid,watchKey){
+  const ref=botIdOf(bid),key=String(ref)
+  return op('watchItem:'+watchKey,async()=>{
+   await rpc({op:'botWatchDismiss',bot:ref,key:String(watchKey??'')})
+   const latest=watchState.get(key)
+   if(latest)watchState.set(key,{...latest,suggestions:latest.suggestions.filter(x=>String(x?.key)!==String(watchKey))})
+   tell(t('bot.watchDismissed'))
+   await reload()
+  })
+ }
+ function lessonAccept(bid,runId){
+  const ref=botIdOf(bid),rid=botIdOf(runId),key='lesson:'+ref+':'+rid
+  return op(key,async()=>{
+   const r=await rpc({op:'botLessonAccept',bot:ref,run:rid})
+   if(r?.memory!==undefined)setMemoryField(ref,String(r.memory??''))
+   tell(t('bot.lessonAccepted'))
+   await reload()
+   if(history.has(String(ref)))await loadHistory(ref,true)
+   await refresh(ref)
+  })
+ }
+ function lessonDismiss(bid,runId){
+  const ref=botIdOf(bid),rid=botIdOf(runId),key='lesson:'+ref+':'+rid
+  return op(key,async()=>{
+   await rpc({op:'botLessonDismiss',bot:ref,run:rid})
+   tell(t('bot.lessonDismissed'))
+   await reload()
+  })
+ }
+ function submitRules(form){
+  const bid=botIdOf(form.dataset.bid),rules={}
+  for(const act of BOT_RULE_ACTIONS){
+   const v=String(form.querySelector('[name="'+act+'"]')?.value||'approve')
+   rules[act]=BOT_RULE_VALUES.includes(v)?v:'approve'
+  }
+  return formOp('rules:'+bid,form,async()=>{
+   await rpc({op:'botRulesUpdate',bot:bid,rules})
+   tell(t('bot.rulesSaved'))
+   await reload()
+   await refresh(bid)
+  })
+ }
+ // ---- Bot 3.1 (v0.19): work-item forms, presets, IM notification channel and activity report ----
+// 页内状态：工作项编辑态、通知试发结果（按 Bot）、通知发送结果（按 item:<bot>:<item>）、周报缓存（按 Bot:{days,open,handles:{7,30}}）。
+const itemEditor=new Map(),notifyTest=new Map(),reports=new Map()
+const pickReportDays=v=>BOT_REPORT_DAYS.includes(Number(v))?Number(v):null
+function itemOf(bid,itemId){
+ if(itemId==null||itemId==='')return null
+ const iid=botIdOf(itemId),list=workItems.get(String(botIdOf(bid)))?.items||[]
+ return list.find(x=>String(x?.id)===String(iid))||null
+}
+// 预设列表：优先 botItems 返回的 templates，其次 botState 里该 Bot 携带的 templates。
+function templatesOf(bid){
+ const ref=String(botIdOf(bid))
+ const page=workItems.get(ref)?.templates
+ if(Array.isArray(page))return page
+ const fromBot=find(botIdOf(bid))?.templates
+ return Array.isArray(fromBot)?fromBot:[]
+}
+const templatesCustom=bid=>templatesOf(bid).filter(x=>x&&x.source!=='builtin')
+const itemEditorOf=bid=>itemEditor.get(String(botIdOf(bid)))||null
+function itemEdit(bid,itemId){
+ const ref=botIdOf(bid),iid=botIdOf(itemId),it=itemOf(ref,iid)
+ if(!it)return Promise.resolve(false)
+ itemEditor.set(String(ref),{item:String(iid),running:it.status==='working'||it.running===true})
+ paint();return Promise.resolve(true)
+}
+function itemEditCancel(bid){
+ const ref=String(botIdOf(bid))
+ if(itemEditor.delete(ref)){paint();return Promise.resolve(true)}
+ return Promise.resolve(false)
+}
+function readItemFields(form){
+ const text=n=>String(form.querySelector('[name="'+n+'"]')?.value??'')
+ const kindRaw=text('kind')
+ return {title:text('title').trim(),note:text('note').trim(),done_means:text('done_means').trim(),
+  kind:BOT_KINDS.includes(kindRaw)?kindRaw:'task',checksRaw:text('checks'),budgetRaw:text('budget').trim()}
+}
+// 与服务端 checkedItemPatch 的限制一致；返回 {error} 或清洗后的字段。
+function validateItemFields(v){
+ const parsed=botChecksFromText(v.checksRaw)
+ if(!parsed.ok)return {error:t(parsed.error==='checks_too_many'?'bot.itemChecksTooMany':parsed.error==='text'?'bot.itemCheckTextRequired':'bot.itemCheckPathRequired')}
+ let autoDailyMax=null
+ if(v.budgetRaw!==''){
+  const n=Number(v.budgetRaw)
+  if(!Number.isInteger(n)||n<1||n>BOT_BUDGET_MAX)return {error:t('bot.itemBudgetInvalid')}
+  autoDailyMax=n
+ }
+ if(!v.title||[...v.title].length>BOT_TITLE_MAX)return {error:t('bot.itemTitleInvalid')}
+ if(v.note.length>BOT_NOTE_MAX)return {error:t('bot.itemNoteTooLong')}
+ if(v.done_means.length>BOT_DONE_MEANS_MAX)return {error:t('bot.itemDoneMeansTooLong')}
+ return {title:v.title,note:v.note,done_means:v.done_means,kind:v.kind,checks:parsed.checks,autoDailyMax}
+}
+// 校验错误只写进 data-item-error，不重绘页面，草稿留在原位。
+function itemShowError(form,msg){
+ const el=form?.querySelector?.('[data-item-error]')||form?.querySelector?.('[role=alert]')
+ if(el){el.textContent=msg;el.hidden=!msg}
+}
+function submitItem(form){
+ const bid=botIdOf(form.dataset.bid),hasItem=form.dataset.item!=null&&form.dataset.item!==''
+ const iid=hasItem?botIdOf(form.dataset.item):null
+ const existing=hasItem?itemOf(bid,iid):null
+ if(hasItem&&(existing?.status==='working'||existing?.running===true)){itemShowError(form,t('bot.itemRunningEdit'));return Promise.resolve(false)}
+ const v=validateItemFields(readItemFields(form))
+ if(v.error){itemShowError(form,v.error);return Promise.resolve(false)}
+ itemShowError(form,'')
+ if(hasItem){
+  const patch={title:v.title,note:v.note,done_means:v.done_means,kind:v.kind,checks:v.checks}
+  if(v.autoDailyMax!=null)patch.budget={...(existing?.budget&&typeof existing.budget==='object'&&!Array.isArray(existing.budget)?existing.budget:{}),autoDailyMax:v.autoDailyMax}
+  return formOp('itemSave:'+iid,form,async()=>{
+   await rpc({op:'botItemUpdate',id:iid,patch})
+   itemEditor.delete(String(bid))
+   tell(t('bot.itemSaved'))
+   await reload()
+   await refresh(bid)
+  })
+ }
+ const data={op:'botItemCreate',bot:bid,title:v.title,kind:v.kind,checks:v.checks}
+ if(v.note)data.note=v.note
+ if(v.done_means)data.done_means=v.done_means
+ if(v.autoDailyMax!=null)data.budget={autoDailyMax:v.autoDailyMax}
+ return formOp('itemSave:'+bid,form,async()=>{
+  await rpc(data)
+  for(const n of ['title','note','done_means','checks','budget']){const el=form.querySelector('[name="'+n+'"]');if(el)el.value=''}
+  const kd=form.querySelector('[name=kind]');if(kd)kd.value='task'
+  tell(t('bot.itemCreated'))
+  await reload()
+  await refresh(bid)
+ })
+}
+// 预设/存为模板按钮指向当前页上的工作项表单：编辑态按 data-item 找，新建态找 data-key="item-new-<bot>"。
+function itemFormOf(bid,editingId,form){
+ if(form?.querySelector)return form
+ const scope=typeof document!=='undefined'?document.querySelector('.bot-items'):null
+ const key=editingId==null?'item-new-'+bid:'item-edit-'+editingId
+ return scope?.querySelector?.('[data-bot-form="item"][data-key="'+escape(key)+'"]')||scope?.querySelector?.('[data-bot-form="item"]')||null
+}
+// 套用预设：只填类型/完成标准/检查/预算，不覆盖标题与备注。
+function applyPreset(bid,el,form){
+ const ref=botIdOf(bid),editing=el?.dataset?.item!=null&&el.dataset.item!==''
+ const f=itemFormOf(ref,editing?botIdOf(el.dataset.item):null,form)
+ if(!f)return Promise.resolve(false)
+ const name=String(f.querySelector('[name=preset]')?.value??'')
+ if(!name)return Promise.resolve(false)
+ const tpl=templatesOf(ref).find(x=>x&&String(x.name)===name)
+ if(!tpl)return Promise.resolve(false)
+ const set=(n,v)=>{const fe=f.querySelector('[name="'+n+'"]');if(fe)fe.value=v}
+ if(BOT_KINDS.includes(tpl.kind))set('kind',tpl.kind)
+ set('done_means',String(tpl.done_means??''))
+ set('checks',botChecksToText(Array.isArray(tpl.checks)?tpl.checks:[]))
+ const b=botBudgetOf(tpl)
+ set('budget',b.autoDailyMax!=null?String(b.autoDailyMax):'')
+ return Promise.resolve(true)
+}
+// 预设命名：1–40 字（与服务端 checkedTemplate 一致）、不与现有（含内置）重名、自定义最多 20 条。
+function tplCheckName(bid,name){
+ const nm=String(name??'').trim()
+ if(!nm||[...nm].length>BOT_TPL_NAME_MAX)return {error:t('bot.tplNameInvalid')}
+ if(templatesOf(bid).some(x=>String(x?.name)===nm))return {error:t('bot.tplNameExists')}
+ if(templatesCustom(bid).length>=BOT_TEMPLATES_MAX)return {error:t('bot.tplMax')}
+ return {name:nm}
+}
+// 存为模板：先校验工作项字段，再用页内输入弹窗问名称；只把自定义预设写回后端。
+function tplSave(bid,el,form){
+ const ref=botIdOf(bid)
+ const f=itemFormOf(ref,null,form)
+ if(!f)return Promise.resolve(false)
+ const v=validateItemFields(readItemFields(f))
+ if(v.error){itemShowError(f,v.error);return Promise.resolve(false)}
+ return promptName(t('bot.tplNamePrompt')).then(name=>{
+  if(name==null)return false
+  const checked=tplCheckName(ref,name)
+  if(checked.error){itemShowError(f,checked.error);return false}
+  const tpl={name:checked.name,kind:v.kind,done_means:v.done_means,checks:v.checks}
+  if(v.autoDailyMax!=null)tpl.budget={autoDailyMax:v.autoDailyMax}
+  return formOp('tplSave:'+ref,f,async()=>{
+   await rpc({op:'botTemplatesUpdate',bot:ref,templates:[...templatesCustom(ref),tpl]})
+   itemShowError(f,'')
+   tell(t('bot.tplSaved'))
+   await reload()
+   await refresh(ref)
+  })
+ })
+}
+function templatesRemove(bid,name){
+ const ref=botIdOf(bid),nm=String(name??''),all=templatesCustom(ref)
+ const next=all.filter(x=>String(x?.name)!==nm)
+ if(next.length===all.length)return Promise.resolve(false)
+ return op('tplRemove:'+ref+':'+nm,async()=>{
+  await rpc({op:'botTemplatesUpdate',bot:ref,templates:next})
+  tell(t('bot.tplRemoved'))
+  await reload()
+ })
+}
+function submitNotify(form){
+ const bid=botIdOf(form.dataset.bid),val=n=>String(form.querySelector('[name="'+n+'"]')?.value??'')
+ const provider=val('provider')||'feishu',name=val('name').trim(),url=val('url').trim(),secret=val('secret').trim()
+ const box=form.querySelector('[name=enabled]'),enabled=box?!!box.checked:true
+ const showErr=msg=>showFormError(form,msg)
+ if(!BOT_NOTIFY_PROVIDERS.includes(provider)){showErr(t('bot.notifyProviderInvalid'));return Promise.resolve(false)}
+ if(!name||[...name].length>80){showErr(t('bot.notifyNameInvalid'));return Promise.resolve(false)}
+ if(!find(bid)?.notify?.configured&&!url){showErr(t('bot.notifyUrlRequired'));return Promise.resolve(false)}
+ showErr('')
+ // 链接与密钥永不回填：留空时由后端沿用已保存的密文。
+ return formOp('notify:'+bid,form,async()=>{
+  await rpc({op:'botNotifySave',bot:bid,provider,name,url,secret,enabled})
+  for(const n of ['url','secret']){const el=form.querySelector('[name="'+n+'"]');if(el)el.value=''}
+  notifyTest.delete(String(bid))
+  tell(t('bot.notifySaved'))
+  await reload()
+ })
+}
+// 通知路由返回 {action:'send'|'skip'|'queue',reason}，reason 是稳定短码（ok/deny/cooldown/...）。
+function notifyReasonText(r){
+ const key=r?'bot.notifyReason.'+r:''
+ if(key){const v=t(key);if(v!==key)return v}
+ return localize(String(r??''))
+}
+function notifyTestRun(bid){
+ const ref=botIdOf(bid),key='notifyTest:'+ref
+ if(busy.has(key))return Promise.resolve(false)
+ return op(key,async()=>{
+  try{
+   const r=await rpc({op:'botNotifyTest',bot:ref})
+   const http=Number(r?.http),msg=Number.isFinite(http)&&http>0?t('bot.notifyTestOk',{http}):t('bot.notifyTestOkPlain')
+   notifyTest.set(String(ref),{msg})
+   tell(msg)
+  }catch(e){
+   const msg=t('bot.notifyTestFailed',{reason:message(e)})
+   notifyTest.set(String(ref),{msg,err:true})
+   tell(msg)
+   throw e
+  }
+ })
+}
+function notifyRemove(bid){
+ const ref=botIdOf(bid)
+ return op('notifyRemove:'+ref,async()=>{
+  await rpc({op:'botNotifyRemove',bot:ref})
+  notifyTest.delete(String(ref))
+  tell(t('bot.notifyRemoved'))
+  await reload()
+ })
+}
+// 手动发送（needs_you 卡片按钮）：结果按 item:<bot>:<item> 记入通知消息表并内联显示。
+function notifySend(bid,el){
+ const ref=botIdOf(bid),item=el?.dataset?.item!=null&&el.dataset.item!==''?botIdOf(el.dataset.item):null
+ const reason=String(el?.dataset?.reason||'needs_you'),msgKey='item:'+String(ref)+':'+String(item)
+ const key='notifySend:'+item
+ return op(key,async()=>{
+  try{
+   const r=await rpc({op:'botNotifySend',bot:ref,item,reason})
+   const action=String(r?.action||'')
+   if(action==='skip'){
+    const msg=t('bot.sendNotifySkipped',{reason:notifyReasonText(r?.reason)})
+    notifyMessages.set(msgKey,{text:msg,err:true});tell(msg)
+   }else if(action==='queue'){
+    const msg=t('bot.sendNotifyQueued');notifyMessages.set(msgKey,{text:msg});tell(msg)
+   }else{
+    const msg=t('bot.sendNotifyOk');notifyMessages.set(msgKey,{text:msg});tell(msg)
+   }
+   await reload()
+  }catch(e){
+   const msg=t('bot.sendNotifyFailed',{reason:message(e)})
+   notifyMessages.set(msgKey,{text:msg,err:true});tell(msg)
+   throw e
+  }
+ })
+}
+// 周报：按 Bot 缓存 {days,open,handles:{7:{report},30:{report}}}；报错保留错误文案，切换窗口直接读缓存。
+function reportOf(bid){
+ const entry=reports.get(String(botIdOf(bid)))||{},days=pickReportDays(entry.days)||7
+ return {days,report:entry.handles?.[days]?.report??null,open:!!entry.open}
+}
+function reportLoad(bid,days){
+ const ref=botIdOf(bid),d=pickReportDays(days)||7,key=String(ref)
+ const cur=reports.get(key)||{},prev=cur.handles?.[d]?.report
+ if(prev!=null)return Promise.resolve(prev)
+ const put=report=>{const now=reports.get(key)||{};reports.set(key,{...now,days:d,open:true,handles:{...(now.handles||{}),[d]:{report}}})}
+ put(null);paint()
+ return rpc({op:'botReport',bot:ref,days:d}).then(r=>{put(r);paint();return true},e=>{const r={error:message(e)};put(r);paint();return true})
+}
+function reportDays(bid,days){
+ const key=String(botIdOf(bid)),d=pickReportDays(days)||7,cur=reports.get(key)||{}
+ const cached=cur.handles?.[d]?.report
+ reports.set(key,{...cur,days:d,open:true})
+ if(cached!=null){paint();return Promise.resolve(true)}
+ return reportLoad(bid,d)
+}
+// 周报 <details> 展开：opened=false 只是折叠（不取数）；展开但该窗口未缓存（或上次出错）时才请求。
+function reportToggle(bid,opened=true){
+ const key=String(botIdOf(bid)),cur=reports.get(key)||{},d=pickReportDays(cur.days)||7
+ const cached=cur.handles?.[d]?.report
+ reports.set(key,{...cur,days:d,open:!!opened})
+ if(opened&&(cached==null||cached?.error))return reportLoad(bid,d)
+ paint()
+ return Promise.resolve(cached??null)
+}
+ function click(el,form){
+  const act=el?.dataset?.bot,id=el?.dataset?.bid,run=el?.dataset?.run
   switch(act){
   case 'create':return editor(null)
   case 'edit':{const b=find(id);return b?editor(b):Promise.resolve(null)}
@@ -1158,20 +2473,73 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
    return Promise.resolve(openSettings(id==null?undefined:botIdOf(id)))
   case 'closeOverview':overviewDialog?.close();return Promise.resolve()
   case 'retry':return reload()
+  case 'tab':return setTab(botIdOf(id??pageBot()),el.dataset.tab)
+  case 'preset':{const rule=el.closest?.('form')?.querySelector?.('[name=rule]');if(rule){rule.value=el.dataset.rule||'';rule.focus?.()}return Promise.resolve(true)}
+  case 'evidence':return toggleEvidence(run)
+  case 'review':return review(id,run,el.dataset.reviewed==null?undefined:el.dataset.reviewed==='1')
+  case 'note':noteOpen.add(String(run));paint();return Promise.resolve(true)
+  case 'noteCancel':noteOpen.delete(String(run));paint();return Promise.resolve(true)
+  case 'followUp':{const r=runOf(id,run);if(!r)return Promise.resolve(false);tabs.set(String(id),'chat');paint();return Promise.resolve(followUp(botIdOf(id),r))}
+  case 'locate':{const r=runOf(id,run);if(!r)return Promise.resolve(false);tabs.set(String(id),'chat');paint();return Promise.resolve(locate(botIdOf(id),r))}
+  case 'allowRetry':return allowRetry(id,run)
+  case 'schedGate':return toggleGate(id)
+  case 'checkNow':return checkNow(id)
+  case 'proposalStart':return proposalStart(id,el.dataset.schedule)
+  case 'proposalDismiss':return proposalDismiss(id,el.dataset.schedule)
+  case 'memoryRestore':return restoreMemory(id,el.dataset.at)
+  case 'itemRun':return itemRun(id,el.dataset.item)
+  case 'itemOption':return itemAnswer(id,el.dataset.item,el.dataset.answer)
+  case 'itemAccept':return itemAccept(id,el.dataset.item)
+  case 'itemClose':return itemClose(id,el.dataset.item)
+  case 'itemReopen':return itemReopen(id,el.dataset.item)
+  case 'itemPause':return itemPause(id,el.dataset.item,el.dataset.paused==='1')
+  case 'itemPauseAll':return itemPauseAll(id,el.dataset.paused==='1')
+  case 'itemEvents':return loadItemEvents(el.dataset.item)
+  case 'watchScan':return watchScan(id)
+  case 'watchCreate':return watchCreate(id,el.dataset.watchKey)
+  case 'watchDismiss':return watchDismiss(id,el.dataset.watchKey)
+  case 'lessonAccept':return lessonAccept(id,run)
+  case 'lessonDismiss':return lessonDismiss(id,run)
+  case 'itemEdit':return itemEdit(id,el.dataset.item)
+  case 'itemEditCancel':return itemEditCancel(id)
+  case 'itemPresetApply':return applyPreset(id,el,form)
+  case 'tplSave':return tplSave(id,el,form)
+  case 'tplRemove':return templatesRemove(id,el.dataset.tpl)
+  case 'itemNotify':return notifySend(id,el)
+  case 'notifyTest':return notifyTestRun(id)
+  case 'notifyRemove':return notifyRemove(id)
+  case 'reportDays':return reportDays(id,el.dataset.days)
   }
   return Promise.resolve()
  }
  function submit(form){
-  if(form?.dataset?.botForm!=='schedule')return Promise.resolve(false)
+  const kind=form?.dataset?.botForm
+  if(kind==='task')return submitTask(form)
+  if(kind==='role')return submitRole(form)
+  if(kind==='memory')return submitMemory(form)
+  if(kind==='note')return submitNote(form)
+  if(kind==='pageSchedule')return submitPageSchedule(form)
+  if(kind==='itemAnswer')return submitItemAnswer(form)
+  if(kind==='rules')return submitRules(form)
+  if(kind==='item')return submitItem(form)
+  if(kind==='notify')return submitNotify(form)
+  if(kind!=='schedule')return Promise.resolve(false)
   const val=n=>form.querySelector('[name='+n+']')
   return addSchedule(form.dataset.bid,{label:val('label')?.value,rule:val('rule')?.value,timezone:val('timezone')?.value,enabled:!!val('enabled')?.checked},form)
  }
  function mount(el){slot=el;if(el)el._botHtml=undefined;paint()}
  function unmount(){slot=null;syncPoll()}
  return {
-  load,reload,prefetch,loadAgents,paint,syncPoll,mount,unmount,click,submit,overview,
+  load,reload,prefetch,loadAgents,paint,syncPoll,mount,unmount,click,submit,overview,setTab,tab:tabOf,loadTasks,loadItems,loadItemEvents,
+  tasksOf:bid=>tasks.get(String(bid))||null,itemsOf:bid=>workItems.get(String(bid))||null,watchOf:bid=>watchState.get(String(bid))||null,runOf,
+  view:bid=>({busy,evidence,evidenceOpen,noteOpen,history:history.get(String(bid))||null,items:workItems.get(String(bid))||null,itemEvents,watch:watchState.get(String(bid))||null,tab:tabOf(bid),
+   editor:itemEditorOf(bid)?.item??null,itemEditor:itemEditorOf(bid),notifyTest:notifyTest.get(String(bid))||null,notifyMessages,notifyOf:(b,i)=>itemNotifyMessage(b,i),report:reportOf(bid)}),
   create:()=>editor(null),edit:id=>{const b=find(id);return b?editor(b):Promise.resolve(null)},
-  pause,runNow,remove,open,runs,addSchedule,toggleSchedule,removeSchedule,
+  pause,runNow,remove,open,runs,addSchedule,toggleSchedule,removeSchedule,ensureHistory,loadHistory,
+  checkNow,proposalStart,proposalDismiss,restoreMemory,
+  itemRun,itemAnswer,itemAccept,itemClose,itemReopen,itemPause,itemPauseAll,watchScan,watchCreate,watchDismiss,lessonAccept,lessonDismiss,
+  itemEdit,itemEditCancel,applyPreset,tplSave,templatesRemove,notifyTestRun,notifyRemove,notifySend,reportDays,reportToggle,
+  templatesOf,itemEditorOf,reportOf,
   get bots(){return bots},get agents(){return models},get busy(){return busy},get polling(){return pollId!=null},
  }
 }
@@ -1183,6 +2551,61 @@ function botDialog(id){
  document.body.append(d)
  d.addEventListener('close',()=>d.remove())
  return d
+}
+// 页内单行输入弹窗（替代原生 prompt）：resolve 输入文本，取消/Esc 为 null；无 DOM 时立即返回 null。
+export function askPrompt(label){
+ return new Promise(resolve=>{
+  if(typeof document==='undefined'){resolve(null);return}
+  const d=document.createElement('dialog')
+  d.id='bot-prompt'
+  d.className='bot-dialog bot-prompt-dialog'
+  d.innerHTML='<form method="dialog"><h2>'+escape(label)+'</h2>'+
+   '<input type="text" name="value" maxlength="'+BOT_TPL_NAME_MAX+'" autocomplete="off">'+
+   '<footer><button value="cancel" type="submit">'+escape(t('common.cancel'))+'</button><button value="ok" type="submit" class="primary">'+escape(t('common.save'))+'</button></footer></form>'
+  d.addEventListener('close',()=>{const v=d.returnValue==='ok'?String(d.querySelector('[name=value]')?.value??''):null;d.remove();resolve(v)},{once:true})
+  document.body.append(d)
+  d.showModal?.()
+  d.querySelector?.('[name=value]')?.focus?.()
+ })
+}
+// 单页重绘用到的 v0.19 附加状态：每个 Bot 的工作项编辑态，每个工作项的通知发送结果（键 item:<bot>:<item>）、
+// 通知试发结果（键 <bot>）与周报缓存（键 <bot>:{days,open,handles:{7,30}}）。纯函数式读写，便于在无 DOM 环境测试。
+export function botPageHelpers(){
+ const itemEditor=new Map(),notifyTest=new Map(),reports=new Map()
+ const pickDays=v=>BOT_REPORT_DAYS.includes(Number(v))?Number(v):null
+ const reportOf=bid=>{
+  const entry=reports.get(String(bid))||{}
+  const days=pickDays(entry.days)||7
+  return {days,report:entry.handles?.[days]?.report??null,open:!!entry.open}
+ }
+ return {
+  itemEdit(bid,itemId,running){itemEditor.set(String(bid),{item:String(itemId),running:!!running});renderBotViews();return true},
+  itemCancel(bid){if(itemEditor.delete(String(bid))){renderBotViews();return true}return false},
+  editorOf:bid=>itemEditor.get(String(bid))||null,
+  notifyOf:(bid,itemId)=>itemNotifyMessage(bid,itemId),
+  say(bid,itemId,msg,err=false){if(msg)notifyMessages.set('item:'+String(bid)+':'+String(itemId),{text:msg,err});renderBotViews()},
+  notifyTestOf:bid=>notifyTest.get(String(bid))||null,
+  testMsg(bid,msg,err=false){if(msg){notifyTest.set(String(bid),{msg,err})}else notifyTest.delete(String(bid));renderBotViews()},
+  reportOf,
+  // 展开/切换窗口：未缓存时由调用方取数后 reportPut。
+  reportOpen(bid,days,open=true){
+   const key=String(bid),now=reports.get(key)||{},d=pickDays(days)||pickDays(now.days)||7
+   reports.set(key,{...now,days:d,open:!!open});renderBotViews();return !!now.handles?.[d]?.report
+  },
+  reportPut(bid,days,report,open){
+   const key=String(bid),now=reports.get(key)||{},d=pickDays(days)||7
+   reports.set(key,{...now,days:d,open:open===undefined?!!now.open:!!open,handles:{...(now.handles||{}),[d]:{report}}})
+   renderBotViews()
+  },
+  reportStore(bid,days,open){
+   const key=String(bid),cur=reports.get(key)||{},d=pickDays(days)||pickDays(cur.days)||7
+   reports.set(key,{...cur,days:d,open:open===undefined?!!cur.open:!!open})
+  },
+  view(bid,data){
+   const ed=itemEditor.get(String(bid))||null
+   return {templates:Array.isArray(data?.templates)?data.templates:[],editor:ed?ed.item:null,itemEditor:ed,notifyMessages,notifyTest:notifyTest.get(String(bid))||null,report:reportOf(bid)}
+  },
+ }
 }
 // 只在内容变化时替换节点，避免反复重建抢走焦点。
 function swapBotNode(el,html){
@@ -1200,11 +2623,67 @@ function renderBotViews(){
  const nav=document.querySelector('[data-bot-nav]')
  if(nav)swapBotNode(nav,'<div class="bot-nav" data-bot-nav>'+botEntryHtml(botUi.bots)+botSidebarHtml(botUi.bots,activeId)+'</div>')
  else swapBotNode(document.querySelector('.bot-entry'),botEntryHtml(botUi.bots))
- if(state.thread?.kind==='bot')swapBotNode(document.querySelector('.bot-head'),botHeaderHtml(state,botUi.bots,botUi.busy))
+ if(activeId==null)return
+ // Bot 单页可见：原地重绘整页（保留表单草稿、输入框与滚动位置），再补回会话操作。
+ const pageEl=document.querySelector('.bot-page')
+ if(pageEl&&pageEl.isConnected!==false){
+  const data=botUi.tasksOf(activeId)||{},v=botUi.view(activeId),tab=botUi.tab(activeId)
+  if(tab==='settings'&&!v.history)botUi.ensureHistory(activeId)
+  const html=botPageHtml(state,tab,data,{bots:botUi.bots,busy:botUi.busy,evidence:v.evidence,evidenceOpen:v.evidenceOpen,noteOpen:v.noteOpen,history:v.history,items:v.items,itemEvents:v.itemEvents,watch:v.watch,templates:v.templates,editor:v.editor,itemEditor:v.itemEditor,notifyTest:v.notifyTest,notifyMessages:v.notifyMessages,report:v.report})
+  if(pageEl._botHtml!==html){
+   // 整页是同一个 .bot-page 节点：先存表单/草稿/滚动，再用新节点替换外层，避免嵌套重复。
+   const snap=botSaveForms(pageEl)
+   const tpl=document.createElement('template')
+   tpl.innerHTML=html
+   const next=tpl.content.firstElementChild
+   if(next){
+    next._botHtml=html
+    pageEl.replaceWith(next)
+    botLoadForms(next,snap)
+    if($('draft'))updateComposer()
+   }
+  }
+  return
+ }
+ swapBotNode(document.querySelector('.bot-head'),botHeaderHtml(state,botUi.bots,botUi.busy))
+}
+// 任务卡“打开对话/继续追问”定位到运行开始后的消息：优先结束时间内的最后一条助手消息，否则该时间后的第一条。
+function botRunMessage(run){
+ const list=state.messages||[],start=Number(run?.started)||0,end=Number(run?.ended)||Date.now()
+ const after=list.filter(m=>m.role!=='pending'&&Number(m.created)>=start)
+ const inside=after.filter(m=>Number(m.created)<=end&&m.role!=='user')
+ return inside.length?inside[inside.length-1]:after[0]||null
+}
+function botScrollToRun(run){
+ const log=$('log');if(!log)return
+ const m=botRunMessage(run),el=m?log.querySelector('[data-msg="'+escape(m.id)+'"]'):null
+ if(!el){log.scrollTop=log.scrollHeight;return}
+ el.scrollIntoView?.({block:'center'})
+ el.classList?.add?.('bot-locate')
+ setTimeout(()=>el.classList?.remove?.('bot-locate'),1600)
+}
+function botFollowText(run){
+ return [botRunTitle(run),oneLine(run?.summary||'',300)].filter(Boolean).map(x=>'> '+String(x).replace(/\s+/g,' ').trim()).join('\n')+'\n'
 }
 let botFocusId
 const botUi=botActions({
  rpc,tell,ask:askConfirm,dialog:botDialog,render:renderBotViews,
+ pageBot:()=>state.thread?.kind==='bot'?state.thread.id:null,
+ locate:async(bid,run)=>{await refresh(undefined,false,bid);botScrollToRun(run)},
+ followUp:async(bid,run)=>{
+  await refresh(undefined,false,bid)
+  const d=$('draft');if(!d)return
+  const text=botFollowText(run)
+  d.value=text;d.focus?.();try{d.setSelectionRange?.(text.length,text.length)}catch{}
+  const msg=payload('draft',{text})
+  draftSave=draftSave.then(()=>rpc(msg)).catch(fail)
+ },
+ access:bid=>{const th=state.thread;return th?.kind==='bot'&&String(th.id)===String(bid)?th.access||null:null},
+ onTab:async(bid,tab)=>{
+  if(state.thread?.kind!=='bot'||String(state.thread.id)!==String(bid))return
+  if(tab==='chat')await refresh(undefined,false,bid)
+  else await botUi.reload()
+ },
  refresh:async(id,{deleted}={})=>{
   const th=state.thread
   if(activeKb||!th)return
@@ -1218,10 +2697,27 @@ const botUi=botActions({
   activeKb=null
   section='conversations';view='standalone';mode='chat';q='';composing=false
   await refresh(null,false,id)
+  if(state.thread?.kind==='bot')await botUi.reload()
  },
  openSettings:id=>{botFocusId=id;openSettings('bot')},
  active:()=>document.visibilityState==='visible'&&(!!$('bot-overview')?.open||(!!$('settings')?.open&&settingsTab==='bot'&&!!$('bot-settings'))),
 })
+// 单页附加状态（编辑态、通知发送结果、周报缓存）与页面重绘共用；预取的 task 数据与 Bot 列表随调用即时取。
+const botExtras=botPageHelpers()
+const botBaseView=botUi.view
+Object.assign(botUi,{
+ itemEdit:botExtras.itemEdit,itemCancel:botExtras.itemCancel,editorOf:botExtras.editorOf,
+ notifyOf:botExtras.notifyOf,say:botExtras.say,notifyTestOf:botExtras.notifyTestOf,testMsg:botExtras.testMsg,
+ reportOf:botExtras.reportOf,reportOpen:botExtras.reportOpen,reportPut:botExtras.reportPut,reportStore:botExtras.reportStore,
+ view:bid=>botExtras.view(bid,{...botBaseView(bid),templates:botUi.templatesOf(bid)}),
+})
+// 周报 <details> 的 toggle 由全局监听转发到这里：窗口未缓存或上次出错时才调 botReport。
+botUi.reportToggle=(bid,opened=true)=>{
+ const ref=botIdOf(bid),days=botExtras.reportOf(ref).days,report=botExtras.reportOf(ref).report
+ botExtras.reportOpen(ref,days,!!opened)
+ if(!opened||(report!=null&&!report.error&&report.ok!==false))return Promise.resolve(report??null)
+ return rpc({op:'botReport',bot:ref,days}).then(r=>{botExtras.reportPut(ref,days,r,true);return r},e=>{const r={error:message(e)};botExtras.reportPut(ref,days,r,true);return r})
+}
 async function loadBotSettings(){
  const slot=$('bot-settings')
  if(!slot)return
@@ -1598,6 +3094,7 @@ function render(keepSearch=false){
  const titles={board:t('nav.board'),chat:t('nav.chat')}
  const projectTabs=section==='projects'?btn('board',t('nav.board'),'board',chat?'':'on')+btn('chat',t('nav.conversations'),'chat',chat?'on':''):' / '+escape(titles[mode])
  const expanded=keepSearch&&!!document.querySelector('.context.expanded')
+ const botSnap=state.thread?.kind==='bot'?botSaveForms($('app')):null
  $('app').innerHTML='<aside>'+asideHtml()+'</aside><main>'+
  (sa?standaloneMain():!p?'<div class="blank">'+icon('folder')+'<h1>'+escape(t('workspace.emptyTitle'))+'</h1><div class="group">'+btn('add',t('workspace.selectFolder'),'plus','primary')+btn('newStandalone',t('nav.newStandalone'),'chat')+'</div></div>':
  '<div class="crumb">'+icon('folder')+'<span>'+escape(p.name)+'</span>'+projectTabs+'</div><div class="workspace'+(chat?' chat-page':'')+'"><div class="top"><div><h1>'+escape(p.name)+'</h1><button class="path" title="'+escape(t('workspace.relinkTitle'))+'" data-go="relink">'+escape(p.path)+icon('edit')+'</button></div><div class="group top-actions">'+btn('projectPermission',t('workspace.dirPermission'),'lock')+btn(chat?'new':'createTask',chat?t('nav.newChat'):t('workspace.newTask'),'plus','primary')+'</div></div>'+
@@ -1608,10 +3105,18 @@ function render(keepSearch=false){
  document.querySelector('.toggle-list')?.setAttribute('aria-expanded',String(!!expanded))
  if($('log'))$('log').scrollTop=$('log').scrollHeight
  if($('draft')){$('draft').value=state.thread.draft||'';updateComposer()}
+ if(botSnap)botLoadForms($('app'),botSnap,{draft:false})
  if(cursor&&$('query')){$('query').focus();$('query').setSelectionRange(...cursor)}
 }
 // 独立对话：进来就是对话本身，没有面包屑、页面标题和搜索栏；无对话时 thread() 自带空态与新建按钮。
-export function standaloneMain(st=state){
+// Bot 会话进入 v0.17 三段单页（任务 | 对话 | 设置与笔记），o 可注入 tab/tasks/bots/busy/evidence 便于测试。
+export function standaloneMain(st=state,o={}){
+ if(st?.thread?.kind==='bot'){
+  const bid=st.thread.id,v=botUi.view(bid)
+  return '<div class="workspace chat-page bot-workspace">'+botPageHtml(st,o.tab??botUi.tab(bid),o.tasks??botUi.tasksOf(bid)??{},
+   {bots:o.bots??botUi.bots,busy:o.busy??botUi.busy,evidence:o.evidence??v.evidence,evidenceOpen:o.evidenceOpen??v.evidenceOpen,noteOpen:o.noteOpen??v.noteOpen,history:o.history??v.history,items:o.items??v.items,itemEvents:o.itemEvents??v.itemEvents,watch:o.watch??v.watch,
+    templates:o.templates??v.templates,editor:o.editor??v.editor,itemEditor:o.itemEditor??v.itemEditor,notifyTest:o.notifyTest??v.notifyTest,notifyMessages:o.notifyMessages??v.notifyMessages,report:o.report??v.report})+'</div>'
+ }
  return '<div class="workspace chat-page">'+thread(st)+'</div>'
 }
 function field(label,name,val='',type='input'){
@@ -2219,20 +3724,24 @@ async function perform(action,id){
     await refresh(undefined,false,id);break
    }
    await mutate('open',{chat:id});break
+ case 'copy':{const m=state.messages.find(x=>String(x?.id)===String(id));closeMsgMenu();if(m){try{await navigator.clipboard.writeText(String(m.body??''));status(t('opt.copied'))}catch{status(t('opt.copyFailed'))}}break}
  case 'new':case 'fork':dropQueue();await rpc(payload(action,{message:id}));mode='chat';q='';await refresh();$('draft')?.focus();break
  case 'save':{
    if(!$('draft')||busy||confirmingSend||!th||th.archived||(th.kind==='bot'&&pending()))return
    const text=$('draft').value
-   const context=chatContext(),agent=selected,ticket=seq
-   const enqueue=th.kind!=='bot'&&(pending()||currentQueue().length>0)
+   const bot=th.kind==='bot'
+   // Bot 会话发送锁定 bot.model（与后端 ask 一致），忽略全局助手选择，也不弹确认。
+   const agent=bot?String(state.bot?.model||botUi.bots.find(b=>String(b?.id)===String(th.id))?.model||'api-auto'):selected
+   const context=chatContext(),ticket=seq
+   const enqueue=!bot&&(pending()||currentQueue().length>0)
    if(!text.trim())return
-   if(selected&&text.length>16000)return tell(t('chat.tooLong'))
+   if((selected||bot)&&text.length>16000)return tell(t('chat.tooLong'))
    // 与服务器端校验一致：需要授权且未决定时不能发送，先允许或拒绝。
-   const ac=th.access||{},local=selected&&selected!=='api-auto'&&selected!=='pi-direct'
+   const ac=th.access||{},local=agent&&agent!=='api-auto'&&agent!=='pi-direct'
    if(local&&ac.dir&&ac.mode==='ask'&&ac.decision==='none')return tell(t('chat.needDirAuth'))
    const dirNote=local&&ac.decision==='allow'?t('chat.sendConfirmDirNote',{dir:ac.dir}):''
-   const confirmBody=selected==='api-auto'?t('chat.sendConfirmAuto'):t('chat.sendConfirmLocal',{agent:assistantLabel(selected),dirNote})
-   if(selected){
+   const confirmBody=agent==='api-auto'?t('chat.sendConfirmAuto'):t('chat.sendConfirmLocal',{agent:assistantLabel(agent),dirNote})
+   if(!bot&&selected){
     confirmingSend=true
     let confirmed
     try{confirmed=await askConfirm(t('chat.sendConfirmTitle'),confirmBody,t('chat.sendConfirmOk'))}
@@ -2267,8 +3776,22 @@ async function perform(action,id){
    tell(t(action==='archivedRestore'?'archive.restored':'archive.deleted'))
    break}
  case 'folder':{
-   if(!th||th.kind==='bot'||th.archived)break
+   if(!th||th.archived)break
    const chatId=th.id,sa=solo(),workdir=th.workdir||''
+   if(th.kind==='bot'){
+    const leave=workdir?btn('clearWorkdir',t('workdir.clear'),'','danger'):''
+    modal(t('folder.title'),folderDialogHtml(state),async v=>{
+     const path=String(v.path||'').trim()||String(v.existing||'').trim()
+     if(!path)throw Error(t('move.empty'))
+     if(folderKey(path)!==folderKey(workdir)){
+      await rpc({op:'botUpdate',id:chatId,workdir:path})
+      await refresh(undefined,false,chatId)
+      await botUi.reload()
+     }
+    },t('common.save'),leave)
+    $('dialog').classList.add('move-dialog')
+    break
+   }
    const leave=sa?(workdir?btn('clearWorkdir',t('workdir.clear'),'','danger'):''):btn('chatToStandalone',t('move.toStandalone'),'folder')
    if(!sa){
     modal(t('folder.title'),folderDialogHtml(state),async()=>{},t('common.close'),leave,true)
@@ -2387,7 +3910,18 @@ async function perform(action,id){
  case 'ctxRemove':await ctxActions.remove();break
  case 'ctxCarry':await ctxActions.carry(document.querySelector('[data-go=ctxCarry]'));break
  case 'newStandalone':dropQueue();await rpc({op:'newStandalone'});section='conversations';view='standalone';mode='chat';q='';await refresh();$('draft')?.focus();break
- case 'clearWorkdir':await rpc({op:'setWorkdir',chat:th.id,path:''});if($('dialog').open)$('dialog').close();await refresh();break
+ case 'clearWorkdir':{
+   if(th?.kind==='bot'){
+    await rpc({op:'botUpdate',id:th.id,workdir:''})
+    if($('dialog').open)$('dialog').close()
+    await refresh(undefined,false,th.id)
+    await botUi.reload()
+   }else{
+    await rpc({op:'setWorkdir',chat:th.id,path:''})
+    if($('dialog').open)$('dialog').close()
+    await refresh()
+   }
+   break}
  // 带上界面显示的目录：若它已在其他窗口更换，服务端会拒绝这次决定。
  case 'allowDir':case 'denyDir':{
   try{await rpc(payload('decideDir',{allow:action==='allowDir',path:th.access.dir}))}
@@ -2694,6 +4228,7 @@ document.addEventListener('keydown',e=>{
  if(e.key==='Escape'&&$('settings').open&&!document.querySelector('dialog:modal'))closeSettings()
 })
 document.addEventListener('contextmenu',e=>{
+ if(state.thread?.kind==='bot')return
  const a=e.target.closest?.('#log article.msg[data-msg]')
  if(!a||a.classList.contains('waiting')||!state.thread||state.thread.archived)return
  // 已选中文字时保留浏览器自带菜单，方便复制。
@@ -2718,13 +4253,19 @@ document.addEventListener('click',()=>closeMsgMenu())
 // Bot 面板、概览弹窗与 Bot 会话头部的按钮（data-bot）和添加定时规则表单（data-bot-form）。
 document.addEventListener('click',e=>{
  const b=e.target.closest?.('[data-bot]');if(!b||b.disabled)return
- botUi.click(b).catch(fail)
+ botUi.click(b,b.closest?.('[data-bot-form]')).catch(fail)
 })
 document.addEventListener('submit',e=>{
  const f=e.target.closest?.('[data-bot-form]');if(!f)return
  e.preventDefault()
  botUi.submit(f).catch(fail)
 })
+// Bot 周报 <details> 展开时按需取数（toggle 不冒泡，用捕获阶段）。
+document.addEventListener('toggle',e=>{
+ const r=e.target
+ if(r?.dataset?.botReport==null)return
+ botUi.reportToggle?.(r.dataset.botReport,r.open)
+},true)
 // 记住「本轮上下文」面板的展开状态，刷新重绘后保持。toggle 不冒泡，用捕获阶段监听。
 document.addEventListener('toggle',e=>{if(e.target?.id==='ctx-panel')ctxOpen=e.target.open},true)
 // 上下文浮层：点击浮层外或在浮层内按 Esc 收起（对话框打开时不处理，避免和对话框交互冲突）。

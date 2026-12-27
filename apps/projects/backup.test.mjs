@@ -1,10 +1,15 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
+import {DatabaseSync} from 'node:sqlite'
+import {mkdtempSync, rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
 import {
   BACKUP_FORMAT, BACKUP_VERSION, BACKUP_MAX_BYTES, BACKUP_FILE_MAX_BYTES, BACKUP_MAX_FILES,
   BACKUP_TABLES, BACKUP_FILE_ROOTS, backupFileName, normalizeBackupPath, buildBackup,
   parseBackup, analyzeConflicts, remapBackup,
 } from './backup.mjs'
+import {openStore} from './store.mjs'
 
 const now = Date.parse('2026-01-02T04:05:06.789+08:00')
 const file = {path: 'notes/例子.md', content: '甲'}
@@ -52,6 +57,7 @@ test('构建时只复制指定表并按顺序补空数组，行、嵌套字段�
     'projects', 'chats', 'messages', 'tasks', 'prefs', 'chat_grants', 'desktop_grants',
     'desktop_audit', 'desktop_profile', 'chat_summaries', 'bot_config', 'bot_schedules',
     'bot_channels', 'bot_runs', 'model_connections', 'model_entries', 'kb_items', 'kb_vault',
+    'bot_items', 'bot_events',
   ])
   assert.deepEqual(Object.keys(backup.data), BACKUP_TABLES)
   for (const table of BACKUP_TABLES.slice(1)) assert.deepEqual(backup.data[table], [])
@@ -286,5 +292,387 @@ test('映射值必须是正整数，含可空外键和预留的任务映射', ()
     assert.throws(() => remapBackup(original, {...maps, chats: {2: value, 3: 13}}), invalidMap)
     assert.throws(() => remapBackup(original, {...maps, schedules: {6: value}}), invalidMap)
     assert.throws(() => remapBackup(original, {...maps, tasks: {5: value}}), invalidMap)
+  }
+})
+
+test('v0.18 工作项与事件重映射 bot/item/run/channel/project/task，旧包缺表可重映射', () => {
+  const backup = build({data: {
+    projects: [{id: 1}],
+    chats: [{id: 2}],
+    tasks: [{id: 3, project: 1}],
+    bot_schedules: [{id: 4, bot: 2}],
+    bot_channels: [{id: 5, bot: 2}],
+    bot_runs: [{id: 6, bot: 2, schedule: 4, item: 7, channel: 5}],
+    bot_items: [
+      {id: 7, bot: 2, project: 1, task: 3, parent: null, run: 6},
+      {id: 8, bot: 2, project: null, task: null, parent: 7, run: null},
+    ],
+    bot_events: [{id: 9, bot: 2, item: 7, run: 6, channel: 5, dedupe: 'k'}],
+  }})
+  const newMaps = {
+    projects: {1: 11}, chats: {2: 12}, tasks: {3: 13}, schedules: {4: 14},
+    items: {7: 17, 8: 18}, runs: {6: 16}, channels: {5: 15},
+  }
+  const {data} = remapBackup(backup, newMaps)
+  assert.deepEqual(data.bot_runs, [{id: 6, bot: 12, schedule: 14, item: 17, channel: 15}])
+  assert.deepEqual(data.bot_items, [
+    {id: 7, bot: 12, project: 11, task: 13, parent: null, run: 16},
+    {id: 8, bot: 12, project: null, task: null, parent: 17, run: null},
+  ])
+  assert.deepEqual(data.bot_events, [{id: 9, bot: 12, item: 17, run: 16, channel: 15, dedupe: 'k'}])
+
+  // 可空引用在映射缺失时置空；必填的 bot 仍必须映射。
+  const loose = remapBackup(backup, {projects: {1: 11}, chats: {2: 12}}).data
+  assert.deepEqual(loose.bot_runs[0], {id: 6, bot: 12, schedule: null, item: null, channel: null})
+  assert.deepEqual(loose.bot_items.map(row => [row.project, row.task, row.parent, row.run]),
+    [[11, null, null, null], [null, null, null, null]])
+  assert.deepEqual(loose.bot_events[0], {id: 9, bot: 12, item: null, run: null, channel: null, dedupe: 'k'})
+
+  const missingBot = structuredClone(backup)
+  missingBot.data.bot_items[0].bot = 999
+  assert.throws(() => remapBackup(missingBot, newMaps), invalidMap)
+  const missingEventBot = structuredClone(backup)
+  missingEventBot.data.bot_events[0].bot = 999
+  assert.throws(() => remapBackup(missingEventBot, newMaps), invalidMap)
+
+  // 旧包完全没有两张新表时不抛错，也不凭空生成行。
+  const old = parseBackup(json({data: {projects: []}}))
+  assert.deepEqual(old.data.bot_items, [])
+  assert.deepEqual(old.data.bot_events, [])
+  assert.deepEqual(remapBackup(old, {}).data.bot_items, [])
+  assert.deepEqual(remapBackup(old, {}).data.bot_events, [])
+})
+
+function tempRoot(t, prefix = 'pharness-v018-') {
+  const root = mkdtempSync(join(tmpdir(), prefix))
+  t.after(() => rmSync(root, {recursive: true, force: true}))
+  return root
+}
+
+test('v0.18 新表与新可空列幂等迁移，user_version 保持 4', t => {
+  const root = tempRoot(t)
+  const file = join(root, 'store.sqlite')
+  let store = openStore(file)
+  const bot = store.bots.create({name: 'Legacy'}).id
+  store.close()
+
+  const db = new DatabaseSync(file)
+  try {
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 4)
+    db.exec('DROP TABLE bot_events; DROP TABLE bot_items')
+    for (const column of ['item', 'review']) db.exec('ALTER TABLE bot_runs DROP COLUMN ' + column)
+    for (const column of ['rules', 'watch', 'watch_dismissed']) db.exec('ALTER TABLE bot_config DROP COLUMN ' + column)
+  } finally {
+    db.close()
+  }
+
+  store = openStore(file)
+  try {
+    const check = new DatabaseSync(file)
+    let version, tables, runColumns, configColumns
+    try {
+      version = check.prepare('PRAGMA user_version').get().user_version
+      tables = check.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('bot_items','bot_events') ORDER BY name").all().map(x => x.name)
+      runColumns = check.prepare('PRAGMA table_info(bot_runs)').all().map(x => x.name)
+      configColumns = check.prepare('PRAGMA table_info(bot_config)').all().map(x => x.name)
+    } finally {
+      check.close()
+    }
+    assert.equal(version, 4)
+    assert.deepEqual(tables, ['bot_events', 'bot_items'])
+    for (const column of ['item', 'review']) assert.ok(runColumns.includes(column), column)
+    for (const column of ['rules', 'watch', 'watch_dismissed']) assert.ok(configColumns.includes(column), column)
+    assert.equal(store.bots.get(bot).name, 'Legacy')
+    assert.equal(store.bots.createItem({bot, title: 'After migration'}).status, 'planned')
+  } finally {
+    store.close()
+  }
+  // 再次启动不会因为重复补列/建表失败。
+  store = openStore(file)
+  try {
+    assert.equal(store.bots.items(bot).length, 1)
+  } finally {
+    store.close()
+  }
+})
+
+test('工作项默认值、上限、状态排序与 JSON 字段更新', () => {
+  const store = openStore(':memory:')
+  try {
+    const bot = store.bots.create({name: 'B'}).id
+    const other = store.bots.create({name: 'C'}).id
+    assert.throws(() => store.bots.createItem({bot, title: ''}), /工作项标题/)
+    assert.throws(() => store.bots.createItem({bot, title: 'x'.repeat(201)}), /工作项标题/)
+    assert.throws(() => store.bots.createItem({bot, title: 'ok', note: 'x'.repeat(4001)}), /备注/)
+    assert.throws(() => store.bots.createItem({bot, title: 'ok', done_means: 'x'.repeat(2001)}), /完成标准/)
+    assert.throws(() => store.bots.createItem({bot, title: 'ok', kind: 'other'}), /类型/)
+    assert.throws(() => store.bots.createItem({bot, title: 'ok', checks: [1, 2, 3, 4, 5, 6]}), /5 条/)
+    assert.throws(() => store.bots.createItem({bot, title: 'ok', checks: {}}), /数组/)
+    assert.throws(() => store.bots.createItem({bot, title: 'ok', budget: []}), /预算/)
+    assert.throws(() => store.bots.createItem({bot, title: 'ok', origin: ''}), /来源/)
+    const foreignParent = store.bots.createItem({bot: other, title: 'Other'})
+    assert.throws(() => store.bots.createItem({bot, title: 'ok', parent: foreignParent.id}), /父工作项/)
+
+    const planned = store.bots.createItem({bot, title: '  Planned  ', note: 'note', done_means: 'done'})
+    assert.deepEqual(
+      [planned.bot, planned.kind, planned.title, planned.note, planned.status, planned.origin, planned.done_means,
+        planned.checks, planned.budget, planned.review, planned.question, planned.chain, planned.stall, planned.paused,
+        planned.run, planned.closed, planned.close_note],
+      [bot, 'task', 'Planned', 'note', 'planned', 'user', 'done', [], {}, null, null, 0, 0, 0, null, null, ''])
+    const goal = store.bots.createItem({bot, title: 'Goal', kind: 'goal',
+      checks: [{name: 'a'}, {name: 'b'}], budget: {tokens: 5}})
+    assert.deepEqual(goal.checks, [{name: 'a'}, {name: 'b'}])
+    assert.deepEqual(goal.budget, {tokens: 5})
+
+    const working = store.bots.createItem({bot, title: 'Working'})
+    store.bots.updateItem(working.id, {status: 'working'})
+    const needs = store.bots.createItem({bot, title: 'Needs'})
+    store.bots.updateItem(needs.id, {status: 'needs_you'})
+    const waiting = store.bots.createItem({bot, title: 'Waiting'})
+    store.bots.updateItem(waiting.id, {status: 'waiting'})
+    const done = store.bots.createItem({bot, title: 'Done'})
+    store.bots.updateItem(done.id, {status: 'done'})
+    const canceled = store.bots.createItem({bot, title: 'Canceled'})
+    store.bots.updateItem(canceled.id, {status: 'canceled'})
+    assert.deepEqual(store.bots.items(bot).map(row => row.status),
+      ['needs_you', 'working', 'planned', 'planned', 'waiting', 'done', 'canceled'])
+    assert.deepEqual(store.bots.items(other).map(row => row.id), [foreignParent.id])
+
+    const updated = store.bots.updateItem(planned.id, {
+      title: ' Renamed ', note: 'n2', status: 'done', done_means: 'd2',
+      checks: ['one'], budget: {tokens: 7}, review: {ok: true}, question: null,
+      chain: 2, stall: 1, paused: true, run: null, closed: 123, close_note: 'closed',
+      parent: goal.id, project: null, task: null, origin: 'ignored',
+    })
+    assert.deepEqual(
+      [updated.title, updated.note, updated.status, updated.done_means, updated.checks, updated.budget,
+        updated.review, updated.question, updated.chain, updated.stall, updated.paused, updated.run,
+        updated.closed, updated.close_note, updated.parent, updated.project, updated.task, updated.origin],
+      ['Renamed', 'n2', 'done', 'd2', ['one'], {tokens: 7}, {ok: true}, null, 2, 1, 1, null,
+        123, 'closed', goal.id, null, null, 'user'])
+    assert.throws(() => store.bots.updateItem(planned.id, {status: 'nope'}), /状态/)
+    assert.throws(() => store.bots.updateItem(planned.id, {checks: [1, 2, 3, 4, 5, 6]}), /5 条/)
+    assert.throws(() => store.bots.updateItem(planned.id, {chain: -1}), /链路/)
+    assert.throws(() => store.bots.updateItem(planned.id, {close_note: 'x'.repeat(2001)}), /关闭说明/)
+    assert.throws(() => store.bots.updateItem(999, {title: 'x'}), /工作项不存在/)
+    assert.equal(store.bots.item(999), null)
+  } finally {
+    store.close()
+  }
+})
+
+test('事件去重、按工作项过滤、每 Bot 最近 1000 条裁剪与坏 JSON 兜底', t => {
+  const root = tempRoot(t)
+  const file = join(root, 'events.sqlite')
+  const store = openStore(file)
+  const bot = store.bots.create({name: 'B'}).id
+  const other = store.bots.create({name: 'C'}).id
+  const item = store.bots.createItem({bot, title: 'I'})
+  const first = store.bots.addEvent({bot, item: item.id, type: 'item.status', actor: 'bot',
+    data: {from: 'planned', to: 'working'}, dedupe: 'one'})
+  assert.ok(first && first.id)
+  assert.deepEqual(first.data, {from: 'planned', to: 'working'})
+  assert.equal(store.bots.addEvent({bot, item: item.id, type: 'item.status', dedupe: 'one'}), false)
+  assert.ok(store.bots.addEvent({bot: other, type: 'item.status', dedupe: 'one'}))
+  assert.equal(store.bots.events(bot).length, 1)
+  assert.equal(store.bots.events(bot, {item: item.id}).length, 1)
+  assert.equal(store.bots.events(bot, {item: 999}).length, 0)
+  for (let i = 0; i < 1004; i++) {
+    store.bots.addEvent({bot, type: 'tick', data: {i}, dedupe: 'e' + i})
+  }
+  const latest = store.bots.events(bot, {limit: 1000})
+  assert.equal(latest.length, 1000)
+  assert.deepEqual(latest[0].data, {i: 1003})
+  assert.throws(() => store.bots.addEvent({bot, type: ''}), /事件类型/)
+  assert.throws(() => store.bots.addEvent({bot, type: 'x', data: '{'}), /事件数据/)
+  store.close()
+
+  let db = new DatabaseSync(file)
+  let lastId
+  try {
+    assert.equal(db.prepare('SELECT count(*) AS n FROM bot_events WHERE bot=?').get(bot).n, 1000)
+    lastId = db.prepare('SELECT max(id) AS id FROM bot_events WHERE bot=?').get(bot).id
+  } finally {
+    db.close()
+  }
+  db = new DatabaseSync(file)
+  try {
+    db.prepare("UPDATE bot_events SET data='{' WHERE id=?").run(lastId)
+  } finally {
+    db.close()
+  }
+  const reopened = openStore(file)
+  try {
+    assert.deepEqual(reopened.bots.events(bot).find(row => row.id === lastId).data, {})
+  } finally {
+    reopened.close()
+  }
+})
+
+test('bot_config 的 rules/watch/watch_dismissed 读写与 botState 不泄露新列', () => {
+  const store = openStore(':memory:')
+  try {
+    const bot = store.bots.create({name: 'B'}).id
+    const empty = store.bots.getBotConfig(bot)
+    assert.deepEqual([empty.rules, empty.watch, empty.watch_dismissed], [[], {}, {}])
+    const saved = store.bots.setBotConfigFields(bot, {
+      rules: [{id: 'rule', when: 'daily'}],
+      watch: {paths: ['src'], dismiss: true},
+      watch_dismissed: {key: 123},
+    })
+    assert.deepEqual(saved.rules, [{id: 'rule', when: 'daily'}])
+    assert.deepEqual(saved.watch, {paths: ['src'], dismiss: true})
+    assert.deepEqual(saved.watch_dismissed, {key: 123})
+    // 现有列表/详情读取保持原有形状，不把新列带进 botState。
+    for (const row of [store.bots.get(bot), ...store.bots.list()]) {
+      assert.equal(Object.hasOwn(row, 'rules'), false)
+      assert.equal(Object.hasOwn(row, 'watch'), false)
+      assert.equal(Object.hasOwn(row, 'watch_dismissed'), false)
+    }
+    assert.throws(() => store.bots.getBotConfig(999), /Bot 不存在/)
+    assert.throws(() => store.bots.setBotConfigFields(999, {rules: []}), /Bot 不存在/)
+  } finally {
+    store.close()
+  }
+})
+
+test('itemRunsSince 按工作项和 started 统计，运行行返回 item/review', () => {
+  const store = openStore(':memory:')
+  try {
+    const bot = store.bots.create({name: 'B'}).id
+    const item = store.bots.createItem({bot, title: 'I'})
+    const first = store.bots.startRun({bot, kind: 'manual', status: 'done', started: 100, ended: 101,
+      item: item.id, review: 'first'})
+    const second = store.bots.startRun({bot, kind: 'manual', status: 'running', started: 200, item: item.id})
+    store.bots.startRun({bot, kind: 'manual', status: 'done', started: 200})
+    assert.equal(store.bots.itemRunsSince(item.id, 150), 1)
+    assert.equal(store.bots.itemRunsSince(item.id, 0), 2)
+    assert.equal(store.bots.itemRunsSince(999, 0), 0)
+    assert.equal(store.bots.itemRunsSince(null, 0), 0)
+    assert.deepEqual([store.bots.run(first.id).item, store.bots.run(first.id).review], [item.id, 'first'])
+    store.bots.finishRun(second.id, {status: 'done', ended: 201, review: 'second'})
+    assert.deepEqual([store.bots.run(second.id).item, store.bots.run(second.id).review], [item.id, 'second'])
+  } finally {
+    store.close()
+  }
+})
+
+test('新表导出导入往返、导入清理在途工作项并兼容旧包/坏 JSON', () => {
+  const source = openStore(':memory:')
+  const bot = source.bots.create({name: 'B'}).id
+  const working = source.bots.createItem({bot, title: 'Working',
+    checks: [{name: 'a'}], budget: {tokens: 3}})
+  source.bots.updateItem(working.id, {status: 'working', chain: 2, stall: 3})
+  const done = source.bots.createItem({bot, title: 'Done'})
+  source.bots.updateItem(done.id, {status: 'done', closed: 42, close_note: 'ok'})
+  const workRun = source.bots.startRun({bot, kind: 'manual', status: 'done', started: 10, ended: 11,
+    item: working.id, review: 'review'})
+  source.bots.updateItem(working.id, {run: workRun.id})
+  const doneRun = source.bots.startRun({bot, kind: 'manual', status: 'done', started: 20, ended: 21, item: done.id})
+  source.bots.updateItem(done.id, {run: doneRun.id})
+  source.bots.addEvent({bot, item: working.id, run: workRun.id, type: 'item.status', actor: 'bot',
+    data: {from: 'planned', to: 'working'}, dedupe: 'evt'})
+  const data = structuredClone(source.exportTables())
+  source.close()
+
+  assert.deepEqual(Object.keys(data), BACKUP_TABLES)
+  assert.equal(data.bot_items.length, 2)
+  assert.equal(data.bot_events.length, 1)
+  const target = openStore(':memory:')
+  try {
+    const result = target.importTables({data})
+    assert.equal(result.imported.bot_items, 2)
+    assert.equal(result.imported.bot_events, 1)
+    assert.equal(result.imported.bot_runs, 2)
+    const targetBot = target.bots.list()[0].id
+    assert.equal(targetBot, bot)
+    const importedWorking = target.bots.item(working.id)
+    assert.deepEqual(
+      [importedWorking.status, importedWorking.paused, importedWorking.chain, importedWorking.stall, importedWorking.run],
+      ['planned', 1, 0, 0, null])
+    assert.deepEqual([importedWorking.title, importedWorking.checks, importedWorking.budget],
+      ['Working', [{name: 'a'}], {tokens: 3}])
+    const importedDone = target.bots.item(done.id)
+    assert.deepEqual([importedDone.status, importedDone.run, importedDone.closed, importedDone.close_note],
+      ['done', doneRun.id, 42, 'ok'])
+    assert.deepEqual([target.bots.run(workRun.id).item, target.bots.run(workRun.id).review], [working.id, 'review'])
+    assert.equal(target.bots.run(doneRun.id).item, done.id)
+    assert.deepEqual(target.bots.events(bot, {item: working.id})[0].data, {from: 'planned', to: 'working'})
+    assert.equal(target.bots.events(bot, {item: working.id})[0].run, workRun.id)
+  } finally {
+    target.close()
+  }
+
+  // v0.17 旧包没有两张新表，也没有新列：按空数组/缺列导入，不阻断其余数据。
+  const old = structuredClone(data)
+  delete old.bot_items
+  delete old.bot_events
+  for (const row of old.bot_runs) {
+    delete row.item
+    delete row.review
+  }
+  for (const row of old.bot_config) {
+    delete row.rules
+    delete row.watch
+    delete row.watch_dismissed
+  }
+  const oldTarget = openStore(':memory:')
+  try {
+    assert.doesNotThrow(() => oldTarget.importTables({data: old}))
+    assert.deepEqual(oldTarget.bots.items(bot), [])
+    assert.deepEqual(oldTarget.bots.events(bot), [])
+    assert.equal(oldTarget.bots.run(doneRun.id).item, null)
+    assert.equal(oldTarget.bots.run(doneRun.id).review, null)
+  } finally {
+    oldTarget.close()
+  }
+
+  // 导入包里的坏 JSON 不阻断导入，读取时按默认值回退。
+  const bad = structuredClone(data)
+  bad.bot_items = [{id: 77, bot, title: 'Bad', status: 'planned', checks: 'not json',
+    budget: '{', review: '{', question: 'nope', created: 1, updated: 2}]
+  bad.bot_events = [{id: 78, bot, item: 77, type: 'tick', data: '{', created: 1}]
+  const badTarget = openStore(':memory:')
+  try {
+    badTarget.importTables({data: bad})
+    const row = badTarget.bots.item(77)
+    assert.deepEqual([row.checks, row.budget, row.review, row.question], [[], {}, null, null])
+    assert.deepEqual(badTarget.bots.events(bot)[0].data, {})
+  } finally {
+    badTarget.close()
+  }
+})
+
+test('非空库导入时新表引用按目标编号重映射，父项/运行/事件保持一致', () => {
+  const source = openStore(':memory:')
+  const bot = source.bots.create({name: 'Imported'}).id
+  const parent = source.bots.createItem({bot, title: 'Parent'})
+  const child = source.bots.createItem({bot, title: 'Child', parent: parent.id})
+  const run = source.bots.startRun({bot, kind: 'manual', status: 'done', started: 1, ended: 2, item: child.id})
+  source.bots.addEvent({bot, item: child.id, run: run.id, type: 'tick', data: {ok: true}, dedupe: 'd'})
+  const data = structuredClone(source.exportTables())
+  source.close()
+
+  const target = openStore(':memory:')
+  try {
+    const localBot = target.bots.create({name: 'Local'}).id
+    const localItem = target.bots.createItem({bot: localBot, title: 'Local item'})
+    target.importTables({data})
+    const imported = target.bots.list().find(row => row.name === 'Imported')
+    assert.ok(imported)
+    assert.notEqual(imported.id, bot)
+    const items = target.bots.items(imported.id)
+    const childRow = items.find(row => row.title === 'Child')
+    const parentRow = items.find(row => row.title === 'Parent')
+    assert.ok(childRow && parentRow)
+    assert.notEqual(childRow.id, child.id)
+    assert.equal(childRow.parent, parentRow.id)
+    const importedRun = target.bots.runs(imported.id)[0]
+    assert.equal(importedRun.item, childRow.id)
+    const event = target.bots.events(imported.id)[0]
+    assert.deepEqual([event.item, event.run, event.data], [childRow.id, importedRun.id, {ok: true}])
+    assert.equal(target.bots.items(localBot)[0].id, localItem.id)
+  } finally {
+    target.close()
   }
 })

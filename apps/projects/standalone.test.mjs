@@ -213,7 +213,7 @@ test('v4：摘要可保存/清除、上下文预算可设置，状态返回本�
  const f=fixture(t)
  const chat=Number(f.call('newStandalone'))
  const before=f.state({scope:'standalone'})
- assert.deepEqual(before.settings.context,{budget:8000,maxMessages:8})
+ assert.deepEqual(before.settings.context,{budget:32000,maxMessages:8})
  assert.equal(before.summary,null)
  assert.deepEqual(before.context.messages,[])
  assert.equal(before.context.meta.used,0)
