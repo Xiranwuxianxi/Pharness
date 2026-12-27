@@ -170,21 +170,56 @@ export function service(initial,file=storagePath(),options={}){
  const botDailyLimit=Number.isFinite(options.botDailyLimit)?options.botDailyLimit:200
  // 单飞：running 为运行中的 Bot，checking 为正在门控检查的规则，pendingBots 为正在准备运行的 Bot。
  const running=new Set(),checking=new Set(),pendingBots=new Set()
- let runningVersion=0,cachedVersion=-1,stateValue
- const stateCache=createVersionCache({compute:computeBotState,serialize:JSON.stringify})
+ let runningVersion=0
+ const responseTexts=new WeakMap(),botCaches=new Map()
+ const displayCache=compute=>({cache:createVersionCache({compute,serialize:JSON.stringify}),version:-1,value:undefined})
+ const stateCache=displayCache(computeBotState)
  function setRunning(bot,active){
    if(running.has(bot)===active)return
    if(active)running.add(bot);else running.delete(bot)
    runningVersion++
  }
- function botState(){
+ // Display snapshots only. Execution, budget and item guards keep reading the store.
+ function displayValue(entry){
    const version=store.dataVersion()+runningVersion
-   if(version!==cachedVersion){stateCache.bump();cachedVersion=version}
-   stateValue=stateCache.get()
-   return stateValue
+   if(version!==entry.version){entry.cache.bump();entry.version=version}
+   const value=entry.cache.get()
+   if(value!==entry.value){
+     entry.value=value
+     responseTexts.set(value,{cache:entry.cache,version:entry.cache.version,text:undefined})
+   }
+   return value
+ }
+ function botState(){return displayValue(stateCache)}
+ function botCache(bot){
+   let entry=botCaches.get(bot)
+   if(entry)botCaches.delete(bot)
+   else{
+     if(botCaches.size>=32)botCaches.delete(botCaches.keys().next().value)
+     entry={items:displayCache(()=>{store.bots.get(bot);return {items:store.bots.items(bot)}}),runs:new Map()}
+   }
+   botCaches.set(bot,entry)
+   return entry
+ }
+ function botRuns(bot,limit){
+   // Match store.bots.runs normalization; equivalent limits share a bounded slot.
+   limit=Number.isFinite(limit)?Math.min(100,Math.max(1,Math.trunc(limit))):20
+   const entries=botCache(bot).runs
+   let entry=entries.get(limit)
+   if(entry)entries.delete(limit)
+   else{
+     if(entries.size>=4)entries.delete(entries.keys().next().value)
+     entry=displayCache(()=>({runs:store.bots.runs(bot,limit)}))
+   }
+   entries.set(limit,entry)
+   return displayValue(entry)
  }
  // Serialize the exact snapshot returned to this request, even if a later request wrote.
- function resultText(value){return value===stateValue&&stateValue!==undefined?stateCache.getText():JSON.stringify(value)}
+ function resultText(value){
+   const snapshot=value&&typeof value==='object'?responseTexts.get(value):undefined
+   if(!snapshot)return JSON.stringify(value)
+   return snapshot.text??=(snapshot.cache.version===snapshot.version?snapshot.cache.getText():JSON.stringify(value))
+ }
  const controllers=new Map()
  const notifyTails=new Map()
  const evidenceOptions=options.evidence||{}
@@ -996,6 +1031,7 @@ export function service(initial,file=storagePath(),options={}){
    updater.close()
    // 桌面模块在返回前已同步取消待确认、写完审计并清理 IPC 文件；返回的 Promise 只等端口释放。
    const done=desktopApi.close()
+   botCaches.clear()
    library.close();store.close()
    return done
  },resultText,startIpc:()=>desktopApi.startIpc(),callDesktop:(chat,op,args)=>desktopApi.call(chat,op,args),async handle(a){
@@ -1076,10 +1112,7 @@ export function service(initial,file=storagePath(),options={}){
        includeKeys:backup.options.includeKeys,exportedAt:backup.exportedAt,appVersion:backup.appVersion},...backupAnalysis(backup)}
    }
    if(a.op==='backupApply')return backupApply(a)
-   if(a.op==='botItems'){
-     store.bots.get(a.bot)
-     return {items:store.bots.items(a.bot)}
-   }
+   if(a.op==='botItems')return displayValue(botCache(a.bot).items)
    if(a.op==='botItem'){
      const item=itemOf(a.id)
      return {item,events:store.bots.events(item.bot,{item:item.id,limit:100})}
@@ -1286,6 +1319,7 @@ export function service(initial,file=storagePath(),options={}){
      if(botBusy(bot.id))throw Error('Bot 正在运行，请稍候')
      const refs=[notifyConfig(bot.id).notify_secret,...store.bots.channelSecrets(bot.id)].filter(Boolean)
      store.bots.remove(bot.id)
+     botCaches.delete(bot.id)
      for(const ref of refs)try{await secrets.remove(ref)}catch{}
      return {}
    }
@@ -1434,7 +1468,7 @@ export function service(initial,file=storagePath(),options={}){
      if(!Number.isSafeInteger(a.at))throw Error('历史版本不存在或已被清理')
      return store.bots.restoreMemory(bot.id,a.at)
    }
-   if(a.op==='botRuns')return {runs:store.bots.runs(a.bot,a.limit)}
+   if(a.op==='botRuns')return botRuns(a.bot,a.limit)
    if(a.op==='botRun'){
      const run=store.bots.run(a.id)
      if(!run)throw Error('运行记录不存在')

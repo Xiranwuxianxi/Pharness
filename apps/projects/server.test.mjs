@@ -3,8 +3,11 @@ import assert from 'node:assert/strict'
 import {spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {request} from 'node:http'
-import {readFileSync} from 'node:fs'
+import {readFileSync,mkdtempSync,rmSync,realpathSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {openStore} from './store.mjs'
 
 test('The browser server keeps its pages, headers and request checks',async t=>{
  const child=spawn(process.execPath,[fileURLToPath(new URL('./server.mjs',import.meta.url))],
@@ -58,4 +61,38 @@ test('The browser server never starts the Bot scheduler and requires the evidenc
  assert.match(source,/service\(initial,process\.env\.PHARNESS_TEST_DB\|\|undefined,\{botAuto:false\}\)/)
  assert.match(source,/for\(const name of \[[^\]]*'evidence\.mjs'[^\]]*\]\)readFileSync/)
  assert.doesNotMatch(source,/\['\/evidence\.mjs'/,'backend modules are never served as pages')
+})
+
+test('v0.21 M1b HTTP cached items and runs preserve envelopes and observe external writes and deletion',async t=>{
+ const root=mkdtempSync(join(process.env.PH_TEST_TMP||realpathSync.native(tmpdir()),'pharness-http-cache-')),file=join(root,'db.sqlite')
+ const store=openStore(file),bot=store.bots.create({name:'First'}).id,other=store.bots.create({name:'Other'}).id
+ const {id:item}=store.bots.createItem({bot,title:'Before'})
+ const child=spawn(process.execPath,[fileURLToPath(new URL('./server.mjs',import.meta.url))],
+   {env:{...process.env,PORT:'0',PHARNESS_TEST_DB:file},stdio:['ignore','pipe','inherit']})
+ t.after(async()=>{const stopped=once(child,'close');child.kill();await stopped;store.close();rmSync(root,{recursive:true,force:true})})
+ const [first]=await once(child.stdout,'data'),origin=String(first).trim(),host=new URL(origin).host
+ const {id:run}=store.bots.startRun({bot,kind:'manual',started:1})
+ const send=body=>new Promise((done,fail)=>{
+   const req=request(origin,{method:'POST',path:'/api',headers:{origin,host,'content-type':'application/json'}},async res=>{
+     let text='';for await(const part of res)text+=part
+     assert.equal(res.statusCode,200);assert.equal(res.headers['cache-control'],'no-store');done(text)
+   })
+   req.on('error',fail);req.end(JSON.stringify(body))
+ })
+ const read=async(op,args={})=>JSON.parse(await send({op,bot,...args}))
+ const items=await send({op:'botItems',bot}),runs=await send({op:'botRuns',bot,limit:1})
+ assert.equal(await send({op:'botItems',bot}),items);assert.equal(await send({op:'botRuns',bot,limit:1}),runs)
+ assert.equal(JSON.parse(items).result.items[0].title,'Before')
+ assert.equal(JSON.parse(runs).result.runs[0].status,'running')
+ assert.deepEqual(await read('botItems',{bot:other}),{result:{items:[]}})
+ assert.deepEqual(await read('botRuns',{bot:other}),{result:{runs:[]}})
+ store.bots.updateItem(item,{title:'After',paused:1})
+ store.bots.finishRun(run,{status:'done',ended:2,summary:'Settled'})
+ assert.equal((await read('botItems')).result.items[0].title,'After')
+ assert.equal((await read('botItems')).result.items[0].paused,1)
+ assert.equal((await read('botRuns',{limit:1})).result.runs[0].summary,'Settled')
+ assert.equal((await read('botItem',{id:item})).result.item.title,'After')
+ store.bots.remove(bot)
+ assert.deepEqual(await read('botRuns'),{result:{runs:[]}})
+ assert.deepEqual(await read('botItems'),{error:'Bot 不存在'})
 })

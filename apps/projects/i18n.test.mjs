@@ -8,8 +8,10 @@ import {runInNewContext} from 'node:vm'
 import {DatabaseSync} from 'node:sqlite'
 import {openStore} from './store.mjs'
 // v0.21：diffkit.mjs 导出仅在此测试内对照内联版本（app.js 未新增 import，i18n.test 静态断言 no new imports）。
+// v0.21 M2b：长对话采用「尾部渲染上限 200 条 + 顶部『加载更早』分页 prepend」（非固定行高虚拟化，故 window.mjs 只做测试输入、不入 app.js），
+// app.js 不新增 import（「no new imports」断言保持原样）；新增导出的窗口/分页/定位纯函数及断言见下方 M2b 测试块。
 import {stableHash as dkStableHash, appendOnly as dkAppendOnly} from './diffkit.mjs'
-import {BOT_RULE_ACTIONS, QUEUE_DELAY_MS, queueListHtml, langChoiceHtml, agentsButtonHtml, anyDialogOpen, appendLog, appendMessages, appendOnly, archivedSectionHtml, backupActions, backupSectionHtml, botActions, botAvatarSrc, botAvatarValue, botDutyBarHtml, botEntryHtml, botHeaderHtml, botLessonsHtml, botMemoryHistoryHtml, botOverviewHtml, botPageHtml, botPageSchedulesHtml, botProposalCardsHtml, botRulesFormHtml, botSettingsHtml, botSettingsPaneHtml, botSidebarHtml, botTime, botWatchHtml, botWorkItemsHtml, chatSearchHtml, chatSearchResultsHtml, contextActions, contextPanelHtml, ctxLevel, ctxRingSvg, folderChip, folderDialogHtml, folderState, highlightSnippet, historyHtml, historyToolsHtml, messages, moveFolderHtml, moveFolders, msgMenuHtml, navigationHtml, normalizeQuestions, optAnswers, optPick, optQuestionsHtml, optResultHtml, parseArchivedId, renderedMessages, restoreView, sameJson, saveBackupFile, settingsButtonHtml, settingsHtml, sidebarHtml, stableHash, standaloneMain, submitContextLimits, thread} from './public/app.js'
+import {BOT_RULE_ACTIONS, CHAT_PAGE_SIZE, CHAT_RENDER_LIMIT, QUEUE_DELAY_MS, anchoredScrollTop, appendLog, appendLogWindow, appendMessages, appendOnly, earlierBarHtml, chatWindowRange, chatWindowState, focusMessage, loadEarlierMessages, loadEarlierPage, loadEarlierStart, locateMessageWindow, locateScrollDelta, logInnerHtml, prependLogDom, renderWindowOf, renderedMessages, resetRenderWindow, setRenderWindow, getRenderWindow, syncEarlierBar, windowedLogHtml, afterLogAppend, queueListHtml, langChoiceHtml, agentsButtonHtml, anyDialogOpen, archivedSectionHtml, backupActions, backupSectionHtml, botActions, botAvatarSrc, botAvatarValue, botDutyBarHtml, botEntryHtml, botHeaderHtml, botLessonsHtml, botMemoryHistoryHtml, botOverviewHtml, botPageHtml, botPageSchedulesHtml, botProposalCardsHtml, botRulesFormHtml, botSettingsHtml, botSettingsPaneHtml, botSidebarHtml, botTime, botWatchHtml, botWorkItemsHtml, chatSearchHtml, chatSearchResultsHtml, contextActions, contextPanelHtml, ctxLevel, ctxRingSvg, folderChip, folderDialogHtml, folderState, highlightSnippet, historyHtml, historyToolsHtml, messages, moveFolderHtml, moveFolders, msgMenuHtml, navigationHtml, normalizeQuestions, optAnswers, optPick, optQuestionsHtml, optResultHtml, parseArchivedId, restoreView, sameJson, saveBackupFile, settingsButtonHtml, settingsHtml, sidebarHtml, stableHash, standaloneMain, submitContextLimits, thread} from './public/app.js'
 import {knowledgeView} from './public/knowledge.js'
 import {
   DICT, LANGS, applyDocumentLang, getLang, isUnknownOp,
@@ -4043,6 +4045,366 @@ test('v0.21 message append-only path in renderedMessages/appendLog (snapshot + D
   assert.equal(appendLog(messages({messages: edited}), edited, edited).mode, 'same')
   // 空日志占位（<div class="empty">）→ 首条消息：无 prev 列表 → 全量。
   assert.equal(appendLog(messages({messages: []}), [], added).mode, 'full')
+})
+
+// ---- v0.21 M2b 长对话：尾部渲染上限 200 条 + 顶部「加载更早」分页 prepend（消息高度可变，不做固定行高虚拟化） ----
+
+const m2bMsg = (id, body, role = 'assistant', created = BOT_NOW) => ({id, role, body, created})
+const m2bList = n => Array.from({length: n}, (_, i) => m2bMsg(i + 1, 'm' + (i + 1), i % 2 ? 'user' : 'assistant'))
+const m2bCount = (html, tag) => (html.match(new RegExp('<article class="msg', 'g')) || []).length
+
+test('v0.21 M2b tail window: <=200 renders exactly messages(), 201/1000 render only tail 200 + earlier bar', ctx => {
+  ctx.after(() => setLangValue('en'))
+  setLangValue('en')
+  assert.equal(CHAT_RENDER_LIMIT, 200)
+  assert.equal(CHAT_PAGE_SIZE, 200)
+  // 短对话（<=200）：thread() 的 #log 逐字等于旧 messages() 输出；无分页栏。
+  const st0 = {messages: m2bList(0)}
+  assert.equal(windowedLogHtml(st0), messages(st0))
+  assert.equal(windowedLogHtml({messages: m2bList(1)}), messages({messages: m2bList(1)}))
+  for (const n of [1, 50, CHAT_RENDER_LIMIT]) {
+    setLangValue('zh'); const zh = messages({messages: m2bList(n)})
+    assert.equal(windowedLogHtml({messages: m2bList(n)}), zh, 'z' + 'h ' + n)
+    setLangValue('en')
+    assert.equal(windowedLogHtml({messages: m2bList(n)}), messages({messages: m2bList(n)}), 'short conversation ' + n + ' stays byte-identical')
+    assert.equal(windowedLogHtml({messages: m2bList(n)}).includes('log-earlier'), false, 'no pager on short conversations')
+  }
+  // 恰好 201 条：只渲染尾部 200 条，顶部 1 条分页栏。
+  const list201 = m2bList(201)
+  const html201 = windowedLogHtml({messages: list201})
+  assert.equal(m2bCount(html201), 200)
+  assert.match(html201, /^<div class="log-earlier"><button type="button" class="load-earlier" data-go="loadEarlier">/)
+  assert.ok(html201.includes('data-go="loadEarlier"'))
+  assert.ok(html201.includes(t('chat.loadEarlier', {count: 1})))
+  for (const n of [201, 500, 1000]) {
+    const list = m2bList(n)
+    const html = windowedLogHtml({messages: list})
+    assert.equal(m2bCount(html), 200, 'bounded DOM for ' + n + ' messages')
+    assert.equal((html.match(/data-go="loadEarlier"/g) || []).length, 1, 'one pager')
+    assert.ok(html.includes('data-msg="' + (n - 199) + '"'))
+    assert.ok(html.includes('data-msg="' + n + '"'))
+    assert.equal(html.includes('data-msg="' + (n - 200) + '"'), false, 'first hidden message not rendered')
+    const bar = earlierBarHtml(n - 200)
+    assert.equal(html.slice(0, bar.length), bar, 'pager first, then window messages')
+    // 分页栏之后的第一个 article 必须是窗口起点那条。
+    assert.match(html.slice(bar.length), new RegExp('^<article class="msg[^"]*" data-msg="' + (n - 199) + '"'))
+  }
+  // chatWindowRange：短对话全量、长对话尾部 200、earlier=窗口之前剩余条数。
+  assert.deepEqual(chatWindowRange(10, 200), {start: 0, end: 10, earlier: 0, inside: true})
+  assert.deepEqual(chatWindowRange(200, 200), {start: 0, end: 200, earlier: 0, inside: true})
+  assert.deepEqual(chatWindowRange(1000, 200), {start: 800, end: 1000, earlier: 800, inside: true})
+  // thread() 的 #log：短对话与 messages() 逐字一致；长对话只放 200 条 + 分页栏。
+  const th = {thread: {id: 1, title: 'T'}, view: 'project', current: {id: 7}, messages: m2bList(3), settings: {lang: 'en'}, agents: [], chats: []}
+  // #log 内含 <div class="empty"> / <div class="log-earlier">，不能按第一个 </div> 截断：取到 compose 区之前。
+  const logOf = html => {
+    const tag = '<div id="log" role="log">', a = html.indexOf(tag) + tag.length
+    if (!html.startsWith(tag) && a < tag.length) return ''
+    const compose = html.indexOf('<div class="compose">', a)
+    // 未归档对话：log 内容到 compose 之前最后一个 </div>；归档对话无 compose，到 thread 末尾。
+    if (compose >= 0) return html.slice(a, html.lastIndexOf('</div>', compose))
+    return html.slice(a, html.lastIndexOf('</div></div>'))
+  }
+  assert.equal(logOf(thread(th)), messages(th), 'short thread() #log is byte-identical to messages()')
+  // 嵌入式（没有头部）或独立对话：长对话只放尾部 200 条 + 分页栏。
+  for (const st of [
+    {...th, thread: {id: 2, title: '', kind: 'bot'}, bot: {model: 'api-auto'}, messages: m2bList(1000)},
+    {...th, view: 'standalone', current: null, messages: m2bList(1000)},
+  ]) {
+    const html = thread(st)
+    const log = logOf(html)
+    assert.equal(m2bCount(log), 200, 'thread() long chat DOM bounded')
+    assert.ok(log.startsWith(earlierBarHtml(800)))
+    assert.ok(log.includes('data-go="loadEarlier"'))
+  }
+  // 静态：thread() 长对话用 windowedLogHtml，短对话保持 messages(st)；appendLogMessages 仍在轮询里。
+  const raw = readFileSync(join(here, 'public/app.js'), 'utf8')
+  assert.ok(raw.includes("(st.messages||[]).length<=CHAT_RENDER_LIMIT?messages(st):windowedLogHtml(st)"), 'thread() short path keeps messages(st)')
+  assert.ok(raw.includes('windowedLogHtml(st)'))
+  assert.ok(raw.includes('appendLogMessages(log,state)'))
+})
+
+test('v0.21 M2b paging: loadEarlierStart is non-increasing, clamps at 0, prepend anchors scrollTop (no visual jump)', () => {
+  // 分页：起点按页递减，越界夹到 0；pageSize 非法回落默认。
+  assert.equal(loadEarlierStart({start: 800}, 200), 600)
+  assert.equal(loadEarlierStart({start: 200}, 200), 0)
+  assert.equal(loadEarlierStart({start: 50}, 200), 0)
+  assert.equal(loadEarlierStart({start: 0}, 200), 0)
+  assert.equal(loadEarlierStart({start: 800}, 0), 600, 'invalid pageSize falls back to CHAT_PAGE_SIZE')
+  assert.equal(loadEarlierStart({start: -5}, 200), 0)
+  let s = chatWindowRange(1000, 200).start, steps = 0
+  const starts = []
+  while (steps < 20) { starts.push(s); const next = loadEarlierStart({start: s}, CHAT_PAGE_SIZE); if (next >= s) break; s = next; steps++ }
+  assert.deepEqual(starts, [800, 600, 400, 200, 0])
+  assert.equal(loadEarlierStart({start: 0}, CHAT_PAGE_SIZE), 0, 'no earlier than the first message')
+  // 锚定补偿：prepend 后 scrollTop = 旧 scrollTop + 新增高度；非法输入视作 0。
+  assert.equal(anchoredScrollTop(120, 360), 480)
+  assert.equal(anchoredScrollTop(0, 0), 0)
+  assert.equal(anchoredScrollTop(120, -30), 120)
+  assert.equal(anchoredScrollTop(120, NaN), 120)
+  assert.equal(anchoredScrollTop(NaN, 50), 50)
+  // prependLogDom：分页栏存在时插到分页栏之后；scrollTop 同步加上新增高度。
+  let height = 1000
+  const events = []
+  const log = {
+    innerHTML: '<div class="log-earlier">bar</div><article class="msg ai" data-msg="801"></article>',
+    scrollTop: 500, clientHeight: 300,
+    get scrollHeight() { return height },
+    querySelector(sel) { return sel === '.log-earlier' ? {insertAdjacentHTML: (pos, html) => { events.push(['bar', pos]); log.innerHTML = log.innerHTML.replace('bar', 'bar' + html); height += 300 }} : null },
+    insertAdjacentHTML(pos, html) { events.push(['log', pos, html]); log.innerHTML += html; height += 300 },
+  }
+  const before = log.scrollTop
+  const r = prependLogDom(log, '<article class="msg ai" data-msg="601"></article>')
+  assert.equal(r.ok, true)
+  assert.equal(r.addedHeight, 300)
+  assert.equal(log.scrollTop, before + 300, 'scrollTop compensated by exactly the prepended height')
+  assert.equal(anchoredScrollTop(before, r.addedHeight), log.scrollTop)
+  assert.deepEqual(events, [['bar', 'afterend']], 'old page inserted right after the pager bar')
+  assert.ok(log.innerHTML.startsWith('<div class="log-earlier">bar<article class="msg ai" data-msg="601"></article></div>'), 'prepended page sits between the pager bar and the first window message')
+  assert.ok(log.innerHTML.endsWith('<article class="msg ai" data-msg="801"></article>'))
+  // 无分页栏 → 插到最前；无可插入方法 → ok:false 由调用方回退全量。
+  let h2 = 500
+  const log2 = {innerHTML: '', scrollTop: 40, get scrollHeight() { return h2 }, querySelector: () => null, insertAdjacentHTML: (pos, x) => { log2.pos = pos; log2.innerHTML += x; h2 += 100 }}
+  const r2 = prependLogDom(log2, '<article class="msg ai"></article>')
+  assert.equal(log2.pos, 'afterbegin')
+  assert.equal(log2.scrollTop, 140)
+  assert.equal(r2.ok, true)
+  assert.deepEqual(prependLogDom({}, 'x'), {ok: false, addedHeight: 0})
+  // 注入 measure(log)（假节点没有真实 scrollHeight 时）。
+  let mm = 10
+  const log3 = {scrollTop: 5, innerHTML: '', querySelector: () => null, insertAdjacentHTML: () => { mm += 25 }}
+  const r3 = prependLogDom(log3, '<article></article>', () => mm)
+  assert.equal(r3.addedHeight, 25)
+  assert.equal(log3.scrollTop, 30)
+  // syncEarlierBar：有剩余 → 写分页栏；无剩余 → 移除。
+  let removed = 0, inserted = []
+  const bar = {insertAdjacentHTML(pos, h) { inserted.push([pos, h]) }, remove() { removed++ }}
+  const log4 = {querySelector: sel => sel === '.log-earlier' ? bar : null}
+  assert.equal(syncEarlierBar(log4, 600), true)
+  assert.deepEqual(inserted, [['afterend', earlierBarHtml(600)]])
+  assert.equal(removed, 1, 'old bar removed after the new one is inserted')
+  removed = 0; inserted = []
+  assert.equal(syncEarlierBar(log4, 0), true)
+  assert.equal(removed, 1)
+  // 没有旧栏时插入到首条 article 之前。
+  const firstArt = {insertAdjacentHTML(pos, h) { inserted.push([pos, h]) }}
+  assert.equal(syncEarlierBar({querySelector: sel => sel === 'article.msg' ? firstArt : null}, 300), true)
+  assert.deepEqual(inserted, [['beforebegin', earlierBarHtml(300)]])
+  // loadEarlierPage/chatWindowState：窗口状态。
+  assert.deepEqual(loadEarlierPage({messages: m2bList(1000)}), {start: 800, end: 1000, earlier: 800, inside: true, page: 200})
+  assert.deepEqual(loadEarlierPage({messages: m2bList(10)}), {start: 0, end: 10, earlier: 0, page: 0})
+  assert.deepEqual(chatWindowState({messages: m2bList(1000)}), {limit: 200, pageSize: 200, start: 800, total: 1000, earlier: 800})
+  // 已展开起点：windowedLogHtml 从更早的 start 渲染（超过 200 条是用户主动加载的结果）。
+  const expanded = windowedLogHtml({messages: m2bList(1000), renderStart: 600})
+  assert.equal(m2bCount(expanded), 400)
+  assert.ok(expanded.startsWith(earlierBarHtml(600)))
+  assert.equal(renderWindowOf({messages: m2bList(1000), renderStart: 600}), 600)
+  assert.equal(renderWindowOf({messages: m2bList(1000)}), 800)
+  assert.equal(renderWindowOf({messages: m2bList(10), renderStart: 5}), 0, 'short conversations always start at 0')
+  assert.equal(renderWindowOf({messages: m2bList(1000), renderStart: 0}), 0, 'renderStart 0 renders from the first message')
+  assert.equal(renderWindowOf({messages: m2bList(1000), renderStart: 5000}), 999, 'renderStart clamps to the last message')
+})
+
+test('v0.21 M2b locate: old message outside the tail expands the window; scroll delta stays inside viewport', () => {
+  const list = m2bList(1000)
+  // 尾部窗口内的消息：无需扩窗。
+  assert.deepEqual(locateMessageWindow(list, 1000, 200), {found: true, index: 999, start: 800})
+  assert.deepEqual(locateMessageWindow(list, '999', 200), {found: true, index: 998, start: 800}, 'string ids match')
+  assert.equal(locateMessageWindow(list, 800, 200).start, 799, 'first message before tail pulls the window back by one')
+  // 旧消息（下标 < 800）：窗口自动扩到包含该目标（目标落在窗口内）。
+  const old = locateMessageWindow(list, 123, 200)
+  assert.equal(old.found, true)
+  assert.equal(old.index, 122)
+  assert.ok(old.start <= 122, 'window start moves to include the target')
+  assert.equal(chatWindowRange(1000, 200, undefined, 122).inside, true)
+  assert.equal(chatWindowRange(1000, 200, 800, 122).start, 122, 'anchor pulls the window start back')
+  assert.equal(locateMessageWindow(list, 1, 200).start, 0)
+  // 找不到的目标：found=false。
+  assert.equal(locateMessageWindow(list, 99999, 200).found, false)
+  assert.equal(locateMessageWindow([], 1, 200).found, false)
+  // locateScrollDelta：已在视口内返回 null；在下方返回正偏移；在上方返回负偏移。
+  assert.equal(locateScrollDelta(150, 40, 100, 300), null, 'fully visible → no scroll')
+  assert.ok(locateScrollDelta(1000, 40, 100, 300) > 0, 'below viewport → scroll down')
+  assert.ok(locateScrollDelta(0, 40, 500, 300) < 0, 'above viewport → scroll up')
+  // focusMessage（假 DOM）：旧消息 → 触发全量重渲染（扩窗），并在新窗口内滚动到目标。
+  resetRenderWindow()
+  const el = {offsetTop: 900, offsetHeight: 40, scrollIntoView(opt) { el.centered = opt }}
+  const log = {innerHTML: '', scrollTop: 0, clientHeight: 300, scrollHeight: 2000,
+    querySelector(sel) { return sel === 'article.msg[data-msg="123"]' ? el : null }}
+  const root = {querySelector: sel => sel === '#log' ? log : null}
+  const prevDoc = globalThis.document
+  globalThis.document = {getElementById: id => id === 'log' ? log : null, querySelector: () => null}
+  try {
+    const st = {messages: list, thread: {id: 1}, view: 'project', current: {id: 7}}
+    const ok = focusMessage(123, {center: true, log, st})
+    assert.equal(ok, true)
+    assert.equal(getRenderWindow(), 122, 'window expanded to the target message')
+    assert.ok(log.innerHTML.includes('data-msg="123"'), 'target message rendered after expansion')
+    assert.equal(m2bCount(log.innerHTML), 1000 - 122, 'window starts at target (full render of [start..])')
+    assert.equal(log.scrollTop, locateScrollDelta(900, 40, 0, 300), 'scrolled target into view')
+    assert.deepEqual(el.centered, {block: 'center'})
+    resetRenderWindow()
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc
+    resetRenderWindow()
+  }
+  // 定位后 render 窗口是绝对下标：追加新消息不改变已展开起点；列表缩短到起点之前则清掉。
+  setRenderWindow(122)
+  assert.equal(getRenderWindow(), 122)
+  afterLogAppend({messages: m2bList(1001)})
+  assert.equal(getRenderWindow(), 122, 'appending new messages keeps the expanded start')
+  afterLogAppend({messages: m2bList(50)})
+  assert.equal(getRenderWindow(), null, 'list shrunk below start → reset')
+  // setRenderWindow 接受 0（= 从第一条起完整渲染）与正整数；负值/非整数忽略（null）。
+  setRenderWindow(0); assert.equal(getRenderWindow(), 0)
+  setRenderWindow(-3); assert.equal(getRenderWindow(), null)
+  setRenderWindow(1.5); assert.equal(getRenderWindow(), null)
+  resetRenderWindow()
+})
+
+test('v0.21 M2b appendLogWindow: short path byte-identical to appendLog; long path fast path / same / full fallback', () => {
+  // 短对话（<= 上限）：完全沿用 appendLog。
+  const base = m2bList(5), added = [...base, m2bMsg(6, 'new reply', 'user')]
+  const short = appendLogWindow(messages({messages: base}), base, added)
+  const old = appendLog(messages({messages: base}), base, added)
+  for (const k of ['mode', 'html', 'articles', 'newIds']) assert.deepEqual(short[k], old[k], 'short path equals appendLog: ' + k)
+  assert.equal(short.bar, '')
+  assert.equal(short.removeLeading, 0)
+  // same：长对话没有任何变化 → 不写 DOM。
+  const list = m2bList(1000)
+  const html = windowedLogHtml({messages: list})
+  const same = appendLogWindow(html, list, list, CHAT_RENDER_LIMIT)
+  assert.equal(same.mode, 'same')
+  assert.equal(same.html, html)
+  assert.equal(same.articles, '')
+  // 追加一条新消息：窗口左移 1（丢最早一条、分页栏计数 +1），新消息只 append 1 条（rebase 快路径）。
+  const next = [...list, m2bMsg(1001, 'brand new tail reply', 'user')]
+  const expected = windowedLogHtml({messages: next})
+  const fast = appendLogWindow(html, list, next, CHAT_RENDER_LIMIT)
+  assert.equal(fast.mode, 'rebase', 'long conversation append stays on the fast path (no full re-render)')
+  assert.equal(fast.html, expected, 'fast path html equals full window render byte for byte')
+  assert.equal((fast.articles.match(/<article /g) || []).length, 1, 'only the new message is appended')
+  assert.equal(fast.articles, messages({messages: [next[1000]]}))
+  assert.equal(fast.bar, earlierBarHtml(801), 'pager bar count updated (801 earlier)')
+  assert.equal(fast.removeLeading, 1, 'oldest window message dropped to keep DOM bounded')
+  assert.deepEqual(fast.newIds, [1001])
+  assert.equal(fast.window.start, 801)
+  // 校验「旧 DOM 去掉分页栏、删掉最前 removeLeading 条、追加 articles」正好等于新全量（DOM 增量补丁的结果）。
+  const oldBar = earlierBarHtml(800), oldBody = html.slice(oldBar.length)
+  const split = oldBody.match(/<article class="msg[^"]*" data-msg="[^"]*">[\s\S]*?<\/article>/g)
+  assert.equal(split.length, 200)
+  assert.equal(split.slice(1).join('') + fast.articles, expected.slice(fast.bar.length), 'DOM rebase equals full render')
+  // 两条连续追加：第二次同样走快路径。
+  const next2 = [...next, m2bMsg(1002, 'second tail reply', 'assistant')]
+  const fast2 = appendLogWindow(fast.html, next, next2, CHAT_RENDER_LIMIT)
+  assert.equal(fast2.mode, 'rebase')
+  assert.equal(fast2.bar, earlierBarHtml(802))
+  assert.equal(fast2.removeLeading, 1)
+  const fast2Body = fast.html.slice(fast.bar.length)
+  const split2 = fast2Body.match(/<article class="msg[^"]*" data-msg="[^"]*">[\s\S]*?<\/article>/g)
+  assert.equal(split2.slice(1).join('') + fast2.articles, windowedLogHtml({messages: next2}).slice(fast2.bar.length))
+  // 编辑窗口内旧消息 → 保留前缀变化 → 全量。
+  const edited = [...list]
+  edited[990] = {...edited[990], body: 'edited body'} // 复用了被移出新窗口的前 delta 条
+  const ed = [...edited, m2bMsg(1001, 'brand new tail reply', 'user')]
+  assert.equal(appendLogWindow(html, list, ed, CHAT_RENDER_LIMIT).mode, 'full')
+  // 删除 → 长度变短 → 全量。
+  assert.equal(appendLogWindow(html, list, list.slice(0, 999), CHAT_RENDER_LIMIT).mode, 'full')
+  // 同长度替换末条、分叉（前缀 id 换掉）→ 全量。
+  const replaced = [...list.slice(0, 999), m2bMsg(1000, 'replaced')]
+  assert.equal(appendLogWindow(html, list, replaced, CHAT_RENDER_LIMIT).mode, 'full')
+  // 分叉：前半 id 换掉（不在窗口内也不影响渲染 → 仍可沿用 DOM），窗口内 id 换掉 → 全量。
+  const forkedHead = [...list.slice(0, 500).map((x, i) => ({...x, id: 5000 + i})), ...list.slice(500)]
+  assert.equal(appendLogWindow(html, list, forkedHead, CHAT_RENDER_LIMIT).mode, 'same', 'hidden-message fork leaves the rendered window unchanged')
+  const forkedWin = [...list.slice(0, 900).map((x, i) => ({...x, id: 5000 + i})), ...list.slice(900)]
+  assert.equal(appendLogWindow(html, list, forkedWin, CHAT_RENDER_LIMIT).mode, 'full')
+  // created 变化（保留中的旧消息被改：下标 990 仍在保留前缀 [800,999) 内）→ 全量。
+  const clock = [...list]; clock[990] = {...clock[990], created: BOT_NOW + 5000}
+  assert.equal(appendLogWindow(html, list, [...clock, m2bMsg(1001, 'x')], CHAT_RENDER_LIMIT).mode, 'full')
+  // 已展开旧页（start 前移）：DOM 从 start=600 起，追加新消息仍只 append 1 条，且窗口保持 [600..)。
+  const listExp = m2bList(1000)
+  const htmlExp = windowedLogHtml({messages: listExp, renderStart: 600})
+  const nextExp = [...listExp, m2bMsg(1001, 'tail after expand', 'user')]
+  const fastExp = appendLogWindow(htmlExp, listExp, nextExp, CHAT_RENDER_LIMIT, 600)
+  assert.equal(fastExp.mode, 'append')
+  assert.equal(htmlExp + fastExp.articles, windowedLogHtml({messages: nextExp, renderStart: 600}))
+  assert.equal((fastExp.articles.match(/<article /g) || []).length, 1)
+  assert.equal(fastExp.window.start, 600, 'expanded window start is absolute and unchanged')
+  assert.equal(fastExp.removeLeading, 0)
+  assert.equal(fastExp.bar, '', 'expanded window keeps its earlier bar untouched')
+  // 空列表/首条消息/无 prev：全量。
+  assert.equal(appendLogWindow('', [], [m2bMsg(1, 'first')], CHAT_RENDER_LIMIT).mode, 'full')
+  assert.equal(appendLogWindow(messages({messages: []}), [], [m2bMsg(1, 'first')], CHAT_RENDER_LIMIT).mode, 'full')
+  // 恰好 200 → 201：跨过上限的那一步走全量（之后才进入尾部窗口快路径）。
+  const l200 = m2bList(200)
+  assert.equal(appendLogWindow(messages({messages: l200}), l200, m2bList(201), CHAT_RENDER_LIMIT).mode, 'full')
+  // 200 → 201 但分页栏计数未变（已从 200 条完整渲染出发）：full 仍是 200 条尾部，下一次追加才走 rebase。
+  const l201 = m2bList(201)
+  const r201next = appendLogWindow(windowedLogHtml({messages: l201}), l201, m2bList(202), CHAT_RENDER_LIMIT)
+  assert.equal(r201next.mode, 'rebase')
+  assert.equal(r201next.removeLeading, 1)
+  assert.equal(r201next.window.start, 2)
+  // 201 条时窗口起点是 1（丢第 1 条），尾部 200 条；连续追加 5 次每次只丢 1 条、只加 1 条。
+  let cur = l201, curHtml = windowedLogHtml({messages: l201})
+  for (let k = 0; k < 5; k++) {
+    const nx = [...cur, m2bMsg(1000 + k, 'n' + k)]
+    const rr = appendLogWindow(curHtml, cur, nx, CHAT_RENDER_LIMIT)
+    assert.equal(rr.mode, 'rebase')
+    assert.equal(rr.removeLeading, 1)
+    assert.equal((rr.articles.match(/<article /g) || []).length, 1)
+    cur = nx; curHtml = rr.html
+  }
+  assert.equal(curHtml, windowedLogHtml({messages: cur}))
+  assert.equal((curHtml.match(/<article /g) || []).length, CHAT_RENDER_LIMIT)
+  // 展开到起点 0（renderStart=0，长对话保留完整列表）：追加仍只 append，不丢旧条。
+  const l300 = m2bList(300)
+  const hStart0 = windowedLogHtml({messages: l300, renderStart: 0})
+  const rStart0 = appendLogWindow(hStart0, l300, [...l300, m2bMsg(301, 'a'), m2bMsg(302, 'b')], CHAT_RENDER_LIMIT, 0)
+  assert.equal(rStart0.mode, 'append')
+  assert.equal(rStart0.removeLeading, 0)
+  assert.equal(hStart0 + rStart0.articles, windowedLogHtml({messages: [...l300, m2bMsg(301, 'a'), m2bMsg(302, 'b')], renderStart: 0}))
+})
+
+test('v0.21 M2b long chat: polling append-only path keeps DOM bounded; loadEarlier handler + focusMessage wiring', () => {
+  // 用假 DOM 跑完整轮询路径：全量渲染 1000 条 → 快照只含尾部 200 条；
+  // 再追加 1 条只 insertAdjacentHTML('beforeend') 新节点，不重写旧内容。
+  const mkLog = () => {
+    const log = {innerHTML: '', appended: [], scrollTop: 0, scrollHeight: 1000, clientHeight: 300}
+    log.insertAdjacentHTML = (pos, html) => { log.appended.push([pos, html]); log.innerHTML += html }
+    return log
+  }
+  const list = m2bList(1000)
+  const log = mkLog()
+  log.innerHTML = windowedLogHtml({messages: list})
+  const renderedStart = renderWindowOf({messages: list})
+  renderedMessages(list, {querySelector: sel => sel === '#log' ? log : null}, renderedStart)
+  assert.deepEqual(log._msgSnap.list, list)
+  assert.equal(log._msgSnap.start, 800)
+  assert.equal(log._msgSnap.html, windowedLogHtml({messages: list}))
+  // 静态：appendLogMessages 仍存在，poll 调用 appendLogMessages(log,state)，渲染跳过/仅追加照旧。
+  const raw = readFileSync(join(here, 'public/app.js'), 'utf8')
+  const fnBody = name => raw.slice(raw.indexOf('export function ' + name + '('), raw.indexOf('\n}\n', raw.indexOf('export function ' + name + '(')) + 3)
+  assert.doesNotMatch(fnBody('appendLogWindow'), /innerHTML|document\.|querySelector|insertAdjacentHTML/, 'appendLogWindow stays pure (no DOM)')
+  assert.doesNotMatch(fnBody('windowedLogHtml'), /innerHTML|document\.|querySelector/, 'windowedLogHtml stays pure')
+  assert.doesNotMatch(fnBody('chatWindowRange'), /innerHTML|document\.|querySelector/, 'chatWindowRange stays pure')
+  // 轮询追加：长对话 rebase（trim + syncEarlierBar + beforeend 追加），短对话保持 beforeend 仅追加。
+  assert.ok(raw.includes("r.mode==='rebase'") && raw.includes('trimLeadingArticles(log,r.removeLeading)') && raw.includes('syncEarlierBar(log,r.window.start)'))
+  assert.ok(raw.includes("if(r.mode==='append'&&messagesAppendDom(log,r.articles))"))
+  assert.ok(raw.includes("case 'loadEarlier':loadEarlierMessages();break"), 'loadEarlier action handled')
+  assert.ok(raw.includes("data-go=\"loadEarlier\""), 'earlier bar button carries data-go')
+  assert.ok(raw.includes('function botScrollToRun(run)') && raw.slice(raw.indexOf('function botScrollToRun(run)'), raw.indexOf('function botScrollToRun(run)') + 600).includes('focusMessage(m.id,{center:true})'), 'Bot run locate goes through focusMessage')
+  assert.ok(raw.includes('resetRenderWindow()') && raw.includes('syncRenderWindow()'), 'render window reset/sync wired')
+  // i18n 键成对：chat.loadEarlier 在两种语言都有，含 {count} 占位。
+  for (const {id} of LANGS) {
+    setLangValue(id)
+    const s = t('chat.loadEarlier', {count: 200})
+    assert.ok(s.includes('200'), id + ' renders count')
+    assert.equal(HAN.test(s), id !== 'en', id + ' script')
+  }
+  setLangValue('en')
+  assert.match(t('chat.loadEarlier', {count: 5}), /Load earlier/)
+  setLangValue('zh')
+  assert.match(t('chat.loadEarlier', {count: 5}), /5/)
+  setLangValue('en')
 })
 
 test('v0.21 edit form fetches full Bot via botDetail (slim list items), sends only changed avatar, and never truncates instructions', async ctx => {

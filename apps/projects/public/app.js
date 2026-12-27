@@ -128,6 +128,7 @@ function schedulePoll(){
     if(!log)return
     const follow=log.scrollHeight-log.clientHeight-log.scrollTop<40
     // v0.21：仅追加（长度+末条 id+末条内容 hash 三条件）时只 append 新节点，否则全量重绘。
+    // v0.21 M2b：长对话仅渲染尾部窗口，追加同样走快路径。
     appendLogMessages(log,state)
     if(follow)log.scrollTop=log.scrollHeight
     updateComposer()
@@ -173,7 +174,9 @@ async function refresh(p=state.current?.id,keep=false,chat){
  if(chatId!==desktopChat)desktopState=null
  if(!activeKb)render(keep)
  // 全量渲染后把上次消息快照交给 #log：后续轮询据此判定是否仅追加。
- renderedMessages(state.messages)
+ syncRenderWindow()
+ renderedMessages(state.messages,typeof document!=='undefined'?document:null,
+  (state.messages||[]).length<=CHAT_RENDER_LIMIT?0:renderFrom())
  renderGlobalBars()
  renderUpdateBanner()
  renderUpdateSection()
@@ -217,6 +220,66 @@ function messageArticle(m){
  const roleLabel=r=>r==='user'?t('chat.role.user'):r==='pending'?t('chat.role.pending'):r==='error'?t('chat.role.error'):assistantLabel(r)
  const bodyText=x=>x.role==='pending'?t('chat.thinking',{name:assistantLabel(x.body)}):x.role==='error'?localize(x.body):localizeReplyNotice(x.body)
  return '<article class="msg '+(m.role==='user'?'me':'ai')+(m.role==='pending'?' waiting':m.role==='error'?' failed':'')+'" data-msg="'+escape(m.id)+'"><small class="msg-meta">'+escape(roleLabel(m.role))+' · '+fmt(atNow?Date.now():m.created)+'</small><div class="msg-body">'+escape(bodyText(m))+'</div></article>'
+}
+// v0.21 M2b：长对话 DOM 有界化。默认只渲染尾部 CHAT_RENDER_LIMIT 条；短对话逐字不变。
+export const CHAT_RENDER_LIMIT=200
+export const CHAT_PAGE_SIZE=200
+// 计算渲染窗口（纯函数，i18n.test 直接断言）：total<=limit（短对话）→ 全量 [0,total)；
+// 长对话默认只保留尾部 limit 条（start 未给）；用户展开过旧页（start 前移）或要定位旧消息（anchor）时保留更早起点。
+// earlier=窗口之前还有多少条未渲染；inside=anchor 是否落在窗口内。
+export function chatWindowRange(total,limit=CHAT_RENDER_LIMIT,start=undefined,anchor=undefined){
+ const n=Number.isInteger(total)?Math.max(0,total):0
+ const cap=Number.isInteger(limit)&&limit>0?limit:CHAT_RENDER_LIMIT
+ if(n<=cap)return {start:0,end:n,earlier:0,inside:true}
+ const tail=Math.max(0,n-cap)
+ let s=Number.isInteger(start)?Math.max(0,Math.min(n-1,start)):tail
+ if(Number.isInteger(anchor))s=Math.max(0,Math.min(s,anchor,Math.max(0,n-1)))
+ return {start:s,end:n,earlier:s,inside:Number.isInteger(anchor)?anchor>=s&&anchor<n:true}
+}
+// 「加载更早」一页：返回新窗口 start（向前扩一页，最少 0），不改调用方状态。
+export function loadEarlierStart(view,pageSize=CHAT_PAGE_SIZE){
+ const s=Number.isInteger(view?.start)?Math.max(0,view.start):0
+ const p=Number.isInteger(pageSize)&&pageSize>0?pageSize:CHAT_PAGE_SIZE
+ return s>0?Math.max(0,s-p):s
+}
+// 将锚定元素放进视口时的 scrollTop 补偿：追加了 addedHeight 像素的旧内容后，保持原视口内容不动。
+// 纯数值：prevScrollTop + addedHeight；负数/非法值视作 0。
+export function anchoredScrollTop(prevScrollTop,addedHeight){
+ const a=Number.isFinite(addedHeight)?Math.max(0,addedHeight):0
+ return (Number.isFinite(prevScrollTop)?Math.max(0,prevScrollTop):0)+a
+}
+// scrollIntoView 前的必要性判定：元素已完整在视口内则不需要滚动，返回 null；否则返回相对视口的偏移。
+export function locateScrollDelta(elTop,elHeight,scrollTop,clientHeight){
+ const a=Number.isFinite(elTop)?elTop:0,b=Number.isFinite(elHeight)?Math.max(0,elHeight):0
+ const s=Number.isFinite(scrollTop)?scrollTop:0,c=Number.isFinite(clientHeight)?Math.max(0,clientHeight):0
+ if(a>=s&&a+b<=s+c)return null
+ return a-Math.max(0,(c-b)/2)
+}
+// 旧消息定位（搜索/分叉/ Bot 运行定位）：在完整 state.messages 内按下标确定目标，算出包含它的最小尾部窗口。
+export function locateMessageWindow(list,target,limit=CHAT_RENDER_LIMIT){
+ const all=Array.isArray(list)?list:[]
+ let idx=-1
+ if(target!=null){
+  if(typeof target==='number'||typeof target==='string')idx=all.findIndex(m=>String(m?.id)===String(target))
+  else idx=all.indexOf(target)
+ }
+ if(idx<0)return {found:false,index:-1,start:Math.max(0,all.length-Math.max(1,limit|0))}
+ const w=chatWindowRange(all.length,limit,undefined,idx)
+ return {found:true,index:idx,start:w.start}
+}
+// 「加载更早」分页栏：earlier=窗口之前尚未渲染的条数；count=本次一页会加载的条数。
+export function earlierBarHtml(earlier){
+ const page=Math.min(CHAT_PAGE_SIZE,Math.max(0,Number(earlier)||0))
+ return '<div class="log-earlier"><button type="button" class="load-earlier" data-go="loadEarlier">'+escape(t('chat.loadEarlier',{count:page}))+'</button></div>'
+}
+// 长对话渲染壳：`#log` 内固定放「加载更早」分页栏 + 窗口内消息；短对话不输出分页栏（逐字不变）。
+export function logInnerHtml(st,messagesHtml=null){
+ const all=(st?.messages||[]).map(messageArticle)
+ if(!all.length)return '<div class="empty">'+escape(t('chat.emptyLog'))+'</div>'
+ const win=chatWindowRange(all.length,CHAT_RENDER_LIMIT,st?.renderStart,st?.renderAnchor)
+ const body=messagesHtml!=null?messagesHtml:all.slice(win.start,win.end).join('')
+ const page=win.earlier>0?earlierBarHtml(win.earlier):''
+ return page+body
 }
 export function messages(st=state){
  return (st.messages||[]).map(messageArticle).join('')||'<div class="empty">'+escape(t('chat.emptyLog'))+'</div>'
@@ -309,31 +372,292 @@ export function appendLog(prevLogHtml,prev,next){
  if(prevLogHtml+add.articles!==html)return full
  return {mode:'append',html,articles:add.articles,newIds:add.newIds}
 }
+// v0.21 M2b：长对话尾部窗口渲染（纯函数，无 DOM）：返回 {mode:'same'|'append'|'full',html,articles,newIds,window}。
+// 短对话（<= 上限）沿用 v0.21 appendLog 的逐字节追加；长对话只渲染尾部窗口，新消息追加走 fast path（快路径）。
+// start（可选）= 当前 DOM 的首条消息在 prev 里的下标（未展开旧页时为 prev 尾部 cap 条的起点；展开后为 renderStart）。
+function winLogHtml(all,from){
+ const f=Math.max(0,Math.min(from,all.length))
+ const bar=f>0?earlierBarHtml(f):''
+ return bar+all.slice(f).map(messageArticle).join('')
+}
+// v0.21 M2b：长对话窗口渲染的仅追加判定（纯函数，无 DOM）。
+// - prevLogHtml/prev = 上次渲染的 #log 内容与完整消息列表；next = 本次完整消息列表。
+// - start（可选）= DOM 当前渲染起点在 prev 里的下标（未展开旧页时默认 prev 尾部 cap 条起点；展开后由调用方传入）。
+// - 短对话（<= cap）沿用 appendLog（逐字节等于 messages()）；长对话只渲染窗口 [winStart, n)，新消息追加在末尾走快路径。
+// - 返回 {mode:'same'|'rebase'|'append'|'full', html, articles, newIds, bar, window:{start,end,earlier,inside}}。
+//   追加新消息带来两类窗口变化：
+//   - 未展开尾部窗口：窗口左移 delta 条（丢最旧 delta 条），分页栏计数 +delta。'.log-earlier' 文本会变 → mode:'rebase'：
+//     调用方原地替换分页栏（bar）并在末尾追加新条（articles）；rebase 前会逐条校验「旧窗口中仍留在新窗口的部分」未被编辑。
+//   - 已展开旧页：start 是绝对下标不变，只尾部追加（mode:'append'，articles=新条）。
+//   两种快路径都满足 prev 去掉旧分页栏后 + articles === html 的窗口内容。
+export function appendLogWindow(prevLogHtml,prev,next,limit=CHAT_RENDER_LIMIT,start=undefined){
+ const all=Array.isArray(next)?next:[]
+ const cap=Number.isInteger(limit)&&limit>0?limit:CHAT_RENDER_LIMIT
+ const prevLen=Array.isArray(prev)?prev.length:0
+ const tailStart=Math.max(0,all.length-cap)
+ const tailExpected=winLogHtml(all,tailStart)
+ const tailBar=tailStart>0?earlierBarHtml(tailStart):''
+ const full={mode:'full',html:tailExpected,articles:'',newIds:[],bar:tailBar,removeLeading:0,window:{...chatWindowRange(all.length,cap,undefined)}}
+ if(typeof prevLogHtml!=='string'||!Array.isArray(prev))return full
+ if(all.length<=cap){const r=appendLog(prevLogHtml,prev,all);return {...r,bar:'',removeLeading:0,window:{...chatWindowRange(all.length,cap,undefined)}}}
+ const delta=all.length-prevLen
+ if(delta<0||prevLen===0)return full
+ const key=m=>JSON.stringify([Number(m?.id),m?.role??null,m?.body??null,m?.created??null])
+ const winFor=from=>({start:from,end:all.length,earlier:from,inside:true})
+ if(Number.isInteger(start)){
+  // 已展开旧页（绝对 start）：窗口起点不变，只在末尾追加 delta 条 → append 快路径（旧分页栏不变）。
+  const s=Math.max(0,Math.min(start,prevLen-1))
+  const expected=winLogHtml(all,s)
+  if(prevLogHtml===expected)return {mode:'same',html:prevLogHtml,articles:'',newIds:[],bar:'',removeLeading:0,window:winFor(s)}
+  if(delta<=0)return full
+  if(!prev.slice(s).every((m,i)=>key(m)===key(all[s+i])))return full
+  const added=all.slice(prevLen).map(messageArticle).join('')
+  if(prevLogHtml+added!==expected)return full
+  return {mode:'append',html:expected,articles:added,newIds:all.slice(prevLen).map(m=>Number(m?.id)),bar:'',removeLeading:0,window:winFor(s)}
+ }
+ // 整体同内容 → same（未展开尾部窗口）。
+ if(prevLogHtml===tailExpected)return {mode:'same',html:prevLogHtml,articles:'',newIds:[],bar:'',removeLeading:0,window:winFor(tailStart)}
+ if(delta<=0||delta>=cap||prevLen<cap)return full
+ // 普通尾部窗口（未展开）：旧窗口 [prevLen-cap, prevLen) → 新窗口 [all.length-cap, n)。
+ // 旧 DOM 里正文最前 delta 条被移出窗口（removeLeading），中间 keep 条须逐条一致（否则有编辑/删除 → full），
+ // 新窗口尾部 delta 条（新消息）追加到末尾；分页栏计数 +delta（bar 替换旧 .log-earlier）。
+ const oldEarlier=prevLen-cap
+ const keep=cap-delta
+ if(keep<=0||!prev.slice(oldEarlier,oldEarlier+keep).every((m,i)=>key(m)===key(all[oldEarlier+i])))return full
+ const oldBar=earlierBarHtml(oldEarlier)
+ if(!prevLogHtml.startsWith(oldBar))return full
+ const oldBody=prevLogHtml.slice(oldBar.length)
+ const parts=articlesSplit(oldBody)
+ if(parts.length!==cap)return full
+ // 追加片段 = 新窗口尾部 delta 条（新消息）；保留的旧正文 = 旧正文去掉前 delta 条。
+ const newTail=all.slice(all.length-delta).map(messageArticle).join('')
+ if(parts.slice(delta).join('')+newTail!==tailExpected.slice(tailBar.length))return full
+ return {mode:'rebase',html:tailExpected,articles:newTail,newIds:all.slice(prevLen).map(m=>Number(m?.id)),bar:tailBar,removeLeading:delta,window:winFor(tailStart)}
+}
+function articlesSplit(html){
+ const out=[];const re=/<article class="msg[^"]*" data-msg="[^"]*">[\s\S]*?<\/article>/g;let m
+ while((m=re.exec(html)))out.push(m[0])
+ return out
+}
+// 把 #log 里最前面 n 个 <article> 移除（窗口左移时为防 DOM 无界增长）；返回实际移除数。
+export function trimLeadingArticles(log,n){
+ if(!log||!(n>0))return 0
+ let removed=0
+ const list=log.querySelectorAll?.('article.msg')
+ if(list&&typeof list.length==='number'){
+  for(let i=0;i<list.length&&removed<n;i++){try{list[i].remove()}catch{break}removed++}
+  return removed
+ }
+ return 0
+}
+// 已渲染窗口的 HTML（全量重建用）：start 为渲染起点（null=尾部上限）；超过上限时在头部带分页栏。
+export function windowedLogHtml(st){
+ const list=Array.isArray(st?.messages)?st.messages:[]
+ const from=renderWindowOf(st)
+ return logInnerHtml({messages:list,renderStart:from},list.length>CHAT_RENDER_LIMIT?list.slice(from).map(messageArticle).join(''):null)
+}
+// 把一页旧消息 prepend 进 #log（分页栏之后）并做 scrollTop 补偿（视口不跳）；返回 {ok,addedHeight}。
+// 新增高度 = 插入后 scrollHeight - 插入前 scrollHeight；可注入 measure(log) 读取高度（测试/假节点）。
+export function prependLogDom(log,html,measure){
+ if(!log||typeof log.insertAdjacentHTML!=='function')return {ok:false,addedHeight:0}
+ try{
+  const read=typeof measure==='function'?()=>Number(measure(log))||0:()=>Number(log.scrollHeight)||0
+  const before=read()
+  const top=Number(log.scrollTop)||0
+  const bar=log.querySelector?.('.log-earlier')
+  if(bar&&typeof bar.insertAdjacentHTML==='function')bar.insertAdjacentHTML('afterend',html)
+  else log.insertAdjacentHTML('afterbegin',html)
+  const added=Math.max(0,read()-before)
+  log.scrollTop=anchoredScrollTop(top,added)
+  return {ok:true,addedHeight:added}
+ }catch{return {ok:false,addedHeight:0}}
+}
+// 更新/插入/移除分页栏（earlier=窗口之前还有多少条）；返回 false 表示缺少可用 DOM 方法。
+export function syncEarlierBar(log,earlier){
+ if(!log)return false
+ try{
+  const html=earlier>0?earlierBarHtml(earlier):''
+  // 先插新栏再移除旧栏：DOM mock 常常没有 outerHTML setter，但真实 DOM 的 insertAdjacentHTML 可靠。
+  const old=log.querySelector?.('.log-earlier')
+  if(old){
+   if(html){
+    if(typeof old.insertAdjacentHTML==='function'){old.insertAdjacentHTML('afterend',html);if(typeof old.remove==='function'){old.remove();return true}}
+    // 回退：直接换 outerHTML（真实 DOM 或带 setter 的 mock）。
+    old.outerHTML=html
+    return true
+   }
+   if(typeof old.remove==='function'){old.remove();return true}
+   return false
+  }
+  if(html){
+   const first=log.querySelector?.('article.msg')
+   if(first&&typeof first.insertAdjacentHTML==='function')first.insertAdjacentHTML('beforebegin',html)
+   else if(typeof log.insertAdjacentHTML==='function')log.insertAdjacentHTML('afterbegin',html)
+   else return false
+  }
+  return true
+ }catch{return false}
+}
+// 定位旧消息并滚动到可见（Bot 运行定位/搜索/分叉）；返回是否定位到。不依赖模块 state，log/st 可注入。
+// 注入 log 时直接写 log.innerHTML（不用全局 fullRenderLog，方便纯测试）；真实 UI 的 log 来自文档所以等价。
+export function focusMessage(target,{center=false,log=typeof document!=='undefined'?$('log'):null,st=state}={}){
+ const list=st?.messages||[]
+ if(!log)return false
+ const loc=locateMessageWindow(list,target,CHAT_RENDER_LIMIT)
+ if(!loc.found){log.scrollTop=log.scrollHeight;return false}
+ const cur=renderWindowOf({messages:list,renderStart:renderStart??undefined})
+ if(loc.index<cur){
+  renderStart=loc.start
+  const html=logWinHtml(list,loc.start)
+  if(typeof log.innerHTML==='string'){log.innerHTML=html;renderedMessages(list,{querySelector:sel=>sel==='#log'?log:null},loc.start)}
+ }
+ const el=log.querySelector?.('article.msg[data-msg="'+escape(String(target))+'"]')
+ if(!el){log.scrollTop=log.scrollHeight;return false}
+ const curTop=Number(log.scrollTop)||0
+ const delta=locateScrollDelta(Number(el.offsetTop)||0,Number(el.offsetHeight)||0,curTop,Number(log.clientHeight)||0)
+ if(delta!=null)log.scrollTop=Math.max(0,curTop+delta)
+ if(center)el.scrollIntoView?.({block:'center'})
+ return true
+}
 // 后台轮询只改消息区节点，不重建 composer/搜索框。上次渲染快照存于 log._msgSnap（全量渲染时同步写入）。
-// 返回 'same' | 'append' | 'full'。
+// 返回 'same' | 'append' | 'full'（'append' 也用于长对话 prepend/平移窗口后的增量补丁）。
+// st 需带 renderStart（当前窗口起点；未展开旧页时可不传）。
+const logWinHtml=(list,from)=>list.length>CHAT_RENDER_LIMIT?winLogHtml(list,from):logInnerHtml({messages:list})
 function appendLogMessages(log,st){
  if(!log)return 'full'
  const snap=log._msgSnap
- const prevHtml=typeof snap?.html==='string'?snap.html:typeof log.innerHTML==='string'?log.innerHTML:null
  const prev=Array.isArray(snap?.list)?snap.list:null
+ const list=Array.isArray(st?.messages)?st.messages:[]
+ const prevHtml=typeof snap?.html==='string'?snap.html:typeof log.innerHTML==='string'?log.innerHTML:null
+ const curStart=renderStart!=null&&list.length>CHAT_RENDER_LIMIT?Math.max(0,Math.min(renderStart,list.length-1)):Math.max(0,list.length-CHAT_RENDER_LIMIT)
  if(prevHtml==null||!prev){
-  const html=logHtmlOf(st)
-  if(typeof log.innerHTML==='string'){log.innerHTML=html;log._msgSnap={html,list:st.messages.slice()}}
+  const model=logWinHtml(list,curStart)
+  if(typeof log.innerHTML==='string'){log.innerHTML=model;log._msgSnap={html:model,list:list.slice(),start:curStart}}
   return 'full'
  }
- const r=appendLog(prevHtml,prev,st.messages)
- if(r.mode==='same')return 'same'
- if(r.mode==='append'&&messagesAppendDom(log,r.articles)){log._msgSnap={html:r.html,list:st.messages.slice()};return 'append'}
- if(typeof log.innerHTML==='string'){log.innerHTML=r.html;log._msgSnap={html:r.html,list:st.messages.slice()}}
+ // 长对话：DOM 当前起点（snap 记录上次渲染起点；未展开时为尾部上限）。短对话仍走旧 appendLog 语义（不传 start）。
+ const longChat=list.length>CHAT_RENDER_LIMIT||prev.length>CHAT_RENDER_LIMIT
+ if(!longChat){
+  // 短对话（<= 上限）：始终用旧 appendLog（不传 start，逐字节等于 messages()）；快照保留原 html 以免回写。
+  const r=appendLogWindow(prevHtml,prev,list,CHAT_RENDER_LIMIT,undefined)
+  if(r.mode==='same')return 'same'
+  if(r.mode==='append'&&messagesAppendDom(log,r.articles)){log._msgSnap={...snap,html:r.html,list:list.slice(),start:0};return 'append'}
+  const model=logWinHtml(list,0)
+  if(typeof log.innerHTML==='string'){log.innerHTML=model;log._msgSnap={html:model,list:list.slice(),start:0}}
+  return 'full'
+ }
+ const domStart=Number.isInteger(snap?.start)?snap.start:undefined
+ const r=appendLogWindow(prevHtml,prev,list,CHAT_RENDER_LIMIT,domStart)
+ if(r.mode==='same'){log._msgSnap={...snap,html:r.html,list:list.slice(),start:domStart==null?r.window.start:domStart};return 'same'}
+ if(r.mode==='append'&&messagesAppendDom(log,r.articles)){
+  log._msgSnap={html:r.html,list:list.slice(),start:domStart==null?r.window.start:domStart}
+  // 已展开旧页：起点（完整列表绝对下标）不变，新消息追加在末尾。
+  return 'append'
+ }
+ if(r.mode==='rebase'){
+  // 未展开尾部窗口左移：移除最前已移出的文章、替换分页栏文本、末尾追加新条，DOM 仍保持 ≤200 条。
+  const moved=trimLeadingArticles(log,r.removeLeading)
+  const barOk=syncEarlierBar(log,r.window.start)
+  if(barOk&&messagesAppendDom(log,r.articles)){log._msgSnap={html:r.html,list:list.slice(),start:r.window.start};return 'append'}
+  if(typeof log.innerHTML==='string'){log.innerHTML=r.html;log._msgSnap={html:r.html,list:list.slice(),start:r.window.start};return 'full'}
+  log._msgSnap={html:r.html,list:list.slice(),start:r.window.start}
+  return 'same'
+ }
+ // 全量重建（编辑/删除/分叉/归档等）：保留用户已展开的起点（若有）。
+ const model=logWinHtml(list,curStart)
+ if(typeof log.innerHTML==='string'){log.innerHTML=model;log._msgSnap={html:model,list:list.slice(),start:curStart}}
  return 'full'
 }
 // 全量渲染把上次渲染快照交给 #log（html 直接读实际写进 #log 的 innerHTML，含空态占位），供后续轮询判定是否仅追加。
-export function renderedMessages(next,root=typeof document!=='undefined'?document:null){
+// 传入 DOM 当前渲染起点（短对话=0；长对话=renderFrom()；测试里假节点无 start 时按尾部上限）。
+export function renderedMessages(next,root=typeof document!=='undefined'?document:null,start=undefined){
  const log=root?.querySelector?.('#log')
  if(!log||next===undefined)return
- const html=typeof log.innerHTML==='string'&&log.innerHTML?log.innerHTML:logHtmlOf({messages:next})
- log._msgSnap={html,list:Array.isArray(next)?next.slice():[]}
+ const list=Array.isArray(next)?next:[]
+ const from=Number.isInteger(start)?start:Math.max(0,list.length-CHAT_RENDER_LIMIT)
+ const fallback=logWinHtml(list,from)
+ const html=typeof log.innerHTML==='string'&&log.innerHTML?log.innerHTML:fallback
+ log._msgSnap={html,list:list.slice(),start:from}
 }
+// v0.21 M2b 加载状态：当前对话已展开的窗口起点（null=仅渲染尾部上限）与对话渲染键。
+let renderStart=null
+let renderChatKey=''
+// resetRenderWindow()：切换对话/项目、或长度回到上限以内时清掉已展开起点（回到只渲染尾部）。
+export function resetRenderWindow(){renderStart=null}
+// 测试可注入当前展开起点（null=未展开）。
+export function setRenderWindow(start){renderStart=Number.isInteger(start)&&start>=0?start:null}
+export function getRenderWindow(){return renderStart}
+// thread() 等纯渲染入口用：取当前对话的尾部窗口起点（st 可带 renderStart 覆盖，便于直接传 state 的调用方与测试）。
+export function renderWindowOf(st=state){
+ const total=(st?.messages||[]).length
+ if(total<=CHAT_RENDER_LIMIT)return 0
+ const tail=Math.max(0,total-CHAT_RENDER_LIMIT)
+ return Number.isInteger(st?.renderStart)?Math.max(0,Math.min(st.renderStart,Math.max(0,total-1))):tail
+}
+function chatRenderKey(){
+ return [state.view,view,solo()?'s':'p',solo()?'':state.current?.id??'',state.thread?.id??''].join('|')
+}
+// 当前对话该渲染的起点：未展开旧页=尾部上限；短对话=0。
+function renderFrom(){
+ const total=(state.messages||[]).length
+ if(total<=CHAT_RENDER_LIMIT)return 0
+ const tail=Math.max(0,total-CHAT_RENDER_LIMIT)
+ return renderStart!=null?Math.min(renderStart,total-1):tail
+}
+function syncRenderWindow(){
+ const key=chatRenderKey()
+ if(key!==renderChatKey){renderChatKey=key;resetRenderWindow()}
+ const total=(state.messages||[]).length
+ if(total<=CHAT_RENDER_LIMIT){resetRenderWindow();return}
+ // 有了新消息后不把已展开的起点裁回尾部上限：用户展开的旧页要留着（起点是完整列表的绝对下标）。
+}
+function fullRenderLog(st=state){
+ const log=$('log')
+ if(!log)return
+ syncRenderWindow()
+ const list=st.messages||[]
+ const from=renderFrom()
+ const html=logWinHtml(list,from)
+ log.innerHTML=html
+ renderedMessages(list,{querySelector:sel=>sel==='#log'?log:null},from)
+}
+// 「加载更早」：把窗口起点向前扩一页，prepend 旧消息并做 scrollTop 补偿（视口不跳）。返回新增条数。
+export function loadEarlierMessages(){
+ const log=$('log'),list=state.messages||[],total=list.length
+ if(!log||total<=CHAT_RENDER_LIMIT)return 0
+ const start=renderFrom()
+ const nextStart=loadEarlierStart({start},CHAT_PAGE_SIZE)
+ if(nextStart>=start)return 0
+ const added=list.slice(nextStart,start)
+ // 先做 DOM prepend + scrollTop 补偿（视口不跳），再更新分页栏文本/移除与快照。
+ const r=prependLogDom(log,added.map(messageArticle).join(''))
+ if(!r.ok){renderStart=null;fullRenderLog(state);return added.length}
+ renderStart=nextStart
+ syncEarlierBar(log,nextStart)
+ log._msgSnap={html:logWinHtml(list,nextStart),list:list.slice(),start:nextStart}
+ return added.length
+}
+// 「加载更早」按钮在长对话里：earlier=窗口之前剩余条数（按钮用），start=当前窗口起点（完整列表下标）。
+export function loadEarlierPage(st=state){
+ const total=(st?.messages||[]).length
+ if(total<=CHAT_RENDER_LIMIT)return {start:0,end:total,earlier:0,page:0}
+ const win=chatWindowRange(total,CHAT_RENDER_LIMIT,renderWindowOf(st))
+ return {...win,page:Math.min(CHAT_PAGE_SIZE,win.earlier)}
+}
+// 长对话分页状态（测试/调用方查看当前展开起点）：{limit,pageSize,start,total,earlier}。
+export function chatWindowState(st=state){
+ const total=(st?.messages||[]).length
+ const start=renderWindowOf(st)
+ return {limit:CHAT_RENDER_LIMIT,pageSize:CHAT_PAGE_SIZE,start,total,earlier:Math.max(0,start)}
+}
+// 已展开旧页（renderStart 非空）时窗口起点是完整列表的绝对下标，追加新消息不改变它；
+// 仅当列表长度回落（删除/归档/分叉后）使起点超过列表末尾时清掉展开状态。
+export function afterLogAppend(st=state){
+ if(renderStart==null)return
+ const list=Array.isArray(st?.messages)?st.messages:[]
+ if(renderStart>=list.length)resetRenderWindow()
+}
+
 // 消息右键菜单：复制 + 从此处分叉，复用 data-go 的点击分发。Bot 会话不弹自定义菜单（保留原生）。
 export function msgMenuHtml(id){
  return '<div class="msg-menu" id="msg-menu" role="menu" aria-label="'+escape(t('chat.msgMenu'))+'"><button type="button" role="menuitem" data-go="copy" data-id="'+escape(id)+'">'+escape(t('chat.copyMsg'))+'</button><button type="button" role="menuitem" data-go="fork" data-id="'+escape(id)+'">'+escape(t('chat.fork'))+'</button></div>'
@@ -364,7 +688,9 @@ export function thread(st=state,embedded=false){
  const picker=bot?botModelChipHtml(modelId,botUi.agents):agentsButtonHtml(selected)
  const chip=bot?'':folderChip(st)
  const head='<header>'+(bot?botHeaderHtml(st,botUi.bots,botUi.busy):'<strong>'+escape(th.title)+'</strong>')+btn('pin',th.pin?t('chat.unpin'):t('chat.pin'))+btn('rename',t('chat.rename'))+btn('archive',t('chat.archive'))+btn('export',t('common.export'))+btn('delete',t('common.delete'),'','danger')+'</header>'
- return '<div class="thread'+(bot?' bot-thread':'')+'">'+(embedded?'':head)+'<div id="log" role="log">'+messages(st)+'</div>'+
+ // v0.21 M2b：短对话（<= 上限）输出与旧 messages(st) 逐字一致；长对话只渲染尾部窗口并在顶部带「加载更早」。
+ const logHtml=(st.messages||[]).length<=CHAT_RENDER_LIMIT?messages(st):windowedLogHtml(st)
+ return '<div class="thread'+(bot?' bot-thread':'')+'">'+(embedded?'':head)+'<div id="log" role="log">'+logHtml+'</div>'+
  (th.archived?'':('<div class="compose"><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="message-queue" aria-live="polite"></div><header>'+chip+picker+btn('optimize',t('chat.optimize'),'wand','','',t('chat.optimizeHint'))+'<small id="saving"></small>'+contextPanelHtml(st,ctxOpen)+btn('save',bot||selected?t('chat.ask'):t('common.save'),'send','primary')+'</header></div>'))+'</div>'
 }
 // 「本轮上下文」：发送按钮旁的小圆环（<summary>），点击展开靠近输入框的浮层（.ctx-body）。
@@ -2852,11 +3178,13 @@ function botRunMessage(run){
 }
 function botScrollToRun(run){
  const log=$('log');if(!log)return
- const m=botRunMessage(run),el=m?log.querySelector('[data-msg="'+escape(m.id)+'"]'):null
- if(!el){log.scrollTop=log.scrollHeight;return}
- el.scrollIntoView?.({block:'center'})
- el.classList?.add?.('bot-locate')
- setTimeout(()=>el.classList?.remove?.('bot-locate'),1600)
+ const m=botRunMessage(run)
+ if(!m){log.scrollTop=log.scrollHeight;return}
+ const centered=focusMessage(m.id,{center:true})
+ if(!centered){log.scrollTop=log.scrollHeight;return}
+ const el=log.querySelector('[data-msg="'+escape(m.id)+'"]')
+ el?.classList?.add?.('bot-locate')
+ setTimeout(()=>el?.classList?.remove?.('bot-locate'),1600)
 }
 function botFollowText(run){
  return [botRunTitle(run),oneLine(run?.summary||'',300)].filter(Boolean).map(x=>'> '+String(x).replace(/\s+/g,' ').trim()).join('\n')+'\n'
@@ -3284,6 +3612,8 @@ function asideHtml(){
 }
 function render(keepSearch=false){
  closeMsgMenu()
+ // v0.21 M2b：切换对话/项目清空已展开窗口；未展开旧页时照旧滚到对话底部，已展开旧页时保留视口（由 prepend 补偿）。
+ syncRenderWindow()
  const search=keepSearch?$('query'):null
  const cursor=search&&search===document.activeElement?[search.selectionStart,search.selectionEnd]:null
  const p=state.current,chat=mode!=='board',sa=solo()
@@ -3299,7 +3629,7 @@ function render(keepSearch=false){
  '<label class="search">'+icon('search')+'<input id="query" placeholder="'+escape(t('workspace.searchTasks'))+'" value="'+escape(q)+'"></label></div>'+board())+'</div>')+'</main>'
  if(expanded)document.querySelector('.context')?.classList.add('expanded')
  document.querySelector('.toggle-list')?.setAttribute('aria-expanded',String(!!expanded))
- if($('log'))$('log').scrollTop=$('log').scrollHeight
+ if($('log')&&renderStart==null)$('log').scrollTop=$('log').scrollHeight
  if($('draft')){$('draft').value=state.thread.draft||'';updateComposer()}
  if(botSnap)botLoadForms($('app'),botSnap,{draft:false})
  if(cursor&&$('query')){$('query').focus();$('query').setSelectionRange(...cursor)}
@@ -3921,7 +4251,7 @@ async function perform(action,id){
    }
    await mutate('open',{chat:id});break
  case 'copy':{const m=state.messages.find(x=>String(x?.id)===String(id));closeMsgMenu();if(m){try{await navigator.clipboard.writeText(String(m.body??''));status(t('opt.copied'))}catch{status(t('opt.copyFailed'))}}break}
- case 'new':case 'fork':dropQueue();await rpc(payload(action,{message:id}));mode='chat';q='';await refresh();$('draft')?.focus();break
+ case 'new':case 'fork':dropQueue();await rpc(payload(action,{message:id}));mode='chat';q='';resetRenderWindow();await refresh();$('draft')?.focus();break
  case 'save':{
    if(!$('draft')||busy||confirmingSend||!th||th.archived||(th.kind==='bot'&&pending()))return
    const text=$('draft').value
@@ -4043,6 +4373,7 @@ async function perform(action,id){
    $('draft')?.focus()
    break}
  case 'rename':modal(t('chat.renameTitle'),field(t('task.titleField'),'title',th.title),v=>mutate('rename',v));break
+ case 'loadEarlier':loadEarlierMessages();break
  case 'delete':if(await askConfirm(t('chat.deleteTitle'),t('chat.deleteConfirm'),t('common.delete'))){dropQueue();await mutate('delete')}break
  case 'export':{
    modal(t('chat.exportTitle'),choice(t('chat.exportFormat'),'format',['Markdown (.md)','JSON (.json)'],0)+'<small>'+escape(t('chat.exportNote'))+(desktop?escape(t('chat.exportDesktopNote')):'')+'</small>',v=>exportChat(v.format==='1'),t('common.export'))

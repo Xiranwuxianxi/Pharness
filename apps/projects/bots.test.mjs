@@ -32,7 +32,7 @@ function fixture(t,options={}){
  const call=(op,args={})=>api.handle({op,...args})
  const close=async()=>{if(!closed){closed=true;await api.close()}}
  t.after(async()=>{for(const fn of cleanup)await fn();await close();rmSync(root,{recursive:true,force:true})})
- return {root,file,call,remote,close,cleanup,
+ return {root,file,api,call,remote,close,cleanup,
    get clock(){return clockNow},set clock(value){clockNow=value},
    async create(args={}){return (await call('botCreate',{name:'Routine',...args})).id},
    async state(bot){return call('state',{scope:'standalone',chat:bot})},
@@ -2645,4 +2645,158 @@ test('v0.21 failed botState recomputation never serves the earlier cached value 
  assert.notEqual(after,before);assert.ok(after.version>before.version);assert.equal(after.bots[0].name,'After failure')
  assert.equal(await f.call('botState'),after)
  assert.equal(scans,4)
+})
+
+test('v0.21 M1b item list hits preserve identity and every item write is immediately visible',async t=>{
+ const f=fixture(t),bot=await f.create()
+ let prior=await f.call('botItems',{bot})
+ assert.equal(await f.call('botItems',{bot}),prior)
+ async function write(op,args,check){
+   const result=await f.call(op,args),next=await f.call('botItems',{bot})
+   assert.notEqual(next,prior,op);check(next.items,result)
+   assert.equal(await f.call('botItems',{bot}),next);prior=next
+   return result
+ }
+ const {item}=await write('botItemCreate',{bot,title:'First'},rows=>assert.equal(rows[0].title,'First'))
+ await write('botItemUpdate',{id:item.id,patch:{title:'Updated'}},rows=>assert.equal(rows[0].title,'Updated'))
+ await write('botItemPause',{id:item.id,paused:true},rows=>assert.equal(rows[0].paused,1))
+ await write('botItemPause',{bot,paused:false},rows=>assert.equal(rows[0].paused,0))
+ await write('botItemClose',{id:item.id},rows=>assert.equal(rows[0].status,'canceled'))
+ await write('botItemReopen',{id:item.id},rows=>assert.equal(rows[0].status,'planned'))
+ const detail=await f.call('botItem',{id:item.id})
+ assert.notEqual(await f.call('botItem',{id:item.id}),detail,'single-item details remain uncached')
+})
+
+test('v0.21 M1b acceptance and async run settlement invalidate items and all cached run limits',async t=>{
+ let release,entered=false
+ const f=await itemFixture(t,{ask:async()=>{entered=true;return new Promise(resolve=>{release=resolve})}}),bot=f.botId
+ const empty=await f.call('botRuns',{bot}),planned=await f.call('botItems',{bot})
+ await f.call('botItemRun',{id:f.itemId});await startedAsk(()=>entered)
+ const working=await f.call('botItems',{bot}),during=await f.call('botRuns',{bot}),limited=await f.call('botRuns',{bot,limit:1})
+ assert.notEqual(working,planned);assert.equal(working.items[0].status,'working')
+ assert.notEqual(during,empty);assert.equal(during.runs[0].status,'running')
+ assert.equal(await f.call('botRuns',{bot}),during);assert.equal(await f.call('botRuns',{bot,limit:1}),limited)
+ release(reviewReply('done'));await settled(f,bot)
+ const after=await f.call('botRuns',{bot}),ready=await f.call('botItems',{bot})
+ assert.notEqual(after,during);assert.equal(after.runs[0].status,'done')
+ assert.notEqual(await f.call('botRuns',{bot,limit:1}),limited)
+ assert.notEqual(ready,working);assert.equal(ready.items[0].status,'needs_you')
+ await f.call('botItemAccept',{id:f.itemId})
+ const accepted=await f.call('botItems',{bot})
+ assert.notEqual(accepted,ready);assert.equal(accepted.items[0].status,'done')
+ assert.equal(await f.call('botItems',{bot}),accepted)
+ assert.equal(during.runs[0].status,'running');assert.equal(working.items[0].status,'working')
+})
+
+test('v0.21 M1b caches isolate bots and normalized run limits without changing limit semantics',async t=>{
+ const f=fixture(t),a=await f.create(),b=await f.create()
+ await f.call('botItemCreate',{bot:a,title:'A'});await f.call('botItemCreate',{bot:b,title:'B'})
+ f.sql(db=>{for(const bot of [a,b])for(let i=0;i<3;i++)db.prepare("INSERT INTO bot_runs(bot,kind,status,started,title) VALUES(?,'manual','done',1,?)").run(bot,bot+':'+i)})
+ const ai=await f.call('botItems',{bot:a}),bi=await f.call('botItems',{bot:b})
+ assert.equal(ai.items[0].title,'A');assert.equal(bi.items[0].title,'B');assert.notEqual(ai,bi)
+ assert.equal(await f.call('botItems',{bot:a}),ai);assert.equal(await f.call('botItems',{bot:b}),bi)
+ const ar=await f.call('botRuns',{bot:a}),br=await f.call('botRuns',{bot:b}),one=await f.call('botRuns',{bot:a,limit:1})
+ assert.notEqual(ar,br);assert.notEqual(ar,one);assert.equal(one.runs.length,1)
+ assert.ok(ar.runs.every(r=>r.bot===a));assert.ok(br.runs.every(r=>r.bot===b))
+ for(const limit of [undefined,NaN,Infinity,'1',null,20])assert.equal(await f.call('botRuns',{bot:a,limit}),ar)
+ for(const limit of [0,-5,1.9,1])assert.equal(await f.call('botRuns',{bot:a,limit}),one)
+ assert.equal(await f.call('botRuns',{bot:b}),br)
+ const max=await f.call('botRuns',{bot:a,limit:1000})
+ assert.equal(await f.call('botRuns',{bot:a,limit:100}),max)
+})
+
+test('v0.21 M1b serialized snapshots reuse text across hits, interleaved reads, writes and eviction',async t=>{
+ const f=fixture(t),bot=await f.create(),other=await f.create()
+ const {item}=await f.call('botItemCreate',{bot,title:'Before'})
+ for(const op of ['botState','botItems','botRuns']){
+   const value=await f.call(op,{bot}),plain=JSON.stringify(value)
+   let serializes=0
+   Object.defineProperty(value,'toJSON',{value(){serializes++;return JSON.parse(plain)}})
+   assert.equal(f.api.resultText(value),plain);assert.equal(f.api.resultText(value),plain)
+   assert.equal(serializes,1,op+' serializes once')
+   await f.call('botItemUpdate',{id:item.id,patch:{title:op}})
+   await f.call(op,{bot});await f.call(op,{bot:other})
+   assert.equal(f.api.resultText(value),plain);assert.equal(serializes,1,op+' retains earlier text')
+ }
+ const old=await f.call('botItems',{bot})
+ await f.call('botItemUpdate',{id:item.id,patch:{title:'Newest'}})
+ const fresh=await f.call('botItems',{bot})
+ assert.equal(JSON.parse(f.api.resultText(old)).items[0].title,'botRuns','late serialization preserves the older snapshot')
+ assert.equal(JSON.parse(f.api.resultText(fresh)).items[0].title,'Newest')
+ for(let limit=1;limit<=5;limit++)await f.call('botRuns',{bot,limit})
+ assert.equal(JSON.parse(f.api.resultText(old)).items[0].title,'botRuns')
+})
+
+test('v0.21 M1b response caches bound Bot and per-Bot run variants with LRU eviction',async t=>{
+ const f=fixture(t),bots=[]
+ for(let i=0;i<33;i++)bots.push(await f.create({name:'B'+i}))
+ const values=[]
+ for(const bot of bots.slice(0,32))values.push(await f.call('botItems',{bot}))
+ assert.equal(await f.call('botItems',{bot:bots[0]}),values[0],'touch the oldest Bot')
+ await f.call('botItems',{bot:bots[32]})
+ assert.equal(await f.call('botItems',{bot:bots[0]}),values[0],'recent Bot survives')
+ assert.notEqual(await f.call('botItems',{bot:bots[1]}),values[1],'least-recent Bot is evicted')
+ const runs=[]
+ for(let limit=1;limit<=4;limit++)runs.push(await f.call('botRuns',{bot:bots[0],limit}))
+ assert.equal(await f.call('botRuns',{bot:bots[0],limit:1}),runs[0])
+ await f.call('botRuns',{bot:bots[0],limit:5})
+ assert.equal(await f.call('botRuns',{bot:bots[0],limit:1}),runs[0])
+ assert.notEqual(await f.call('botRuns',{bot:bots[0],limit:2}),runs[1])
+})
+
+test('v0.21 M1b deletion drops cached Bot responses and cannot return deleted rows',async t=>{
+ const f=fixture(t),bot=await f.create()
+ await f.call('botItemCreate',{bot,title:'Deleted'})
+ f.sql(db=>db.prepare("INSERT INTO bot_runs(bot,kind,status,started) VALUES(?,'manual','done',1)").run(bot))
+ const items=await f.call('botItems',{bot}),runs=await f.call('botRuns',{bot}),one=await f.call('botRuns',{bot,limit:1})
+ await f.call('botDelete',{id:bot})
+ await assert.rejects(f.call('botItems',{bot}),/Bot 不存在/)
+ const empty=await f.call('botRuns',{bot})
+ assert.notEqual(empty,runs);assert.deepEqual(empty,{runs:[]})
+ assert.equal(await f.call('botRuns',{bot}),empty)
+ assert.notEqual(await f.call('botRuns',{bot,limit:1}),one)
+ assert.equal(JSON.parse(f.api.resultText(items)).items[0].title,'Deleted')
+ assert.equal(JSON.parse(f.api.resultText(runs)).runs.length,1)
+})
+
+test('v0.21 M1b mutated display snapshots cannot bypass current item guards or Bot budget',async t=>{
+ let calls=0
+ const f=fixture(t,{botDailyLimit:1,ask:async()=>{calls++;return 'done'}}),bot=await f.create({model:'pi-direct'})
+ const {item}=await f.call('botItemCreate',{bot,title:'Guarded'})
+ await f.call('botItemPause',{id:item.id,paused:true})
+ const paused=await f.call('botItems',{bot});paused.items[0].paused=0
+ await assert.rejects(f.call('botItemRun',{id:item.id}),reasonIs('item_paused'))
+ await f.call('botItemPause',{id:item.id,paused:false})
+ await f.call('botItemClose',{id:item.id})
+ const closed=await f.call('botItems',{bot});closed.items[0].status='planned'
+ await assert.rejects(f.call('botItemRun',{id:item.id}),reasonIs('item_closed'))
+ f.sql(db=>db.prepare("INSERT INTO bot_runs(bot,kind,status,started,ended) VALUES(?,'manual','done',?,?)").run(bot,f.clock,f.clock))
+ const runs=await f.call('botRuns',{bot});runs.runs.length=0
+ await assert.rejects(f.call('botRunNow',{bot}),/每日运行上限/)
+ assert.equal(calls,0)
+ assert.equal(f.sql(db=>db.prepare('SELECT count(*) AS n FROM bot_runs WHERE bot=?').get(bot).n),1)
+})
+
+test('v0.21 M1b failed items and runs recomputations retry rather than serving stale responses',async t=>{
+ const prepare=DatabaseSync.prototype.prepare
+ let fail=false
+ DatabaseSync.prototype.prepare=function(sql){
+   const statement=prepare.call(this,sql)
+   if(sql.startsWith('SELECT * FROM bot_items WHERE bot=')||sql.includes('FROM bot_runs WHERE bot=? ORDER BY id DESC LIMIT ?')){
+     const all=statement.all
+     statement.all=function(...args){if(fail)throw Error('injected list failure');return all.apply(this,args)}
+   }
+   return statement
+ }
+ t.after(()=>{DatabaseSync.prototype.prepare=prepare})
+ const f=fixture(t),bot=await f.create()
+ const oldItems=await f.call('botItems',{bot}),oldRuns=await f.call('botRuns',{bot})
+ await f.call('botItemCreate',{bot,title:'Fresh'})
+ fail=true
+ for(let i=0;i<2;i++)for(const op of ['botItems','botRuns'])await assert.rejects(f.call(op,{bot}),/injected list failure/)
+ fail=false
+ const items=await f.call('botItems',{bot}),runs=await f.call('botRuns',{bot})
+ assert.notEqual(items,oldItems);assert.equal(items.items[0].title,'Fresh');assert.notEqual(runs,oldRuns)
+ assert.equal(await f.call('botItems',{bot}),items);assert.equal(await f.call('botRuns',{bot}),runs)
+ assert.deepEqual(JSON.parse(f.api.resultText(oldItems)),{items:[]})
 })
