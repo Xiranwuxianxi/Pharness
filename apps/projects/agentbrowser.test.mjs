@@ -229,17 +229,20 @@ test('选浏览器：读网页失败退回内置浏览器，内网地址不退�
     assert.equal(await pick.signIn('example.com'),'host')
   }finally{rmSync(dir,{recursive:true,force:true})}
 })
-test('选浏览器：搜索失败第一次直接报错，第二次退回内置浏览器',async()=>{
+test('选浏览器：搜索第一次失败就退回内置浏览器，连续两次失败后不再尝试 agent-browser',async()=>{
   const dir=temp()
   try{
     let abSearches=0,builtinSearches=0
     const builtin=stub({search:async()=>{builtinSearches++;return {from:'builtin'}}})
     const ab=stub({search:async()=>{abSearches++;throw Error('needs_person')}})
     const pick=pickBrowser({dir,builtin,env:{},create:()=>ab})
-    await assert.rejects(pick.search('q'),/needs_person/)
+    // 第一次失败不能抛给上层：内置浏览器必须立刻接手。
+    assert.deepEqual(await pick.search('q'),{from:'builtin'})
+    assert.deepEqual(await pick.search('q'),{from:'builtin'})
+    // 连续两次失败后熔断，不再启动 agent-browser。
     assert.deepEqual(await pick.search('q'),{from:'builtin'})
     assert.equal(abSearches,2)
-    assert.equal(builtinSearches,1)
+    assert.equal(builtinSearches,3)
   }finally{rmSync(dir,{recursive:true,force:true})}
 })
 test('选浏览器：自检不通过或指定 cdp 时只用内置浏览器',async()=>{
@@ -250,5 +253,58 @@ test('选浏览器：自检不通过或指定 cdp 时只用内置浏览器',asyn
     assert.deepEqual(await off.read('https://example.com/a'),{from:'builtin'})
     assert.equal(pickBrowser({dir,builtin,env:{PHARNESS_BROWSER:'cdp'},create:()=>{throw Error('should not create')}}),builtin)
     assert.equal(pickBrowser({dir,builtin:null,env:{},create:()=>{throw Error('should not create')}}),null)
+  }finally{rmSync(dir,{recursive:true,force:true})}
+})
+
+const searchPage=(rows,url='https://www.bing.com/search?q=tauri')=>({body:{success:true,data:{result:JSON.stringify({url,rows})}}})
+const searchCli=rows=>fakeCli((command,target)=>{
+  if(command==='open'&&/bing\.com/.test(target))return {body:ok('https://www.bing.com/search?q=tauri')}
+  if(command==='open'&&/127\.0\.0\.1/.test(target))return {code:1,body:{success:false,error:'Timed out'}}
+  if(command==='eval')return searchPage(rows)
+  return {body:{success:true,data:{}}}
+})
+
+test('agent-browser：search 直接执行，返回命中结果和尝试记录',async()=>{
+  const dir=temp()
+  try{
+    const {spawn,calls}=searchCli([{title:'Tauri 2.0 release notes',url:'https://tauri.app/blog',snippet:'tauri release notes'}])
+    const ab=createAgentBrowser({dir,env:envFor(dir),spawn,resolve:PUBLIC,idleMs:0})
+    const r=await ab.search('tauri release',{timeoutMs:20000})
+    assert.equal(r.results.length,1)
+    assert.equal(r.results[0].url,'https://tauri.app/blog')
+    assert.equal(r.weak,false)
+    assert.ok(r.attempts.some(a=>a.kept===1))
+    assert.ok(calls.some(c=>c.command==='open'&&/bing\.com/.test(c.target)))
+  }finally{rmSync(dir,{recursive:true,force:true})}
+})
+test('agent-browser：search 关键词全不命中时给出 weak 候选，不谎报没有结果',async()=>{
+  const dir=temp()
+  try{
+    const {spawn}=searchCli([{title:'完全无关的页面',url:'https://example.org/other',snippet:'nothing here'}])
+    const ab=createAgentBrowser({dir,env:envFor(dir),spawn,resolve:PUBLIC,idleMs:0})
+    const r=await ab.search('tauri release',{timeoutMs:20000})
+    assert.equal(r.results.length,1)
+    assert.equal(r.results[0].weak,true)
+    assert.equal(r.weak,true)
+    assert.ok(r.attempts.some(a=>a.why==='no_keyword_match'))
+  }finally{rmSync(dir,{recursive:true,force:true})}
+})
+test('agent-browser：search 时限已用完就不启动浏览器',async()=>{
+  const dir=temp()
+  try{
+    const {spawn,calls}=fakeCli(()=>({body:{success:true,data:{}}}))
+    const ab=createAgentBrowser({dir,env:envFor(dir),spawn,resolve:PUBLIC,idleMs:0})
+    await assert.rejects(ab.search('tauri',{deadline:Date.now()-1000}),/timeout/)
+    assert.equal(calls.length,0)
+  }finally{rmSync(dir,{recursive:true,force:true})}
+})
+test('agent-browser：search 被取消时不发任何请求',async()=>{
+  const dir=temp()
+  try{
+    const {spawn,calls}=fakeCli(()=>({body:{success:true,data:{}}}))
+    const ab=createAgentBrowser({dir,env:envFor(dir),spawn,resolve:PUBLIC,idleMs:0})
+    const ac=new AbortController();ac.abort()
+    await assert.rejects(ab.search('tauri',{signal:ac.signal}))
+    assert.equal(calls.length,0)
   }finally{rmSync(dir,{recursive:true,force:true})}
 })

@@ -66,7 +66,7 @@ test('earlier results are shortened when the conversation grows, recent ones sta
  const t=seen.at(-1).filter(m=>m.role==='tool').map(m=>m.content.length);assert.ok(t[0]<1000&&t.slice(-4).every(x=>x>3000),t.join())
 })
 test('a search that finds nothing says so and stops the model from guessing addresses',async t=>{
- const f=await app(t,[[call('1','web_search',{query:'没有结果'})],'好的'],{searchProvider:{name:'serper',key:'k',search:async()=>[]}});await f.ask();await f.idle();assert.match(f.tools(1)[0],/No usable results[\s\S]*Do not guess/)
+ const f=await app(t,[[call('1','web_search',{query:'没有结果'})],'好的'],{searchProvider:{name:'serper',key:'k',search:async()=>[]},browser:{available:()=>true,search:async q=>({query:q,results:[],attempts:[]}),signedIn:()=>false,signIn:async()=>'',close(){},read:async u=>({title:'',url:u,text:'',links:[]})},webSearch:async q=>({query:q,results:[]})});await f.ask();await f.idle();assert.match(f.tools(1)[0],/No usable results[\s\S]*Do not guess/)
  const g=await app(t,[[call('1','web_search',{query:'验证'})],'好的'],{searchProvider:null,browser:{available:()=>true,search:async()=>{throw Object.assign(Error('needs_person'),{code:'needs_person',url:'https://www.google.com/sorry/index'})},signedIn:()=>false,signIn:async()=>'',close(){},read:async u=>({title:'',url:u,text:'',links:[]})}});await g.ask();await g.idle();assert.match(g.tools(1)[0],/needs_person[\s\S]*do not guess addresses/)
 })
 test('the knowledge module is hidden from navigation while its code stays',()=>{assert.equal(navigationHtml('conversations').includes('knowledge'),false)})
@@ -99,4 +99,27 @@ test('plain page reading: text, title and links from HTML; private addresses and
  await assert.rejects(fetchText('https://evil.com/',{resolve:async()=>[{address:'127.0.0.1',family:4}]}),e=>e.code==='bad_url')
  await assert.rejects(fetchText('https://mixed.com/',{resolve:async()=>[{address:'93.184.216.34',family:4},{address:'10.0.0.1',family:4}]}),e=>e.code==='bad_url')
  await assert.rejects(fetchText('https://none.com/',{resolve:async()=>{throw Error('nx')}}),e=>e.code==='unreachable')
+})
+
+
+test('a search service that returns nothing hands over to the browser and records the failed path',async t=>{
+ const f=await app(t,[[call('1','web_search',{query:'tauri'})],'好的'],{searchProvider:{name:'serper',key:'k',search:async()=>[]},browser:{available:()=>true,search:async q=>({query:q,results:[{title:'Tauri',url:'https://tauri.app/',snippet:'tauri'}],engine:'bing-cn',attempts:[{engine:'bing-cn',kept:1}]}),signedIn:()=>false,signIn:async()=>'',close(){},read:async u=>({title:'',url:u,text:'',links:[]})}})
+ await f.ask();await f.idle()
+ const text=f.tools(1)[0]
+ assert.match(text,/Tauri/)
+ assert.match(text,/tried: serper:empty/)
+})
+test('a short official page keeps its text and says the browser could not add more',async t=>{
+ const f=await app(t,[[call('1','open_page',{url:'https://rel.test/'})],'好的'],{noFetch:false,fetchPage:async()=>({status:200,type:'text/html',url:'https://rel.test/',body:'<html><head><title>Stable release</title></head><body><p>Stable version: 2.0.1.</p><a href=/notes>Notes</a></body></html>'}),browser:{available:()=>true,search:async()=>({results:[]}),signedIn:()=>false,signIn:async()=>'',close(){},read:async()=>{throw Object.assign(Error('unreachable'),{code:'unreachable'})}}})
+ await f.ask();await f.idle()
+ const text=f.tools(1)[0]
+ assert.match(text,/Stable version: 2\.0\.1\./)
+ assert.match(text,/read via http/)
+ assert.match(text,/browser could not add more/)
+ assert.match(text,/Notes -> https:\/\/rel\.test\/notes/)
+})
+test('htmlLinks reads unquoted, quoted, relative, absolute, entity, duplicate and non-http hrefs',()=>{
+ const base='https://site.test/docs/intro'
+ const html=['<a href=/docs/page>Page</a>','<a href="/abs">Abs</a>',"<a href='rel.html'>Rel</a>",'<a href="https://other.test/x">Other</a>','<a href="/q?a=1&amp;b=2">Entity</a>','<a href="/docs/page">Dup</a>','<a href="mailto:a@b.c">Mail</a>','<a href="javascript:void(0)">JS</a>','<a href="/empty"></a>','<a>No href</a>','<a href = /spaced >Spaced</a>','<a href="/long">甲</a>'].join('')
+ assert.deepEqual(htmlLinks(html,base),[['Page','https://site.test/docs/page'],['Abs','https://site.test/abs'],['Rel','https://site.test/docs/rel.html'],['Other','https://other.test/x'],['Entity','https://site.test/q?a=1&b=2'],['Spaced','https://site.test/spaced'],['甲','https://site.test/long']])
 })

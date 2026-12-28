@@ -79,10 +79,13 @@ export const htmlTitle=html=>decode((/<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(S
 /** 页面上的链接：[文字, 绝对地址]，去重，只留 http/https。 */
 export function htmlLinks(html,base){
  const out=[],seen=new Set()
- for(const m of String(html??'').matchAll(/<a\b[^>]*?\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)){
-  const text=htmlToText(m[2]).replace(/\n/g,' ').slice(0,120)
+ for(const m of String(html??'').matchAll(/<a\b[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))[^>]*>([\s\S]*?)<\/a>/gi)){
+  const text=htmlToText(m[4]).replace(/\n/g,' ').slice(0,120)
+  // href 可以带引号，也可以是标准合法的不加引号写法（href=/docs/page）；空值直接跳过。
+  const raw=(m[1]??m[2]??m[3]??'').trim()
+  if(!raw)continue
   let u
-  try{u=new URL(decode(m[1]),base)}catch{continue}
+  try{u=new URL(decode(raw),base)}catch{continue}
   if(!['http:','https:'].includes(u.protocol))continue
   u.hash=''
   if(!text||u.href.length>2000||seen.has(u.href)||u.href===base)continue

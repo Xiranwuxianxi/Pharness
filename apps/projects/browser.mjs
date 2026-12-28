@@ -79,6 +79,23 @@ export function filterHits(query,rows,seen=new Set(),limit=8){
  return out
 }
 
+/**
+ * 关键词一个都没命中时的兜底：只做去重和排除搜索引擎自己的入口，把候选原样交出去并标成 weak，
+ * 由模型打开页面核实。宁可给候选，也不把「没匹配上关键词」谎报成「没有结果」。
+ */
+export function looseHits(rows,seen=new Set(),limit=8){
+ const out=[]
+ for(const x of rows??[]){
+  const u=pageUrl(x.url)
+  if(!u||seen.has(u.href)||SEARCH_HOST.test(u.hostname))continue
+  seen.add(u.href)
+  out.push({title:String(x.title??'').slice(0,200)||u.href,url:u.href,snippet:String(x.snippet??'').slice(0,400),weak:true})
+  if(out.length>=limit)break
+ }
+ return out
+}
+
+
 export function createBrowser({dir,path=findBrowser(),idleMs=180000,start=spawn,resolve=lookup}={}){
  let session=null,starting=null,idle=null,ending=false,lastSearch=0
  // 用户在可见窗口里去过的网站：可能已登录，读到的内容按私有材料对待。
@@ -192,6 +209,8 @@ export function createBrowser({dir,path=findBrowser(),idleMs=180000,start=spawn,
    if(!value||!pageUrl(value.url))fail('bad_url')
    value.status=status
    if((value.text.length<1500||status===403||status===429||status===503)&&CHECK.test(value.title+'\n'+value.text)&&!value.rows?.length)throw Object.assign(Error('needs_person'),{code:'needs_person',url:value.url})
+  // 页面画完了却几乎没有内容：这是「渲染未就绪」，不是「这页没有答案」，上层应换一条路径。
+  if(!value.rows?.length&&String(value.text??'').trim().length<40)throw Object.assign(Error('render_not_ready'),{code:'render_not_ready',url:value.url})
    return value
   })()
   work.catch(()=>{})
@@ -202,26 +221,35 @@ export function createBrowser({dir,path=findBrowser(),idleMs=180000,start=spawn,
  return {
   available:()=>!!path,
   read:(url,o)=>visit(url,READ,o),
-  async search(query,{signal,limit=8}={}){
+  async search(query,{signal,limit=8,deadline,timeoutMs}={}){
    const q=String(query).trim().slice(0,200);if(!q)fail('bad_args')
-   const seen=new Set(),results=[],order=/[\u4e00-\u9fff]/.test(q)?ENGINES:ENGINES.slice(1)
+   const seen=new Set(),looseSeen=new Set(),results=[],loose=[],attempts=[]
+   const order=/[\u4e00-\u9fff]/.test(q)?ENGINES:ENGINES.slice(1)
    let last,used=''
    for(const [i,engine] of order.entries()){
     // 不连珠炮似地搜索，给搜索站点留间隔。
     const wait=lastSearch+1500-Date.now();if(wait>0)await new Promise(r=>setTimeout(r,wait))
     lastSearch=Date.now()
+    // 每个引擎只用剩余时间的一部分：三个引擎全跑完也不能超过整次搜索的时限。
+    const left=deadline?deadline-Date.now():(timeoutMs??60000)
+    if(left<=1500){attempts.push({engine:engine.name,why:'out_of_time'});break}
     try{
-     const page=await visit(engine.url(q),engine.rows,{signal})
+     const page=await visit(engine.url(q),engine.rows,{signal,timeoutMs:Math.min(left,20000)})
      // 被跳转到首页或别的页面，说明这个入口在这里用不了。
      const rows=/^https:\/\/[^/]+\/search\?/.test(page.url)?page.rows:[]
      const found=filterHits(q,rows,seen,limit-results.length)
-     if(found.length)used=used||engine.name
-     results.push(...found)
-    }catch(e){if(signal?.aborted)throw e;last=e}
+     if(found.length){used=used||engine.name;results.push(...found);attempts.push({engine:engine.name,rows:rows.length,kept:found.length})}
+     else{
+      loose.push(...looseHits(rows,looseSeen,limit))
+      attempts.push({engine:engine.name,rows:rows.length,kept:0,why:rows.length?'no_keyword_match':'no_rows'})
+     }
+    }catch(e){if(signal?.aborted)throw e;last=e;attempts.push({engine:engine.name,why:String(e?.code??'failed')})}
     if(results.length>=3||i===order.length-1)break
    }
-   if(!results.length&&last)throw last
-   return {query:q,results,engine:results.length?used:''}
+   // 关键词一个都没命中时不谎报「没有结果」：把候选交出去并标 weak，由模型打开核实。
+   if(!results.length&&loose.length){results.push(...loose.slice(0,limit));used=used||'weak'}
+   if(!results.length&&last)throw Object.assign(last,{attempts})
+   return {query:q,results,engine:results.length?used:'',weak:results.some(r=>r.weak),attempts}
   },
   /** 打开可见窗口让用户自己登录；窗口关掉后，后台仍能用这次的登录状态。 */
   async signIn(raw){

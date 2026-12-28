@@ -7,7 +7,7 @@ import {spawn} from 'node:child_process'
 import {lookup} from 'node:dns/promises'
 import {existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
-import {CHECK,ENGINES,filterHits,findBrowser,pageUrl,publicHost,READ} from './browser.mjs'
+import {CHECK,ENGINES,filterHits,findBrowser,looseHits,pageUrl,publicHost,READ} from './browser.mjs'
 import {createGuard,upstreamFrom,MARKER} from './guardproxy.mjs'
 
 const SESSION='pharness',PROBE='https://www.bing.com/'
@@ -120,30 +120,54 @@ export function createAgentBrowser({dir,env=process.env,spawn:spawnFn=spawn,reso
    return {title:String(v.title??''),url:v.url,text:v.text,links:Array.isArray(v.links)?v.links:[],status:0}
   })
  }
- async function search(query,{signal,limit=8}={}){
+async function search(query,{signal,limit=8,deadline,timeoutMs}={}){
   const q=String(query).trim().slice(0,200);if(!q)fail('bad_args')
+  // 整条链共用一个时限：启动自检、引擎节流等待、打开、提取都从剩余时间里取。
+  const leftOf=()=>deadline?deadline-Date.now():(timeoutMs??60000)
   return lock(async()=>{
-   if(!await start())fail('unavailable')
-   const seen=new Set(),results=[],order=/[\u4e00-\u9fff]/.test(q)?ENGINES:ENGINES.slice(1)
-   let last,used=''
-   for(const [i,engine] of order.entries()){
-    const wait=lastSearch+1500-Date.now();if(wait>0)await new Promise(r=>setTimeout(r,wait))
-    lastSearch=Date.now()
-    try{
-     const opened=await exec(['open',engine.url(q)],{timeoutMs:25000,signal})
-     const r=await exec(['eval','JSON.stringify('+engine.rows+')'],{timeoutMs:20000,signal})
-     let page=null;try{page=JSON.parse(String(r?.result??''))}catch{}
-     // 被跳转到首页或别的页面，说明这个入口在这里用不了。
-     const rows=page&&/^https:\/\/[^/]+\/search\?/.test(String(page.url??opened?.url??''))?page.rows:[]
-     const found=filterHits(q,rows,seen,limit-results.length)
-     if(found.length)used=used||engine.name
-     results.push(...found)
-    }catch(e){if(signal?.aborted)throw e;last=e}
-    if(results.length>=3||i===order.length-1)break
-   }
-   rest()
-   if(!results.length&&last)throw last
-   return {query:q,results,engine:results.length?used:''}
+   if(signal?.aborted)throw signal.reason??Object.assign(Error('canceled'),{code:'canceled'})
+   if(leftOf()<=1500)fail('timeout')
+   let timer,onAbort
+   try{
+    const started=await Promise.race([start(),new Promise((_,no)=>{
+     timer=setTimeout(()=>no(Object.assign(Error('timeout'),{code:'timeout'})),Math.max(1000,leftOf()))
+     onAbort=()=>no(signal?.reason??Object.assign(Error('canceled'),{code:'canceled'}))
+     signal?.addEventListener('abort',onAbort,{once:true})
+    })])
+    if(!started)fail('unavailable')
+    const seen=new Set(),looseSeen=new Set(),results=[],loose=[],attempts=[]
+    const order=/[\u4e00-\u9fff]/.test(q)?ENGINES:ENGINES.slice(1)
+    let last,used=''
+    for(const [i,engine] of order.entries()){
+     const wait=lastSearch+1500-Date.now()
+     // 节流等待也算时间：等不起就不等。
+     if(wait>0){if(leftOf()<=wait+1500){attempts.push({engine:engine.name,why:'out_of_time'});break}await new Promise(r=>setTimeout(r,wait))}
+     lastSearch=Date.now()
+     const left=leftOf()
+     if(left<=1500){attempts.push({engine:engine.name,why:'out_of_time'});break}
+     try{
+      const opened=await exec(['open',engine.url(q)],{timeoutMs:Math.min(left,20000),signal})
+      // open 结束之后重新算剩余：提取不能用打开之前的预算。
+      const afterOpen=leftOf()
+      if(afterOpen<=1000){attempts.push({engine:engine.name,why:'out_of_time'});break}
+      const r=await exec(['eval','JSON.stringify('+engine.rows+')'],{timeoutMs:Math.min(afterOpen,15000),signal})
+      let page=null;try{page=JSON.parse(String(r?.result??''))}catch{}
+      // 被跳转到首页或别的页面，说明这个入口在这里用不了。
+      const rows=page&&/^https:\/\/[^/]+\/search\?/.test(String(page.url??opened?.url??''))?page.rows:[]
+      const found=filterHits(q,rows,seen,limit-results.length)
+      if(found.length){used=used||engine.name;results.push(...found);attempts.push({engine:engine.name,rows:rows.length,kept:found.length})}
+      else{
+       loose.push(...looseHits(rows,looseSeen,limit))
+       attempts.push({engine:engine.name,rows:rows.length,kept:0,why:rows.length?'no_keyword_match':'no_rows'})
+      }
+     }catch(e){if(signal?.aborted)throw e;last=e;attempts.push({engine:engine.name,why:String(e?.code??'failed')})}
+     if(results.length>=3||i===order.length-1)break
+    }
+    // 关键词一个都没命中时不谎报「没有结果」：候选标 weak 交出去，由模型打开核实。
+    if(!results.length&&loose.length){results.push(...loose.slice(0,limit));used=used||'weak'}
+    if(!results.length&&last)throw Object.assign(last,{attempts})
+    return {query:q,results,engine:results.length?used:'',weak:results.some(r=>r.weak),attempts}
+   }finally{clearTimeout(timer);if(onAbort)signal?.removeEventListener('abort',onAbort);rest()}
   })
  }
  return {
@@ -173,7 +197,8 @@ export function pickBrowser({dir,builtin,env=process.env,create=createAgentBrows
   },
   async search(query,o={}){
    if(fails<2&&await ensure()){
-    try{const r=await ab.search(query,o);fails=0;return r}catch(e){if(o?.signal?.aborted)throw e;if(++fails<2)throw e}
+    // 第一次失败就立刻用内置浏览器接着搜，不把失败抛给上层；连续失败才停用 agent-browser。
+    try{const r=await ab.search(query,o);fails=0;return r}catch(e){if(o?.signal?.aborted)throw e;fails++}
    }
    return builtin.search(query,o)
   },
