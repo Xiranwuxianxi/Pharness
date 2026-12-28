@@ -1,4 +1,4 @@
-// Unconnected, read-only copy planning primitives. Not a process sandbox.
+// Read-only copy planning primitives used by workcopy.mjs. Not a process sandbox.
 import {createHash} from 'node:crypto';
 import {constants} from 'node:fs';
 import {lstat, open, opendir, realpath} from 'node:fs/promises';
@@ -61,7 +61,7 @@ const sameStat = (a, b) => ['dev', 'ino', 'mode', 'nlink', 'size', 'mtimeNs', 'c
 const regular = st => st.isFile() && !st.isSymbolicLink() && st.nlink === 1n;
 
 // Reject a link/junction in the root itself OR any existing ancestor.
-async function checkAncestors(abs) {
+export async function checkAncestors(abs) {
   let path = abs;
   for (;;) {
     const st = await stat(path);
@@ -76,6 +76,9 @@ async function checkAncestors(abs) {
 
 async function scan(root, opts) {
   if (typeof root !== 'string' || !isAbsolute(root)) fail('absolute_root_required');
+  // `only` narrows the scope to listed relative files (e.g. what Git tracks); everything else is never visited.
+  const only = opts.only ? new Set(opts.only) : null, dirs = new Set();
+  if (only) for (const path of only) for (let i = path.indexOf('/'); i > 0; i = path.indexOf('/', i + 1)) dirs.add(path.slice(0, i));
   const base = resolve(root), config = limits(opts), files = [], skipped = [], records = new Map();
   const register = registry();
   let totalBytes = 0, visited = 0;
@@ -90,6 +93,7 @@ async function scan(root, opts) {
     entries.sort(order);
     for (const name of entries) {
       // Backslashes in a POSIX filename are not separators and cannot be represented safely.
+      if (only && !only.has(rel ? rel + '/' + name : name) && !dirs.has(rel ? rel + '/' + name : name)) continue;
       if (name.includes('\\')) fail('unsafe_path');
       const path = pathOf(rel ? rel + '/' + name : name), target = join(abs, name);
       if (excluded(path)) { skipped.push({path, reason: 'excluded'}); continue; }

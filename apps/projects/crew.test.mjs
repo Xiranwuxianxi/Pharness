@@ -1,6 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtempSync,realpathSync,rmSync} from 'node:fs'
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,realpathSync,rmSync,writeFileSync} from 'node:fs'
+import {DatabaseSync} from 'node:sqlite'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {setTimeout as wait} from 'node:timers/promises'
@@ -203,6 +204,102 @@ test('a stop from another process prevents a queued worker from calling its assi
   await approving;await stopping;await wait(30)
   assert.equal((await f.get()).crew.state,'stopped');assert.equal(f.workers().length,0)
  }finally{await peer.close()}
+})
+
+// 改文件：worker 用注入的 ask 直接写它拿到的目录，其余全部走真实服务与文件系统。
+async function editing(t,{worker,tasks=[T('e',[],{scene:'edit'}),T('r',['e'])],...o}={}){
+ const seen=[],f=await setup(t,{tasks,members:()=>({alpha:{kind:'codex'},beta:{kind:'claude'},gamma:{kind:'acp'}}),...o,ask:async(id,text,image,dir,meta)=>{
+  if(id==='boss')return meta.context.instructions.includes('pharness-plan')?plan(tasks):'Final report'
+  const key=JSON.parse(text.split('\n')[1]).title.slice(5);seen.push({key,seat:id,dir,write:meta.write===true,dispatch:meta.dispatch});return worker({key,dir,text})}})
+ const project=join(f.root,'project');mkdirSync(project);writeFileSync(join(project,'a.txt'),'one\n');writeFileSync(join(project,'.env'),'K=1')
+ await f.call('botUpdate',{id:f.bot,workdir:project});await f.call('decideDir',{project:null,chat:f.bot,allow:true,path:project})
+ return Object.assign(f,{project,seen,file:p=>readFileSync(join(project,p),'utf8')})
+}
+const editWorker=({key,dir})=>{if(key==='e'){writeFileSync(join(dir,'a.txt'),'two\n');writeFileSync(join(dir,'n.txt'),'new\n')}else assert.equal(readFileSync(join(dir,'a.txt'),'utf8'),'two\n','the reviewer sees the edited copy');return done()}
+
+test('an edit changes only the copy; the project changes after the user reviews and merges, and undo restores it',async t=>{
+ const f=await editing(t,{worker:editWorker});await f.call('crewPlan',{item:f.id})
+ const p=await f.state('proposed');assert.ok(['alpha','beta'].includes(p.crew.tasks[0].seat),'only adapters that confine writes may edit')
+ await f.approve();const x=await f.state('reported')
+ assert.deepEqual(f.seen.map(s=>[s.key,s.write,s.dispatch]),[['e',true,true],['r',false,true]]);assert.ok(f.seen.every(s=>s.dir!==f.project&&s.dir.includes('worker-copies')))
+ assert.equal(f.file('a.txt'),'one\n');assert.deepEqual(x.crew.changes.files,[{path:'a.txt',kind:'modified'},{path:'n.txt',kind:'added'}]);assert.equal(x.crew.changes.state,'pending')
+ await assert.rejects(f.call('botItemAccept',{id:f.id}),reasonIs('changes_pending'))
+ assert.equal((await f.call('crewPlan',{item:f.id})).reason,'changes_pending')
+ assert.equal((await f.call('crewMerge',{item:f.id,hash:'0'.repeat(64)})).reason,'diff_changed');assert.equal(f.file('a.txt'),'one\n')
+ const d=await f.call('crewDiff',{item:f.id});assert.match(d.files[0].text,/-one\n\+two/)
+ const m=await f.call('crewMerge',{item:f.id,hash:d.hash});assert.equal(m.reason,'merged');assert.equal(f.file('a.txt'),'two\n');assert.equal(f.file('n.txt'),'new\n');assert.equal(f.file('.env'),'K=1')
+ await assert.rejects(f.call('crewMerge',{item:f.id,hash:d.hash}),reasonIs('crew_active'))
+ assert.equal((await f.call('crewUndo',{item:f.id})).reason,'undone');assert.equal(f.file('a.txt'),'one\n')
+ assert.equal((await f.call('crewMerge',{item:f.id,hash:d.hash})).reason,'merged')
+ assert.equal((await f.call('botItemAccept',{id:f.id})).item.status,'done');assert.equal((await f.call('crewUndo',{item:f.id})).reason,'undone')
+})
+
+test('merging refuses when the project moved on; discarding removes the copy',async t=>{
+ const f=await editing(t,{worker:editWorker});await f.call('crewPlan',{item:f.id});await f.approve();const x=await f.state('reported')
+ writeFileSync(join(f.project,'a.txt'),'mine\n')
+ assert.equal((await f.call('crewMerge',{item:f.id,hash:x.crew.changes.hash})).reason,'not_viewed');await f.call('crewDiff',{item:f.id})
+ const r=await f.call('crewMerge',{item:f.id,hash:x.crew.changes.hash});assert.equal(r.reason,'conflict');assert.deepEqual(r.conflicts,['a.txt']);assert.equal(f.file('a.txt'),'mine\n');assert.equal(existsSync(join(f.project,'n.txt')),false)
+ assert.equal(r.item.crew.changes.state,'pending')
+ assert.equal((await f.call('crewDiscard',{item:f.id})).reason,'discarded');assert.deepEqual(readdirSync(join(f.root,'worker-copies')),[])
+ await assert.rejects(f.call('crewDiff',{item:f.id}),reasonIs('no_copy'))
+})
+
+test('stopping an edit waits for it, keeps what it changed, and never lets a new plan delete it',async t=>{
+ let finish;const f=await editing(t,{tasks:[T('e',[],{scene:'edit'})],worker:({dir})=>{writeFileSync(join(dir,'a.txt'),'half\n');return new Promise(r=>{finish=()=>r(done())})}})
+ await f.call('crewPlan',{item:f.id});await f.approve();await until(()=>finish);await f.call('crewStop',{item:f.id})
+ assert.equal((await f.call('crewPlan',{item:f.id})).reason,'copy_busy');for(const op of ['crewDiff','crewDiscard'])await assert.rejects(f.call(op,{item:f.id}),reasonIs('copy_busy'))
+ await assert.rejects(f.call('crewRetry',{item:f.id,key:'e'}),reasonIs('copy_busy'))
+ finish();const x=await until(async()=>{const y=await f.get();return y.crew.changes&&y});assert.equal(x.crew.state,'stopped');assert.equal(x.crew.changes.total,1)
+ assert.equal((await f.call('crewPlan',{item:f.id})).reason,'changes_pending');assert.equal(f.file('a.txt'),'one\n')
+})
+
+test('a merged copy cannot be continued, and another live process cannot take over a merge',async t=>{
+ const f=await editing(t,{tasks:[T('e',[],{scene:'edit'}),T('g',['e'],{scene:'edit'})],worker:({dir})=>{writeFileSync(join(dir,'a.txt'),'two\n');return fence('pharness-worker',{outcome:'partial',summary:'half'})}})
+ await f.call('crewPlan',{item:f.id});await f.approve();await f.state('stopped');const d=await f.call('crewDiff',{item:f.id});await f.call('crewMerge',{item:f.id,hash:d.hash})
+ for(const op of ['crewAccept','crewRetry'])await assert.rejects(f.call(op,{item:f.id,key:'e'}),reasonIs('changes_merged'))
+ assert.equal((await f.get()).crew.changes.state,'merged')
+ const set=(owner,until)=>{const db=new DatabaseSync(f.path),crew=JSON.parse(db.prepare('SELECT crew FROM bot_items WHERE id=?').get(f.id).crew);Object.assign(crew.changes,{state:'merging',owner,until});db.prepare('UPDATE bot_items SET crew=? WHERE id=?').run(JSON.stringify(crew),f.id);db.close()}
+ const peer=async()=>{const p=service(undefined,f.path,{botAuto:false,secrets:memoryBox()});try{return (await p.handle({op:'botItem',id:f.id})).item.crew.changes.state}finally{await p.close()}}
+ set(process.ppid,Date.now()+60000);assert.equal(await peer(),'merging');await assert.rejects(f.call('crewUndo',{item:f.id}),reasonIs('crew_active'))
+ set(process.ppid,Date.now()-1);assert.equal(await peer(),'interrupted')
+})
+
+test('edits always need approval, never overlap, and need a working directory and a confined adapter',async t=>{
+ const tasks=[T('e',[],{scene:'edit'}),T('g',[],{scene:'edit'}),T('q')];let live=0,max=0
+ const f=await editing(t,{tasks,rule:'allow',worker:async({key,dir})=>{if(key!=='q'){max=Math.max(max,++live);await wait(15);writeFileSync(join(dir,key+'.txt'),key);live--}return done()}})
+ await f.call('crewPlan',{item:f.id});await f.state('proposed');await wait(20);assert.equal(f.seen.length,0,'the allow rule does not start edits')
+ await f.approve();const x=await f.state('reported');assert.equal(max,1);assert.equal(x.crew.changes.total,2)
+ assert.equal(f.seen.find(s=>s.key==='q').dir,f.project,'unrelated readers keep the project')
+ const g=await editing(t,{worker:editWorker,members:()=>({gamma:{kind:'acp'},web:{kind:'http'}})});await g.call('crewPlan',{item:g.id});assert.equal((await g.state('stopped')).crew.reason,'no_member')
+ const h=await setup(t,{tasks:[T('e',[],{scene:'edit'})],members:()=>({alpha:{kind:'codex'}})});await h.call('crewPlan',{item:h.id});assert.equal((await h.state('stopped')).crew.reason,'no_member')
+})
+
+test('a failed edit still shows what it left behind, and an interrupted merge is reported after restart',async t=>{
+ const f=await editing(t,{tasks:[T('e',[],{scene:'edit'})],worker:({dir})=>{writeFileSync(join(dir,'a.txt'),'half\n');throw Error('boom')}})
+ await f.call('crewPlan',{item:f.id});await f.approve();const x=await f.state('reported')
+ assert.equal(x.crew.tasks[0].state,'failed');assert.equal(x.crew.changes.total,1);assert.equal(f.file('a.txt'),'one\n')
+ await f.close();writeFileSync(join(f.project,'a.txt'),'half\n')
+ const db=new DatabaseSync(f.path),crew=JSON.parse(db.prepare('SELECT crew FROM bot_items WHERE id=?').get(f.id).crew);crew.changes.state='merging';db.prepare('UPDATE bot_items SET crew=? WHERE id=?').run(JSON.stringify(crew),f.id);db.close()
+ const next=service(undefined,f.path,{botAuto:false,secrets:memoryBox(),members:()=>({alpha:{kind:'codex'}}),ask:async()=>'x'})
+ try{
+  assert.equal((await next.handle({op:'botItem',id:f.id})).item.crew.changes.state,'interrupted')
+  assert.equal((await next.handle({op:'crewUndo',item:f.id})).reason,'undone');assert.equal(f.file('a.txt'),'one\n')
+ }finally{await next.close()}
+})
+
+test('the page offers merge only for the diff on screen, escapes it, and follows the real outcome',async t=>{
+ const {botActions,botWorkItemsHtml}=await import('./public/app.js'),{setLangValue}=await import('./public/i18n.js')
+ setLangValue('en');t.after(()=>setLangValue('en'))
+ const f=await editing(t,{worker:({key,dir})=>{if(key==='e')writeFileSync(join(dir,'a.txt'),'<img src=x>\n');return done()}}),told=[]
+ await f.call('crewPlan',{item:f.id});await f.approve();await f.state('reported')
+ const ui=botActions({rpc:m=>f.api.handle(m),tell:m=>told.push(m),ask:async()=>true,dialog:()=>null,refresh:async()=>{},pageBot:()=>f.bot,timer:{set:()=>0,clear:()=>{}}})
+ const html=async()=>{await ui.reload();return botWorkItemsHtml(f.bot,ui.itemsOf(f.bot),ui.view(f.bot))}
+ const press=async act=>{const tag=(await html()).match(new RegExp('<button[^>]*data-bot="'+act+'"[^>]*>'));assert.ok(tag&&!tag[0].includes(' disabled'),act);const dataset={};for(const [,k,v] of tag[0].matchAll(/data-([a-z]+)="([^"]*)"/g))dataset[k]=v;return ui.click({dataset})}
+ await ui.load();const first=await html();for(const act of ['crewMerge','itemAccept','crewPlan'])assert.equal(first.includes('data-bot="'+act+'"'),false,act+' waits for the changes')
+ await press('crewDiff');const seen=await html();assert.ok(seen.includes('+&lt;img src=x&gt;')&&!seen.includes('<img src=x>')&&seen.includes('data-bot="crewMerge"'))
+ await press('crewMerge');assert.match(told.at(-1),/Merged into the project/);assert.equal(f.file('a.txt'),'<img src=x>\n')
+ await press('crewUndo');assert.match(told.at(-1),/undone/);assert.equal(f.file('a.txt'),'one\n')
+ writeFileSync(join(f.project,'a.txt'),'mine\n');await press('crewMerge');assert.match(told.at(-1),/a\.txt/);assert.equal(f.file('a.txt'),'mine\n')
 })
 
 test('three failed attempts stop retries',async t=>{

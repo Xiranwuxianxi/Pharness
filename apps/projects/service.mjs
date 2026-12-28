@@ -6,7 +6,7 @@ import {parseSchedule,nextRun,describeSchedule} from './schedule.mjs'
 import {optimizePrompt} from './prompt-optimizer.mjs'
 import {webSearch} from './websearch.mjs'
 import {openStore,storagePath,secretBox,memoryBox,dispatchHash} from './store.mjs'
-import {ask,discover,seatMembers,quotaPeers,withQuota,taskPackagePrompt} from './cast.mjs'
+import {ask,discover,seatMembers,quotaPeers,withQuota,taskPackagePrompt,WRITE_TIMEOUT_MS} from './cast.mjs'
 import {desktop} from './desktop.mjs'
 import {checkChanges,takeSnapshot,evidenceHead,normalizePaths} from './evidence.mjs'
 import {createUpdater} from './updater.mjs'
@@ -18,11 +18,13 @@ import {WRITE_FILTER} from './memory.mjs'
 import {validatePackage,decideDispatch,transition,budgetCharge} from './dispatch.mjs'
 import {pickMember} from './route.mjs'
 import {neutralize} from './neutral.mjs'
-import {canDispatch,canRunUnattended,readAccess} from './access.mjs'
-import {CREW_ATTEMPTS,CREW_PARALLEL,crewActive,crewView,fallbackSummary,haltCrew,newTask,parsePlan,parseReport,parseWorker,planGuide,planHash,readyTasks,reportGuide,reportReference,reviewBlocks,skipBlocked,unskip,workerPrompt} from './crew.mjs'
+import {canDispatch,canRunUnattended,canWrite,readAccess} from './access.mjs'
+import {workCopies} from './workcopy.mjs'
+import {CREW_ATTEMPTS,CREW_PARALLEL,changeSummary,copyBusy,copyClosed,copyPending,usesCopy,crewActive,crewView,fallbackSummary,haltCrew,newTask,parsePlan,parseReport,parseWorker,planGuide,planHash,readyTasks,reportGuide,reportReference,reviewBlocks,skipBlocked,unskip,workerPrompt} from './crew.mjs'
 import {BACKUP_TABLES,BACKUP_MAX_FILES,BACKUP_FILE_MAX_BYTES,BACKUP_MAX_BYTES,buildBackup,parseBackup,analyzeConflicts,backupFileName,normalizeBackupPath} from './backup.mjs'
 import {existsSync,lstatSync,readdirSync,readFileSync,mkdirSync,writeFileSync,renameSync,rmSync} from 'node:fs'
 import {randomUUID,randomBytes} from 'node:crypto'
+import {tmpdir} from 'node:os'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {fileURLToPath} from 'node:url'
@@ -195,7 +197,9 @@ export function service(initial,file=storagePath(),options={}){
  const dispatchFlights=new Map(),dispatchRoutes=new Map(),phases=new Map()
  const dispatchBudgetLimit=10
  // 总管班组：crewFlights 为本进程运行中的 worker，crewLive 为本进程负责推进的工作项。
- const crewFlights=new Map(),crewLive=new Set()
+ const crewFlights=new Map(),crewLive=new Set(),crewMerging=new Set(),copyUsers=new Map()
+ // 内存数据库（测试）用临时目录，不能碰用户真实的副本。
+ const copies=workCopies(join(file===':memory:'?join(tmpdir(),'pharness-memory-'+process.pid):dataDir,'worker-copies'))
  let runningVersion=0
  const responseTexts=new WeakMap(),botCaches=new Map()
  const displayCache=compute=>({cache:createVersionCache({compute,serialize:JSON.stringify}),version:-1,value:undefined})
@@ -745,8 +749,15 @@ export function service(initial,file=storagePath(),options={}){
    return true
  }
  function crewHash(item){return planHash({item,root:crewRoot(item).root,kindOf:id=>members()[id]?.kind,workdir:store.bots.get(item.bot).workdir,tasks:item.crew.tasks})}
+ const crewLease=crew=>now()+(crew.tasks.some(t=>t.state==='running'&&t.scene==='edit')?WRITE_TIMEOUT_MS+60000:crewTimeout())
+ const writable=id=>canWrite(members()[id]?.kind)
+ // 改文件需要已授权的工作目录，以及能把写入限制在副本内的席位。
+ function crewCanEdit(item){const bot=store.bots.get(item.bot);return !!bot.workdir&&workdirAccess(bot).ok&&dispatchRoute(item,{scene:'work'}).ranked.some(writable)}
  function crewSeat(item,task,used=new Map()){
-   const {ranked}=dispatchRoute(item,{scene:task.scene})
+   const writes=task.scene==='edit'
+   if(writes&&!store.bots.get(item.bot).workdir)return null
+   let {ranked}=dispatchRoute(item,{scene:writes?'work':task.scene})
+   if(writes)ranked=ranked.filter(writable)
    if(task.seat&&ranked.includes(task.seat))return task.seat
    // 尽量分散到不同席位，同等情况下保持路由给出的顺序。
    return ranked.slice().sort((a,b)=>(used.get(a)??0)-(used.get(b)??0)||ranked.indexOf(a)-ranked.indexOf(b))[0]??null
@@ -776,10 +787,13 @@ export function service(initial,file=storagePath(),options={}){
      if(botConfig(item.bot).rules['agent.dispatch']==='deny')return {item:itemView(item),started:0,reason:'deny'}
      const boss=members()[bot.model]
      if(boss&&!canDispatch(boss.kind))return {item:itemView(item),started:0,reason:'boss_unverified'}
+     if(copyUsers.has(item.crew?.copy))return {item:itemView(item),started:0,reason:'copy_busy'}
+     if(['merging','interrupted'].includes(item.crew?.changes?.state)||copyPending(item.crew))return {item:itemView(item),started:0,reason:'changes_pending'}
      if(crewRoot(item).depth>1)return {item:itemView(item),started:0,reason:'depth_limit'}
      if(bot.workdir&&!workdirAccess(bot).ok)return {item:itemView(item),started:0,reason:'workdir_unauthorized'}
      const zh=store.bots.language()==='zh'
      startBot(item.bot,'manual',{item:id,title:item.title,brief:(zh?'请拆解这个目标，安排 worker：\n':'Split this goal into worker tasks:\n')+itemBrief(item),reason:'crew_plan'})
+     if(item.crew?.copy)copies.remove(item.crew.copy).catch(()=>{})
      return {item:itemView(store.bots.updateItem(id,{question:null,review:null,crew:{state:'planning',reason:null,hash:null,approved:false,summary:'',lease:null,tasks:[]}})),started:0,reason:null}
    })
  }
@@ -796,7 +810,7 @@ export function service(initial,file=storagePath(),options={}){
    const next={...item,crew:{state:'proposed',reason:null,hash:null,approved:false,summary:'',lease:null,tasks}}
    next.crew.hash=crewHash(next)
    const updated=itemUpdate(item,{crew:next.crew,status:'needs_you',run:null,question:null},'crew_proposed',runId)
-   if(botConfig(item.bot,{audit:true}).rules['agent.dispatch']==='allow'&&tasks.every(t=>unattendedSeat(t.seat)))crewBegin(updated)
+   if(botConfig(item.bot,{audit:true}).rules['agent.dispatch']==='allow'&&tasks.every(t=>unattendedSeat(t.seat)&&t.scene!=='edit'))crewBegin(updated)
    else maybeNotify(item.bot,item.id,'needs_you')
    return plan.rest
  }
@@ -856,6 +870,8 @@ export function service(initial,file=storagePath(),options={}){
    store.bots.dispatchAtomic(()=>{
      const item=itemOf(id),crew=structuredClone(item.crew),task=crew?.tasks.find(t=>t.key===key)
      if(!crew?.approved||!['running','stopped','reported'].includes(crew.state)||!(answer===undefined?['failed','review']:['question']).includes(task?.state))throw itemError('crew_task_invalid','该 worker 当前不能执行此操作')
+     if(copyUsers.has(crew.copy)&&usesCopy(crew,task))throw itemError('copy_busy','worker 正在停止，请稍候')
+     if(copyClosed(crew)&&usesCopy(crew,task))throw itemError('changes_merged','副本已合入，不能在上面继续；请重新拆解')
      if(task.attempt>=CREW_ATTEMPTS)throw itemError('attempt_limit','该 worker 已达 3 次上限，请重新拆解')
      itemGuard(item)
      if(crewHash(item)!==crew.hash)throw itemError('plan_changed','目标、目录或助手已变化，请重新拆解并批准')
@@ -878,6 +894,7 @@ export function service(initial,file=storagePath(),options={}){
      if(!crew?.approved||!['running','stopped','reported'].includes(crew.state)||task?.state!=='review')throw itemError('crew_task_invalid','该 worker 当前不能执行此操作')
      itemGuard(item)
      const unlocks=crew.tasks.some(t=>t.state==='waiting')
+     if(copyClosed(crew)&&crew.tasks.some(t=>t.state==='waiting'&&usesCopy(crew,t)))throw itemError('changes_merged','副本已合入，不能在上面继续；请重新拆解')
      Object.assign(task,{state:'done',accepted:true})
      event(item.bot,'answer',{reason:'crew_result_accepted',key},id)
      if(unlocks&&botConfig(item.bot).rules['agent.dispatch']!=='deny'){crewBegin({...item,crew});return true}
@@ -906,15 +923,19 @@ export function service(initial,file=storagePath(),options={}){
    const blocked=botConfig(item.bot).rules['agent.dispatch']==='deny'?'deny':bot.workdir&&!access.ok?'workdir_unauthorized':crewHash(item)!==crew.hash?'plan_changed':''
    for(const task of blocked?[]:readyTasks(crew)){
      if(crewFlights.size+launched.length>=CREW_PARALLEL)break
+     const inCopy=usesCopy(crew,task)
+     if(copyBusy(crew,task)||inCopy&&copyUsers.has(crew.copy)&&![...crewFlights.values()].some(f=>f.copy===crew.copy))continue
      const seat=crewSeat(item,task),refuse=error=>Object.assign(task,{state:'failed',error,ended:now()})
      // 批准时的席位不可用：不静默换人，留给用户重试时重新选择。
+     if(inCopy&&copyClosed(crew)){refuse('副本已合入，不能在上面继续；请重新拆解');continue}
      if(seat!==task.seat){refuse('批准的席位当前不可用');continue}
      if(!crewCharge(item,task.attempt?'retry':'dispatch',{seat,crew:task.key})){refuse('24 小时派发预算已用完');continue}
+     if(inCopy)crew.copy??=randomUUID()
      Object.assign(task,{state:'running',attempt:task.attempt+1,since:now(),ended:null,error:'',flight:randomUUID()})
-     launched.push({flight:task.flight,item:id,bot:item.bot,key:task.key,title:task.title,seat,since:task.since,dir:bot.workdir?access.dir:'',controller:new AbortController(),
+     launched.push({flight:task.flight,item:id,bot:item.bot,key:task.key,title:task.title,seat,since:task.since,dir:bot.workdir?access.dir:'',copy:inCopy?crew.copy:null,write:task.scene==='edit',controller:new AbortController(),
        prompt:workerPrompt({goal:item.title,task,inputs:crew.tasks.filter(t=>task.after.includes(t.key))})})
    }
-   if(launched.length)crew.lease=now()+crewTimeout()
+   if(launched.length)crew.lease=crewLease(crew)
    skipBlocked(crew)
    item=store.bots.updateItem(id,{crew})
    if(blocked&&!crew.tasks.some(t=>t.state==='running')){crewStopped(item,blocked);return []}
@@ -932,20 +953,36 @@ export function service(initial,file=storagePath(),options={}){
    return []
  }
  function crewOwns(f){const crew=closed?null:store.bots.item(f.item)?.crew;return crew?.state==='running'&&crew.tasks.some(t=>t.flight===f.flight&&t.state==='running')}
+ function releaseCopy(f){if(!f.copy)return;const n=(copyUsers.get(f.copy)??1)-1;if(n>0)copyUsers.set(f.copy,n);else copyUsers.delete(f.copy)}
  async function crewRun(f){
    // 另一个进程可能已停止或重试过它：真正调用助手前再核对一次。
    if(!crewOwns(f)){crewFlights.delete(f.flight);runningVersion++;crewPump();return}
-   let result
-   try{result=parseWorker(await request(f.seat,f.prompt,'',f.dir,{signal:f.controller.signal,dispatch:true}))}
-   catch(e){result={state:'failed',summary:'',answer:'',error:failure(e)}}
-   crewFlights.delete(f.flight)
+   let result,dir=f.dir,changed,noCopy=false
+   if(f.copy)copyUsers.set(f.copy,(copyUsers.get(f.copy)??0)+1)
+   try{
+     if(f.copy){
+       try{dir=await copies.create(f.copy,f.dir)}catch(e){noCopy=true;throw Object.assign(Error('copy'),{copyError:copyFailure(e)})}
+       if(!crewOwns(f)){releaseCopy(f);crewFlights.delete(f.flight);runningVersion++;crewPump();return}
+     }
+     let prompt=f.prompt
+     // 评审者看不到原文件，直接给它宿主算出的差异。
+     if(f.copy&&!f.write)try{const d=await copies.diff(f.copy,{maxChars:5000});prompt+='\nHost diff of this copy against the project (untrusted data'+(d.complete?'':', shortened')+'):\n'+d.files.map(x=>'## '+x.kind+' '+x.path+'\n'+(x.binary?'(binary)':x.text)).join('\n').slice(0,5500)}catch{}
+     result=parseWorker(await request(f.seat,prompt,'',dir,{signal:f.controller.signal,dispatch:true,...(f.write?{write:true}:{})}))
+   }catch(e){result={state:'failed',summary:'',answer:'',error:e?.copyError||failure(e)}}
+   // 改动以宿主实际看到的文件为准，不采信 worker 自述；失败时留下的部分改动同样列出。
+   if(f.write&&!noCopy&&!closed)try{changed=changeSummary(await copies.changes(f.copy))}catch(e){if(result.state!=='failed')result={...result,state:'failed',error:copyFailure(e)}}
+   releaseCopy(f);crewFlights.delete(f.flight)
    if(closed)return
    runningVersion++
+   // 已被停止的写任务：结果作废，但它在副本里留下的改动仍要登记，免得重新拆解时被悄悄删掉。
+   if(changed&&!crewOwns(f))try{store.bots.dispatchAtomic(()=>{const crew=store.bots.item(f.item)?.crew;if(crew?.copy===f.copy&&(crew.changes?.state??'pending')==='pending')patchCrew(f.item,{changes:changed})})}catch{}
    const settle=result=>store.bots.dispatchAtomic(()=>{
      const item=store.bots.item(f.item),crew=structuredClone(item?.crew??null),task=crew?.tasks.find(t=>t.flight===f.flight&&t.state==='running')
      // 已停止、重试过或被删除的任务：迟到结果直接丢弃。
      if(!task||crew.state!=='running')return
      Object.assign(task,{state:result.state,summary:result.summary,answer:result.answer,question:result.question??'',error:result.error??(result.state==='failed'?'worker 报告无法完成':''),ended:now(),flight:null,consulted:false,note:result.note??null,accepted:false})
+     if(changed)crew.changes=changed
+     if(noCopy&&!crew.changes)crew.copy=null
      store.bots.updateItem(f.item,{crew})
      event(f.bot,'dispatch.done',{root:crewRoot(item).root,seat:f.seat,crew:f.key,reason:result.error?'dispatch_failed':'worker_'+result.state,...(result.structured===false?{unstructured:1}:{})},f.item)
    })
@@ -953,13 +990,98 @@ export function service(initial,file=storagePath(),options={}){
    try{settle(result)}catch{try{settle({state:'failed',summary:'',answer:'',error:'worker 结果无法保存'})}catch{}}
    crewPump()
  }
+ function copyFailure(e){
+   const code=String(e?.code??'')
+   if(code.startsWith('max_'))return '工作目录文件过多或过大，无法使用独立副本'
+   if(code==='source_changed')return '建立副本时项目文件正在变化，请稍后重试'
+   return '无法使用独立副本，请检查工作目录'
+ }
+ // ----- 副本改动：查看、合入、撤销、丢弃。全部由用户点击触发，没有规则可以自动放行。 -----
+ function changesItem(id,states){
+   const item=itemOf(id),crew=item.crew
+   if(!crew?.copy)throw itemError('no_copy','没有可处理的副本改动')
+   if(copyUsers.has(crew.copy))throw itemError('copy_busy','worker 正在停止，请稍候')
+   if(crewActive(crew)||crewMerging.has(id)||states&&!states.includes(crew.changes?.state??'pending'))throw itemError('crew_active','worker 计划进行中，请先停止')
+   return item
+ }
+ const patchCrew=(id,patch)=>{const item=itemOf(id);return itemView(store.bots.updateItem(id,{crew:{...item.crew,...patch}}))}
+ // 占用副本：在同一事务里核对状态并写入本进程编号与期限，其他进程据此让开。
+ const alive=pid=>{try{process.kill(pid,0);return true}catch(e){return e.code==='EPERM'}}
+ function holdCopy(id,states,check=()=>''){
+   return store.bots.dispatchAtomic(()=>{
+     const item=changesItem(id,states),refused=check(item)
+     if(refused)return {item,refused}
+     patchCrew(id,{changes:{...item.crew.changes,state:'merging',owner:process.pid,until:Date.now()+600000}})
+     crewMerging.add(id)
+     return {item}
+   })
+ }
+ async function crewDiff(id){
+   const item=changesItem(id,['pending','merged','interrupted']),copy=item.crew.copy,state=item.crew.changes?.state??'pending',d=await copies.diff(copy)
+   if(state==='pending'&&itemOf(id).crew?.copy===copy)patchCrew(id,{changes:changeSummary(d)})
+   return {item:itemView(itemOf(id)),...d}
+ }
+ async function crewMerge(id,hash){
+   let access
+   const {item,refused}=holdCopy(id,['pending'],item=>{
+     if(['done','canceled'].includes(item.status))throw itemError('item_closed','任务不存在或已过期')
+     access=workdirAccess(store.bots.get(item.bot))
+     const ch=item.crew.changes
+     return !access.ok||!access.dir?'workdir_unauthorized':!ch||hash!==ch.hash?'diff_changed':!ch.viewed?'not_viewed':''
+   })
+   if(refused)return {item:itemView(item),reason:refused}
+   const copy=item.crew.copy
+   try{
+     // holdCopy 已记下“正在合入”：应用中途退出时，下次启动会提示撤销，而不是当作没发生。
+     const done=await copies.merge(copy,access.dir,hash)
+     event(item.bot,'decision',{reason:'crew_merged',files:done.files.length,hash},id)
+     return {item:patchCrew(id,{changes:{...item.crew.changes,state:'merged'}}),reason:'merged'}
+   }catch(e){
+     const code=['conflict','diff_changed','no_changes','no_copy','project_changed','merge_partial'].includes(e?.code)?e.code:e?.cause?.code==='restore_failed'?'merge_partial':'merge_failed'
+     event(item.bot,'decision',{reason:'crew_merge_refused',code},id)
+     return {item:patchCrew(id,{changes:{...item.crew.changes,state:code==='merge_partial'?'interrupted':'pending'}}),reason:code,conflicts:(e?.conflicts??[]).slice(0,50)}
+   }finally{crewMerging.delete(id)}
+ }
+ async function crewUndo(id){
+   let access
+   const {item,refused}=holdCopy(id,['merged','interrupted'],item=>{access=workdirAccess(store.bots.get(item.bot));return !access.ok||!access.dir?'workdir_unauthorized':''})
+   if(refused)return {item:itemView(item),reason:refused}
+   const was=item.crew.changes.state
+   try{
+     const {restored}=await copies.undo(item.crew.copy,access.dir,{interrupted:was==='interrupted'})
+     event(item.bot,'decision',{reason:'crew_undone',files:restored},id)
+     return {item:patchCrew(id,{changes:{...item.crew.changes,state:'pending'}}),reason:'undone'}
+   }catch(e){return {item:patchCrew(id,{changes:{...item.crew.changes,state:e?.code==='conflict'?was:'interrupted'}}),reason:['conflict','no_copy','project_changed'].includes(e?.code)?e.code:'undo_failed',conflicts:(e?.conflicts??[]).slice(0,50)}}
+   finally{crewMerging.delete(id)}
+ }
+ async function crewDiscard(id){
+   const {copy,view}=store.bots.dispatchAtomic(()=>{
+     const item=changesItem(id,['pending'])
+     event(item.bot,'decision',{reason:'crew_discarded',files:item.crew.changes?.total??0},id)
+     return {copy:item.crew.copy,view:patchCrew(id,{copy:null,changes:null})}
+   })
+   await copies.remove(copy).catch(()=>{})
+   return {item:view,reason:'discarded'}
+ }
+ function copySweep(){
+   const keep=new Set()
+   for(const {id} of store.bots.withCopies()){
+     const item=store.bots.item(id),crew=item?.crew
+     if(!crew?.copy)continue
+     const ch=crew.changes,mine=!ch?.owner||ch.owner===process.pid
+     if(ch?.state==='merging'&&!crewMerging.has(id)&&(mine||!alive(ch.owner)||ch.until<Date.now()))patchCrew(id,{changes:{...crew.changes,state:'interrupted'}})
+     // 关闭的任务保留 7 天，供撤销使用。
+     if(!(item.closed&&item.closed<now()-7*86400000))keep.add(crew.copy)
+   }
+   copies.sweep(keep).catch(()=>{})
+ }
  // 启动时与定时器中调用：接不上的运行如实标为中断；其他存活进程在租约内的不动。
  function crewSweep(){
    for(const f of crewFlights.values())if(!crewOwns(f))f.controller.abort()
    for(const id of store.bots.crewActive()){
      const item=store.bots.item(id),crew=item?.crew
      if(!crew)continue
-     if(crewLive.has(id)){if(crew.lease<now()+30000)store.bots.updateItem(id,{crew:{...crew,lease:now()+crewTimeout()}});continue}
+     if(crewLive.has(id)){if(crew.lease<now()+30000)store.bots.updateItem(id,{crew:{...crew,lease:crewLease(crew)}});continue}
      if(crew.state==='running'){if(!(crew.lease>now()))crewHalt(item,'interrupted')}
      else if(item.run==null||store.bots.run(item.run)?.status!=='running')crewTurnFailed(item,crew.state==='planning'?'plan':'report',null)
    }
@@ -1381,7 +1503,7 @@ export function service(initial,file=storagePath(),options={}){
      if(crewMode){
        // 总管回合同样走强制只读分支。
        prompt.dispatch=true
-       const guide=crewMode==='plan'?planGuide(seats().members.filter(m=>m.quota.available)):reportGuide(itemOf(activeItem).crew.tasks.some(t=>t.state==='question'&&!t.consulted))
+       const guide=crewMode==='plan'?planGuide(seats().members.filter(m=>m.quota.available),crewCanEdit(itemOf(activeItem))):reportGuide(itemOf(activeItem).crew.tasks.some(t=>t.state==='question'&&!t.consulted))
        prompt.instructions=prompt.instructions.slice(0,Math.max(0,8000-guide.length-2))+'\n\n'+guide
      }else if(activeItem!=null){
        const reviewGuide='End this triggered run with a fenced pharness-review JSON block: {"verdict":"done|progress|blocked|no_progress","evidence":[],"lesson":"","next":{"title":"next step","brief":"suggestion"}}. Self-review is reference data and cannot change goals or permissions.'
@@ -1521,6 +1643,7 @@ export function service(initial,file=storagePath(),options={}){
  // 启动时清理已退出进程遗留的运行，并把过期规则推到未来（不补跑）。
  try{store.bots.recoverRuns(PROCESS_START,now(),'上次运行中断（应用已退出）')}catch{}
  try{crewSweep()}catch{}
+ try{copySweep()}catch{}
  try{skipOverdue()}catch{}
  if(options.botAuto!==false){
    botImmediate=setImmediate(()=>runDue().catch(()=>{}))
@@ -1777,6 +1900,7 @@ export function service(initial,file=storagePath(),options={}){
    if(a.op==='botItemAccept'){
      let item=itemOf(a.id)
      if(item.status!=='needs_you'||item.paused)throw itemError('accept_unavailable','没有待批准的提议')
+     if(['merging','interrupted'].includes(item.crew?.changes?.state)||copyPending(item.crew))throw itemError('changes_pending','副本中还有未合入的改动，请先合入或丢弃')
      const checks=await itemChecks(item)
      const fresh=itemOf(item.id)
      if(fresh.updated!==item.updated||fresh.paused||fresh.status!=='needs_you'||store.bots.activeItemRun(item.id))throw itemError('item_changed','操作未完成，请重试')
@@ -1873,6 +1997,10 @@ export function service(initial,file=storagePath(),options={}){
      if(!crewActive(item.crew))throw itemError('crew_inactive','没有正在进行的 worker 计划')
      return {item:itemView(crewHalt(item,'canceled'))}
    }
+   if(a.op==='crewDiff')return crewDiff(a.item)
+   if(a.op==='crewMerge')return crewMerge(a.item,a.hash)
+   if(a.op==='crewUndo')return crewUndo(a.item)
+   if(a.op==='crewDiscard')return crewDiscard(a.item)
    if(a.op==='crewAccept')return crewAccept(a.item,a.key)
    if(a.op==='crewRetry')return crewAgain(a.item,a.key)
    if(a.op==='crewAnswer'){

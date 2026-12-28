@@ -5,7 +5,7 @@ import {dirname,join,isAbsolute} from 'node:path'
 import {tmpdir,homedir} from 'node:os'
 import {storagePath,openStore} from './store.mjs'
 import {classify} from './classify.mjs'
-import {canDispatch} from './access.mjs'
+import {canDispatch,canWrite} from './access.mjs'
 import {validatePackage} from './dispatch.mjs'
 import {PARTNER_GUIDE,REFERENCE_NOTE} from './context.mjs'
 import {PROGRESS_GUIDE} from './gateway.mjs'
@@ -268,6 +268,8 @@ function noteResult(id,error){
  // State is advisory. A read-only configuration directory must not discard an answer.
  try{writeFileSync(join(dirname(config),'state.json'),JSON.stringify(state)+'\n',{mode:0o600})}catch{}
 }
+/** Time allowed for one dispatched edit. */
+export const WRITE_TIMEOUT_MS=600000
 async function askOnce(id,text,image='',dir='',meta={}){
  if(typeof text!=='string'||!text.trim()||text.length>16000)throw Error('请输入 1 至 16000 个字符')
  const agents=lastAgents||(await discover()).agents
@@ -275,7 +277,7 @@ async function askOnce(id,text,image='',dir='',meta={}){
  let job
  let dispatched=false
  try{
-   const timeoutMs=Number(process.env.PHARNESS_ASSISTANT_TIMEOUT_MS||120000)
+   let timeoutMs=Number(process.env.PHARNESS_ASSISTANT_TIMEOUT_MS||120000)
    if(!Number.isFinite(timeoutMs)||timeoutMs<=0||timeoutMs>2147483647)throw Error('助手超时配置无效')
    const env=castEnv(meta)
    const data=id==='pi-direct'?null:loadConfig(),saved=data?.members[id]
@@ -295,12 +297,17 @@ async function askOnce(id,text,image='',dir='',meta={}){
    if(data.tested[id]&&!data.tested[id].answers)throw Error('助手上次检查未通过，请修复后重新测试')
    const own=data.scenes.ask?.set?.[id]||{}
    const member={...saved,model:own.model||saved.model||'',effort:own.effort||saved.effort||'',firm:Boolean(own.effort||saved.effort)}
-   const strict=meta.dispatch===true
+   const strict=meta.dispatch===true,write=strict&&meta.write===true
+   // Edits only ever run in a host-made copy and only on adapters that confine writes to it.
+   if(write&&(!canWrite(member.kind)||!job.real))throw Object.assign(Error('该助手不能在独立副本中写文件'),{quotaSkip:true})
+   if(write)timeoutMs=Math.max(timeoutMs,WRITE_TIMEOUT_MS)
    if(strict&&!canDispatch(member.kind))throw Object.assign(Error('该助手没有已验证的只读模式，不能派发'),{quotaSkip:true})
    const childEnv=memberEnv(member,env)
    // This is the old ask scene's read-only policy and one-shot task framing.
    const prompt=[http
        ?'[Runtime constraints] Read only. This HTTP assistant has no file or command tools; answer only from the provided task and context. Do not claim to have read files or run commands, and do not delegate to another assistant.'
+       :write
+       ?'[Runtime constraints] You may create, edit and delete files only inside the project directory below. It is an isolated copy: secrets, dependencies and ignored files are missing, and nothing you do reaches the real project until the user reviews and merges it. Do not write anywhere else, commit, push, install packages, or delegate to another assistant.'
        :strict&&member.kind==='claude'
        ?'[Runtime constraints] Read only: you can read and search files in the project directory. No command, write or network tool is available. Do not delegate to another assistant.'
        :'[Runtime constraints] Read only: you may read files and run commands to inspect the current state. Do not modify files, commit, push, change external state, or delegate to another assistant.',
@@ -312,10 +319,10 @@ async function askOnce(id,text,image='',dir='',meta={}){
      ?await callHttp({member,env:childEnv,prompt,timeoutMs,signal:meta.signal})
      :member.kind==='acp'
      ?await callAcp({cmd:member.cmd,model:member.model,effort:member.effort,firm:member.firm,env:childEnv,cwd:job.workspace,prompt,timeoutMs,signal:meta.signal,strict})
-     :await callCli({member,strict,env:childEnv,cwd:job.workspace,prompt,timeoutMs,signal:meta.signal,scratch:dirname(job.task),quotaClock:meta.quotaClock||Date.now})
+     :await callCli({member,strict,write,env:childEnv,cwd:job.workspace,prompt,timeoutMs,signal:meta.signal,scratch:dirname(job.task),quotaClock:meta.quotaClock||Date.now})
    const answer=cleanAnswer(got.answer)
    if(!answer)throw Error('助手未返回有效结果，请检查本机助手状态。')
-   const changed=before!==snapshot(job.workspace)
+   const changed=!write&&before!==snapshot(job.workspace)
    noteResult(id)
    try{
      const latest=loadConfig()

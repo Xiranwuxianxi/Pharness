@@ -174,11 +174,11 @@ export function extractJsonObject(text) {
   }
   return result
 }
-export async function callCli({member, cwd, prompt, env, timeoutMs, signal, scratch, quotaClock=Date.now, strict=false}) {
+export async function callCli({member, cwd, prompt, env, timeoutMs, signal, scratch, quotaClock=Date.now, strict=false, write=false}) {
   const {kind, model = '', effort = '', firm = false} = member
   // Dispatched work never starts an adapter without a verified read-only mode.
   if (strict && readAccess(kind) !== 'enforced') throw Error('该助手没有已验证的只读模式，不能派发')
-  const codexSandbox = strict ? 'read-only' : 'workspace-write'
+  const codexSandbox = strict && !write ? 'read-only' : 'workspace-write'
   const cmd = resolveCommand(member.cmd, env)
   const batch = win && /\.(cmd|bat)$/i.test(cmd[0])
   const tomlString = value => batch && !value.includes("'") ? "'" + value + "'" : JSON.stringify(value)
@@ -192,6 +192,8 @@ export async function callCli({member, cwd, prompt, env, timeoutMs, signal, scra
     if (kind === 'codex') {
       answerFile = join(scratch, 'answer.txt')
       args.push('exec', '--skip-git-repo-check', '-c', 'sandbox_mode=' + tomlString(codexSandbox))
+      // Dispatched edits stay inside the isolated copy: no temp folders, no network, no escalation.
+      if (strict && write) args.push('-c', 'sandbox_workspace_write.network_access=false', '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true', '-c', 'sandbox_workspace_write.exclude_slash_tmp=true', '-c', 'approval_policy=' + tomlString('never'))
       if (model) args.push('-c', 'model=' + tomlString(model))
       if (effort) args.push('-c', 'model_reasoning_effort=' + tomlString(effort))
       args.push('-o', answerFile, '-')
@@ -199,7 +201,7 @@ export async function callCli({member, cwd, prompt, env, timeoutMs, signal, scra
       args.push('-p', '--output-format', 'json')
       if (model) args.push('--model', model)
       if (effort) args.push('--effort', effort)
-      if (strict) args.push('--tools', 'Read,Glob,Grep', '--strict-mcp-config', '--permission-mode', 'manual')
+      if (strict) args.push('--tools', write ? 'Read,Glob,Grep,Edit,Write' : 'Read,Glob,Grep', '--strict-mcp-config', '--permission-mode', write ? 'acceptEdits' : 'manual')
       else if (win) args.push('--permission-mode', 'bypassPermissions')
       else args.push('--permission-mode', 'acceptEdits', '--settings', JSON.stringify({sandbox: {enabled: true, autoAllowBashIfSandboxed: true}}))
     } else if (kind === 'qoder') {

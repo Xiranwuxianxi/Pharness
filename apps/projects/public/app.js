@@ -1865,12 +1865,36 @@ function botReportHtml(id,report,o={}){
 }
 const botCrew=item=>{const c=botParseJson(item?.crew,null);return c&&typeof c==='object'&&!Array.isArray(c)?c:null}
 const botCrewActive=c=>['planning','proposed','running','reporting'].includes(c?.state)
+// 副本里还有没处理的改动时，后端不接受验收和重新拆解。
+const botCrewUnmerged=c=>!!c?.copy&&c.changes?.state!=='merged'&&(!c.changes||c.changes.total>0)
 const botCrewReason=r=>botLabel('bot.crew.why.',r)
 const botCrewBusyKey=(act,item,key)=>act+':'+item+(key==null?'':':'+key)
+const BOT_CREW_SETTLED=['merged','undone','discarded','accepted']
 function botCrewOutcome(r){
+ if(BOT_CREW_SETTLED.includes(r?.reason))return botCrewReason(r.reason)
+ if(Array.isArray(r?.conflicts)&&r.conflicts.length)return t('bot.crew.held',{reason:botCrewReason(r.reason)+' '+r.conflicts.slice(0,5).join(', ')})
  if(Number(r?.started)>0)return t('bot.crew.started',{count:r.started})
  if(r?.reason!=null&&r.reason!=='')return t('bot.crew.held',{reason:botCrewReason(r.reason)})
  return t('bot.crew.received')
+}
+// 副本里的改动：先看差异，合入按钮只在看过当前这份差异之后出现，并绑定同一个哈希。
+function botCrewChangesHtml(item,bid,c,o={}){
+ if(!c.copy||botCrewActive(c))return ''
+ const id=item.id,busy=o.busy||new Set(),ch=c.changes,state=ch?.state??'pending',files=Array.isArray(ch?.files)?ch.files:[],diff=o.crewDiffs?.get?.(String(id))
+ const closed=['done','canceled'].includes(item.status),paused=!!o.botPaused
+ const button=(act,label,cls='small',extra='',off=false)=>botBtn(act,t('bot.crew.'+label),bid,cls,{busy:busy.has(botCrewBusyKey(act,id)),disabled:off,attrs:' data-item="'+escape(id)+'"'+extra})
+ const shown=diff&&!diff.error&&diff.hash===ch?.hash?diff:null
+ const mark={added:'+',modified:'~',deleted:'−'}
+ const list=files.length?'<ul class="bot-crew-files">'+files.map(f=>'<li><b>'+(mark[f.kind]||'?')+'</b> <code>'+escape(f.path)+'</code> <small>'+escape(botLabel('bot.crew.kind.',f.kind))+'</small></li>').join('')+(ch.total>files.length?'<li><small>'+escape(t('bot.crew.moreFiles',{count:ch.total-files.length}))+'</small></li>':'')+'</ul>':''
+ const text=shown?shown.files.map(f=>'<details class="bot-crew-diff" data-bot-details="diff-'+escape(id+'-'+f.path)+'"'+(shown.files.length<=3?' open':'')+'><summary><code>'+escape(f.path)+'</code> · '+escape(botLabel('bot.crew.kind.',f.kind))+'</summary>'+
+  (f.auto?'<p class="danger">'+escape(t('bot.crew.autoFile'))+'</p>':'')+
+  (f.binary?'<p>'+escape(t('bot.crew.binary',{before:f.before,after:f.after}))+'</p>':'<pre>'+String(f.text||'').split('\n').map(l=>'<span class="'+(l[0]==='+'?'add':l[0]==='-'?'del':l.startsWith('@@')?'hunk':'')+'">'+escape(l)+'</span>').join('\n')+'</pre>')+
+  (f.truncated?'<p class="danger">'+escape(t('bot.crew.diffCut'))+'</p>':'')+'</details>').join(''):''
+ const actions=state==='pending'?(!ch||ch.total?button('crewDiff',shown?'refreshDiff':'viewDiff',shown?'small':'primary small'):'')+
+   (shown&&ch.total&&!closed&&ch.viewed!==false?button('crewMerge','merge','primary small',' data-hash="'+escape(ch.hash)+'"',paused):'')+button('crewDiscard','discardChanges','small danger'):
+  ['merged','interrupted'].includes(state)?button('crewDiff','viewDiff')+button('crewUndo','undo','small danger'):''
+ return '<div class="bot-crew-changes" data-crew-changes="'+escape(state)+'"><strong>'+escape(t('bot.crew.changes.'+state,{count:ch?.total??0}))+'</strong>'+list+text+
+  (diff?.error?'<small class="danger" role="alert">'+escape(diff.error)+'</small>':'')+'<div class="bot-crew-actions">'+actions+'</div></div>'
 }
 function botCrewHtml(item,bid,o={}){
  const c=botCrew(item)
@@ -1888,21 +1912,22 @@ function botCrewHtml(item,bid,o={}){
    '<label>'+escape(t('bot.crew.answer'))+'<textarea name="answer" rows="2" maxlength="2000"'+(locked?' disabled':'')+'></textarea></label>'+
    '<footer><small class="danger" role="alert" hidden></small><button type="submit" class="small"'+(locked||busy.has(botCrewBusyKey('crewAnswer',id,key))?' disabled':'')+'>'+escape(t('bot.crew.sendAnswer'))+'</button></footer></form>':''
   return '<li class="bot-crew-worker"><header><strong>'+escape(w?.title)+'</strong><code>'+escape(key)+'</code><span>'+escape(w?.state==='done'&&w.accepted?t('bot.crew.adopted'):botLabel('bot.crew.task.',w?.state))+'</span></header>'+
-   '<p>'+escape(t('bot.dispatch.seat'))+': '+escape(w?.seat)+' · '+escape(t('bot.dispatch.scene'))+': '+escape(botLabel('bot.dispatch.scene.',w?.scene))+(after.length?' · '+escape(t('bot.crew.after'))+': '+after.map(k=>escape(tasks.find(x=>x?.key===k)?.title??k)).join(', '):'')+'</p>'+
+   '<p>'+escape(t('bot.dispatch.seat'))+': '+escape(w?.seat)+' · '+escape(t('bot.dispatch.scene'))+': '+escape(w?.scene==='edit'?t('bot.crew.sceneEdit'):botLabel('bot.dispatch.scene.',w?.scene))+(after.length?' · '+escape(t('bot.crew.after'))+': '+after.map(k=>escape(tasks.find(x=>x?.key===k)?.title??k)).join(', '):'')+'</p>'+
    (c.state==='proposed'?'<p>'+escape(t('bot.crew.brief'))+': '+escape(w?.brief)+'</p>':'')+
    (w?.summary?'<p>'+escape(w.summary)+'</p>':'')+(w?.error?'<p class="danger">'+escape(localize(String(w.error)))+'</p>':'')+
    (w?.state==='question'?'<p class="bot-crew-question">'+escape(t('bot.crew.question'))+': '+escape(w?.question)+'</p>':'')+adopt+retry+answer+'</li>'
  }).join('')
  const actions=closed?'':c.state==='proposed'?button('crewApprove','approve',' data-hash="'+escape(c.hash)+'"')+button('crewPlan','replan')+button('crewStop','discard'):
-  botCrewActive(c)?button('crewStop','stop'):['stopped','reported'].includes(c.state)?button('crewPlan','replan'):''
+  botCrewActive(c)?button('crewStop','stop'):['stopped','reported'].includes(c.state)&&!botCrewUnmerged(c)?button('crewPlan','replan'):''
  return '<section class="bot-crew" aria-label="'+escape(t('bot.crew.title'))+'"><header><strong>'+escape(t('bot.crew.title'))+'</strong><span>'+escape(botLabel('bot.crew.state.',c.state))+'</span></header>'+
   (c.reason?'<p>'+escape(t('bot.crew.reason'))+': '+escape(botCrewReason(c.reason))+'</p>':'')+
   (expired&&!closed?'<p>'+escape(t('bot.crew.expired'))+'</p>':'')+
   (c.budget?'<p>'+escape(t('bot.crew.budget',{used:c.budget.used,limit:c.budget.limit}))+'</p>':'')+
   (['planning','reporting'].includes(c.state)?'<p role="status">'+escape(t('bot.crew.hint.'+c.state))+'</p>':'')+
-  (c.state==='proposed'?'<small>'+escape(t('bot.crew.approvalHint'))+'</small>':'')+
+  (c.state==='proposed'?'<small>'+escape(t(tasks.some(w=>w?.scene==='edit')?'bot.crew.approvalHintEdit':'bot.crew.approvalHint'))+'</small>':'')+
   (rows?'<ol class="bot-crew-workers">'+rows+'</ol>':'')+
   (c.state==='reported'&&c.summary?'<p class="bot-crew-summary">'+escape(c.summary)+'</p>':'')+
+  botCrewChangesHtml(item,bid,c,o)+
   (actions?'<div class="bot-crew-actions">'+actions+'</div>':'')+'</section>'
 }
 function botCrewRawHtml(item,evState){
@@ -1938,7 +1963,7 @@ function botWorkItemCardHtml(item,bid,o={}){
   const checkList=qChecks&&qChecks.length?'<ul class="bot-item-check-list">'+qChecks.map(c=>
    '<li class="'+(c?.pass?'ok':'bad')+'"><code>'+escape(c?.type)+'</code><span>'+escape(t(c?.pass?'bot.itemCheckPass':'bot.itemCheckFail'))+(c?.detail?' · '+escape(c.detail):'')+'</span></li>'
   ).join('')+'</ul>':''
-  const acceptBtn=q.kind==='accept'?botBtn('itemAccept',t(crew?.state==='reported'&&!checks.length?'bot.crew.acceptUnverified':'bot.itemAccept'),bid,'primary small',{busy:busy.has('itemAccept:'+id),attrs}):''
+  const acceptBtn=q.kind==='accept'&&!botCrewUnmerged(crew)?botBtn('itemAccept',t(crew?.state==='reported'&&!checks.length?'bot.crew.acceptUnverified':'bot.itemAccept'),bid,'primary small',{busy:busy.has('itemAccept:'+id),attrs}):''
   const optBtns=opts.map(opt=>botBtn('itemOption',opt,bid,'small bot-item-opt',{busy:busy.has('itemAnswer:'+id),attrs:attrs+' data-answer="'+escape(opt)+'"'})).join('')
   const answerForm=st==='needs_you'&&!dp?'<form class="bot-item-answer-form" data-bot-form="itemAnswer" data-bid="'+escape(bid)+'" data-item="'+escape(id)+'" data-key="item-answer-'+escape(id)+'" novalidate>'+
    '<textarea name="answer" rows="2" maxlength="2000" placeholder="'+escape(t('bot.itemAnswerPlaceholder'))+'"></textarea>'+
@@ -2167,7 +2192,7 @@ export function botPageHtml(st=state,tab='tasks',data={},o={}){
   cur==='settings'?'<section class="bot-panel bot-panel-settings">'+botSettingsPaneHtml(st,b,{busy,history:o.history,notifyTest:o.notifyTest,seats:o.seats,now:o.now})+'</section>':
   '<section class="bot-panel bot-panel-tasks">'+botDutyBarHtml(b,{busy})+botDispatchCardsHtml(o.dispatch,{bid,busy,errors:o.dispatchErrors})+botProposalCardsHtml(b,{busy})+
    botLessonsHtml(b,{busy})+
-   botWorkItemsHtml(bid,{...(o.items||{}),templates:o.templates},{busy,itemEvents:o.itemEvents,editor:o.editor,running:o.itemEditor?.running,templates:o.templates,notifyRule:b.rules?.['notify.im'],notifyConfigured:!!b.notify?.configured,notifyMessages:o.notifyMessages,seats:o.seats,now:o.now,phase:b.phase,botPaused:!!b.paused})+
+   botWorkItemsHtml(bid,{...(o.items||{}),templates:o.templates},{busy,itemEvents:o.itemEvents,editor:o.editor,running:o.itemEditor?.running,templates:o.templates,notifyRule:b.rules?.['notify.im'],notifyConfigured:!!b.notify?.configured,notifyMessages:o.notifyMessages,seats:o.seats,now:o.now,phase:b.phase,botPaused:!!b.paused,crewDiffs:o.crewDiffs})+
    botWatchHtml(bid,o.watch||null,{busy})+
    botReportHtml(bid,o.report??null,{days:o.report?.days,open:o.report?.open})+
    botTaskFormHtml(bid,{busy:busy.has('task:'+bid)})+
@@ -2264,7 +2289,7 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
  let bots=[],models=[],modelsLoaded=false,loaded=false,error='',lastTry=-Infinity,ticket=0,pollId=null,slot=null,overviewDialog=null
  // v0.22 M3：席位（只读，全局一份）与派发待审批（按 Bot 存 {items,error}）+ 逐项审批错误提示。
  let seats=null,seatsError=''
- const dispatches=new Map(),dispatchErrors=new Map()
+ const dispatches=new Map(),dispatchErrors=new Map(),crewDiffs=new Map()
  const dispatchList=bid=>{const d=dispatches.get(String(bid??''));return d&&Array.isArray(d.items)?d.items.filter(x=>x&&typeof x==='object'&&!(x.bot!=null&&String(x.bot)!==String(bid??''))):[]}
  const dispatchPendingOf=bid=>dispatchList(bid).filter(x=>x&&typeof x==='object'&&x.pending!==false&&x.pending!==0).length
  const dispatchKey=(bid,iid)=>String(bid??'')+':'+String(iid??'')
@@ -2287,7 +2312,7 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
   const page=pageBot()
   if(page==null)return null
   const id=String(page),list=v=>v instanceof Map?[...v]:v instanceof Set?[...v].sort():v??null
-  return [tabs.get(id),tasks.get(id),workItems.get(id),history.get(id),watchState.get(id),itemEditorOf(page),notifyTest.get(id),reportOf(page),itemEvents,evidence,evidenceOpen,noteOpen,notifyMessages].map(list)
+  return [tabs.get(id),tasks.get(id),workItems.get(id),history.get(id),watchState.get(id),itemEditorOf(page),notifyTest.get(id),reportOf(page),itemEvents,evidence,evidenceOpen,noteOpen,notifyMessages,crewDiffs].map(list)
  }
  const paintKey=()=>{
   // 时间边界：当前本地分钟 + 渲染区下一个整分钟（跨分钟即重画，展示的 minute 字段不会过期）。
@@ -2934,6 +2959,14 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
   const item=botIdOf(itemId)
   return op(botCrewBusyKey(act,item,extra.key),()=>crewSend(bid,{op:act,item,...extra}))
  }
+ function crewDiff(bid,itemId){
+  const item=botIdOf(itemId),key=String(item)
+  return op(botCrewBusyKey('crewDiff',item),async()=>{
+   try{const r=await rpc({op:'crewDiff',item});crewDiffs.set(key,{hash:r?.hash,complete:r?.complete,files:Array.isArray(r?.files)?r.files:[]})}
+   catch(e){crewDiffs.set(key,{error:message(e)});throw e}
+   await reload()
+  })
+ }
  function submitCrewAnswer(form){
   const bid=botIdOf(form.dataset.bid),item=botIdOf(form.dataset.item),key=String(form.dataset.worker??''),field=form.querySelector('[name=answer]')
   const answer=String(field?.value??'').trim()
@@ -3364,6 +3397,9 @@ function reportToggle(bid,opened=true){
   case 'workerOpen':return open(id).then(()=>setTab(id,'tasks'))
   case 'crewPlan':return crewAction(act,id,el.dataset.item)
   case 'crewApprove':return crewAction(act,id,el.dataset.item,{hash:String(el.dataset.hash??'')})
+  case 'crewDiff':return crewDiff(id,el.dataset.item)
+  case 'crewMerge':return crewAction(act,id,el.dataset.item,{hash:String(el.dataset.hash??'')})
+  case 'crewUndo':case 'crewDiscard':return crewAction(act,id,el.dataset.item)
   case 'crewStop':return crewAction(act,id,el.dataset.item)
   case 'crewAccept':return crewAction(act,id,el.dataset.item,{key:String(el.dataset.key??'')})
   case 'crewRetry':return crewAction(act,id,el.dataset.item,{key:String(el.dataset.key??'')})
@@ -3451,7 +3487,7 @@ function reportToggle(bid,opened=true){
  return {
   load,reload,prefetch,loadAgents,paint,syncPoll,mount,unmount,click,submit,overview,setTab,tab:tabOf,loadTasks,loadItems,loadItemEvents,
   tasksOf:bid=>tasks.get(String(bid))||null,itemsOf:bid=>workItems.get(String(bid))||null,watchOf:bid=>watchState.get(String(bid))||null,runOf,
-  view:bid=>({templates:templatesOf(bid),busy,evidence,evidenceOpen,noteOpen,history:history.get(String(bid))||null,items:workItems.get(String(bid))||null,itemEvents,watch:watchState.get(String(bid))||null,tab:tabOf(bid),
+  view:bid=>({crewDiffs,templates:templatesOf(bid),busy,evidence,evidenceOpen,noteOpen,history:history.get(String(bid))||null,items:workItems.get(String(bid))||null,itemEvents,watch:watchState.get(String(bid))||null,tab:tabOf(bid),
    editor:itemEditorOf(bid)?.item??null,itemEditor:itemEditorOf(bid),notifyTest:notifyTest.get(String(bid))||null,notifyMessages,notifyOf:(b,i)=>itemNotifyMessage(b,i),report:reportOf(bid),
    seats:seatsView(),dispatch:dispatchList(bid),dispatchErrors,dispatchPending:dispatchPendingOf(bid)}),
   create:()=>editor(null),edit:id=>{const b=find(id);return b?editor(b):Promise.resolve(null)},
@@ -3512,7 +3548,7 @@ function renderBotViews(){
  if(pageEl&&pageEl.isConnected!==false){
   const data=botUi.tasksOf(activeId)||{},v=botUi.view(activeId),tab=botUi.tab(activeId)
   if(tab==='settings'&&!v.history)botUi.ensureHistory(activeId)
-  const html=botPageHtml(state,tab,data,{bots:botUi.bots,busy:botUi.busy,evidence:v.evidence,evidenceOpen:v.evidenceOpen,noteOpen:v.noteOpen,history:v.history,items:v.items,itemEvents:v.itemEvents,watch:v.watch,templates:v.templates,editor:v.editor,itemEditor:v.itemEditor,notifyTest:v.notifyTest,notifyMessages:v.notifyMessages,report:v.report,seats:v.seats,dispatch:v.dispatch,dispatchErrors:v.dispatchErrors})
+  const html=botPageHtml(state,tab,data,{bots:botUi.bots,busy:botUi.busy,evidence:v.evidence,evidenceOpen:v.evidenceOpen,noteOpen:v.noteOpen,crewDiffs:v.crewDiffs,history:v.history,items:v.items,itemEvents:v.itemEvents,watch:v.watch,templates:v.templates,editor:v.editor,itemEditor:v.itemEditor,notifyTest:v.notifyTest,notifyMessages:v.notifyMessages,report:v.report,seats:v.seats,dispatch:v.dispatch,dispatchErrors:v.dispatchErrors})
   if(pageEl._botHtml!==html){
    // 整页是同一个 .bot-page 节点：先存表单/草稿/滚动，再用新节点替换外层，避免嵌套重复。
    const snap=botSaveForms(pageEl)
@@ -3985,7 +4021,7 @@ export function standaloneMain(st=state,o={}){
  if(st?.thread?.kind==='bot'){
   const bid=st.thread.id,v=botUi.view(bid)
   return '<div class="workspace chat-page bot-workspace">'+botPageHtml(st,o.tab??botUi.tab(bid),o.tasks??botUi.tasksOf(bid)??{},
-   {bots:o.bots??botUi.bots,busy:o.busy??botUi.busy,evidence:o.evidence??v.evidence,evidenceOpen:o.evidenceOpen??v.evidenceOpen,noteOpen:o.noteOpen??v.noteOpen,history:o.history??v.history,items:o.items??v.items,itemEvents:o.itemEvents??v.itemEvents,watch:o.watch??v.watch,
+   {bots:o.bots??botUi.bots,busy:o.busy??botUi.busy,evidence:o.evidence??v.evidence,evidenceOpen:o.evidenceOpen??v.evidenceOpen,noteOpen:o.noteOpen??v.noteOpen,crewDiffs:o.crewDiffs??v.crewDiffs,history:o.history??v.history,items:o.items??v.items,itemEvents:o.itemEvents??v.itemEvents,watch:o.watch??v.watch,
     templates:o.templates??v.templates,editor:o.editor??v.editor,itemEditor:o.itemEditor??v.itemEditor,notifyTest:o.notifyTest??v.notifyTest,notifyMessages:o.notifyMessages??v.notifyMessages,report:o.report??v.report,seats:o.seats??v.seats,dispatch:o.dispatch??v.dispatch,dispatchErrors:o.dispatchErrors??v.dispatchErrors})+'</div>'
  }
  return '<div class="workspace chat-page">'+thread(st)+'</div>'

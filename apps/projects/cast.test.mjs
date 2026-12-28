@@ -239,6 +239,19 @@ test('dispatched work uses an enforced read-only mode or does not start',async t
   }
 })
 
+test('dispatched edits are confined to the given directory and refused on other adapters',async t=>{
+  for(const kind of ['codex','claude','agy']){
+    const f=await fixture(t);f.configure({local:{kind,cmd:[process.execPath,f.cli,kind]}});const dir=join(f.root,'copy');mkdirSync(dir)
+    const run=d=>f.api.ask('local','question','',d,{dispatch:true,write:true})
+    if(kind==='agy'){await assert.rejects(run(dir));continue}
+    await assert.rejects(run(''),/独立副本/)
+    assert.equal(await run(dir),'answer');const args=f.read().args.join(' ')
+    if(kind==='codex')for(const part of ['sandbox_mode="workspace-write"','network_access=false','exclude_tmpdir_env_var=true','approval_policy="never"'])assert.ok(args.includes(part),part)
+    else assert.ok(args.includes('--tools Read,Glob,Grep,Edit,Write --strict-mcp-config --permission-mode acceptEdits'))
+    assert.equal(/bypass|danger/.test(args),false);assert.match(f.read().input,/isolated copy/)
+  }
+})
+
 test('ACP permission requests in dispatched work allow reading once and refuse everything else',()=>{
   const options=[{kind:'allow_always',optionId:'aa'},{kind:'allow_once',optionId:'ao'},{kind:'reject_once',optionId:'ro'}]
   const pick=(kind,strict=true,list=options)=>acpPermission({toolCall:kind===undefined?undefined:{kind},options:list},strict)?.optionId??null

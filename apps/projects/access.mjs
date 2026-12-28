@@ -8,6 +8,8 @@ export const readAccess=kind=>typeof kind==='string'&&Object.hasOwn(LEVELS,kind)
 export const canDispatch=kind=>readAccess(kind)!=='unverified'
 /** 无人逐次批准时也能运行的等级。 */
 export const canRunUnattended=kind=>['enforced','no_tools'].includes(readAccess(kind))
+/** 能在独立副本里写文件的接入方式：写入范围由其自身沙箱或工具权限限制在工作目录内，并已实测。 */
+export const canWrite=kind=>readAccess(kind)==='enforced'
 const READ_KINDS=new Set(['read','search','think'])
 /** ACP 权限请求：派发时只放行读取类，且只放行一次；类型缺失或未知一律拒绝。 */
 export function acpPermission(params,strict){

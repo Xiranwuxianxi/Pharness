@@ -15,7 +15,7 @@ const DESKTOP_ONLY=new Set(['ask','kbSuggest','kbPoll','botCreate','botUpdate','
  'botItemCreate','botItemUpdate','botItemRun','botItemAnswer','botItemAccept','botItemClose','botItemReopen','botItemPause',
  'botRulesUpdate','botLessonAccept','botLessonDismiss','botWatch','botWatchDismiss',
  'botNotifySave','botNotifyRemove','botNotifyTest','botNotifySend','botTemplatesUpdate','quotaRetry',
- 'dispatchApprove','dispatchDeny','dispatchResume','dispatchRun','crewPlan','crewApprove','crewStop','crewRetry','crewAccept','crewAnswer'])
+ 'dispatchApprove','dispatchDeny','dispatchResume','dispatchRun','crewPlan','crewApprove','crewStop','crewRetry','crewDiff','crewMerge','crewUndo','crewDiscard','crewAccept','crewAnswer'])
 // The page set is fixed and small, so read it once. Restart to pick up edits.
 const pages=new Map([['/','index.html','text/html'],['/style.css','style.css','text/css'],['/app.js','app.js','text/javascript'],
  ['/knowledge.js','knowledge.js','text/javascript'],['/i18n.js','i18n.js','text/javascript'],['/backend-en.js','backend-en.js','text/javascript'],

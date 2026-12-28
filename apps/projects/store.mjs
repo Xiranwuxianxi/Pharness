@@ -1049,6 +1049,7 @@ export function openStore(file,initial,options={}){
       AND json_extract(s.data,'$.leaseUntil')>? AND json_extract(s.data,'$.flight') IS NOT NULL
       AND NOT EXISTS(SELECT 1 FROM bot_events e WHERE e.type='dispatch.route' AND json_valid(e.data)
         AND json_extract(e.data,'$.released')=1 AND json_extract(e.data,'$.flight')=json_extract(s.data,'$.flight'))`,at),
+    withCopies:()=>all("SELECT id FROM bot_items WHERE crew IS NOT NULL AND json_valid(crew) AND json_extract(crew,'$.copy') IS NOT NULL"),
     crewActive:()=>all("SELECT id FROM bot_items WHERE crew IS NOT NULL AND json_valid(crew) AND json_extract(crew,'$.state') IN ('planning','running','reporting')").map(r=>r.id),
     dispatchUsed(root,since){
       return Number(one("SELECT count(*) AS n FROM bot_events WHERE type IN ('dispatch.start','dispatch.route') AND created>=? AND json_valid(data) AND json_extract(data,'$.charge')=1 AND json_extract(data,'$.root')=?",since,root).n)

@@ -614,3 +614,12 @@ form.bot-memo{background:#fafbfd}
 .bot-crew-worker header span,.bot-crew>header span{padding:1px 7px;border-radius:999px;background:#eceef6;color:#4a5368;font-size:11px;font-weight:600}
 .bot-page .bot-crew-summary{padding:10px 12px!important;border-radius:8px!important;background:#f3f4fb!important;font-size:13px}
 .bot-page .bot-crew-review,.bot-page .bot-crew-question{color:#7a5410}
+.bot-crew-changes{display:grid;gap:6px;min-width:0;padding:10px 12px;border:1px solid #cfd3f2;border-radius:8px;background:white}
+.bot-crew-changes[data-crew-changes=interrupted]{border-color:#e3a9a1}
+.bot-crew-files{display:grid;gap:2px;margin:0;padding:0;list-style:none;overflow-wrap:anywhere}
+.bot-crew-diff{min-width:0}
+.bot-crew-diff>summary{cursor:pointer;overflow-wrap:anywhere}
+.bot-crew-diff pre{max-height:420px;margin:4px 0;padding:8px;overflow:auto;border-radius:6px;background:#f8f9fc;font-size:12px;white-space:pre}
+.bot-crew-diff .add{color:#166534;background:#e9f8ee}
+.bot-crew-diff .del{color:#a12622;background:#fdecea}
+.bot-crew-diff .hunk{color:var(--muted)}
