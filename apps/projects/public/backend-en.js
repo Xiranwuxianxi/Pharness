@@ -2,6 +2,21 @@
 // Exact matches are checked before pattern rules.
 
 export const BACKEND_EN = {
+  '永久授权的条目必须是数组': 'The permanent permission entries must be an array.',
+  '永久授权的条目必须是字符串': 'Each permanent permission entry must be a string.',
+  '永久授权的条目过长': 'A permanent permission entry is too long.',
+  '永久授权的条目不能换行': 'A permanent permission entry cannot contain line breaks.',
+  '永久授权的条目过多': 'There are too many permanent permission entries.',
+  '永久授权文件不是合法的 JSON': 'The permanent permission file is not valid JSON.',
+  '永久授权文件的格式不正确': 'The permanent permission file has the wrong shape.',
+  '永久授权文件的版本不支持': 'This permanent permission file version is not supported.',
+  '不支持的授权类型': 'This kind of permission is not supported.',
+  '永久授权的条目不正确': 'The permanent permission entry is invalid.',
+  '永久授权文件不是普通文件': 'The permanent permission file is not a regular file.',
+  '永久授权文件过大': 'The permanent permission file is too large.',
+  '永久授权文件读不出来': 'The permanent permission file could not be read.',
+  '还没有选定文件夹，不能保存永久授权': 'No folder is selected yet, so a permanent permission cannot be saved.',
+  '授权目录不是普通文件夹': 'The permission directory is not a regular folder.',
   '指定的模型不可用：它可能已停用、已移入废弃区或已被移除。': 'The chosen model is unavailable: it may be disabled, retired or removed.',
   '群聊成员类型不正确': 'The group member type is invalid.',
   '群聊成员列表不正确': 'The group member list is invalid.',

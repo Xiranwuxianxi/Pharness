@@ -28,6 +28,7 @@ import {capabilityCard} from './capabilities.mjs'
 import {canDispatch,canRunUnattended,canWrite,readAccess,resolvePolicy} from './access.mjs'
 import {workCopies} from './workcopy.mjs'
 import {createReadTools} from './harness/tools.mjs'
+import {PERM_CAPS,grant,permits,readPermissions,revoke,writePermissions} from './permissions.mjs'
 import {todoProgress} from './harness/todo.mjs'
 import {classify,isVerifyCommand,runCommand,formatResult} from './harness/shell.mjs'
 import {listSkills,readSkill,skillRoots} from './skills.mjs'
@@ -626,6 +627,11 @@ export function service(initial,file=storagePath(),options={}){
  }
  // ===== 任务清单、技能、共享记忆、命令与 MCP：宿主策略放行时才把这些工具交给模型 =====
  // 命令的批准项只放在内存里：命令行与输出都不入库，界面要显示的参数从待批准项取。
+ const parsePermissionsFor=(perms,cap)=>{
+  const next={version:1,allow:{...perms.allow}}
+  for(const c of PERM_CAPS)next.allow[c]=c===cap?[]:[...(perms.allow?.[c]??[])]
+  return next
+ }
  const commandAsks=new Map()
  const commandTrust=new Map()
  const mcpClients=new Map()
@@ -647,18 +653,23 @@ export function service(initial,file=storagePath(),options={}){
     async approve(argv,{signal}={}){
      const verdict=classify(argv)
      if(verdict.decision==='deny')return 'deny'
+     // 永久授权写在选定文件夹的 .pharness/permissions.json 里，可随时查看和撤销；策略禁止仍然优先。
+     const saved=readPermissions(root)
+     if(permits(saved.permissions,'command',verdict.key))return 'allow'
      if(verdict.decision==='allow'&&(mode==='auto'||commandTrust.get(chat)?.has(verdict.key)))return 'allow'
      let settle,timer,decision='expired'
      const answer=new Promise(resolve=>{settle=resolve;timer=setTimeout(()=>resolve('expired'),options.commandAskMs??120000)})
      const withdraw=()=>settle('withdrawn')
      signal?.addEventListener('abort',withdraw,{once:true})
-     commandAsks.set(run,{chat,argv:[...argv],program:verdict.program,key:verdict.key,settle})
+     commandAsks.set(run,{chat,root,argv:[...argv],program:verdict.program,key:verdict.key,settle})
      emit('command_request',{program:verdict.program,level:verdict.decision})
      try{
       decision=await answer
       if(decision==='allow_always'){
        if(!commandTrust.has(chat))commandTrust.set(chat,new Set())
        commandTrust.get(chat).add(verdict.key)
+       // 写不进文件夹就退回「本对话内记住」，不假装已经永久生效。
+       try{writePermissions(root,grant(saved.permissions,'command',verdict.key))}catch{}
        return 'allow'
       }
       return decision==='allow'?'allow':decision==='expired'?'expired':'deny'
@@ -2630,7 +2641,27 @@ export function service(initial,file=storagePath(),options={}){
      return {text:JSON.stringify(caseFromRun(run,store.runs.events(run.id)),null,1)}
    }
    if(['editsDiff','editsApply','editsUndo','editsDiscard'].includes(a.op))return editsOp(a)
-   if(a.op==='commandDecision'){
+   // 项目目录里的永久授权：查看、单项撤销、整类清空、单项授予（等同于用户自己改那个文件）。
+  if(['permissionGet','permissionGrant','permissionRevoke','permissionClear'].includes(a.op)){
+    const chat=Number.isSafeInteger(a.chat)?a.chat:null
+    if(chat==null)throw Error('对话不存在或已切换')
+    const access=store.access(a.project??null,chat)
+    if(access.decision!=='allow'||!access.dir)throw Error('还没有选定文件夹，不能保存永久授权')
+    const saved=readPermissions(access.dir)
+    if(a.op==='permissionGet')return {dir:access.dir,path:saved.path,caps:PERM_CAPS,allow:saved.permissions.allow,error:saved.error??null}
+    if(!PERM_CAPS.includes(a.cap))throw Error('不支持的授权类型')
+    // 撤销要同时清掉内存里的「本对话记住」，否则文件撤了、当前对话还在放行。
+    if(a.op==='permissionClear'){
+      commandTrust.clear()
+      const wrote=writePermissions(access.dir,parsePermissionsFor(saved.permissions,a.cap))
+      return {path:wrote.path,allow:wrote.permissions.allow}
+    }
+    const next=a.op==='permissionGrant'?grant(saved.permissions,a.cap,a.key):revoke(saved.permissions,a.cap,a.key)
+    if(a.op==='permissionRevoke')for(const set of commandTrust.values())set.delete(String(a.key??'').trim())
+    const wrote=writePermissions(access.dir,next)
+    return {path:wrote.path,allow:wrote.permissions.allow}
+  }
+  if(a.op==='commandDecision'){
      const ask=commandAsks.get(a.run)
      if(!ask||ask.chat!==a.chat||typeof a.allow!=='boolean')throw Error('这条命令已不在等待批准')
      ask.settle(a.allow?(a.always===true?'allow_always':'allow'):'deny')
