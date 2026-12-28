@@ -49,10 +49,19 @@ const intFlag=(flags,name)=>{
   return n
 }
 
-function makeAsker(interactive,write){
-  if(!interactive)return async question=>{write(question+' (not a terminal: denied)\n');return false}
-  const rl=createInterface({input:process.stdin,output:process.stderr})
-  return question=>new Promise(done=>rl.question(question,answer=>{rl.close();done(/^y(es)?$/i.test(String(answer).trim()))}))
+// 批准可以连续问多次：readline 只建一次，用完由调用方关闭；输入已关闭时直接拒绝，不抛错。
+export function makeAsker(interactive,write,{input=process.stdin,output=process.stderr}={}){
+  const deny=async question=>{write(question+' (not a terminal: denied)\n');return false}
+  if(!interactive)return Object.assign(deny,{close(){}})
+  const rl=createInterface({input,output})
+  let closed=false
+  rl.on('close',()=>{closed=true})
+  const ask=question=>new Promise(done=>{
+    if(closed){write(question+' (input closed: denied)\n');done(false);return}
+    rl.question(question,answer=>done(/^y(es)?$/i.test(String(answer).trim())))
+  })
+  ask.close=()=>{try{rl.close()}catch{}}
+  return ask
 }
 
 async function waitForAnswer(api,{project,chat,timeoutMs,ask}){
@@ -100,7 +109,7 @@ export async function runCli(argv,{api,stdout=process.stdout,stderr=process.stde
       standaloneChats:(st.standaloneChats??[]).length,
       modelConnections:Array.isArray(info?.connections)?info.connections.length:0,
       models:Array.isArray(info?.models)?info.models.length:0,
-      retiredConnections:Array.isArray(info?.retired)?info.retired.length:0,
+      retiredConnections:Array.isArray(info?.connections)?info.connections.filter(c=>c?.retired).length:0,
       tools:st.settings?.tools??{},
       webSearch:st.settings?.webSearch===true
     }
@@ -134,7 +143,9 @@ export async function runCli(argv,{api,stdout=process.stdout,stderr=process.stde
     const agent=typeof flags.agent==='string'?flags.agent:'api-auto'
     const timeoutMs=(intFlag(flags,'timeout')??600)*1000
     await api.handle({op:'ask',project,chat,agent,text})
-    const st=await waitForAnswer(api,{project,chat,timeoutMs,ask:makeAsker(interactive,s=>stderr.write(s))})
+    const asker=makeAsker(interactive,s=>stderr.write(s))
+    let st
+    try{st=await waitForAnswer(api,{project,chat,timeoutMs,ask:asker})}finally{asker.close()}
     const last=[...st.messages].reverse().find(m=>m.role!=='user'&&m.role!=='pending')
     const body=last?.body??''
     if(last?.role==='error')return fail(body||'the run failed')

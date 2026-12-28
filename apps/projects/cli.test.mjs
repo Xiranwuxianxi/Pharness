@@ -9,7 +9,7 @@ import {fileURLToPath} from 'node:url'
 import {existsSync} from 'node:fs'
 import {service} from './service.mjs'
 import {memoryBox} from './store.mjs'
-import {runCli} from './cli.mjs'
+import {runCli,makeAsker} from './cli.mjs'
 import {permits,readPermissions} from './permissions.mjs'
 
 const call=(id,name,args)=>({id,type:'function',function:{name,arguments:JSON.stringify(args)}})
@@ -146,4 +146,31 @@ test('参数解析：--json 不吞掉后面的正文，用法错误返回 2',asy
   assert.equal((await f.run(['chats','--project','0'])).code,2)
   assert.equal((await f.run(['nope'])).code,2)
   assert.equal((await f.run(['ask','--chat',String(chat)])).code,2)
+})
+
+test('交互式批准可以连续问多次：同一个 readline 不会在第二次报错',async()=>{
+  const {PassThrough}=await import('node:stream')
+  const input=new PassThrough(),output=new PassThrough(),lines=[]
+  output.on('data',d=>lines.push(String(d)))
+  const ask=makeAsker(true,()=>{},{input,output})
+  const first=ask('one? ');input.write('y\n');assert.equal(await first,true)
+  const second=ask('two? ');input.write('n\n');assert.equal(await second,false)
+  const third=ask('three? ');input.write('yes\n');assert.equal(await third,true)
+  ask.close()
+  // 输入关闭之后不再抛错，直接拒绝。
+  assert.equal(await ask('four? '),false)
+})
+
+test('status 统计废弃连接：废弃信息挂在连接对象上',async()=>{
+  let out=''
+  const api={handle:async({op})=>{
+    if(op==='state')return {projects:[],standaloneChats:[],settings:{tools:{},webSearch:false}}
+    if(op==='modelInfo')return {connections:[{id:1,retired:null},{id:2,retired:{reason:'key'}},{id:3,retired:{reason:'quota'}}],models:[{id:1}]}
+    throw new Error('unexpected op '+op)
+  }}
+  const code=await runCli(['status','--json'],{api,stdout:{write:s=>{out+=s}},stderr:{write(){}},interactive:false,dbPath:'x'})
+  assert.equal(code,0)
+  const view=JSON.parse(out)
+  assert.equal(view.modelConnections,3)
+  assert.equal(view.retiredConnections,2)
 })
