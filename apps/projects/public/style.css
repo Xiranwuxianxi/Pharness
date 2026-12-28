@@ -693,3 +693,21 @@ form.bot-memo{background:#fafbfd}
 .bot-back{display:flex;align-items:center;gap:12px;padding-bottom:8px;border-bottom:1px solid var(--line,#d9dce5)}
 
 .msg.note{align-self:center;justify-self:center;background:none;padding:0;margin:2px auto;opacity:.6;text-align:center}
+
+/* 群聊面板：出现在对话里，不是独立页面 */
+.gp{border:1px solid var(--line,#2a2f3a);border-radius:10px;padding:10px 12px;margin:8px 0;background:var(--panel,#141821)}
+.gp-head{display:flex;gap:12px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap}
+.gp-title strong{font-size:14px}
+.gp-topic{font-size:12px;opacity:.75;margin-top:2px;white-space:pre-wrap}
+.gp-members{display:flex;gap:8px;flex-wrap:wrap}
+.gp-member{display:inline-flex;align-items:center;gap:4px;font-size:12px;opacity:.85}
+.gav{display:inline-flex;width:20px;height:20px;border-radius:50%;align-items:center;justify-content:center;
+ background:color-mix(in srgb,var(--gav,#64748b) 22%,transparent);color:var(--gav,#64748b);font-size:11px;flex:none}
+.gav svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.gp-log{margin:10px 0;display:flex;flex-direction:column;gap:8px;max-height:320px;overflow:auto}
+.gp-msg{display:flex;gap:8px;align-items:flex-start}
+.gp-msg.own{opacity:.85}
+.gp-name{font-size:12px;opacity:.7}
+.gp-body{font-size:13px;white-space:pre-wrap;word-break:break-word}
+.gp-actions{display:flex;gap:8px;flex-wrap:wrap}
+.gp-actions input{flex:1;min-width:160px}

@@ -870,8 +870,60 @@ export function thread(st=state,embedded=false,dock=''){
  // v0.21 M2b：短对话（<= 上限）输出与旧 messages(st) 逐字一致；长对话只渲染尾部窗口并在顶部带「加载更早」。
  const logHtml=(st.messages||[]).length<=CHAT_RENDER_LIMIT?messages(st):windowedLogHtml(st)
  return '<div class="thread'+(bot?' bot-thread':'')+'">'+(embedded?'':head)+'<div id="log" role="log">'+logHtml+'</div><div class="to-bottom"><button type="button" id="to-bottom" data-go="toBottom" hidden title="'+escape(t('chat.toBottom'))+'" aria-label="'+escape(t('chat.toBottom'))+'">'+icon('down')+'</button></div>'+
- dock+(th.archived?'':('<div class="compose"><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="message-queue" aria-live="polite"></div><header>'+chip+picker+(modelId==='api-auto'?webChipHtml(st):'')+btn('optimize','','wand','icon-only','',t('chat.optimizeHint'))+'<small id="saving"></small>'+(ctxOpen||st.summary||st.context?.status?.shouldWarn||st.context?.status?.overBudget?contextPanelHtml(st,ctxOpen):'')+btn('save',t('chat.ask'),'send','primary')+'</header></div>'))+'</div>'
+ dock+'<div id="group-panels">'+groupPanelsHtml()+'</div>'+(th.archived?'':('<div class="compose"><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="message-queue" aria-live="polite"></div><header>'+chip+picker+(modelId==='api-auto'?webChipHtml(st):'')+btn('optimize','','wand','icon-only','',t('chat.optimizeHint'))+'<small id="saving"></small>'+(ctxOpen||st.summary||st.context?.status?.shouldWarn||st.context?.status?.overBudget?contextPanelHtml(st,ctxOpen):'')+btn('save',t('chat.ask'),'send','primary')+'</header></div>'))+'</div>'
 }
+// ===== 群聊面板：主 agent 建群后直接出现在对话里，桌面定时取新发言 =====
+const groupUi={list:[],views:new Map(),avatars:[],chat:null,timer:null}
+const GROUP_POLL_MS=4000
+async function groupLoad(){
+ const chat=state.thread?.id
+ if(chat==null){groupUi.list=[];groupUi.views=new Map();return}
+ if(!groupUi.avatars.length){const r=await rpc({op:'groupRoster'}).catch(()=>null);groupUi.avatars=r?.avatars||[]}
+ const list=await rpc(payload('groupList')).catch(()=>[])
+ groupUi.list=Array.isArray(list)?list:[]
+ const views=new Map()
+ for(const g of groupUi.list)views.set(g.id,await rpc(payload('groupGet',{group:g.id})).catch(()=>null))
+ groupUi.views=views
+}
+function groupPaint(){const host=document.querySelector('#group-panels');if(host)host.innerHTML=groupPanelsHtml()}
+function groupAvatarHtml(avatar,name){
+ const a=groupUi.avatars.find(x=>x.id===avatar)
+ if(!a)return '<span class="gav">'+escape(String(name||'?').slice(0,1))+'</span>'
+ return '<span class="gav" style="--gav:'+escape(a.color)+'" title="'+escape(a.label)+'"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+escape(a.path)+'"/></svg></span>'
+}
+function groupPanelHtml(g,view){
+ if(!g)return ''
+ const members=view?.members||[],log=view?.messages||[],open=g.status==='open'
+ const head='<header class="gp-head"><div class="gp-title"><strong>'+escape(g.title)+'</strong><div class="gp-topic">'+escape(g.topic||'')+'</div></div>'+
+  '<div class="gp-members">'+members.map(m=>'<span class="gp-member">'+groupAvatarHtml(m.avatar,m.name)+escape(m.name)+'</span>').join('')+'</div></header>'
+ const body='<div class="gp-log">'+log.map(m=>'<div class="gp-msg'+(m.speaker==='owner'?' own':'')+'">'+groupAvatarHtml(m.avatar,m.name)+
+  '<div><div class="gp-name">'+escape(m.name||m.speaker)+'</div><div class="gp-body">'+escape(m.body)+'</div></div></div>').join('')+'</div>'
+ const act=open?'<div class="gp-actions"><input id="group-say-'+g.id+'" maxlength="20000" placeholder="'+escape(t('group.sayPlaceholder'))+'">'+
+  '<button type="button" data-go="groupSay" data-id="'+g.id+'">'+escape(t('group.say'))+'</button>'+
+  '<button type="button" data-go="groupNext" data-id="'+g.id+'">'+escape(t('group.next'))+'</button>'+
+  '<button type="button" data-go="groupClose" data-id="'+g.id+'">'+escape(t('group.close'))+'</button></div>':''
+ return '<section class="gp" data-group="'+g.id+'">'+head+body+act+'</section>'
+}
+function groupPanelsHtml(){
+ const chat=state.thread?.id
+ if(chat==null)return ''
+ if(groupUi.chat!==chat){groupUi.chat=chat;groupUi.list=[];groupUi.views=new Map();groupLoad().then(groupPaint).catch(()=>{})}
+ if(!groupUi.timer)groupUi.timer=setInterval(()=>{if(!document.hidden&&state.thread?.id!=null)groupLoad().then(groupPaint).catch(()=>{})},GROUP_POLL_MS)
+ return groupUi.list.map(g=>groupPanelHtml(g,groupUi.views.get(g.id))).join('')
+}
+async function groupAction(action,id){
+ const g=Number(id)
+ if(action==='groupSay'){
+  const box=document.querySelector('#group-say-'+g)
+  const text=String(box?.value??'').trim()
+  if(!text)return
+  await rpc(payload('groupSay',{group:g,body:text}))
+  if(box)box.value=''
+ }else if(action==='groupNext')await rpc(payload('groupTurn',{group:g}))
+ else if(action==='groupClose')await rpc(payload('groupClose',{group:g}))
+ await groupLoad();groupPaint()
+}
+
 // 「本轮上下文」：发送按钮旁的小圆环（<summary>），点击展开靠近输入框的浮层（.ctx-body）。
 // 圆环颜色三档：正常 ctx-ok（蓝）、status.shouldWarn 时 ctx-mid（琥珀）、overBudget 或用量比 ≥ 0.9 时 ctx-high（红）。
 // 用量文字不常驻，只放在圆环 title/aria-label 和展开后的面板首行。摘要与消息都按不可信文本转义。
@@ -4871,6 +4923,7 @@ async function applyFolder(path){
 }
 const folderChoices=()=>moveFolders(state).filter(x=>folderKey(x.path)!==folderKey(folderState(state).dir))
 async function perform(action,id){
+ if(action.startsWith('group'))return groupAction(action,id)
  const urgent=['desktopStop','desktopResume','desktopConfirmAllow','desktopConfirmDeny','desktopConfirmClose'].includes(action)
  if(!urgent){
   if(busy&&action!=='close')return tell(t('common.saving'))

@@ -186,7 +186,7 @@ The browser edition uses `server.mjs` and local HTTP. It shares the database and
 ## Features Overview
 
 <details>
-<summary><strong>All 12 modules and their capabilities</strong></summary>
+<summary><strong>All 13 modules and their capabilities</strong></summary>
 
 | Module | Capabilities |
 | --- | --- |
@@ -195,6 +195,7 @@ The browser edition uses `server.mjs` and local HTTP. It shares the database and
 | **Folder Access (v0.9)** | Controls whether local folders are passed to local assistants: 3 global levels (Full Access / Ask Each Chat / No Access) and 4 project levels (Follow global / Allow directly / Ask per conversation / Do not provide folder), with per `(chat, folder)` grants and instant revocation. |
 | **Conversations** | Create, save, full-text search, branch, rename, pin, archive, and export to Markdown / JSON; independent draft persistence; background replies never cross-talk when switching projects or chats. |
 | **Prompt Optimization (v0.10)** | Available next to the composer. Edits prompts only without running tasks, writing to chat history, or dispatching local assistants; supports One-click optimize and Ask clarifying questions first, with Bing RSS factual checks when needed. |
+| **Group Chat (v0.35)** | Let several models and local assistants discuss visibly inside a conversation: members have names and avatars, the host moderates by default and a member can be chosen instead, messages persist and the desktop refreshes live; group speaking is read-only. |
 | **Model Routing** | OpenAI-compatible `/models` and `/chat/completions`; import once to auto-discover and persist locally; multi-provider support with provider-scoped duplicate names; manual add/edit/enable/disable/delete, refresh reconciliation, expiry cleanup, and delisted removal; task-tiered auto-selection with token usage and latency display. |
 | **Local Assistants** | Inspect discovered entries via `npm run agents`; desktop app confirms before sending; Node.js adapters support multiple local CLI assistants (auto-discovered via `PATH` or overridden via `PHARNESS_DSH` / `PHARNESS_OPENCODE`); read-only text fallback for Pi without ACP. |
 | **Personal Knowledge Base** | Collect from any message via "Save to Knowledge", or create new excerpts and paste images (with local OCR); review text, category, source, and verification evidence before writing to `Pharness/<Topic>/` under the local notes folder. |
@@ -441,6 +442,7 @@ The protection boundary is the current OS user account; other software running u
 - **Coordinate clicks** use `expect` verification, which is capped by the depth-6 / 1000-node UI tree limit (use element `ref` for deeper controls) and is not yet implemented on macOS.
 - **Physical desktop testing is still pending for Linux and macOS.** Linux X11 passed CI smoke tests under Xvfb + openbox. macOS passed offline simulations and read-only CI checks for error handling. Verify on target hardware with `scripts/desktop-check.mjs` and `scripts/desktop-smoke.mjs`.
 - Desktop installers are currently unsigned and not notarized (Windows SmartScreen and macOS Gatekeeper may warn or block). Linux automatic exit-updates apply to AppImage with `APPIMAGE` set only; `.deb` users update manually from GitHub Releases.
+- **Group chat (v0.35)** is live, but members are limited to enabled models and local assistant seats; arbitrary CLI agents, remote agents and self-built callable agents are not wired yet, group turns have no dedicated run ledger, and the formal desktop build was not rebuilt with this round.
 - General Cordis host integration, and general-purpose MCP client support remain in design. Multi-assistant work is limited to workers the user approves, and file changes need the user to merge them.
 - **Automatic session compaction** is live: when tokens get tight, the oldest run of messages is folded into the summary while the newest messages and the current input stay verbatim; it can be turned off. **Command execution, task checklists, Skills, MCP, shared memory and image input currently have backend foundations and service wiring only, with no UI**; command execution is off by default and never runs unattended; images are stored and retrieved but not yet sent to a model; there is no edit-then-run loop.
 
