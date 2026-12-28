@@ -547,3 +547,12 @@ pharness permissions grant|revoke <cap> <key> --chat <id>
 - Exit codes: 0 success, 1 run failure, 2 usage error or unknown command.
 - Runs started from a terminal are attended; pipes and scripts deny every approval.
 - `--db <path>` or `PHARNESS_DB` selects the database.
+
+## Connectors
+
+The icon at the bottom of the sidebar opens a small, separate connectors panel that lists common software from China and abroad with its real connection status.
+
+- Built-in capabilities (search, open page, files, command, memory, Skills, group chat) are verified.
+- Local MCP programs can be configured and enabled in one click; Pharness never downloads or installs packages on its own.
+- Software that needs a remote connector (HTTP/SSE or OAuth) honestly shows "needs a remote connector"; that base does not exist yet.
+- Software with no official interface (personal WeChat, Meituan, 12306, Taobao, ...) is listed as something Pharness will not connect to.

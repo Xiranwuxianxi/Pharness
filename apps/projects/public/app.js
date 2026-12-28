@@ -872,6 +872,92 @@ export function thread(st=state,embedded=false,dock=''){
  return '<div class="thread'+(bot?' bot-thread':'')+'">'+(embedded?'':head)+'<div id="log" role="log">'+logHtml+'</div><div class="to-bottom"><button type="button" id="to-bottom" data-go="toBottom" hidden title="'+escape(t('chat.toBottom'))+'" aria-label="'+escape(t('chat.toBottom'))+'">'+icon('down')+'</button></div>'+
  dock+'<div id="group-panels">'+groupPanelsHtml()+'</div>'+(th.archived?'':('<div class="compose"><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="message-queue" aria-live="polite"></div><header>'+chip+picker+(modelId==='api-auto'?webChipHtml(st):'')+btn('optimize','','wand','icon-only','',t('chat.optimizeHint'))+'<small id="saving"></small>'+(ctxOpen||st.summary||st.context?.status?.shouldWarn||st.context?.status?.overBudget?contextPanelHtml(st,ctxOpen):'')+btn('save',t('chat.ask'),'send','primary')+'</header></div>'))+'</div>'
 }
+// ===== 连接器面板：侧栏一个小入口，点开才展开；目录来自服务层，安装只写本机配置 =====
+const connUi={catalog:null,installed:{},q:''}
+function connText(entry,suffix){
+ const k='conn.'+entry.slug+'.'+suffix
+ const v=t(k)
+ return v===k?String(entry[suffix==='name'?'name':'summary']??''):v
+}
+function connState(entry){
+ if(entry.transport==='builtin')return 'builtin'
+ const inst=connUi.installed[entry.slug]
+ if(inst)return inst.enabled?'installed':'off'
+ if(entry.transport==='stdio')return 'available'
+ return entry.transport==='remote'?'remote':'none'
+}
+function connBtn(action,slug,label,cls=''){
+ return '<button type="button" class="cn-btn '+cls+'" data-conn="'+action+'" data-slug="'+escape(slug)+'">'+escape(label)+'</button>'
+}
+function connCardHtml(entry){
+ const state=connState(entry)
+ const name=connText(entry,'name')
+ let actions=''
+ if(entry.transport==='stdio'){
+  const inst=connUi.installed[entry.slug]
+  if(!inst)actions=connBtn('install',entry.slug,t('conn.btn.install'),'primary')
+  else actions=connBtn('secret',entry.slug,t('conn.btn.secret'))+connBtn(inst.enabled?'disable':'enable',entry.slug,t(inst.enabled?'conn.btn.disable':'conn.btn.enable'))+connBtn('remove',entry.slug,t('conn.btn.remove'),'danger')
+ }
+ const warn=entry.transport==='stdio'&&!entry.verified?'<small class="cn-warn">'+escape(t('conn.unverified'))+'</small>':''
+ return '<article class="cn-card" data-state="'+state+'"><header><span class="cn-avatar">'+escape(name.slice(0,1))+'</span>'+
+  '<div class="cn-head"><h4>'+escape(name)+'</h4><span class="cn-badge cn-'+entry.vendor+'">'+escape(t('conn.vendor.'+entry.vendor))+'</span></div></header>'+
+  '<p>'+escape(connText(entry,'summary'))+'</p>'+warn+
+  '<footer><span class="cn-state">'+escape(t('conn.state.'+state))+'</span><span class="cn-actions">'+actions+'</span></footer></article>'
+}
+function connPanelHtml(){
+ const list=connUi.catalog?.connectors||[]
+ const q=connUi.q.trim().toLowerCase()
+ const match=e=>!q||e.slug.includes(q)||e.name.toLowerCase().includes(q)||connText(e,'name').toLowerCase().includes(q)||connText(e,'summary').toLowerCase().includes(q)
+ let html=''
+ for(const cat of connUi.catalog?.categories||[]){
+  const rows=list.filter(e=>e.category===cat&&match(e))
+  if(!rows.length)continue
+  html+='<section class="cn-group"><h3>'+escape(t('conn.cat.'+cat))+'</h3><div class="cn-grid">'+rows.map(connCardHtml).join('')+'</div></section>'
+ }
+ return html||'<p class="cn-empty">'+escape(t('conn.empty'))+'</p>'
+}
+function connPaint(){
+ const body=$('conn-body')
+ if(body)body.innerHTML=connPanelHtml()
+ const count=$('conn-count')
+ if(count)count.textContent=String((connUi.catalog?.connectors||[]).length)
+}
+async function connLoad(){
+ const [catalog,list]=await Promise.all([rpc({op:'connectorCatalog'}),rpc({op:'connectorList'})])
+ connUi.catalog=catalog
+ connUi.installed=list.installed||{}
+}
+async function openConnectors(){
+ const d=$('connector-dialog')
+ if(!d)return
+ if(d.open){d.close();return}
+ d.innerHTML='<header><h2>'+escape(t('conn.title'))+'</h2><button type="button" id="conn-close" title="'+escape(t('conn.close'))+'" aria-label="'+escape(t('conn.close'))+'">'+icon('close')+'</button></header>'+
+  '<div class="cn-tools"><input id="conn-q" type="search" maxlength="60" placeholder="'+escape(t('conn.search'))+'" aria-label="'+escape(t('conn.search'))+'"><span id="conn-count" class="cn-count"></span></div>'+
+  '<div id="conn-body" class="cn-body"></div><small class="cn-note">'+escape(t('conn.note'))+'</small>'
+ d.showModal()
+ $('conn-close').onclick=()=>d.close()
+ $('conn-q').oninput=e=>{connUi.q=e.target.value||'';connPaint()}
+ d.onclick=async e=>{
+  const b=e.target.closest('[data-conn]')
+  if(!b)return
+  const slug=b.dataset.slug,action=b.dataset.conn
+  try{
+   if(action==='install'||action==='secret'){
+    const entry=(connUi.catalog?.connectors||[]).find(c=>c.slug===slug)
+    modal(t('conn.secret.title'),'<label>'+escape(t('conn.secret.field'))+'<input name="token" type="password" autocomplete="off" maxlength="4000"></label>'+
+     '<small>'+escape(t('conn.secret.note'))+'</small><small>'+escape(connText(entry,'name'))+' · '+escape(entry.tokenEnv||'')+'</small>',
+     async v=>{await rpc({op:action==='install'?'connectorInstall':'connectorSecret',slug,token:String(v.token||'')});await connLoad();connPaint()},
+     t('conn.btn.install'))
+    return
+   }
+   if(action==='enable'||action==='disable')await rpc({op:'connectorToggle',slug,enabled:action==='enable'})
+   else if(action==='remove')await rpc({op:'connectorRemove',slug})
+   await connLoad();connPaint()
+  }catch(err){tell(String(err?.message??err))}
+ }
+ try{await connLoad();connPaint()}catch(e){$('conn-body').innerHTML='<p class="cn-empty">'+escape(String(e?.message??e))+'</p>'}
+}
+
 // ===== 群聊面板：主 agent 建群后直接出现在对话里，桌面定时取新发言 =====
 const groupUi={list:[],views:new Map(),avatars:[],chat:null,timer:null}
 const GROUP_POLL_MS=4000
@@ -4056,7 +4142,7 @@ function dismissDesktopConfirm(){
  $('desktop-confirm').close()
  showDesktopConfirm()
 }
-export function anyDialogOpen(){return ['dialog','settings','optimize-dialog','desktop-confirm','confirm-dialog','desktop-onboard','summary-dialog','backup-dialog','backup-result','bot-overview','bot-edit','bot-runs','chat-search','lang-choice'].some(id=>$(id)?.open)}
+export function anyDialogOpen(){return ['dialog','settings','connector-dialog','optimize-dialog','desktop-confirm','confirm-dialog','desktop-onboard','summary-dialog','backup-dialog','backup-result','bot-overview','bot-edit','bot-runs','chat-search','lang-choice'].some(id=>$(id)?.open)}
 let langPromptShown=false
 export function langChoiceHtml(selected){
  const lang=selected==='zh'?'zh':'en'
@@ -4278,6 +4364,11 @@ export function settingsButtonHtml(){
  const label=escape(t('nav.settings'))
  return '<button type="button" data-go="settings" class="settings-gear" aria-haspopup="dialog" title="'+label+'" aria-label="'+label+'">'+icon('gear')+'</button>'
 }
+// 连接器入口：侧栏底部一个图标按钮，点开才展开面板，平时不占地方。
+function connectorsButtonHtml(){
+ const label=escape(t('conn.title'))
+ return '<button type="button" data-go="connectors" class="settings-gear" aria-haspopup="dialog" title="'+label+'" aria-label="'+label+'">'+icon('team')+'</button>'
+}
 // 只渲染对话列表本身；新建与搜索入口在侧栏的 historyToolsHtml 工具行。
 export function historyHtml({chats,thread}){
  return '<div class="history">'+(chats.map(c=>'<button data-go="open" data-id="'+c.id+'" class="'+(thread?.id===c.id?'on':'')+'"><span>'+escape((c.pin?'★ ':'')+c.title)+'</span><small>'+fmt(c.updated)+'</small></button>').join('')||'<small>'+escape(t('nav.noMatchingRecords'))+'</small>')+'</div>'
@@ -4311,7 +4402,7 @@ export function sidebarHtml(st=state,sec=section,md=mode,bots=botUi.bots){
 }
 // 整个侧栏：导航与列表 + 左下角设置齿轮与本地工作区标识（知识库视图也保留齿轮）。
 function asideHtml(){
- return sidebarHtml()+'<div class="bottom">'+settingsButtonHtml()+'</div>'
+ return sidebarHtml()+'<div class="bottom">'+connectorsButtonHtml()+settingsButtonHtml()+'</div>'
 }
 function render(keepSearch=false){
  closeMsgMenu()
@@ -4964,6 +5055,7 @@ async function perform(action,id){
    if(section==='conversations'&&solo())break
    await switchScope('standalone',undefined,'conversations');break
  case 'projects':await switchScope('project',state.current?.id,'projects');break
+ case 'connectors':await openConnectors();break
  case 'settings':openSettings();break
  case 'agents':openSettings('models');break
  case 'pickAgent':selected=String(id);try{localStorage.setItem('assistant',selected)}catch{}refreshPicker();$('draft')?.focus();break

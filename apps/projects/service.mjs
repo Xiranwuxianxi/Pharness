@@ -7,6 +7,7 @@ import {optimizePrompt} from './prompt-optimizer.mjs'
 import {webSearch} from './websearch.mjs'
 import {openStore,storagePath,secretBox,memoryBox,dispatchHash} from './store.mjs'
 import {AVATARS,memberKey,moderatorPrompt,speakerPrompt,parseModerator,nextByRoundRobin,normalizeBody} from './group.mjs'
+import {CONNECTORS,CONNECTOR_CATEGORIES,CONNECTOR_NAME_PREFIX,connectorBySlug,connectorName,installPlan,normalizeSlug} from './connectors.mjs'
 import {ask,discover,memberFacts,seatMembers,quotaPeers,withQuota,taskPackagePrompt,WRITE_TIMEOUT_MS} from './cast.mjs'
 import {desktop} from './desktop.mjs'
 import {checkChanges,takeSnapshot,evidenceHead,normalizePaths} from './evidence.mjs'
@@ -2694,7 +2695,44 @@ export function service(initial,file=storagePath(),options={}){
      if(a.enabled!==true){mcpClients.get(name)?.client?.close?.();mcpClients.delete(name)}
      return store.call({op:'mcpServers'})
    }
-   if(a.op==='mcpRefresh'){
+   // ===== 连接器：目录由服务层给出；安装只是写一条 MCP 配置，从不自动下载或安装任何包 =====
+  if(a.op==='connectorCatalog')return {categories:CONNECTOR_CATEGORIES,connectors:CONNECTORS}
+  if(a.op==='connectorList'){
+    const installed={}
+    for(const row of store.call({op:'mcpServers'})){
+      if(!row.name.startsWith(CONNECTOR_NAME_PREFIX))continue
+      installed[row.name.slice(CONNECTOR_NAME_PREFIX.length)]={enabled:row.enabled,hasSecret:row.hasEnv}
+    }
+    return {installed}
+  }
+  if(a.op==='connectorInstall'||a.op==='connectorSecret'){
+    const slug=normalizeSlug(a.slug)
+    const plan=installPlan(connectorBySlug(slug),{token:a.token})
+    if(a.op==='connectorSecret'&&!String(a.token??''))throw Error('请先填写密钥')
+    // 没填密钥就写空串：沿用已保存的密钥，重复安装不会把密钥洗掉。
+    const env=Object.keys(plan.env).length?await secrets.seal(JSON.stringify(plan.env)):''
+    const saved=store.call({op:'mcpServers'}).find(s=>s.name===plan.name)
+    const enabled=a.op==='connectorInstall'?true:(saved?.enabled??true)
+    await store.call({op:'mcpSave',name:plan.name,command:plan.command,args:plan.args,env,enabled})
+    mcpClients.get(plan.name)?.client?.close?.();mcpClients.delete(plan.name)
+    return {slug,installed:{enabled:!!enabled,hasSecret:Object.keys(plan.env).length>0||!!saved?.hasEnv}}
+  }
+  if(a.op==='connectorToggle'){
+    const slug=normalizeSlug(a.slug)
+    const name=connectorName(slug)
+    await store.call({op:'mcpToggle',name,enabled:a.enabled})
+    if(a.enabled!==true){mcpClients.get(name)?.client?.close?.();mcpClients.delete(name)}
+    const saved=store.call({op:'mcpServers'}).find(s=>s.name===name)
+    return {slug,installed:{enabled:!!saved?.enabled,hasSecret:!!saved?.hasEnv}}
+  }
+  if(a.op==='connectorRemove'){
+    const slug=normalizeSlug(a.slug)
+    const name=connectorName(slug)
+    mcpClients.get(name)?.client?.close?.();mcpClients.delete(name)
+    await store.call({op:'mcpRemove',name})
+    return {slug,installed:null}
+  }
+  if(a.op==='mcpRefresh'){
      for(const entry of mcpClients.values())entry.client?.close?.()
      mcpClients.clear()
      return store.call({op:'mcpServers'})

@@ -2,6 +2,14 @@
 // Exact matches are checked before pattern rules.
 
 export const BACKEND_EN = {
+  '未知的连接器': 'Unknown connector.',
+  '这个连接器现在还不能安装：': 'This connector cannot be installed yet: ',
+  '启动器不在允许的名单里': 'That launcher is not on the allowed list.',
+  '启动参数不合法': 'The launch arguments are invalid.',
+  '密钥变量名不合法': 'The secret variable name is invalid.',
+  '密钥不合法': 'The secret is invalid.',
+  '连接器名称不合法': 'The connector name is invalid.',
+  '请先填写密钥': 'Fill in the secret first.',
   '永久授权的条目必须是数组': 'The permanent permission entries must be an array.',
   '永久授权的条目必须是字符串': 'Each permanent permission entry must be a string.',
   '永久授权的条目过长': 'A permanent permission entry is too long.',

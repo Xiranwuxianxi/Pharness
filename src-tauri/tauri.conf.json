@@ -42,6 +42,7 @@
       "../apps/projects/cast.mjs": "apps/projects/cast.mjs",
       "../apps/projects/classify.mjs": "apps/projects/classify.mjs",
       "../apps/projects/cli.mjs": "apps/projects/cli.mjs",
+      "../apps/projects/connectors.mjs": "apps/projects/connectors.mjs",
       "../apps/projects/context.mjs": "apps/projects/context.mjs",
       "../apps/projects/copykit.mjs": "apps/projects/copykit.mjs",
       "../apps/projects/crew.mjs": "apps/projects/crew.mjs",

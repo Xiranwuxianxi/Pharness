@@ -711,3 +711,35 @@ form.bot-memo{background:#fafbfd}
 .gp-body{font-size:13px;white-space:pre-wrap;word-break:break-word}
 .gp-actions{display:flex;gap:8px;flex-wrap:wrap}
 .gp-actions input{flex:1;min-width:160px}
+
+/* 连接器面板：点开才出现的网格，卡片宽度自适应，不挤压主界面 */
+#connector-dialog{width:min(1040px,94vw);max-height:88vh;padding:0}
+#connector-dialog>header{display:flex;align-items:center;gap:8px;padding:14px 18px;border-bottom:1px solid #e6e8f0}
+#connector-dialog>header h2{margin:0;font-size:16px}
+#connector-dialog>header button{margin-left:auto;width:32px;height:32px;padding:0;border-radius:9px;color:#545c70}
+#connector-dialog>header button svg{width:18px;height:18px}
+.cn-tools{display:flex;align-items:center;gap:10px;padding:12px 18px 8px}
+.cn-tools input{flex:1;min-width:0;padding:8px 12px;border:1px solid #d7dae6;border-radius:10px;font:inherit}
+.cn-count{color:#6b7280;font-size:12px;white-space:nowrap}
+.cn-body{overflow:auto;padding:0 18px 12px;max-height:calc(88vh - 170px)}
+.cn-group h3{margin:16px 0 8px;font-size:12px;font-weight:600;letter-spacing:.04em;color:#6b7280}
+.cn-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px}
+.cn-card{display:flex;flex-direction:column;gap:6px;padding:12px;border:1px solid #e6e8f0;border-radius:12px;background:#fff}
+.cn-card>header{display:flex;align-items:center;gap:8px;padding:0;border:0}
+.cn-avatar{flex-shrink:0;width:28px;height:28px;display:grid;place-items:center;border-radius:8px;background:#eef0ff;color:#434ac6;font-size:13px;font-weight:600}
+.cn-head{min-width:0;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.cn-head h4{margin:0;font-size:14px}
+.cn-badge{padding:1px 6px;border-radius:999px;background:#f1f3f9;color:#545c70;font-size:11px}
+.cn-badge.cn-cn{background:#fff1e6;color:#b45309}
+.cn-card p{margin:0;color:#4b5563;font-size:12.5px;line-height:1.5}
+.cn-warn{color:#b45309;font-size:11.5px}
+.cn-card>footer{display:flex;align-items:center;gap:8px;margin-top:auto;padding-top:4px}
+.cn-state{color:#6b7280;font-size:11.5px}
+.cn-card[data-state="installed"] .cn-state{color:#15803d}
+.cn-card[data-state="remote"] .cn-state,.cn-card[data-state="none"] .cn-state{color:#9ca3af}
+.cn-actions{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
+.cn-btn{padding:4px 10px;border:1px solid #d7dae6;border-radius:8px;background:#fff;font-size:12px;cursor:pointer}
+.cn-btn.primary{border-color:#434ac6;background:#434ac6;color:#fff}
+.cn-btn.danger{color:#b42318}
+.cn-empty{padding:24px;text-align:center;color:#6b7280}
+.cn-note{display:block;padding:10px 18px;border-top:1px solid #e6e8f0;color:#6b7280;font-size:12px}

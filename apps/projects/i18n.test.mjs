@@ -1012,7 +1012,7 @@ test('navigation exposes just two named icon buttons (knowledge is hidden for no
     assert.equal(gear.replace(/<[^>]+>/g, ''), '', 'no visible text content')
   }
   const app = readFileSync(join(here, 'public/app.js'), 'utf8')
-  assert.ok(app.includes("return sidebarHtml()+'<div class=\"bottom\">'+settingsButtonHtml()"), 'gear sits in the sidebar bottom area')
+  assert.ok(app.includes("return sidebarHtml()+'<div class=\"bottom\">'+connectorsButtonHtml()+settingsButtonHtml()"), 'connector entry and gear sit in the sidebar bottom area')
   assert.equal((app.match(/innerHTML=sidebarHtml\(\)/g) || []).length, 0, 'every sidebar repaint keeps the gear')
   assert.ok(app.includes("document.querySelector('[data-go=settings]')?.focus()"), 'closing settings returns focus to the gear')
   const css = readFileSync(join(here, 'public/style.css'), 'utf8')
