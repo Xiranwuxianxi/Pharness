@@ -72,6 +72,8 @@ npm run agents
 
 Discovery lists candidates. Dispatch runs in Node.js through `apps/projects/cast.mjs` and `assistants-*.mjs`; it does not require Python 3. Install and sign in to the CLI you want to use.
 
+Since v0.28, API models can use read-only tools: list, search and read text files in the folder you chose, and search the web (Bing) once you turn on "Web" next to the composer. Web search is off by default and never used by scheduled runs. The parts of files it reads are sent to your connected model service; sensitive files, links and anything outside the folder are not read. Chats, projects and Bots share one execution loop, which shows real steps and sources and can be stopped at any time. Models without tool support answer in plain text.
+
 Since v0.22, the desktop app exposes assistant seats and a shared quota ledger. Clear exhaustion evidence blocks calls; an expired reset time only permits a controlled probe, not a claim that quota has recovered. Bot dispatch uses task packages, requires approval by default, and rechecks approval when the package changes; approvals and starts each count toward a rolling 24-hour limit of 10 per root goal. Dispatch uses the existing read-only ask channel, including for `scene=work`; answers are untrusted evidence and host checks plus human acceptance are still required. There is no automatic relay or seat switch after failure; unverified neutral isolation is refused, and read-only ask is not a process sandbox.
 
 A Bot can act as a coordinator (implemented in the workspace, not released yet): it splits one goal into up to 6 tasks, you approve the whole plan once, up to 3 workers run in parallel, and the Bot reports when they stop. For dispatched work Codex uses its read-only sandbox and Claude gets reading tools only. ACP assistants have write requests refused, but they may not ask, so each plan needs your approval. Antigravity, Qoder, ZCode and OpenClaw have no verified read-only mode and take no dispatched work. A worker's "done" is its own statement; results that do not say whether they are finished wait for your review and never unlock later tasks.
@@ -391,7 +393,7 @@ claude mcp add pharness-desktop -- node "<install-dir>/apps/projects/desktop-mcp
 - The browser server and desktop IPC endpoint listen only on `127.0.0.1`, each on a random port by default. The desktop app enforces a strict CSP (`default-src 'self'`, etc.).
 - Pharness makes outbound requests only in these cases.
   1. Model API endpoints you explicitly configure and invoke;
-  2. Bing RSS factual verification queries when triggered inside the Prompt Optimizer (title/link/snippet only; queries are sent to Bing);
+  2. Bing RSS queries when triggered inside the Prompt Optimizer, or by an API model after you turn on "Web" (title/link/snippet only; queries are sent to Bing);
   3. Local CLI assistants you explicitly dispatch (which use their own network/model settings);
   4. GitHub Releases update checks and package downloads with integrity verification in the desktop edition when auto-update is enabled or triggered manually.
 - The browser edition (`npm start`) has no model connections or routing, local assistant dispatch, desktop IPC or update checks.
