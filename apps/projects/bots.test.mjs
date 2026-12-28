@@ -170,7 +170,7 @@ test('M2 single flight rejects a second dispatch across items and SQLite connect
  await f.call('dispatchRun',{item:f.itemId});await startedAsk(()=>!!release)
  await assert.rejects(f.call('dispatchRun',{item:f.itemId}),reasonIs('dispatch_running'))
  await assert.rejects(f.call('dispatchRun',{item:other.id}),reasonIs('dispatch_running'))
- const peer=service(undefined,f.file,{botAuto:false,botClock:()=>f.clock,members:()=>({alpha:{kind:'cli'}}),ask:async()=>assert.fail('second connection launched')})
+ const peer=service(undefined,f.file,{askFirst:true,botAuto:false,botClock:()=>f.clock,members:()=>({alpha:{kind:'cli'}}),ask:async()=>assert.fail('second connection launched')})
  try{await assert.rejects(peer.handle({op:'dispatchRun',item:other.id}),reasonIs('dispatch_running'))}finally{await peer.close()}
  assert.equal(f.charges().length,1);release('evidence');await settled(f,f.botId)
 })
@@ -216,7 +216,7 @@ test('M2 depth limit asks a human and neutral has no unverified fallback or iden
 test('M2 dispatch column migrates unconditionally and rejects oversized UTF-8 packages',async t=>{
  const f=await dispatchFixture(t);await f.close()
  f.sql(db=>db.exec('ALTER TABLE bot_items DROP COLUMN dispatch'))
- const reopened=service(undefined,f.file,{botAuto:false})
+ const reopened=service(undefined,f.file,{askFirst:true,botAuto:false})
  try{assert.equal((await reopened.handle({op:'botItem',id:f.itemId})).item.dispatch,null)}finally{await reopened.close()}
  const store=openStore(':memory:')
  try{
@@ -249,7 +249,7 @@ test('M2 pausing on one connection retains the flight lease until the old result
  const other=(await f.call('botItemCreate',{bot:f.botId,title:'Other',dispatch:{}})).item
  await f.call('dispatchRun',{item:f.itemId});await startedAsk(()=>!!release)
  await f.call('botItemPause',{id:f.itemId,paused:true})
- const peer=service(undefined,f.file,{botAuto:false,botClock:()=>f.clock,members:()=>({alpha:{kind:'cli'}}),ask:async()=>assert.fail('lease was bypassed')})
+ const peer=service(undefined,f.file,{askFirst:true,botAuto:false,botClock:()=>f.clock,members:()=>({alpha:{kind:'cli'}}),ask:async()=>assert.fail('lease was bypassed')})
  try{await assert.rejects(peer.handle({op:'dispatchRun',item:other.id}),reasonIs('dispatch_running'))}finally{await peer.close()}
  release('late evidence');await settled(f,f.botId)
 })
@@ -326,7 +326,8 @@ for(const dispatched of [false,true])test('v0.23 '+(dispatched?'dispatch':'Bot')
  assert.deepEqual(sequence.map(p=>p.name),['evidence','asking','checks','settling'])
  const states=await Promise.all(snapshots)
  const askingAt=states.findIndex(s=>s.bots[0]?.phase?.name==='asking')
- assert.equal(states[askingAt].version,states[askingAt-1].version+1,'the phase alone invalidates the latest evidence snapshot')
+ // 运行记录的写入也会推进版本，因此只要求前进。
+ assert.ok(states[askingAt].version>states[askingAt-1].version,'entering the phase invalidates the latest evidence snapshot')
  for(const [i,p] of sequence.entries()){
    assert.deepEqual(Object.keys(p).sort(),['item','name','run','since'])
    assert.equal(p.run,started.run);assert.equal(p.item,item.id);assert.ok(Number.isSafeInteger(p.since))
@@ -349,7 +350,7 @@ for(const dispatched of [false,true])for(const ending of ['failure','checks_fail
  if(ending==='shutdown'){
    await f.close();resolve('late answer');await wait(5)
    assert.equal((await shutdownState).bots[0].phase,null)
-   const peer=service(undefined,f.file,{botAuto:false})
+   const peer=service(undefined,f.file,{askFirst:true,botAuto:false})
    try{assert.equal((await peer.handle({op:'botState'})).bots[0].phase,null)}finally{await peer.close()}
    return
  }
@@ -427,7 +428,7 @@ test('v0.23 dispatch display reports truthful volatile routes and leaves package
  }
  assert.equal(f.sql(db=>db.prepare('SELECT dispatch FROM bot_items WHERE id=?').get(f.itemId).dispatch),raw)
  assert.deepEqual(Object.keys(JSON.parse(raw)).sort(),['attempt','depth','isolation','package','packageHash','root','scene','seat','state'])
- const peer=service(undefined,f.file,{botAuto:false,members:()=>configured})
+ const peer=service(undefined,f.file,{askFirst:true,botAuto:false,members:()=>configured})
  try{assert.equal((await peer.handle({op:'dispatch',bot:f.botId})).items[0].routeReason,null)}finally{await peer.close()}
  const result=await f.call('dispatchRun',{item:f.itemId})
  assert.equal(result.item.dispatch.packageHash,before.dispatch.packageHash)
@@ -474,7 +475,7 @@ function fixture(t,options={}){
    if(url.endsWith('/models'))return {ok:true,status:200,json:async()=>({data:[{id:'alpha-mini'}]})}
    return {ok:remote.status===200,status:remote.status,json:async()=>({choices:[{message:{content:remote.reply}}],usage:{prompt_tokens:40,completion_tokens:5}})}
  }
- const api=service(undefined,file,{botAuto:false,botClock:()=>clockNow,fetch:fakeFetch,ask:async()=> 'local answer',secrets:memoryBox(),...options})
+ const api=service(undefined,file,{askFirst:true,botAuto:false,botClock:()=>clockNow,fetch:fakeFetch,ask:async()=> 'local answer',secrets:memoryBox(),...options})
  const call=(op,args={})=>api.handle({op,...args})
  const close=async()=>{if(!closed){closed=true;await api.close()}}
  t.after(async()=>{for(const fn of cleanup)await fn();await close();rmSync(root,{recursive:true,force:true})})
@@ -524,14 +525,14 @@ const reasonIs=reason=>e=>e.itemReason===reason||e.code===reason
 test('Old bot_config tables gain the avatar column without losing rows',async t=>{
  const root=mkdtempSync(join(TMP_BASE,'pharness-bots-migrate-')),file=join(root,'test.sqlite')
  t.after(()=>rmSync(root,{recursive:true,force:true}))
- const first=service(undefined,file,{botAuto:false})
+ const first=service(undefined,file,{askFirst:true,botAuto:false})
  await first.handle({op:'botCreate',name:'Keep me',avatar:'bot-2'})
  const {id}=((await first.handle({op:'botState'})).bots)[0]
  assert.equal(((await first.handle({op:'botState'})).bots)[0].avatar,'bot-2')
  await first.close()
  const db=new DatabaseSync(file)
  try{db.exec('ALTER TABLE bot_config DROP COLUMN avatar')}finally{db.close()}
- const reopened=service(undefined,file,{botAuto:false})
+ const reopened=service(undefined,file,{askFirst:true,botAuto:false})
  try{
   const bots=(await reopened.handle({op:'botState'})).bots
   assert.equal(bots.length,1)
@@ -1404,7 +1405,7 @@ test('Startup marks runs of exited processes failed, keeps live ones and never c
  let second
  t.after(async()=>{await second?.close();rmSync(root,{recursive:true,force:true})})
  const clock=Date.parse('2026-12-01T08:00:00Z')
- const open=()=>service(undefined,file,{botAuto:false,botClock:()=>clock,secrets:memoryBox()})
+ const open=()=>service(undefined,file,{askFirst:true,botAuto:false,botClock:()=>clock,secrets:memoryBox()})
  const first=open()
  const {id:a}=await first.handle({op:'botCreate',name:'A'}),{id:b}=await first.handle({op:'botCreate',name:'B'})
  const every=(await first.handle({op:'botScheduleAdd',bot:a,rule:'every 1h'})).schedule
@@ -1901,7 +1902,7 @@ test('Backup import clears receipts/proposals/fails, keeps path config and marks
 test('Bot 2.0 columns are added idempotently to older tables and the schema version stays 4',async t=>{
  const root=mkdtempSync(join(TMP_BASE,'pharness-bots-columns-')),file=join(root,'test.sqlite')
  t.after(()=>rmSync(root,{recursive:true,force:true}))
- const first=service(undefined,file,{botAuto:false})
+ const first=service(undefined,file,{askFirst:true,botAuto:false})
  const {id}=await first.handle({op:'botCreate',name:'Legacy',memory:'memo',workdir:root})
  await first.handle({op:'botScheduleAdd',bot:id,rule:'every 1h',gate:'workdir_changed'})
  await first.close()
@@ -1911,7 +1912,7 @@ test('Bot 2.0 columns are added idempotently to older tables and the schema vers
     ['bot_schedules','propose'],['bot_schedules','proposal'],['bot_schedules','proposal_snapshot'],['bot_runs','reason']])
    db.exec('ALTER TABLE '+table+' DROP COLUMN '+column)
  }finally{db.close()}
- const reopened=service(undefined,file,{botAuto:false})
+ const reopened=service(undefined,file,{askFirst:true,botAuto:false})
  try{
   const opened=new DatabaseSync(file)
   let cols={},version
@@ -2069,7 +2070,7 @@ test('v0.20 failed run retries once, counts the fake clock budget and fences att
  assert.ok(Array.from(attempts[0].data.error).length<=200)
  assert.match(attempts[0].data.error,/网络/)
  const context=calls[1][4].context
- assert.match(context.instructions,/Failure is not a stopping point/)
+ assert.match(context.instructions,/try another approach within the same run/)
  assert.match(context.instructions,/what failed, why/)
  assert.ok(!context.instructions.includes(attempts[0].data.approach))
  assert.ok(fenced(context.reference).includes(attempts[0].data.approach))
@@ -2342,11 +2343,11 @@ test('v0.18 rules reject hard-denied actions and invalid values; corrupt config 
 test('v0.18 migration exposes item operations after reopening an old config/run schema',async t=>{
  const root=mkdtempSync(join(TMP_BASE,'pharness-items-migration-')),file=join(root,'test.sqlite')
  t.after(()=>rmSync(root,{recursive:true,force:true}))
- let api=service(undefined,file,{botAuto:false}),bot=(await api.handle({op:'botCreate',name:'Retained'})).id
+ let api=service(undefined,file,{askFirst:true,botAuto:false}),bot=(await api.handle({op:'botCreate',name:'Retained'})).id
  await api.close()
  const db=new DatabaseSync(file)
  try{for(const col of ['rules','watch','watch_dismissed'])db.exec('ALTER TABLE bot_config DROP COLUMN '+col);for(const col of ['item','review'])db.exec('ALTER TABLE bot_runs DROP COLUMN '+col)}finally{db.close()}
- api=service(undefined,file,{botAuto:false})
+ api=service(undefined,file,{askFirst:true,botAuto:false})
  try{
    const {item}=await api.handle({op:'botItemCreate',bot,title:'Migrated'})
    assert.equal((await api.handle({op:'botItems',bot})).items[0].id,item.id)
@@ -2932,7 +2933,7 @@ test('v0.21 botState hits preserve identity and text; writes replace the snapsho
 
 test('v0.21 cached serialization preserves a request snapshot across interleaved writes and reads',async t=>{
  const root=mkdtempSync(join(TMP_BASE,'pharness-state-wire-')),file=join(root,'test.sqlite')
- const api=service(null,file,{botAuto:false})
+ const api=service(null,file,{askFirst:true,botAuto:false})
  t.after(async()=>{await api.close();rmSync(root,{recursive:true,force:true})})
  const {id}=await api.handle({op:'botCreate',name:'Before'})
  const before=await api.handle({op:'botState'}),text=api.resultText(before)
@@ -3332,7 +3333,8 @@ test('M1 seats whitelist excludes env, provider URLs, credentials, commands and 
  assert.equal(result.members[1].label,'beta');assert.equal(result.members[1].quota.exhausted,true)
  assert.equal(result.members[2].quota.exhausted,false)
  for(const forbidden of ['private-key','example.org','other.org','/private','PRIVATE_KEY','env_file','cmd'])assert.ok(!text.includes(forbidden),forbidden)
- assert.ok(result.members.every(m=>Object.keys(m).sort().join(',')==='access,id,kind,label,quota'))
+ assert.ok(result.members.every(m=>Object.keys(m).sort().join(',')==='access,card,id,kind,label,quota'))
+ assert.ok(result.members.every(m=>Object.keys(m.card).sort().join(',')==='block,facts,note'&&Object.keys(m.card.facts).sort().join(',')==='account,answered,found,launch,policy'),'cards carry states and dates only')
  await assert.rejects(f.call('quotaRetry',{member:'absent'}),/席位不存在/)
  const retry=await f.call('quotaRetry',{member:'beta'})
  assert.equal(retry.quota.exhausted,false);assert.equal(retry.quota.probe,true)

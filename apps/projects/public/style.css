@@ -255,6 +255,7 @@ section.bot-card{min-height:0;display:flex;flex-direction:column;gap:10px;backgr
 .archived-actions{display:flex;gap:4px;flex-shrink:0}
 @media(max-width:740px){.settings-gear{width:40px;height:40px}.archived-list li{flex-wrap:wrap}.archived-actions{width:100%;justify-content:flex-end}.archived-actions button{white-space:normal}}
 /* 对话迁入项目：紧凑弹窗与头部按钮 */
+.bot-agent-note{display:flex;align-items:flex-start;gap:8px;justify-content:space-between;margin-top:-4px}.bot-agent-note small{flex:1;min-width:0}.bot-agent-note button{flex:none}
 .move-path{display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap}
 .move-path label{min-width:min(220px,100%)}
 .move-dialog select option{overflow:hidden;text-overflow:ellipsis}
@@ -308,6 +309,17 @@ dialog.chat-search-page[open]{display:flex;flex-direction:column}
 .model-test{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .model-test small{min-width:0;overflow-wrap:anywhere}
 .model-test small.ok{color:#1d8a68}
+.mpick{border:1px solid var(--line,#d8dce6);border-radius:8px;padding:8px 10px;margin:8px 0 0;display:grid;gap:6px;max-height:34vh;overflow:auto}
+.mpick legend{font-size:12.5px;color:var(--muted);padding:0 4px}
+.mpick-row{display:flex;align-items:center;gap:8px;font-size:13px;min-width:0}
+.mpick-row span{flex:1;min-width:0;overflow-wrap:anywhere}
+.mpick-row .tag{font-style:normal;font-size:11.5px;color:var(--muted);border:1px solid var(--line,#d8dce6);border-radius:4px;padding:0 4px}
+.mpick-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.mpick small{color:var(--muted);font-size:12px}
+.mnote{margin:0;color:var(--muted);font-size:12.5px}
+.mrow.retired{border-left:3px solid #c9a227;padding-left:8px}
+.mrow.retired.ready{border-left-color:#1d8a68}
+.mrow.retired .why{display:block;color:var(--muted)}
 .compose .queue-note{display:block;color:var(--muted);font-size:12px;margin:2px 6px}
 .message-queue{list-style:none;margin:0 6px 6px;padding:0;display:grid;gap:2px;max-height:112px;overflow:auto}
 .message-queue li{display:flex;align-items:center;gap:6px;min-width:0;color:var(--muted);font-size:12px}
@@ -657,6 +669,27 @@ form.bot-memo{background:#fafbfd}
 .run-slot ol,.run-slot ul{margin:4px 0;padding-left:20px}
 .run-slot p{margin:6px 0 0}
 .run-card>summary{cursor:pointer}
+.run-ask{border:1px solid var(--line,#d9dce5);border-radius:10px;padding:10px 12px;display:grid;gap:6px;max-width:520px}.run-ask blockquote{margin:0;padding:6px 8px;border-left:3px solid currentColor;overflow-wrap:anywhere;white-space:pre-wrap}.run-ask>div{display:flex;gap:8px}
 .run-stop{justify-self:start;border:1px solid var(--line);color:#a12622}
 .web-chip{padding:6px 10px;border-radius:999px;color:var(--muted);font-size:13px}
 .web-chip.on{background:#eef0ff;color:#3037b8}
+
+/* 对话：更多菜单、助手选择与改动卡 */
+.kfilter[hidden]{display:none}
+.compose .pick-menu{position:relative;margin-left:0}.compose .pick-menu>summary{display:inline-flex;width:auto;height:auto;white-space:nowrap;font-size:.86rem;align-items:center;gap:6px;cursor:pointer;list-style:none;padding:5px 12px;border-radius:999px;background:var(--soft,#eef0fb)}
+.compose .pick-menu>summary::-webkit-details-marker{display:none}.compose .pick-menu>summary svg{width:15px;height:15px;stroke-width:2}
+.compose .pick-menu>.bot-menu-list{bottom:calc(100% + 6px);top:auto;left:0;right:auto;max-height:320px;overflow:auto;min-width:230px}
+.pick-menu .on{font-weight:600}.pick-menu .muted{opacity:.7}
+.icon-only{padding:6px;min-width:0}
+.edits-card{border:1px solid var(--line,#d9dce5);border-radius:12px;padding:12px 14px;display:grid;gap:8px;margin:6px 0;max-width:720px}
+.edits-card>div{display:flex;gap:8px}.edits-card pre{max-height:320px;overflow:auto}.is-off{opacity:.45;pointer-events:none}
+.bot-basic{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+
+/* Bot：输入框上方的动态条，有事才出现 */
+.bot-dock{display:grid;gap:8px;max-height:46vh;overflow:auto;padding:10px 12px;border:1px solid var(--line,#d9dce5);border-radius:12px;background:#fafbff;flex:none}
+.bot-live-row{font-size:.9rem}.bot-live-row>summary,div.bot-live-row{display:flex;align-items:center;gap:8px;cursor:pointer;list-style:none}div.bot-live-row{cursor:default}
+.bot-live-row .bot-live{margin:0;flex:none}.bot-live-row>summary::-webkit-details-marker{display:none}
+.bot-live-row>summary span,div.bot-live-row span{opacity:.75}.bot-live-row ul{list-style:none;margin:8px 0;padding:0 0 0 18px;display:grid;gap:4px}.bot-live-row li{display:flex;justify-content:space-between;gap:12px}
+.bot-back{display:flex;align-items:center;gap:12px;padding-bottom:8px;border-bottom:1px solid var(--line,#d9dce5)}
+
+.msg.note{align-self:center;justify-self:center;background:none;padding:0;margin:2px auto;opacity:.6;text-align:center}

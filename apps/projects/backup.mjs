@@ -5,10 +5,10 @@ export const BACKUP_MAX_BYTES = 200 * 1024 * 1024
 export const BACKUP_FILE_MAX_BYTES = 5 * 1024 * 1024
 export const BACKUP_MAX_FILES = 5000
 export const BACKUP_TABLES = Object.freeze([
-  'projects', 'chats', 'messages', 'tasks', 'prefs', 'chat_grants', 'desktop_grants',
+  'projects', 'chats', 'messages', 'message_images', 'tasks', 'prefs', 'chat_grants', 'desktop_grants',
   'desktop_audit', 'desktop_profile', 'chat_summaries', 'bot_config', 'bot_schedules',
   'bot_channels', 'bot_runs', 'model_connections', 'model_entries', 'kb_items', 'kb_vault',
-  'bot_items', 'bot_events',
+  'bot_items', 'bot_events', 'mcp_servers',
 ])
 export const BACKUP_FILE_ROOTS = Object.freeze(['notes', 'memory'])
 

@@ -123,11 +123,13 @@ test('构建时只复制指定表并按顺序补空数组，行、嵌套字段�
   const files = [{...file, ignored: true}, {...encoded}]
   const backup = build({data, files, appVersion: 14, includeKeys: true})
   assert.deepEqual(BACKUP_TABLES, [
-    'projects', 'chats', 'messages', 'tasks', 'prefs', 'chat_grants', 'desktop_grants',
+    'projects', 'chats', 'messages', 'message_images', 'tasks', 'prefs', 'chat_grants', 'desktop_grants',
     'desktop_audit', 'desktop_profile', 'chat_summaries', 'bot_config', 'bot_schedules',
     'bot_channels', 'bot_runs', 'model_connections', 'model_entries', 'kb_items', 'kb_vault',
-    'bot_items', 'bot_events',
+    'bot_items', 'bot_events', 'mcp_servers',
   ])
+  // run_todos 跟随运行记录，而运行表本身不导出：任务清单属于当次运行的临时进度，不进备份。
+  assert.equal(BACKUP_TABLES.includes('run_todos'), false)
   assert.deepEqual(Object.keys(backup.data), BACKUP_TABLES)
   for (const table of BACKUP_TABLES.slice(1)) assert.deepEqual(backup.data[table], [])
   assert.equal(backup.appVersion, '14')

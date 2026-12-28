@@ -13,7 +13,11 @@ use std::{
     },
     thread,
 };
-use tauri::Manager;
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    Manager,
+};
 
 const GONE: &str = "服务已退出，请检查运行环境";
 const ASSISTANT_MODULES: [&str; 3] = [
@@ -493,7 +497,7 @@ fn quit_app(app: tauri::AppHandle) {
     app.exit(0);
 }
 
-/// Window close behavior: minimize to the taskbar (default) or exit the app.
+/// Window close behavior: hide to the system tray and keep running (default) or exit the app.
 struct CloseBehavior(AtomicBool);
 
 fn parse_close_action(action: &str) -> Result<bool, String> {
@@ -509,6 +513,65 @@ fn set_close_action(state: tauri::State<CloseBehavior>, action: String) -> Resul
     let minimize = parse_close_action(&action)?;
     state.0.store(minimize, Ordering::Relaxed);
     Ok(())
+}
+
+/// The tray menu entries. Present only when the tray icon exists; without it, closing falls back to
+/// minimizing so the window can never become unreachable.
+struct Tray {
+    open: MenuItem<tauri::Wry>,
+    quit: MenuItem<tauri::Wry>,
+}
+
+/// The page owns the language setting, so it sends the localized labels.
+#[tauri::command]
+fn set_tray_labels(app: tauri::AppHandle, open: String, quit: String) -> Result<(), String> {
+    let ok = |s: &str| !s.trim().is_empty() && s.chars().count() <= 40 && !s.contains(['\n', '&']);
+    if !ok(&open) || !ok(&quit) {
+        return Err("invalid label".into());
+    }
+    if let Some(tray) = app.try_state::<Tray>() {
+        tray.open.set_text(open).map_err(|e| e.to_string())?;
+        tray.quit.set_text(quit).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn show_main(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+fn build_tray(app: &tauri::App) -> tauri::Result<Tray> {
+    let open = MenuItem::with_id(app, "open", "Open Pharness", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let mut tray = TrayIconBuilder::with_id("main")
+        .tooltip("Pharness")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "open" => show_main(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(Tray { open, quit })
 }
 
 fn smoke_test() -> bool {
@@ -547,23 +610,24 @@ fn main() {
     let mut builder = tauri::Builder::default().manage(CloseBehavior(AtomicBool::new(true)));
     {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.unminimize();
-                let _ = w.set_focus();
-            }
+            // Starting it again brings the running window back, also when it is hidden in the tray.
+            show_main(app);
         }));
     }
     let app = builder
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                let minimize = window
+                let keep = window
                     .app_handle()
                     .try_state::<CloseBehavior>()
                     .map(|state| state.0.load(Ordering::Relaxed))
                     .unwrap_or(true);
-                if minimize {
+                if keep {
                     api.prevent_close();
-                    let _ = window.minimize();
+                    let tray = window.app_handle().try_state::<Tray>().is_some();
+                    if !tray || window.hide().is_err() {
+                        let _ = window.minimize();
+                    }
                 }
             }
         })
@@ -572,6 +636,9 @@ fn main() {
             let (service, worker) = Service::start(&root)?;
             app.manage(worker);
             app.manage::<Shared>(service);
+            if let Ok(tray) = build_tray(app) {
+                app.manage(tray);
+            }
 
             Ok(())
         })
@@ -580,12 +647,17 @@ fn main() {
             export_chat,
             export_backup,
             set_close_action,
+            set_tray_labels,
             pick_folder,
             quit_app
         ])
         .build(context)
         .expect("Pharness failed to start");
     app.run(|app, event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { .. } = event {
+            show_main(app);
+        }
         if let tauri::RunEvent::Exit = event {
             // Close Node's input first so it can finish what it is doing and close
             // the database, then stop the process tree if it is still running.
@@ -826,7 +898,7 @@ mod tests {
     }
 
     #[test]
-    fn close_action_defaults_to_minimize_and_only_accepts_known_values() {
+    fn close_action_defaults_to_keep_running_and_only_accepts_known_values() {
         assert!(parse_close_action("minimize").unwrap());
         assert!(!parse_close_action("quit").unwrap());
         for bad in ["", "hide", "minimize ", "QUIT", "exit"] {

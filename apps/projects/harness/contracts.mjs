@@ -35,17 +35,20 @@ export function parseToolCalls(message,options={}){
  try{raw=message?.tool_calls}catch{return {calls:[]}}
  if(raw==null)return {calls:[]}
  if(!Array.isArray(raw))raw=[null]
+ // 一次最多回应 16 个调用；编号和名称过长的不原样带回，避免撑大请求与记录。
+ raw=raw.slice(0,16)
  const maxCalls=limit(options?.maxCalls,8),maxArgs=limit(options?.maxArgs,16000),maxDepth=limit(options?.maxDepth,8)
  const reserved=new Set(),used=new Set()
  for(const call of raw){try{if(typeof call?.id==='string'&&call.id.trim())reserved.add(call.id)}catch{}}
  const calls=[]
  for(let i=0;i<raw.length;i++){
-  let id='',name='',args=null,error=''
+  let id='',name='',args=null,error='',nameLength=0
   try{
    const c=raw[i]
-   if(typeof c?.id==='string'&&c.id.trim())id=c.id
+   if(typeof c?.id==='string'&&c.id.trim()&&c.id.length<=200)id=c.id
    if(typeof c?.function?.name==='string')name=c.function.name
-   if(id&&used.has(id))error='duplicate_id'
+   if(name.length>128){nameLength=name.length;name='';error='name_too_long'}
+   if(!error&&id&&used.has(id))error='duplicate_id'
    if(id)used.add(id)
    if(!error&&i>=maxCalls)error='too_many'
    if(!error&&(!object(c)||c.type!=='function'||!object(c.function)||!name.trim()||typeof c.function.arguments!=='string'))error='bad_shape'
@@ -63,7 +66,7 @@ export function parseToolCalls(message,options={}){
    while(reserved.has(id)||used.has(id))id+='_'
    used.add(id)
   }
-  calls.push({id,name,args:error?null:args,error})
+  calls.push({id,name,args:error?null:args,error,...(nameLength?{nameLength}:{})})
  }
  return {calls}
 }
@@ -115,11 +118,20 @@ export function createBudget({maxSteps=12,maxMs=300000,maxTokens=0,now=Date.now}
   tokens(n){if(Number.isFinite(n)&&n>0)tokens+=Math.ceil(n);return check()},check,
   snapshot:()=>({steps,tokens,elapsedMs:elapsed(),maxSteps,maxMs,maxTokens})}
 }
-export function createProgressGuard({maxSame=2}={}){
+/**
+ * 重复检测：同样的参数，或换了参数却得到已经见过的结果，都不算新证据。
+ * fresh(digest) 返回 ''（有新内容）| 'stale'（没有）| 'narrow'（连续 3 步没有，提醒收窄）| 'no_progress'（连续 5 步，停止查找）。
+ */
+export function createProgressGuard({maxSame=2,narrowAt=3,stopAt=5}={}){
  maxSame=Math.max(1,limit(maxSame,2))
  let last='',count=0
- const successes=new Map()
- return {note(name,args,ok,code){
+ const successes=new Map(),results=new Set()
+ let dry=0
+ return {fresh(digest){
+  if(!results.has(digest)){results.add(digest);dry=0;return ''}
+  dry++
+  return dry>=stopAt?'no_progress':dry===narrowAt?'narrow':'stale'
+ },note(name,args,ok,code){
   let key
   try{key=stable([name,args])}catch{return 'no_progress'}
   if(ok){last='';count=0;const n=(successes.get(key)||0)+1;successes.set(key,n);return n>=3?'no_progress':''}

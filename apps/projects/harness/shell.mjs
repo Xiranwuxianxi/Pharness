@@ -1,0 +1,190 @@
+// 命令执行：只按参数数组启动程序，不经过 shell 解释（Windows 上由 cmd.exe 转发，同样禁止元字符）。
+// 三档判定：allow（白名单内的只读/测试/构建命令，直接运行）、ask（必须由用户逐条批准）、deny（永远拒绝）。
+// 环境变量只保留运行所需的少数几项，密钥类变量一律不传。
+import {spawn as spawnChild} from 'node:child_process'
+
+export const SHELL_LIMITS=Object.freeze({maxArgs:24,maxArgLength:400,timeoutMs:120000,maxTimeoutMs:600000,minTimeoutMs:5000,maxOutput:20000})
+const fail=code=>{throw Object.assign(Error(code),{code})}
+const PROGRAM=/^[a-z0-9][a-z0-9._+-]{0,63}$/
+// Windows 上要交给 cmd.exe 转发，参数里不能出现这些字符。
+const WIN_UNSAFE=/["%^&|<>!\r\n\0]/
+const INTERPRETER=/^(?:node|nodejs|python|python3|py|ruby|perl|php|deno|bun)$/
+// 永远不运行：shell 解释器、网络下载、提权、系统与磁盘操作、进程清理。
+const DENY=new Set(['rm','del','erase','rmdir','rd','format','diskpart','shutdown','reboot','halt','poweroff','reg','regedit','regsvr32','rundll32','mshta','wscript','cscript',
+ 'powershell','powershell_ise','pwsh','cmd','command','bash','sh','zsh','fish','ksh','csh','tcsh','wsl','docker','podman','kubectl','helm','terraform','ansible','vagrant',
+ 'ssh','scp','sftp','ftp','telnet','nc','ncat','netcat','curl','wget','aria2c','invoke-webrequest','bitsadmin','certutil','schtasks','at','crontab','systemctl','service','launchctl',
+ 'osascript','open','xdg-open','start','explorer','taskkill','kill','killall','pkill','sudo','su','doas','runas','chmod','chown','chgrp','mkfs','dd','mount','umount','iptables','netsh',
+ 'route','ifconfig','ip','arp','ping','tracert','traceroute','nslookup','dig','net','net1','sc','wmic','bcdedit','vssadmin','wevtutil','setx','pathping','sfc','dism','winget','choco','scoop','brew','apt','apt-get','yum','dnf','pacman','apk','gem','pip','pip3','pipx','poetry','conda'])
+// 白名单：第一个参数必须匹配，其余参数只做通用检查。
+const ALLOW={
+ npm:/^(?:test|t|run|ls|ll|la|outdated|explain)$/,
+ npx:/^(?:--version|-v)$/,
+ yarn:/^(?:test|run|why|list)$/,
+ pnpm:/^(?:test|run|list|why)$/,
+ git:/^(?:status|diff|log|show|branch|ls-files|rev-parse|blame|describe|shortlog|whatchanged|cat-file|grep|check-ignore|check-attr|diff-tree|name-rev|rev-list|count-objects|verify-commit|verify-tag)$/,
+ cargo:/^(?:test|check|build|clippy|fmt|tree|metadata|bench|doc|nextest)$/,
+ go:/^(?:test|build|vet|fmt|list|version|env|tool)$/,
+ node:/^(?:--test|--version|-v)$/,
+ python:/^(?:--version|-V)$/,
+ python3:/^(?:--version|-V)$/,
+ py:/^(?:--version|-V)$/,
+ mvn:/^(?:test|verify|compile|validate|checkstyle)$/,
+ gradle:/^(?:test|build|check|assemble)$/,
+ gradlew:/^(?:test|build|check|assemble)$/,
+ dotnet:/^(?:test|build|restore)$/,
+ make:/^(?:test|check|build|all|lint)$/,
+ rake:/^(?:test|spec)$/,
+ phpunit:/^.*$/,
+ pytest:/^.*$/,
+ jest:/^.*$/,
+ vitest:/^.*$/,
+ mocha:/^.*$/,
+ tsc:/^.*$/,
+ eslint:/^.*$/,
+ prettier:/^.*$/,
+ stylelint:/^.*$/,
+ ruff:/^.*$/,
+ mypy:/^.*$/,
+ black:/^.*$/,
+ 'golangci-lint':/^.*$/,
+ gofmt:/^.*$/,
+ shellcheck:/^.*$/,
+ hadolint:/^.*$/,
+}
+// 需要第二个参数配合才放行的解释器用法：python -m pytest 之类。
+const ALLOW_PAIRS={python:{'--version':1,'-V':1,'-m':1},python3:{'--version':1,'-V':1,'-m':1},py:{'--version':1,'-V':1,'-m':1},node:{'--test':1,'--version':1,'-v':1}}
+const PY_MODULES=new Set(['pytest','unittest','py_compile','compileall','doctest'])
+// 明确要用户批准的危险子命令（即使程序在白名单里）。
+const ASK_SUBCOMMANDS={npm:/^(?:install|i|ci|add|remove|uninstall|update|publish|exec|dlx|init|config|login|logout|audit|link|pack|token|set)$/,
+ yarn:/^(?:install|add|remove|publish|global|config|login|logout|upgrade|set)$/,
+ pnpm:/^(?:install|i|add|remove|publish|exec|dlx|init|config|login|logout|update|set)$/,
+ git:/^(?:push|commit|add|reset|clean|checkout|switch|restore|merge|rebase|tag|config|remote|fetch|pull|clone|apply|am|cherry-pick|revert|stash|worktree|gc|filter-branch|update-ref|reflog|init|submodule)$/,
+ cargo:/^(?:publish|install|run|uninstall|login|owner|yank)$/,
+ go:/^(?:run|install|get|mod|generate)$/,
+ make:/^(?:install|deploy|publish|clean)$/,
+ mvn:/^(?:install|deploy|release)$/,
+ gradle:/^(?:publish|deploy|clean)$/,
+ gradlew:/^(?:publish|deploy|clean)$/,
+ dotnet:/^(?:publish|run|install|tool)$/}
+const VERIFY_PROGRAM=new Set(['pytest','jest','vitest','mocha','tsc','eslint','prettier','stylelint','ruff','mypy','black','golangci-lint','gofmt','shellcheck','hadolint','phpunit'])
+const VERIFY_SUB={npm:/^(?:test|t)$/,yarn:/^(?:test)$/,pnpm:/^(?:test)$/,cargo:/^(?:test|check|build|clippy|bench|nextest|doc)$/,go:/^(?:test|build|vet)$/,
+ mvn:/^(?:test|verify|compile|checkstyle)$/,gradle:/^(?:test|build|check|assemble)$/,gradlew:/^(?:test|build|check|assemble)$/,dotnet:/^(?:test|build)$/,make:/^(?:test|check|build|all|lint)$/,rake:/^(?:test|spec)$/}
+
+/** 校验并规范化参数数组；不合法直接抛 code。 */
+export function parseCommand(input){
+ if(!Array.isArray(input)||!input.length||input.length>SHELL_LIMITS.maxArgs)fail('bad_args')
+ const argv=input.map(x=>{
+  if(typeof x!=='string'||!x.length||x.length>SHELL_LIMITS.maxArgLength)fail('bad_args')
+  if(/[\x00-\x1f\x7f]/.test(x))fail('bad_args')
+  return x
+ })
+ const raw=argv[0].replace(/\\/g,'/').split('/').pop().toLowerCase().replace(/\.(?:exe|cmd|bat|com)$/,'')
+ if(!PROGRAM.test(raw))fail('bad_program')
+ argv[0]=raw
+ return argv
+}
+
+/** 判定一条命令：allow / ask / deny，并给出供界面展示与信任记忆使用的键。 */
+export function classify(argv,{platform=process.platform}={}){
+ const program=argv[0],rest=argv.slice(1),first=(rest[0]??'').toLowerCase()
+ const key=program+(first?' '+first:'')
+ if(DENY.has(program))return {decision:'deny',program,key,reason:'program'}
+ if(rest.some(a=>/^--?(?:eval|exec|shell|command|pty|attach)$/i.test(a)))return {decision:'deny',program,key,reason:'flag'}
+ if(INTERPRETER.test(program)&&rest.some(a=>/^(?:-e|-c|-i|--interactive|-)$/.test(a)))return {decision:'deny',program,key,reason:'flag'}
+ if(rest.some(a=>a==='..'||a.startsWith('../')||a.includes('/../')||a==='~'||a.startsWith('~/')||/^[a-z]:[\\/]/i.test(a)||a.startsWith('/')||a.startsWith('\\\\')))return {decision:'deny',program,key,reason:'path'}
+ if(platform==='win32'&&argv.some(a=>WIN_UNSAFE.test(a)))return {decision:'deny',program,key,reason:'metachar'}
+ if(ASK_SUBCOMMANDS[program]?.test(first))return {decision:'ask',program,key,reason:'subcommand'}
+ const pair=ALLOW_PAIRS[program]
+ if(pair){
+  if(!pair[first])return {decision:'ask',program,key,reason:'unlisted'}
+  if(first==='-m'&&!PY_MODULES.has((rest[1]??'').toLowerCase()))return {decision:'ask',program,key,reason:'unlisted'}
+  return {decision:'allow',program,key,reason:'allowlist'}
+ }
+ if(ALLOW[program]?.test(first))return {decision:'allow',program,key,reason:'allowlist'}
+ return {decision:'ask',program,key,reason:'unlisted'}
+}
+
+/** 这条命令是不是“验证”类（测试、构建、检查），用于判断改动之后有没有真的跑过。 */
+export function isVerifyCommand(argv){
+ const program=argv[0],first=(argv[1]??'').toLowerCase()
+ if(VERIFY_PROGRAM.has(program))return true
+ if(program==='node'&&first==='--test')return true
+ if((program==='python'||program==='python3'||program==='py')&&first==='-m'&&PY_MODULES.has((argv[2]??'').toLowerCase()))return true
+ if(program==='npm'&&first==='run')return /^(?:test|build|lint|check|typecheck|verify|ci|compile|spec)\b/i.test(argv[2]??'')
+ if(program==='yarn'||program==='pnpm')return first==='run'?/^(?:test|build|lint|check|typecheck|verify|ci|compile|spec)\b/i.test(argv[2]??''):first==='test'
+ return VERIFY_SUB[program]?.test(first)??false
+}
+
+/** 只保留运行程序需要的变量；任何像密钥的变量都不传。 */
+export function commandEnv(env=process.env){
+ const out={}
+ for(const [k,v] of Object.entries(env)){
+  if(typeof v!=='string')continue
+  if(/key|token|secret|password|passwd|credential|cookie|session|auth/i.test(k))continue
+  if(/^(?:PATH|Path|path|HOME|USERPROFILE|TMPDIR|TEMP|TMP|LANG|LC_ALL|LC_CTYPE|SystemRoot|SYSTEMROOT|windir|ComSpec|COMSPEC|PATHEXT|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE|OS|USER|LOGNAME|SHELL|TERM|COLORTERM|HOSTNAME)$/.test(k))out[k]=v
+ }
+ out.NO_COLOR='1'
+ out.GIT_TERMINAL_PROMPT='0'
+ out.GIT_PAGER='cat'
+ return out
+}
+
+const quoteWin=a=>/\s/.test(a)?'"'+a+'"':a
+/** 按平台启动一条命令：POSIX 直接执行，Windows 交给 cmd.exe /d /s /c 转发（调用方须先排除元字符）。 */
+export function spawnArgv(argv,{cwd,env,platform=process.platform,spawn=spawnChild,stdio=['ignore','pipe','pipe']}={}){
+ if(platform==='win32'){
+  const line=[argv[0],...argv.slice(1).map(quoteWin)].join(' ')
+  const comspec=env.ComSpec||env.COMSPEC||'cmd.exe'
+  return spawn(comspec,['/d','/s','/c','"'+line+'"'],{cwd,env,windowsHide:true,windowsVerbatimArguments:true,stdio})
+ }
+ return spawn(argv[0],argv.slice(1),{cwd,env,windowsHide:true,shell:false,stdio})
+}
+function clipOutput(text,max){
+ if(text.length<=max)return {text,truncated:false}
+ const head=Math.floor(max*0.6),tail=max-head
+ return {text:text.slice(0,head)+'\n[... '+text.length+' characters, middle omitted ...]\n'+text.slice(text.length-tail),truncated:true}
+}
+
+/**
+ * 运行一条已通过 parseCommand 的命令。不经过 shell 解释：POSIX 直接 execFile 语义，
+ * Windows 交给 cmd.exe /d /s /c 转发（参数已在 classify 里排除元字符）。
+ * 返回 {code,signal,timedOut,stdout,stderr,ms,truncated}；启动失败抛 code。
+ */
+export function runCommand(argv,{cwd,timeoutMs=SHELL_LIMITS.timeoutMs,signal,env=commandEnv(),platform=process.platform,spawn=spawnChild,maxOutput=SHELL_LIMITS.maxOutput}={}){
+ if(typeof cwd!=='string'||!cwd)return Promise.reject(Object.assign(Error('no_cwd'),{code:'no_cwd'}))
+ const limit=Math.min(SHELL_LIMITS.maxTimeoutMs,Math.max(SHELL_LIMITS.minTimeoutMs,Number.isFinite(timeoutMs)?Math.round(timeoutMs):SHELL_LIMITS.timeoutMs))
+ const started=Date.now()
+ return new Promise((resolve,reject)=>{
+  let child,timer,killTimer,done=false
+  const finish=fn=>{if(done)return;done=true;clearTimeout(timer);clearTimeout(killTimer);signal?.removeEventListener('abort',onAbort);fn()}
+  const hardKill=()=>{
+   if(platform==='win32'){try{spawn('taskkill',['/pid',String(child.pid),'/t','/f'],{windowsHide:true,stdio:'ignore'})}catch{}}
+   try{child.kill('SIGKILL')}catch{}
+  }
+  const onAbort=()=>{try{child.kill('SIGTERM')}catch{};killTimer=setTimeout(hardKill,2000);killTimer.unref?.()}
+  try{child=spawnArgv(argv,{cwd,env,platform,spawn})}catch(e){return finish(()=>reject(Object.assign(Error('spawn_failed'),{code:'spawn_failed',cause:e})))}
+  let stdout='',stderr='',timedOut=false
+  const take=(which,chunk)=>{const text=String(chunk);if(which==='out'){if(stdout.length<maxOutput*4)stdout+=text}else if(stderr.length<maxOutput*4)stderr+=text}
+  child.stdout?.setEncoding('utf8');child.stderr?.setEncoding('utf8')
+  child.stdout?.on('data',c=>take('out',c));child.stderr?.on('data',c=>take('err',c))
+  child.on('error',e=>finish(()=>reject(Object.assign(Error('spawn_failed'),{code:'spawn_failed',cause:e}))))
+  child.on('close',(code,signalled)=>finish(()=>{
+   const out=clipOutput(stdout,maxOutput),err=clipOutput(stderr,Math.floor(maxOutput/2))
+   resolve({code:code??null,signal:signalled??null,timedOut,stdout:out.text,stderr:err.text,ms:Date.now()-started,truncated:out.truncated||err.truncated})
+  }))
+  timer=setTimeout(()=>{timedOut=true;onAbort()},limit)
+  timer.unref?.()
+  if(signal){
+   if(signal.aborted){onAbort()}
+   else signal.addEventListener('abort',onAbort,{once:true})
+  }
+ })
+}
+
+/** 把运行结果整理成给模型看的文本（未经信任标记，由调用方加）。 */
+export function formatResult(argv,result){
+ const head='$ '+argv.join(' ')+'\n'
+ const status=result.timedOut?'timed out':result.signal?'killed by '+result.signal:'exit code '+String(result.code)
+ const body=[result.stdout&&'--- stdout ---\n'+result.stdout,result.stderr&&'--- stderr ---\n'+result.stderr].filter(Boolean).join('\n')
+ return head+'['+status+', '+Math.round(result.ms/100)/10+'s'+(result.truncated?', output shortened':'')+']\n'+(body||'(no output)')
+}

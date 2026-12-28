@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {setTimeout as wait} from 'node:timers/promises'
 import {runLoop} from './run.mjs'
+import {createReadTools} from './tools.mjs'
 import {service} from '../service.mjs'
 import {memoryBox} from '../store.mjs'
 
@@ -23,7 +24,7 @@ test('tool calls run in order, results are paired, and the intent is recorded be
 })
 test('bad JSON, duplicate ids and unknown tools each get one paired failure and never run as something else',async()=>{
  const r=rig([wants(call('a','read_file','{bad'),call('a','read_file',{path:'y'}),call('c','rm',{path:'z'})),says('ok')],async n=>n==='rm'?{ok:false,code:'unknown_tool',text:''}:{ok:true,code:'',text:'t',source:[]})
- await r.go();assert.deepEqual(r.ran.map(x=>x[0]),['rm'])
+ await r.go();assert.deepEqual(r.ran,[],'an unknown tool is rejected, not started');assert.deepEqual(r.events.filter(e=>e[0].startsWith('tool_')).map(e=>[e[0],e[1].code]),[['tool_rejected','bad_json'],['tool_rejected','duplicate_id'],['tool_rejected','unknown_tool']])
  const m=r.seen[1].messages.slice(2),ids=m[0].tool_calls.map(c=>c.id);assert.equal(new Set(ids).size,3);assert.deepEqual(m.slice(1).map(x=>x.tool_call_id),ids);assert.match(m[1].content,/bad_json/);assert.match(m[2].content,/duplicate_id/)
 })
 test('limits and repeated failures end with one tool-free answer instead of an endless loop',async()=>{
@@ -40,7 +41,7 @@ test('an empty reply is retried once; provider errors are classified; cancel sto
 // ---- 真实服务与存储，只替换网络 ----
 async function app(t,reply,{model='gpt-test',...options}={}){
  const root=mkdtempSync(join(realpathSync.native(tmpdir()),'pharness-harness-')),dir=join(root,'docs');mkdirSync(dir);writeFileSync(join(dir,'a.txt'),'第一行\n/api/users 返回 42\n');writeFileSync(join(dir,'.env'),'KEY=1')
- const bodies=[];const fetch=async(url,req)=>{if(url.endsWith('/models'))return {ok:true,status:200,json:async()=>({data:[{id:model}]})};const body=JSON.parse(req.body);bodies.push(body);const r=await reply(body,bodies.length,req);return r.status?{ok:false,status:r.status,headers:new Headers(r.headers||{}),json:async()=>({error:{message:r.error??'',code:r.code}})}:{ok:true,status:200,json:async()=>({choices:[{message:r.message}],usage:{prompt_tokens:9,completion_tokens:3}})}}
+ const bodies=[];const fetch=async(url,req)=>{if(url.endsWith('/models'))return {ok:true,status:200,json:async()=>({data:[{id:model,...(/^plain/.test(model)?{capabilities:{tools:false}}:{})}]})};const body=JSON.parse(req.body);bodies.push(body);const r=await reply(body,bodies.length,req);return r.status?{ok:false,status:r.status,headers:new Headers(r.headers||{}),json:async()=>({error:{message:r.error??'',code:r.code}})}:{ok:true,status:200,json:async()=>({choices:[{message:r.message}],usage:{prompt_tokens:9,completion_tokens:3}})}}
  const file=join(root,'t.sqlite'),make=()=>service(undefined,file,{botAuto:false,secrets:memoryBox(),fetch,webSearch:async()=>({results:[{title:'T',url:'https://example.com/',snippet:'S'}]}),...options});let api=make(),closed=false
  t.after(async()=>{if(!closed)await api.close();rmSync(root,{recursive:true,force:true})})
  const c=(op,a={})=>api.handle({op,...a});await c('modelConnect',{endpoint:'https://x.test/v1',key:'k'})
@@ -60,17 +61,17 @@ test('an ordinary chat and a Bot use the same loop, read the chosen folder and r
 })
 test('without permission there are no file tools; a text-only model answers exactly as before',async t=>{
  const f=await app(t,()=>({message:{content:'ok'}})),chat=await f.c('newStandalone');await f.c('setWorkdir',{project:null,chat,path:f.dir});await f.c('setWebSearch',{on:true});await f.c('ask',{project:null,chat,agent:'api-auto',text:'hi'});await f.done(chat)
- assert.deepEqual(f.bodies[0].tools.map(x=>x.function.name),['web_search'])
- const g=await app(t,()=>({message:{content:'ok'}}),{model:'plain-model'}),chat2=await g.c('newStandalone');await g.c('ask',{project:null,chat:chat2,agent:'api-auto',text:'hi'});await g.done(chat2);assert.equal(g.bodies[0].tools,undefined);assert.equal((await g.c('chatRuns',{chat:chat2})).runs.length,0)
+ assert.deepEqual(f.bodies[0].tools.map(x=>x.function.name),['web_search','open_page','todo_write','memory_list','memory_read','memory_write','memory_search','list_skills','read_skill','compact_context'])
+ const g=await app(t,()=>({message:{content:'ok'}}),{model:'plain-model'}),chat2=await g.c('newStandalone');await g.c('ask',{project:null,chat:chat2,agent:'api-auto',text:'hi'});await g.done(chat2);assert.equal(g.bodies[0].tools,undefined);assert.deepEqual((await g.c('chatRuns',{chat:chat2})).runs.map(r=>[r.status,r.steps,r.policy]),[['completed',0,'text']])
 })
 test('repeated call ids cannot hang the loop',async()=>{
  const r=rig([wants(call('a','read_file',{path:'1'}),call('a_2','read_file',{path:'2'}),call('a','read_file',{path:'3'})),says('ok')]);assert.equal((await r.go()).text,'ok');assert.equal(new Set(r.seen[1].messages[2].tool_calls.map(c=>c.id)).size,3)
 })
-test('withdrawing permission mid-run stops further reads; web search is opt-in and never used unattended',async t=>{
+test('withdrawing permission mid-run stops further reads; web search is on until the user turns it off',async t=>{
  let f;f=await app(t,async(b,n)=>{if(n===1)return {message:{content:null,tool_calls:[call('1','read_file',{path:'a.txt'})]}};if(n===2){await f.c('revokeDir',{project:null,chat});return {message:{content:null,tool_calls:[call('2','read_file',{path:'a.txt',start:1})]}}}return {message:{content:'done'}}})
  const chat=await f.c('newStandalone');await f.c('setWorkdir',{project:null,chat,path:f.dir,allow:true});await f.c('ask',{project:null,chat,agent:'api-auto',text:'x'});await f.done(chat)
- assert.equal(f.bodies[2].messages.at(-1).content,'Tool failed: revoked');assert.equal(f.bodies[0].tools.some(x=>x.function.name==='web_search'),false)
- const g=await app(t,()=>({message:{content:'ok'}})),plain=await g.c('newStandalone');await g.c('ask',{project:null,chat:plain,agent:'api-auto',text:'x'});await g.done(plain);assert.equal(g.bodies[0].tools,undefined,'no folder and no web: nothing changes')
+ assert.equal(f.bodies[2].messages.at(-1).content,'Tool failed: revoked');assert.equal(f.bodies[0].tools.some(x=>x.function.name==='web_search'),true)
+ const g=await app(t,()=>({message:{content:'ok'}})),plain=await g.c('newStandalone');await g.c('setWebSearch',{on:false});await g.c('ask',{project:null,chat:plain,agent:'api-auto',text:'x'});await g.done(plain);assert.equal(g.bodies[0].tools,undefined,'no folder and no web: nothing changes')
 })
 test('a deliberate refusal survives editing the Bot; an unrelated 400 does not disable tools; stop also covers plain models',async t=>{
  const f=await app(t,b=>({status:400,error:'content policy'})),bot=(await f.c('botCreate',{name:'B',model:'api-auto',workdir:f.dir,allow:true})).id
@@ -81,7 +82,7 @@ test('a deliberate refusal survives editing the Bot; an unrelated 400 does not d
 test('a provider that rejects tools falls back to a plain answer, says so and remembers it',async t=>{
  const f=await app(t,body=>body.tools?{status:400,error:'tools is not supported'}:{message:{content:'plain'}}),chat=await f.c('newStandalone');await f.c('setWorkdir',{project:null,chat,path:f.dir,allow:true})
  for(let i=0;i<2;i++){await f.c('ask',{project:null,chat,agent:'api-auto',text:'hi'});assert.equal((await f.done(chat)).messages.at(-1).body,'plain')}
- assert.deepEqual(f.bodies.map(b=>!!b.tools),[true,false,false]);assert.equal((await f.c('chatRuns',{chat})).runs[0].reason,'tools_unsupported')
+ assert.deepEqual(f.bodies.map(b=>!!b.tools),[true,false,false]);assert.deepEqual((await f.c('chatRuns',{chat})).runs.map(r=>r.reason),['','tools_unsupported'])
 })
 test('stop ends the run, drops the late reply and leaves the chat usable; injected text cannot widen access',async t=>{
  let release;const f=await app(t,(b,n)=>n===1?new Promise(r=>{release=()=>r({message:{content:'late'}})}):{message:{content:'next'}}),chat=await f.c('newStandalone');await f.c('setWorkdir',{project:null,chat,path:f.dir,allow:true});await f.c('ask',{project:null,chat,agent:'api-auto',text:'hi'});for(let i=0;i<100&&!release;i++)await wait(5)
@@ -99,4 +100,52 @@ test('used-up quota is explained with a recovery date, bypassed when another con
  await f.c('ask',{project:null,chat,agent:'api-auto',text:'hi'});const m=(await f.done(chat)).messages.at(-1);assert.equal(m.role,'error');assert.equal(m.body,'模型服务额度已用完，预计 '+(at.getMonth()+1)+' 月 '+at.getDate()+' 日恢复。请换用本机助手，或连接其他模型服务。')
  await f.c('modelConnect',{endpoint:'https://y.test/v1',key:'k2'});for(let i=0;i<2;i++){await f.c('ask',{project:null,chat,agent:'api-auto',text:'again'});assert.equal((await f.done(chat)).messages.at(-1).body,'from second')}
  const g=await app(t,()=>({status:429,error:'slow down'})),c2=await g.c('newStandalone');await g.c('ask',{project:null,chat:c2,agent:'api-auto',text:'hi'});assert.equal((await g.done(c2)).messages.at(-1).body,'模型服务请求过于频繁，请稍后再试。')
+})
+
+// ---- 联网撤销：四个时点 ----
+const webCall=(id,query='q')=>call(id,'web_search',{query}),toolRows=async(f,chat)=>{const {runs}=await f.c('chatRuns',{chat});return (await f.c('chatRuns',{chat,run:runs[0].id})).events.filter(e=>e.type==='tool_result').map(e=>[e.data.code,e.data.egress??null])}
+test('turning web search off stops the next query at every point, and never claims a sent query was recalled',async t=>{
+ // 模型已请求、尚未执行；以及同一轮里排队的第二个查询
+ let f,hits=0;f=await app(t,async(b,n)=>{if(n===1){await f.c('setWebSearch',{on:false});return {message:{content:null,tool_calls:[webCall('1'),webCall('2')]}}}return {message:{content:'done'}}},{webSearch:async()=>{hits++;return {results:[]}}})
+ let chat=await f.c('newStandalone');await f.c('setWebSearch',{on:true});await f.c('ask',{project:null,chat,agent:'api-auto',text:'x'});await f.done(chat)
+ assert.equal(hits,0);assert.deepEqual(await toolRows(f,chat),[['revoked_before_send','none'],['revoked_before_send','none']]);assert.equal(f.bodies[1].tools,undefined,'the tool is no longer offered')
+ // 正在请求：立即放弃等待并丢弃结果；排队的那个不再发出
+ let g,sent=0,aborted=false;g=await app(t,(b,n)=>({message:n===1?{content:null,tool_calls:[webCall('1'),webCall('2')]}:{content:'done'}}),{webSearch:(q,{signal})=>{sent++;signal.addEventListener('abort',()=>{aborted=true});setTimeout(()=>g.c('setWebSearch',{on:false}),5);return new Promise(()=>{})}})
+ chat=await g.c('newStandalone');await g.c('setWebSearch',{on:true});await g.c('ask',{project:null,chat,agent:'api-auto',text:'x'});await g.done(chat)
+ assert.deepEqual([sent,aborted],[1,true]);assert.deepEqual(await toolRows(g,chat),[['revoked_after_send','sent'],['revoked_before_send','none']]);assert.match(g.bodies[1].messages.at(-2).content,/revoked_after_send/)
+ // 结果已返回、尚未交给模型
+ let on=true;const late=createReadTools({search:async()=>{on=false;return {results:[{title:'SECRET',url:'https://e.com/',snippet:''}]}},webAllowed:()=>on}),r=await late.run('web_search',{query:'q'});assert.deepEqual([r.ok,r.code,r.text],[false,'revoked_after_send',''])
+})
+// ---- 总时限与用量 ----
+const slow=()=>new Promise(()=>{}),lim=o=>({maxMs:450,closeMs:300,...o})
+test('the deadline ends a call that never returns, keeps time for one closing answer, and drops late replies',async()=>{
+ const t0=Date.now(),stuck=await rig([slow]).go({limits:lim()});assert.deepEqual([stuck.status,stuck.reason,stuck.text],['failed','time','']);assert.ok(Date.now()-t0<3000)
+ const saved=rig([slow,says('partial')]),out=await saved.go({limits:lim()});assert.deepEqual([out.status,out.reason,out.text],['completed','time','partial']);assert.equal(saved.seen[1].tools,0);assert.ok(saved.events.some(e=>e[0]==='model_timeout'))
+ const tool=rig([wants(call('1','read_file',{path:'a'}),call('2','read_file',{path:'b'})),says('ok')],slow),cut=await tool.go({limits:lim()});assert.deepEqual([cut.reason,cut.text,tool.ran.length],['time','ok',1]);assert.deepEqual(tool.seen[1].messages.filter(m=>m.role==='tool').map(m=>m.content),['Tool failed: timeout','Tool failed: not_run'])
+ // 时钟在等待中越过总时限：迟到的回答不算完成
+ let clock=0;const r=await runLoop({turn:async()=>{clock=1000;return says('late')},tools:{specs:[],run:async()=>{}},messages:[],limits:{maxMs:5},now:()=>clock});assert.deepEqual([r.status,r.reason],['failed','time'])
+ const c=new AbortController(),stop=rig([slow]);setTimeout(()=>c.abort(),5);assert.equal((await stop.go({signal:c.signal})).status,'canceled');assert.equal(stop.seen.length,1)
+})
+test('tokens are reserved before each request, settled on real usage, and estimated when the provider gives none',async()=>{
+ const cost=()=>({input:100,output:50}),more=n=>({message:wants(call(String(n),'read_file',{path:'p'+n})).message,usage:{prompt_tokens:100,completion_tokens:50}})
+ const r=rig([more(1),more(2),more(3),says('end')]),out=await r.go({cost,limits:{maxTokens:600}});assert.deepEqual([out.reason,out.text,r.seen.length],['tokens','end',4]);assert.ok(out.usage.input+out.usage.output<=600);assert.equal(out.usage.estimated,undefined)
+ const none=rig([says('x')]);assert.deepEqual([(await none.go({cost,limits:{maxTokens:100}})).reason,none.seen.length],['tokens',0],'nothing is sent when even the answer cannot fit')
+ for(const usage of [undefined,{prompt_tokens:-5,completion_tokens:1},{prompt_tokens:'9',completion_tokens:1},{prompt_tokens:NaN}]){const u=(await rig([{message:{content:'a'},usage}]).go({cost})).usage;assert.equal(u.estimated,true);assert.equal(u.input,100)}
+})
+test('a real run stores its deadline and budget, and a silent provider ends with a clear message',async t=>{
+ const f=await app(t,()=>new Promise(()=>{}),{runLimits:{maxMs:150,closeMs:50}}),chat=await f.c('newStandalone');await f.c('setWorkdir',{project:null,chat,path:f.dir,allow:true});await f.c('ask',{project:null,chat,agent:'api-auto',text:'x'})
+ const m=(await f.done(chat)).messages.at(-1);assert.match(m.body,/时间上限/);const {runs:[run]}=await f.c('chatRuns',{chat});assert.deepEqual([run.status,run.reason,run.deadline-run.started,run.budget.maxTokens,run.usage.estimated],['failed','time',150,300000,true]);assert.equal(f.bodies.length,2)
+})
+test('the plain fallback stays inside the same deadline, budget and cancel; a late reply cannot complete it',async t=>{
+ const refuse=body=>body.tools?{status:400,error:'tools is not supported'}:null,start=async(reply,options)=>{const f=await app(t,reply,options),chat=await f.c('newStandalone');await f.c('setWorkdir',{project:null,chat,path:f.dir,allow:true});await f.c('ask',{project:null,chat,agent:'api-auto',text:'x'});return {f,chat,run:async()=>(await f.c('chatRuns',{chat})).runs[0]}}
+ const held=[],a=await start(b=>refuse(b)??new Promise(r=>held.push(r)),{runLimits:{maxMs:150,closeMs:50}});await a.f.done(a.chat);let r=await a.run();assert.deepEqual([r.status,r.reason],['failed','time']);const sent=a.f.bodies.length
+ held.forEach(x=>x({message:{content:'late'}}));await wait(30);r=await a.run();assert.deepEqual([r.status,a.f.bodies.length],['failed',sent],'no request after the deadline, no revival');assert.ok(r.usage.interrupted>=1&&r.usage.output>0,'interrupted requests are counted at their upper bound')
+ const b=await start(x=>refuse(x)??new Promise(()=>{}));for(let i=0;i<200&&b.f.bodies.length<2;i++)await wait(5);await b.f.c('stopTurn',{chat:b.chat});await b.f.done(b.chat);r=await b.run();assert.deepEqual([r.status,b.f.bodies.length],['canceled',2])
+ const c=await start(x=>refuse(x)??{message:{content:'ok'}},{runLimits:{maxTokens:10}});await c.f.done(c.chat);assert.deepEqual([(await c.run()).reason,c.f.bodies.length],['tokens',0])
+ assert.equal(b.f.bodies[1].messages[0].content.includes('You can call the provided'),false,'the fallback no longer mentions tools')
+})
+test('an automatic continuation of an API Bot is unattended: no web search is offered',async t=>{
+ const f=await app(t,(b,n)=>({message:{content:'x\n```pharness-review\n'+JSON.stringify({verdict:n===1?'progress':'done',evidence:['x'],next:{title:'N',brief:'go'}})+'\n```'}})),bot=(await f.c('botCreate',{name:'B',model:'api-auto',workdir:f.dir,allow:true})).id
+ await f.c('setWebSearch',{on:true});await f.c('botRulesUpdate',{bot,rules:{'run.continue':'allow'}});const {item}=await f.c('botItemCreate',{bot,title:'G',done_means:'x',checks:[{type:'path_exists',path:'a.txt'}]});await f.c('botItemRun',{id:item.id})
+ for(let i=0;i<300&&f.bodies.length<2;i++)await wait(5);assert.deepEqual(f.bodies.map(b=>b.tools.some(x=>x.function.name==='web_search')),[true,false])
 })

@@ -829,7 +829,9 @@ test('compressSummary：项目预览按顺序保留用户与助手消息，规�
   assert.equal(maxTokens,2048)
   assert.deepEqual(messages.map(m=>m.role),['user'])
   assert.match(messages[0].content,/<<<PHARNESS:BEGIN_MESSAGES>>>.*计划内容.*计划回复.*<<<PHARNESS:END_MESSAGES>>>/s)
-  assert.doesNotMatch(messages[0].content,/错误详情|其他角色|超出预算/)
+  // 答复的角色是执行器名（模型或本机助手），同样属于历史；error 与超预算的消息不进入摘要。
+  assert.match(messages[0].content,/其他角色/)
+  assert.doesNotMatch(messages[0].content,/错误详情|超出预算/)
   assert.deepEqual(await state(),before)
  }finally{await api.close()}
 })

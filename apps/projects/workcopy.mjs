@@ -55,6 +55,38 @@ export function workCopies(store){
    return p.work
   }catch(e){await rm(p.root,{recursive:true,force:true}).catch(()=>{});throw e}
  }
+ /** 只装改过的文件的小副本：原文件第一次被改时才记下原始内容。合入、撤销与完整副本共用同一套检查。 */
+ async function open(id,project){
+  const p=paths(id),root=resolve(project),old=await ready(id)
+  if(old){if(old.project!==root)fail('project_changed');return}
+  for(const side of [p.base,p.work])await mkdir(side,{recursive:true})
+  await writeFile(p.meta,JSON.stringify({project:root,created:Date.now()}))
+ }
+ /** data 为 Buffer 表示新内容，null 表示删除。只写副本，不碰原文件夹。 */
+ async function stage(id,path,data){
+  const p=paths(id),meta=await ready(id)
+  if(!meta)fail('no_copy')
+  const target=at(p.work,path),original=at(p.base,path)
+  if(!await fileState(original)&&!await fileState(target)){
+   const source=at(meta.project,path)
+   if(await guardDirs(meta.project,dirname(source))){
+    const now=await fileState(source)
+    if(now){
+     if(now.size>LIMITS.maxFileBytes)fail('max_file_bytes')
+     await mkdir(dirname(original),{recursive:true});await copyFile(source,original,constants.COPYFILE_EXCL)
+     if(!same(await fileState(original),now)){await rm(original,{force:true});fail('source_changed')}
+    }
+   }
+  }
+  if(data===null){await rm(target,{force:true});return}
+  await mkdir(dirname(target),{recursive:true});await writeFile(target,data)
+ }
+ /** 副本里这个文件的内容：Buffer 为改后内容，null 为已删除，undefined 为没碰过。 */
+ async function peek(id,path){
+  const p=paths(id)
+  if(await fileState(at(p.work,path)))return readFile(at(p.work,path))
+  return await fileState(at(p.base,path))?null:undefined
+ }
  async function delta(id){
   const p=paths(id)
   if(!await ready(id))fail('no_copy')
@@ -131,7 +163,7 @@ export function workCopies(store){
   let names=[];try{names=await readdir(store)}catch{return}
   for(const name of names)if(ID.test(name)&&!keep.has(name))try{if(Date.now()-(await stat(join(store,name))).mtimeMs>3600000)await remove(name)}catch{}
  }
- return {create,changes,diff,merge,undo,remove,sweep}
+ return {create,open,stage,peek,changes,diff,merge,undo,remove,sweep}
 }
 // 从项目根往下逐级确认都是真实目录；遇到尚不存在的一级就停。写入、建目录和删除之前都要先过这一关。
 async function guardDirs(root,dir){

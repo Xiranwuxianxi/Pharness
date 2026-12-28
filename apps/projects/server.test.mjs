@@ -36,7 +36,7 @@ test('The browser server keeps its pages, headers and request checks',async t=>{
  assert.ok(JSON.parse((await send('POST','/api',good,state)).body).result.projects.length)
  for(const bad of [{origin:'http://example.org'},{'content-type':'text/plain'},{host:'example.org'}])
    assert.equal((await send('POST','/api',{...good,...bad},state)).status,403)
- for(const op of ['ask','kbSuggest','kbPoll','modelInfo','modelConnect','quotaRetry','dispatchApprove','dispatchDeny','dispatchResume','dispatchRun','crewPlan','crewApprove','crewStop','stopTurn','crewRetry','crewDiff','crewMerge','crewUndo','crewDiscard','crewAccept','crewAnswer'])
+ for(const op of ['ask','kbSuggest','kbPoll','modelInfo','modelConnect','quotaRetry','dispatchApprove','dispatchDeny','dispatchResume','dispatchRun','crewPlan','crewApprove','crewStop','stopTurn','webDecision','webSignIn','editsDiff','editsApply','editsUndo','editsDiscard','crewRetry','crewDiff','crewMerge','crewUndo','crewDiscard','crewAccept','crewAnswer'])
    assert.equal(JSON.parse((await send('POST','/api',good,JSON.stringify({op}))).body).error,'调用本机助手请使用桌面版')
  // Bot 2.0：会运行 Bot、读写目录或修改 Bot 的命令在浏览器版一律拒绝；只读命令保留。
  for(const op of ['botCreate','botUpdate','botDelete','botPause','botScheduleAdd','botScheduleUpdate','botScheduleRemove','botRunNow','botTask','botRetry','botRunReview','botMemoryAppend','botMemoryHistory','botMemoryRestore','botCheckNow','botProposalStart','botProposalDismiss','botTick'])
@@ -44,7 +44,7 @@ test('The browser server keeps its pages, headers and request checks',async t=>{
  const botState=JSON.parse((await send('POST','/api',good,'{"op":"botState"}')).body)
  const seats=JSON.parse((await send('POST','/api',good,'{"op":"seats"}')).body)
  assert.ok(Array.isArray(seats.result.members))
- for(const m of seats.result.members)assert.deepEqual(Object.keys(m).sort(),['access','id','kind','label','quota'])
+ for(const m of seats.result.members)assert.deepEqual(Object.keys(m).sort(),['access','card','id','kind','label','quota'])
  assert.deepEqual(botState.result.bots,[])
  assert.ok(Number.isSafeInteger(botState.result.version))
  assert.deepEqual(JSON.parse((await send('POST','/api',good,'{"op":"botState"}')).body),botState)

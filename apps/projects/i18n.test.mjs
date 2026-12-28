@@ -11,11 +11,12 @@ import {openStore} from './store.mjs'
 // v0.21 M2b：长对话采用「尾部渲染上限 200 条 + 顶部『加载更早』分页 prepend」（非固定行高虚拟化，故 window.mjs 只做测试输入、不入 app.js），
 // app.js 不新增 import（「no new imports」断言保持原样）；新增导出的窗口/分页/定位纯函数及断言见下方 M2b 测试块。
 import {stableHash as dkStableHash, appendOnly as dkAppendOnly} from './diffkit.mjs'
-import {BOT_RULE_ACTIONS, CHAT_PAGE_SIZE, CHAT_RENDER_LIMIT, QUEUE_DELAY_MS, anchoredScrollTop, appendLog, appendLogWindow, appendMessages, appendOnly, earlierBarHtml, chatWindowRange, chatWindowState, focusMessage, loadEarlierMessages, loadEarlierPage, loadEarlierStart, locateMessageWindow, locateScrollDelta, logInnerHtml, prependLogDom, renderWindowOf, runCardHtml, renderedMessages, resetRenderWindow, setRenderWindow, getRenderWindow, syncEarlierBar, windowedLogHtml, afterLogAppend, queueListHtml, langChoiceHtml, agentsButtonHtml, anyDialogOpen, archivedSectionHtml, backupActions, backupSectionHtml, botActions, botAvatarSrc, botAvatarValue, botDutyBarHtml, botEntryHtml, botHeaderHtml, botLessonsHtml, botMemoryHistoryHtml, botDispatchCardsHtml, botOverviewHtml, botPageHtml, botPageSchedulesHtml, botProposalCardsHtml, botQuotaState, botRelTime, botRulesFormHtml, botSeatsHtml, botSettingsHtml, botSettingsPaneHtml, botSidebarHtml, botTime, botWatchHtml, botWorkItemsHtml, chatSearchHtml, chatSearchResultsHtml, contextActions, contextPanelHtml, ctxLevel, ctxRingSvg, folderChip, folderDialogHtml, folderState, highlightSnippet, historyHtml, historyToolsHtml, messages, moveFolderHtml, moveFolders, msgMenuHtml, navigationHtml, normalizeQuestions, optAnswers, optPick, optQuestionsHtml, optResultHtml, parseArchivedId, restoreView, sameJson, saveBackupFile, settingsButtonHtml, settingsHtml, sidebarHtml, stableHash, standaloneMain, submitContextLimits, thread} from './public/app.js'
+import {BOT_RULE_ACTIONS, CHAT_PAGE_SIZE, CHAT_RENDER_LIMIT, QUEUE_DELAY_MS, anchoredScrollTop, appendLog, appendLogWindow, appendMessages, appendOnly, earlierBarHtml, chatWindowRange, chatWindowState, focusMessage, loadEarlierMessages, loadEarlierPage, loadEarlierStart, locateMessageWindow, locateScrollDelta, logInnerHtml, prependLogDom, renderWindowOf, runCardHtml, renderedMessages, resetRenderWindow, setRenderWindow, getRenderWindow, syncEarlierBar, windowedLogHtml, afterLogAppend, queueListHtml, langChoiceHtml, agentsButtonHtml, anyDialogOpen, archivedSectionHtml, backupActions, backupSectionHtml, botActions, botAvatarSrc, botAvatarValue, botDutyBarHtml, botEntryHtml, botHeaderHtml, botLessonsHtml, botLiveHtml, botNeeds, botMemoryHistoryHtml, botDispatchCardsHtml, botOverviewHtml, botPageHtml, botPageSchedulesHtml, botProposalCardsHtml, botQuotaState, botRelTime, botRulesFormHtml, botSeatsHtml, botSettingsHtml, botSettingsPaneHtml, botSidebarHtml, botTime, botWatchHtml, botWorkItemsHtml, chatSearchHtml, chatSearchResultsHtml, contextActions, contextPanelHtml, ctxLevel, ctxRingSvg, folderChip, folderDialogHtml, folderState, highlightSnippet, historyHtml, historyToolsHtml, messages, moveFolderHtml, moveFolders, msgMenuHtml, navigationHtml, normalizeQuestions, optAnswers, optPick, optQuestionsHtml, optResultHtml, parseArchivedId, restoreView, sameJson, saveBackupFile, settingsButtonHtml, settingsHtml, sidebarHtml, stableHash, standaloneMain, submitContextLimits, thread} from './public/app.js'
 import {knowledgeView} from './public/knowledge.js'
 import {
   DICT, LANGS, applyDocumentLang, getLang, isUnknownOp,
   localize, localizeReplyNotice, localizeRouteReason, setLangValue, t,
+  internalRequest,
 } from './public/i18n.js'
 import {BACKEND_EN, BACKEND_PATTERNS} from './public/backend-en.js'
 
@@ -33,12 +34,12 @@ test('v0.25 crew: state actions, whole-plan approval, conflict suppression and o
     setLangValue(id)
     const old = crewCard(undefined, {crew: undefined}), nil = crewCard(null)
     assert.equal(old, nil, 'missing and null crew render identically')
-    assert.ok(crewHas(old, 'crewPlan') && crewHas(old, 'itemRun') && crewHas(old, 'itemEdit') && old.includes('data-bot-form="dispatch"'))
+    assert.ok(!crewHas(old, 'crewPlan') && crewHas(old, 'itemRun') && crewHas(old, 'itemEdit') && !old.includes('data-bot-form="dispatch"'), 'splitting and dispatching are the Bot\'s decision')
     for (const patch of [{paused: 1}, {status: 'working'}, {running: true}, {status: 'done'}, {status: 'canceled'}, {dispatch: {state: 'needs_you'}}]) assert.ok(!crewHas(crewCard(null, patch), 'crewPlan'))
     for (const state of ['planning', 'proposed', 'running', 'reporting', 'reported', 'stopped']) {
       const html = crewCard(crewFixture(state), {}, {editor: '7'})
       assert.ok(html.includes(htmlEscape(t('bot.crew.state.' + state))))
-      assert.ok(html.includes(htmlEscape(t('bot.crew.budget', {used: 2, limit: 12}))))
+      assert.ok(!html.includes(htmlEscape(t('bot.crew.budget', {used: 2, limit: 12}))), 'the budget is shown only when it is used up')
       if (['planning', 'proposed', 'running', 'reporting'].includes(state)) {
         for (const act of ['itemRun', 'dispatchRun', 'itemEdit', 'itemOption', 'itemAccept']) assert.ok(!crewHas(html, act), state + ': ' + act)
         assert.ok(!html.includes('data-bot-form="dispatch"') && !html.includes('data-key="item-edit-7"'))
@@ -53,7 +54,7 @@ test('v0.25 crew: state actions, whole-plan approval, conflict suppression and o
       if (state === 'reported') assert.ok(html.includes('Crew &lt;summary&gt;'))
       if (state === 'proposed') {
         for (const value of ['Read &lt;only&gt;\nall files', 'Review the findings', 'claude', 'codex', 'data-hash="plan-&lt;hash&gt;&quot;"']) assert.ok(html.includes(value), value)
-        assert.ok(html.includes(htmlEscape(t('bot.crew.approvalHint'))) && html.includes(htmlEscape(t('bot.crew.after')) + ': '))
+        assert.ok(html.includes(htmlEscape(t('bot.crew.approvalHint'))) && html.includes(htmlEscape(t('bot.crew.after')) + ' '))
       }
       if (id === 'en') assert.equal(HAN.test(html), false)
     }
@@ -165,10 +166,8 @@ test('v0.25 workers: sidebar limit, task navigation, counts, polling and render 
     setLangValue(id)
     const b = {...botFixtures()[0], running: false, workers}
     const html = botSidebarHtml([b])
-    assert.equal((html.match(/data-bot="workerOpen"/g) || []).length, 3)
-    assert.ok(html.includes('Worker &lt;1&gt;') && html.includes('seat&lt;1&gt;') && !html.includes('Worker &lt;4&gt;'))
+    assert.ok(html.includes('class="bot-live"') && !html.includes('Worker'), 'the sidebar only shows that something is running')
     assert.ok(botOverviewHtml([b]).includes(htmlEscape(t('bot.crew.working', {count: 4}))))
-    assert.ok(botHeaderHtml({thread: {id: b.id, kind: 'bot'}}, [b]).includes(htmlEscape(t('bot.crew.working', {count: 4}))))
     const old = {...b}; delete old.workers
     assert.equal(botSidebarHtml([old]), botSidebarHtml([{...old, workers: []}]))
     assert.equal(botHeaderHtml({thread: {id: b.id, kind: 'bot'}}, [old]), botHeaderHtml({thread: {id: b.id, kind: 'bot'}}, [{...old, workers: []}]))
@@ -178,7 +177,7 @@ test('v0.25 workers: sidebar limit, task navigation, counts, polling and render 
   assert.equal(h.ui.polling, true)
   await h.ui.click({dataset: {bot: 'workerOpen', bid: '1'}})
   assert.deepEqual(h.opened, [1])
-  assert.equal(h.ui.tab(1), 'tasks')
+  assert.equal(h.ui.tab(1), 'chat')
   let current = workers
   const p = m3Harness({page: 1, botState: () => ({version: 1, bots: [{...botFixtures()[0], running: false, workers: current}]})})
   await p.ui.load()
@@ -187,6 +186,17 @@ test('v0.25 workers: sidebar limit, task navigation, counts, polling and render 
   await p.ui.load()
   assert.notEqual(p.ui.paintKey(), key)
   assert.equal(p.ui.bots[0].workers.length, 0)
+  // 输入框上方：进行中一行说清，需要处理的直接给出，历史记录不计数。
+  setLangValue('zh')
+  const dock = (items, extra = {}) => botLiveHtml(1, {...botFixtures()[0], ...extra}, {runs: []}, {items: {items}})
+  assert.equal(dock([]), '')
+  const live = dock([crewItem(crewFixture('running'), {status: 'working', title: '<目标>'})])
+  assert.ok(live.includes('&lt;目标&gt;') && /个助手在做/.test(live) && live.includes('data-bot="crewStop"'))
+  assert.ok(dock([{id: 9, bot: 1, status: 'needs_you', title: 'Q', checks: [], question: {text: 'x', options: ['A']}}]).includes('data-bot="itemOption"'))
+  assert.equal(dock([{id: 9, bot: 1, status: 'done', title: 'D', checks: []}]), '')
+  assert.deepEqual([botNeeds({unread: 5}), botNeeds({awaiting: 1, items: {needsYou: 2}, schedules: [{proposal: {}}, {}]})], [0, 4])
+  assert.deepEqual([internalRequest('worker 已结束，请汇总：x'), internalRequest('你好')], ['chat.note.report', ''])
+  setLangValue('en')
   for (const state of ['planning', 'proposed', 'running', 'reporting']) {
     const poll = m3Harness({page: 1, bots: [{...botFixtures()[0], running: false}], botItems: () => ({items: [crewItem(crewFixture(state))]})})
     await poll.ui.load()
@@ -980,19 +990,19 @@ test('app.js, knowledge.js, and index.html contain zero Han characters outside c
   }
 })
 
-test('navigation exposes just three named icon buttons in both languages; settings is a bottom-left gear', ctx => {
+test('navigation exposes just two named icon buttons (knowledge is hidden for now) in both languages; settings is a bottom-left gear', ctx => {
   ctx.after(() => setLangValue('en'))
   for (const {id} of LANGS) {
     setLangValue(id)
-    const html = navigationHtml('knowledge')
+    const html = navigationHtml('projects')
     const buttons = [...html.matchAll(/<button [^>]*data-go="([^"]+)"[^>]*>(.*?)<\/button>/g)]
-    assert.deepEqual(buttons.map(m => m[1]), ['conversations', 'projects', 'knowledge'])
+    assert.deepEqual(buttons.map(m => m[1]), ['conversations', 'projects'])
     assert.doesNotMatch(html, /data-go="settings"/)
     for (const [button] of buttons) {
       assert.match(button, /title="([^"]+)" aria-label="\1"><svg .*<span>\1<\/span>/)
       assert.doesNotMatch(button, /nav\./)
     }
-    assert.match(html, /data-go="knowledge"[^>]*aria-current="page"/)
+    assert.match(html, /data-go="projects"[^>]*aria-current="page"/)
     const gear = settingsButtonHtml()
     const label = htmlEscape(t('nav.settings'))
     assert.equal(label, id === 'zh' ? '设置' : 'Settings')
@@ -1283,7 +1293,7 @@ test('chat history search opens a full-page dialog that searches titles and mess
   assert.ok(app.includes('if(ticket!==chatSearchTicket||!now)return'), 'stale responses are dropped')
   assert.ok(app.includes("e.target.id==='chat-search-input'&&!e.isComposing"), 'IME composition is respected')
   assert.ok(app.includes('d.showModal()'))
-  assert.ok(app.includes("['archivedRestore','archivedDelete','openSearchResult'].includes(b.dataset.go)"), 'result ids stay raw strings')
+  assert.ok(app.includes("['webSignIn','pickAgent','archivedRestore','archivedDelete','openSearchResult'].includes(b.dataset.go)"), 'result ids stay raw strings')
   assert.ok(app.includes("await rpc({op:'open',project:proj,chat})") && app.includes("section='projects';view='project';mode='chat';q='';composing=false;activeKb=null") && app.includes('await refresh(proj,false,chat)'))
   assert.ok(app.includes("await rpc({op:'open',chat})") && app.includes("section='conversations';view='standalone';mode='chat';q='';composing=false;activeKb=null") && app.includes('await refresh(undefined,false,chat)'))
   // 项目对话模式也没有「对话 + 搜索框」那条栏；看板模式保留任务搜索。
@@ -1474,12 +1484,16 @@ const DYNAMIC_FRAGMENTS = new Map([
   [' 个节点', 'desktop.mjs: covered by BACKEND_PATTERNS /^共 (\\d+) 个节点$/'],
   ['模型服务 HTTP ', 'gateway.mjs: covered by BACKEND_PATTERNS /^模型服务 HTTP (\\d+)$/'],
   ['模型服务拒绝了保存的凭据（HTTP ', 'gateway.mjs: covered by BACKEND_PATTERNS'],
-  ['」已标记为过期并停止使用，请在「模型路由」重新导入 Key。', 'gateway.mjs: covered by BACKEND_PATTERNS'],
+  ['」已移入废弃区并停止使用，密钥仍然保留。可在「模型路由」一键恢复或删除。', 'gateway.mjs: covered by BACKEND_EN'],
   ['无法读取「', 'gateway.mjs: covered by BACKEND_PATTERNS'],
-  ['」保存的密钥，连接已标记为过期，请在「模型路由」重新导入 Key。', 'gateway.mjs: covered by BACKEND_PATTERNS'],
+  ['」保存的密钥，连接已移入废弃区。可在「模型路由」重新导入 Key。', 'gateway.mjs: covered by BACKEND_EN'],
   ['模型服务拒绝了这个 Key（HTTP ', 'gateway.mjs: covered by BACKEND_PATTERNS'],
   ['），已保存的列表未改动。', 'gateway.mjs: covered by BACKEND_PATTERNS'],
-  ['」的凭据已过期，请重新导入 Key 后再刷新。', 'gateway.mjs: covered by BACKEND_PATTERNS'],
+  ['」已停用。请先在废弃区恢复后再刷新。', 'gateway.mjs: covered by BACKEND_EN'],
+  ['模型服务仍然拒绝这个 Key（HTTP ', 'gateway.mjs: covered by BACKEND_PATTERNS'],
+  ['」仍在废弃区。', 'gateway.mjs: covered by BACKEND_EN'],
+  ['」的额度还没恢复，仍在废弃区。', 'gateway.mjs: covered by BACKEND_EN'],
+  ['」在恢复期间已被删除或变更，这次恢复没有生效。', 'gateway.mjs: covered by BACKEND_EN'],
   ['模型 ', 'gateway.mjs: covered by BACKEND_PATTERNS'],
   [' 已不存在（HTTP ', 'gateway.mjs: covered by BACKEND_PATTERNS'],
   ['），已从本地列表移除，请重试。', 'gateway.mjs: covered by BACKEND_PATTERNS'],
@@ -1601,7 +1615,7 @@ const ALLOW = new Map([
   ['立即停止全部桌面操控。停止后只能由用户在 Pharness 中恢复。', 'desktop-mcp.mjs: MCP tool description'],
 
   // gateway.mjs: internal LLM prompt & routing prefix (prefix also localized by localizeRouteReason)
-  [' 仅回答文本。不要声称已执行任何未执行的操作。', 'gateway.mjs: internal LLM system prompt suffix'],
+  ['仅回答文本。不要声称已执行任何未执行的操作。', 'gateway.mjs: internal LLM system prompt suffix'],
   ['提示词优化：深入分析这段提示词的目标、要求与缺口，权衡歧义并做最小改写，需要推理。', 'gateway.mjs: internal fixed routing probe text'],
   ['提示词优化；', 'gateway.mjs: route reason prefix translated by localizeRouteReason'],
 
@@ -1762,10 +1776,14 @@ test('backend & main.rs Chinese user-facing literals are all covered by BACKEND_
     '内容不合法或超过 4000 字限制',
     '默认笔记目录不可用，请在知识库页面手动选择已有目录。Vault 目录不存在或无法访问',
     '模型服务 HTTP 429',
-    '模型服务拒绝了保存的凭据（HTTP 401），「OpenAI」已标记为过期并停止使用，请在「模型路由」重新导入 Key。',
-    '无法读取「OpenAI」保存的密钥，连接已标记为过期，请在「模型路由」重新导入 Key。',
+    '模型服务拒绝了保存的凭据（HTTP 401），「OpenAI」已移入废弃区并停止使用，密钥仍然保留。可在「模型路由」一键恢复或删除。',
+    '无法读取「OpenAI」保存的密钥，连接已移入废弃区。可在「模型路由」重新导入 Key。',
     '模型服务拒绝了这个 Key（HTTP 403），已保存的列表未改动。',
-    '「OpenAI」的凭据已过期，请重新导入 Key 后再刷新。',
+    '「OpenAI」已停用。请先在废弃区恢复后再刷新。',
+    '模型服务仍然拒绝这个 Key（HTTP 401），「OpenAI」仍在废弃区。',
+    '「OpenAI」的额度还没恢复，仍在废弃区。',
+    '模型连接已停用并移入废弃区。可在「模型路由」一键恢复、重新导入 Key 或删除。',
+    '当前没有支持图片的模型。请先在「模型路由」里连接一个支持视觉的模型，或去掉图片再发。',
     '模型 gpt-4 已不存在（HTTP 404），已从本地列表移除，请重试。',
     '本地资料夹中没有字段：phone',
     '按键 ctrl+a',
@@ -1950,7 +1968,7 @@ test('composer sends on Enter, inserts a newline on Ctrl/⌘+Enter and leaves IM
   for (const lang of LANGS) {
     setLangValue(lang)
     const ph = t('chat.draftPlaceholder')
-    assert.ok(ph.includes('Enter') && /Ctrl|⌘/.test(ph), lang)
+    assert.ok(ph && ph.length < 40, lang)
   }
   setLangValue('en')
 })
@@ -2129,7 +2147,7 @@ test('context ring: three colour levels, SVG progress and placement next to the 
   const app = stripJsComments(readFileSync(join(here, 'public/app.js'), 'utf8'))
   assert.ok(app.includes("let activeKb=null,section='projects',lastProject,scopeChange=Promise.resolve(),ctxOpen=false"))
   assert.ok(app.includes("document.addEventListener('toggle',e=>{if(e.target?.id==='ctx-panel')ctxOpen=e.target.open},true)"))
-  assert.ok(app.includes("contextPanelHtml(st,ctxOpen)+btn('save'"))
+  assert.ok(app.includes("contextPanelHtml(st,ctxOpen):'')+btn('save'"))
   // 浮层样式：绝对定位、宽高受限、可滚动、不超出输入框宽度；三档颜色。
   const css = readFileSync(join(here, 'public/style.css'), 'utf8')
   assert.match(css, /\.compose\{position:relative\}/)
@@ -2163,8 +2181,8 @@ test('composer mode note is a tooltip on the assistant button, not a permanent #
   const upd = app.slice(app.indexOf('function updateComposer(){'), app.indexOf('export function agentsButtonHtml'))
   assert.ok(upd.includes("$('saving').textContent=waiting?t('chat.waitingNote'):''"))
   assert.doesNotMatch(upd, /autoRouteNote|singleInputNote|localSaveNote/)
-  assert.ok(app.includes('button.outerHTML=agentsButtonHtml(selected)'), 'switching assistants keeps the tooltip')
-  assert.equal((app.match(/btn\('agents'/g) || []).length, 1, 'only agentsButtonHtml builds the assistant button')
+  assert.ok(app.includes('old.outerHTML=agentsButtonHtml(selected)'), 'switching assistants keeps the tooltip')
+  assert.equal((app.match(/btn\('agents'/g) || []).length, 2, 'only agentsButtonHtml builds the assistant button')
   // 文案短句，适合悬停提示。
   assert.equal(DICT.zh['chat.autoRouteNote'], '自动路由：附带最近 8 条消息')
   assert.equal(DICT.en['chat.autoRouteNote'], 'Auto routing · includes up to 8 recent messages')
@@ -2382,7 +2400,7 @@ test('settings general tab edits the context budget and submits setContextLimits
   for (const {id} of LANGS) {
     setLangValue(id)
     const html = settingsHtml('general', false, {settings: {context: {budget: 8000, maxMessages: 8}}})
-    assert.match(html, /id="lang-select".*id="context-form".*id="update-section"/)
+    assert.match(html, /id="lang-select".*id="update-section".*<details class="bot-fold">.*id="context-form"/)
     assert.match(html, /name="budget" type="number" required min="100" max="200000" step="1" inputmode="numeric" value="8000"/)
     assert.match(html, /name="maxMessages" type="number" required min="1" max="50" step="1" inputmode="numeric" value="8"/)
     assert.ok(html.includes(htmlEscape(t('ctx.budgetField'))))
@@ -2415,7 +2433,7 @@ test('settings general tab renders the backup section with export, file input an
   for (const {id} of LANGS) {
     setLangValue(id)
     const html = settingsHtml('general', false, {settings: {context: {budget: 8000, maxMessages: 8}}})
-    assert.match(html, /id="context-form".*id="update-section".*id="archived-section".*id="backup-section"/)
+    assert.match(html, /id="update-section".*id="archived-section".*id="backup-section".*id="context-form"/)
     assert.ok(html.includes(backupSectionHtml()))
     assert.match(html, /<input type="checkbox" id="backup-keys">/, 'keys option must be unchecked by default')
     assert.match(html, /id="backup-keys-warn" role="alert" hidden>/)
@@ -2809,50 +2827,31 @@ test('settings Bot tab lists Bots with badges, model, schedules, last result, ru
   for (const {id} of LANGS) {
     setLangValue(id)
     const html = botSettingsHtml(botFixtures(), {agents})
-    assert.ok(html.includes(htmlEscape(t('bot.title'))) && html.includes(htmlEscape(t('bot.intro'))))
+    assert.ok(html.includes(htmlEscape(t('bot.title'))))
     assert.match(html, /data-bot="create"/)
     assert.equal((html.match(/<section class="bot-card/g) || []).length, 2)
     // 名称、指令、路径、错误、summary、description 全部转义。
     for (const raw of ['<digest>', '<news>', '<bot>', '<timeout>', '<ok>', '<tz>', '<wrap>']) assert.equal(html.includes(raw), false, raw)
     assert.ok(html.includes('Daily &lt;digest&gt;'))
-    assert.ok(html.includes('D:\\work\\&lt;bot&gt;'))
+    assert.doesNotMatch(html, /<form/, 'the list has no forms; details live on the Bot page')
     assert.match(html, /<b class="bot-badge paused">/)
     assert.match(html, /<b class="bot-badge run">/)
     assert.ok(html.includes(htmlEscape(t('bot.paused'))) && html.includes(htmlEscape(t('bot.running'))))
     assert.ok(html.includes(htmlEscape(t('assistant.autoRoute'))), 'api-auto uses the localized name')
     assert.ok(html.includes('Codex CLI'))
-    assert.ok(html.includes(htmlEscape(t('bot.workdirUnset'))))
     assert.ok(html.includes(htmlEscape(botTime(BOT_NOW + 3600000) + ' · Every day at 09:00 <tz>')), 'next run with description')
-    assert.ok(html.includes(htmlEscape(t('bot.status.failed'))) && html.includes('Model &lt;timeout&gt;'))
-    assert.ok(html.includes(htmlEscape(t('bot.status.done'))) && html.includes('All good &lt;ok&gt;'))
-    assert.match(html, /data-bot="runs" data-bid="1"/)
-    assert.match(html, /data-bot="runs" data-bid="2"/)
     assert.doesNotMatch(html, /data-bot="run"/, 'run/pause pair removed; single state toggle lives in settings')
     assert.match(html, /data-bot="pause" data-bid="1" data-paused="1"[^>]*>[^<]*<\/button>/)
     assert.ok(html.includes('>' + htmlEscape(t('bot.toggleEnable')) + '</button>') && html.includes('>' + htmlEscape(t('bot.togglePause')) + '</button>'))
-    for (const act of ['open', 'edit', 'delete']) assert.match(html, new RegExp(`data-bot="${act}" data-bid="1"`))
-    // 定时规则：空 label 用 description，停用规则显示「已停用」，时区与上次运行。
-    assert.ok(html.includes('<strong>Every day at 09:00 &lt;tz&gt;</strong>'))
-    assert.ok(html.includes('<code>daily 09:00</code>'))
-    assert.ok(html.includes('<strong>Weekly &lt;wrap&gt;</strong>'))
-    assert.ok(html.includes(htmlEscape(t('bot.schedTimezone', {zone: 'Asia/Shanghai'}))))
-    assert.ok(html.includes(htmlEscape(t('bot.schedNext', {time: botTime(BOT_NOW + 3600000)}))))
-    assert.ok(html.includes(htmlEscape(t('bot.schedLast', {time: botTime(BOT_NOW - 86400000)}))))
-    assert.ok(html.includes(htmlEscape(t('bot.schedOff'))) && html.includes(htmlEscape(t('bot.schedPaused'))))
-    assert.match(html, /data-bot="schedToggle" data-bid="11"[^>]*>[^<]*<\/button><button[^>]*data-bot="schedRemove" data-bid="11"/)
-    assert.ok(html.includes(htmlEscape(t('bot.noSchedules'))), 'Bot without schedules says so')
-    assert.match(html, /<form class="bot-sched-form" data-bot-form="schedule" data-bid="1" novalidate>/)
-    assert.match(html, /<input name="rule"[^>]*placeholder="[^"]*every 15m[^"]*daily 09:00[^"]*weekdays 09:00[^"]*once 2026-01-01T09:00/)
-    assert.match(html, /<input name="timezone"[^>]*placeholder="[^"]*Asia\/Shanghai/)
-    assert.match(html, /<input type="checkbox" name="enabled" checked>/)
+    for (const act of ['open', 'edit', 'settings', 'delete']) assert.match(html, new RegExp(`data-bot="${act}" data-bid="1"`))
     assert.doesNotMatch(html, /bot\.\w+/, 'no raw i18n keys')
   }
   setLangValue('zh')
   const zh = botSettingsHtml(botFixtures(), {agents})
-  for (const text of ['常驻 Bot', '新建 Bot', '已暂停', '运行中', '自动路由', '下次运行', '最后运行', '运行记录', '启用', '定时规则', '添加定时规则', '失败', '已完成']) assert.ok(zh.includes(text), text)
+  for (const text of ['常驻 Bot', '新建 Bot', '已暂停', '运行中', '自动路由', '下次运行', '启用']) assert.ok(zh.includes(text), text)
   setLangValue('en')
   const en = botSettingsHtml(botFixtures(), {agents})
-  for (const text of ['New Bot', 'Paused', 'Running', 'Auto Routing', 'Next run', 'Last run', 'Run History', 'Enable', 'Schedules', 'Add Schedule', 'Failed', 'Done']) assert.ok(en.includes(text), text)
+  for (const text of ['New Bot', 'Paused', 'Running', 'Auto Routing', 'Next run', 'Enable']) assert.ok(en.includes(text), text)
   // 空列表、加载失败、无运行记录。
   const empty = botSettingsHtml([])
   assert.ok(empty.includes(htmlEscape(t('bot.empty'))) && empty.includes(htmlEscape(t('bot.emptyNote'))))
@@ -2860,7 +2859,6 @@ test('settings Bot tab lists Bots with badges, model, schedules, last result, ru
   const failed = botSettingsHtml([], {error: 'Boom <x>'})
   assert.ok(failed.includes('Boom &lt;x&gt;') && failed.includes('data-bot="retry"'))
   assert.match(failed, /role="alert"/)
-  assert.ok(botSettingsHtml([{...botFixtures()[0], lastRun: null}]).includes(htmlEscape(t('bot.noRuns'))))
   assert.ok(botSettingsHtml([], {loaded: false}).includes(htmlEscape(t('common.loading'))))
 })
 
@@ -2875,7 +2873,7 @@ test('Bot create and edit use an in-app dialog, validate input and call botCreat
   assert.equal(d.id, 'bot-edit')
   assert.equal(d.open, true)
   assert.ok(h.ops().includes('agents'), 'model list comes from agents')
-  assert.match(d.innerHTML, /<option value="api-auto" selected>Auto Routing<\/option><option value="codex">Codex CLI<\/option>/)
+  assert.match(d.innerHTML, /<option value="api-auto" selected>Auto Routing<\/option><\/optgroup><optgroup label="[^"]+"><option value="codex">Codex CLI<\/option>/)
   assert.match(d.innerHTML, /<input name="name" maxlength="80"/)
   assert.match(d.innerHTML, /<textarea name="instructions" maxlength="20000">/)
   assert.match(d.innerHTML, /<input name="workdir" maxlength="4096"/)
@@ -2927,7 +2925,7 @@ test('Bot create and edit use an in-app dialog, validate input and call botCreat
   // agents 失败时只剩自动路由。
   const noAgents = botHarness({agents: () => { throw Error('offline') }})
   const n = await noAgents.ui.create()
-  assert.match(n.innerHTML, /<select name="model"><option value="api-auto" selected>Auto Routing<\/option><\/select>/)
+  assert.match(n.innerHTML, /<option value="api-auto" selected>Auto Routing<\/option><\/optgroup><optgroup label="[^"]+"><option disabled>None found<\/option><\/optgroup><\/select>/)
 })
 
 // v0.21 契约同步：avatar 比较基准来自 botDetail（默认返回列表项的 avatar，空值），既有断言不变。
@@ -3113,7 +3111,7 @@ test('sidebar shows a Bot entry above the lists and the overview dialog lists Bo
     setLangValue(id)
     const html = sidebarHtml(st, 'conversations', 'chat', botFixtures())
     const nav = html.slice(html.indexOf('<nav>'), html.indexOf('</nav>') + 6)
-    assert.deepEqual([...nav.matchAll(/data-go="([^"]+)"/g)].map(m => m[1]), ['conversations', 'projects', 'knowledge'])
+    assert.deepEqual([...nav.matchAll(/data-go="([^"]+)"/g)].map(m => m[1]), ['conversations', 'projects'])
     assert.doesNotMatch(html, /chat-scope|<select|optgroup/, 'no chat scope dropdown')
     assert.match(html, /class="history"><button data-go="open" data-id="3" class=""><span>Hello/)
     assert.equal((html.match(/data-go="openBots"/g) || []).length, 1)
@@ -3162,7 +3160,7 @@ test('sidebar shows a Bot entry above the lists and the overview dialog lists Bo
     assert.doesNotMatch(d.innerHTML, /data-bot="run"|data-bot="pause"/, 'overview keeps only open/settings; toggle lives in settings')
   }
   assert.ok(d.innerHTML.includes(htmlEscape(t('bot.nextRunAt', {time: botTime(BOT_NOW + 3600000) + ' · Every day at 09:00 <tz>'}))))
-  assert.ok(d.innerHTML.includes(htmlEscape(t('bot.nextRunAt', {time: t('bot.noNextRun')}))))
+  assert.equal(d.innerHTML.includes(htmlEscape(t('bot.noNextRun'))), false, 'nothing is said about a schedule that does not exist')
   assert.ok(d.innerHTML.includes('Model &lt;timeout&gt;') && d.innerHTML.includes(htmlEscape(t('bot.status.failed'))))
   assert.match(d.innerHTML, /<b class="bot-badge paused">.*<b class="bot-badge run">/)
   assert.equal(h.timers.filter(x => !x.cleared && !x.fired).length, 1, 'polls while a Bot runs and the overview is open')
@@ -3173,12 +3171,13 @@ test('sidebar shows a Bot entry above the lists and the overview dialog lists Bo
   assert.deepEqual(h.opened, [1])
   assert.equal(anyDialogOpen(), false)
   assert.equal(h.timers.filter(x => !x.cleared && !x.fired).length, 0, 'closing the overview stops polling')
-  // 设置按钮：关闭弹窗并打开设置的 Bot 标签。
+  // 设置按钮：关闭弹窗，直接打开这个 Bot 自己的设置页。
   h.dialogs.length = 0
   const d2 = await h.ui.overview()
   await h.ui.click({dataset: {bot: 'settings', bid: '2'}})
   assert.equal(d2.open, false)
-  assert.deepEqual(h.settingsOpened, [2])
+  assert.deepEqual(h.settingsOpened, [])
+  assert.equal(h.ui.tab(2), 'settings')
   const d3 = await h.ui.overview()
   await h.ui.click({dataset: {bot: 'closeOverview'}})
   assert.equal(d3.open, false)
@@ -3268,7 +3267,7 @@ test('Bot UI keeps native dialogs out, registers its dialogs, adds no external r
   assert.doesNotMatch(html, /bot-/, 'index.html is unchanged by the Bot UI')
 })
 
-test('Bot chats use a three-tab single page (tasks, chat, settings) with inline forms and no extra dialogs', ctx => {
+test('Bot chats are one page: history and settings open from the menu and lead back to the chat', ctx => {
   ctx.after(() => setLangValue('en'))
   const bots = botFixtures()
   const st = {
@@ -3281,16 +3280,17 @@ test('Bot chats use a three-tab single page (tasks, chat, settings) with inline 
   for (const {id} of LANGS) {
     setLangValue(id)
     const a = botPageHtml(st, 'tasks', tasks, {bots, busy: new Set()})
-    assert.ok(a.includes('data-bot-tab="tasks"') && a.includes('data-bot-form="task"') && a.includes('data-bot-tasks="1"'))
-    assert.ok(a.includes(htmlEscape(t('bot.taskSubmit'))))
+    assert.ok(a.includes('data-bot-tab="tasks"') && !a.includes('data-bot-form="task"') && !a.includes('data-bot="taskCrew"') && a.includes('data-bot-tasks="1"'), 'work is given in the chat; progress only shows it')
     const c = botPageHtml(st, 'chat', tasks, {bots})
     assert.ok(c.includes('data-bot-tab="chat"') && c.includes('id="draft"') && c.includes('data-go="save"'), 'chat tab embeds the composer')
     assert.ok(c.includes('class="bot-model-lock"'), 'chat tab locks the Bot model')
     assert.doesNotMatch(c, /<header><strong>/, 'embedded chat does not repeat the chat header')
     const s = botPageHtml(st, 'settings', tasks, {bots})
     assert.ok(s.includes('data-bot-tab="settings"') && s.includes('data-bot-form="memory"') && s.includes('data-bot-access="1"') && s.includes('data-bot-form="pageSchedule"'))
-    for (const html of [a, c, s]) {
-      assert.equal((html.match(/data-bot="tab"/g) || []).length, 3, 'three tabs in every view')
+    for (const [html, back] of [[a, true], [c, false], [s, true]]) {
+      assert.equal(html.includes('role="tab"'), false, 'no tab bar')
+      assert.ok(/class="bot-menu-list".*data-tab="tasks"/.test(html), 'history is in the menu')
+      assert.equal(html.includes('class="bot-back"'), back)
       assert.doesNotMatch(html, /<dialog|window\.alert|window\.confirm|(?<![\w.])prompt\(/)
     }
     // 所有用户/模型文本转义，不把 run 内容当 HTML 注入
@@ -3396,8 +3396,9 @@ test('Bot 2.0 duty bar, proposal cards and note history render safely in both la
       bot: {bot: 1, name: 'Daily', instructions: 'x', model: 'api-auto', paused: 0, workdir: 'D:\\work', role: '', memory: 'memo'},
     }
     const tasks = botPageHtml(st, 'tasks', {runs: []}, {bots: [b], busy: new Set()})
-    assert.ok(tasks.includes('data-bot-duty="1"') && tasks.includes('data-bot-proposals="1"'))
+    assert.ok(!tasks.includes('data-bot-duty') && botPageHtml(st, 'chat', {runs: []}, {bots: [b], busy: new Set()}).includes('data-bot-proposals="1"'), 'a proposal waits in the chat')
     const settings = botPageHtml(st, 'settings', {runs: []}, {bots: [b], busy: new Set(), history: BOT2_HISTORY})
+    assert.ok(settings.includes('data-bot-duty="1"'))
     assert.ok(settings.includes('data-bot-memory-history="1"') && settings.includes('Task &lt;55&gt;'))
     assert.match(settings, /<textarea name="paths" rows="2" maxlength="3000"/)
     assert.match(settings, /<select name="propose"><option value="auto">[^<]*<\/option><option value="propose">[^<]*<\/option><\/select>/)
@@ -3538,14 +3539,11 @@ test('Bot 3.0 work items, watch suggestions, pending lessons and autonomy rules 
     // 分组顺序：needs_you 置顶，其次 working、planned、waiting，最后折叠的 done/canceled（各最多 3 条）。
     const pos = ['needs_you', 'working', 'planned', 'waiting'].map(g => itemsHtml.indexOf('data-group="' + g + '"'))
     assert.ok(pos.every((v, i) => v >= 0 && (i === 0 || v > pos[i - 1])), 'active groups are ordered')
-    assert.ok(itemsHtml.includes('data-bot="itemPauseAll" data-bid="1" data-paused="1"'))
-    assert.ok(itemsHtml.includes('data-bot="itemPauseAll" data-bid="1" data-paused="0"'))
     assert.ok(itemsHtml.includes('Done 3') && itemsHtml.includes('Done 2') && itemsHtml.includes('Done 1'))
     assert.equal(itemsHtml.includes('Done 4 old'), false, 'at most 3 recent done items shown')
     assert.ok(itemsHtml.includes('Canceled 3') && itemsHtml.includes('Canceled 2') && itemsHtml.includes('Canceled 1'))
     assert.equal(itemsHtml.includes('Canceled 4 old'), false, 'at most 3 recent canceled items shown')
     assert.ok(itemsHtml.includes(htmlEscape(t('bot.itemsClosedHeading', {done: 4, canceled: 4}))))
-    assert.ok(itemsHtml.includes(htmlEscape(t('bot.itemProject', {id: 7}))) && itemsHtml.includes(htmlEscape(t('bot.itemTask', {id: 12}))))
     assert.ok(itemsHtml.includes(htmlEscape(t('bot.itemChecksCount', {count: 1}))))
     assert.ok(itemsHtml.includes(htmlEscape(t('bot.itemChecksResult', {passed: 1, total: 1}))))
     assert.match(itemsHtml, /data-bot="itemAccept" data-bid="1" data-item="2"/)
@@ -3588,11 +3586,11 @@ test('Bot 3.0 work items, watch suggestions, pending lessons and autonomy rules 
     }
     assert.match(rulesHtml, /name="run\.continue"><option value="allow" selected>/)
     assert.match(rulesHtml, /name="notify\.im"><option value="allow">[^<]*<\/option><option value="approve">[^<]*<\/option><option value="deny" selected>/)
-    assert.ok(rulesHtml.includes(htmlEscape(t('bot.rulesHint'))))
+    assert.doesNotMatch(rulesHtml, /<code>/, 'internal rule names are not shown')
 
     const pageTasks = botPageHtml(st, 'tasks', {runs: []}, {bots: [botWithExtras], items: {items: bot3ItemsFixture()}, itemEvents, watch: watchData})
-    const pageSettings = botPageHtml(st, 'settings', {runs: []}, {bots: [botWithExtras]})
-    assert.ok(pageTasks.includes('data-bot-items="1"') && pageTasks.includes('data-bot-watch="1"') && pageTasks.includes('data-bot-lessons="1"'))
+    const pageSettings = botPageHtml(st, 'settings', {runs: []}, {bots: [botWithExtras], watch: watchData})
+    assert.ok(pageTasks.includes('data-bot-items="1"') && pageSettings.includes('data-bot-watch="1"') && pageSettings.includes('data-bot-lessons="1"'))
     assert.ok(pageSettings.includes('data-bot-form="rules"'))
     assert.doesNotMatch(pageSettings, /data-bot-form="watch"/, 'no watch directory config form in settings')
     const all = itemsHtml + watchHtml + lessonsHtml + rulesHtml + pageTasks + pageSettings
@@ -3766,19 +3764,13 @@ test('Bot 3.1 work-item form, presets, notify channel and report render safely i
     const denyChat = {...chat, thread: {...chat.thread, id: 2, title: 'Watcher'}}
     const denyItems = {...items, items: items.map(x => ({...x, bot: 2}))}
     const pageDeny = botPageHtml(denyChat, 'tasks', {runs: []}, {bots, busy: new Set(), templates, items: denyItems})
-    const pageSettings = botPageHtml(chat, 'settings', {runs: []}, {bots, busy: new Set()})
-    // 新建表单：标题必填，检查 textarea 与提示、类型/优先级、预设下拉；编辑态表单带 data-item。
-    assert.ok(pageTasks.includes('data-bot-form="item"') && pageTasks.includes('data-key="item-new-1"'))
+    const pageSettings = botPageHtml(chat, 'settings', {runs: []}, {bots, busy: new Set(), report: {days: 7, report, open: true}})
+    // 任务由 Bot 从对话里建立，页面只留编辑，不摆新建表单与预设管理。
+    assert.ok(pageTasks.includes('data-bot-form="item"') && !pageTasks.includes('data-key="item-new-1"') && !pageTasks.includes('data-bot-templates'))
     assert.ok(pageTasks.includes('data-key="item-edit-10"'), 'edit form for the edited item')
     assert.match(pageTasks, /<textarea name="checks"/)
     assert.ok(pageTasks.includes(htmlEscape(t('bot.itemChecksHint'))))
     for (const k of ['task', 'goal']) assert.ok(pageTasks.includes('>' + htmlEscape(t('bot.itemKind.' + k)) + '</option>'))
-    // 预设：内置 + 自定义选项，管理区只列出可删除的自定义预设。
-    assert.ok(pageTasks.includes('<option value="改文档">改文档</option>') && pageTasks.includes('<option value="My &lt;tpl&gt;">My &lt;tpl&gt;</option>'))
-    assert.ok(pageTasks.includes('data-bot="tplRemove"') && pageTasks.includes('data-bot-templates="1"'))
-    assert.equal(pageTasks.includes('data-tpl="改文档"'), false, 'built-in presets cannot be removed')
-    assert.ok(pageTasks.includes('data-tpl="My &lt;tpl&gt;"') && pageTasks.includes('data-bot="tplSave"'), 'custom preset row with remove, and save-as-preset on the new form')
-    assert.ok(pageTasks.includes('data-bot-templates="1"><h4>' + htmlEscape(t('bot.tplManage'))))
     // 手动发送通知按钮：needs_you + approve + 已配置才出现；deny 规则下不出现。
     assert.ok(pageTasks.includes('data-bot="itemNotify"') && pageTasks.includes('data-item="10"'))
     assert.ok(pageDeny.includes('data-item="10"'), 'deny bot renders the same items')
@@ -3795,13 +3787,13 @@ test('Bot 3.1 work-item form, presets, notify channel and report render safely i
     assert.ok(pageSettings.includes(htmlEscape(t('bot.notifyState.last', {status: t('bot.notifyState.sent')}))), 'last send status is localized')
     assert.ok(pageSettings.includes('data-bot="notifyTest"') && pageSettings.includes('data-bot="notifyRemove"'))
     // 周报：只展示 digest 字段，不出现成功率；截断时显示部分数据标记；顶部与活跃工作项。
-    assert.ok(pageTasks.includes('data-bot-report="1"') && pageTasks.includes('data-bot="reportDays"'))
-    assert.ok(pageTasks.includes(htmlEscape(t('bot.reportPartial'))) && pageTasks.includes(htmlEscape(t('bot.reportTruncatedNote'))))
-    assert.ok(pageTasks.includes(htmlEscape(t('bot.reportRunsValue', {total: 3, ok: 2, failed: 1}))))
-    assert.ok(pageTasks.includes(htmlEscape(t('bot.reportTopLine', {item: 'Item <x>', runs: 2}))))
+    assert.ok(pageSettings.includes('data-bot-report="1"') && pageSettings.includes('data-bot="reportDays"'))
+    assert.ok(pageSettings.includes(htmlEscape(t('bot.reportPartial'))) && pageSettings.includes(htmlEscape(t('bot.reportTruncatedNote'))))
+    assert.ok(pageSettings.includes(htmlEscape(t('bot.reportRunsValue', {total: 3, ok: 2, failed: 1}))))
+    assert.ok(pageSettings.includes(htmlEscape(t('bot.reportTopLine', {item: 'Item <x>', runs: 2}))))
     assert.equal(/success rate|成功率/i.test(pageTasks), false, 'no success rate')
     // 错误/空周报
-    const errPage = botPageHtml(chat, 'tasks', {runs: []}, {bots, busy: new Set(), templates, report: {days: 30, report: {ok: false, reason: 'bad_window'}, open: false}})
+    const errPage = botPageHtml(chat, 'settings', {runs: []}, {bots, busy: new Set(), templates, report: {days: 30, report: {ok: false, reason: 'bad_window'}, open: false}})
     assert.ok(errPage.includes(htmlEscape(t('bot.reportFailed', {reason: t('bot.report.reason.bad_window')}))))
     const all = pageTasks + pageDeny + pageSettings + errPage
     assert.doesNotMatch(all, /bot\.\w+/, 'no raw i18n keys')
@@ -4675,10 +4667,10 @@ test('v0.22 M3 seats: inline assistant-seat section in settings & notes renders 
     for (const k of ['exhausted', 'cooldown', 'unknown', 'ok']) assert.ok(page.includes('data-quota="' + k + '"'), 'badge state ' + k)
     assert.ok(page.includes(htmlEscape(t('bot.seats.quota.exhausted'))) && page.includes(htmlEscape(t('bot.seats.quota.cooldown'))) &&
       page.includes(htmlEscape(t('bot.seats.quota.unknown'))) && page.includes(htmlEscape(t('bot.seats.quota.ok'))))
-    assert.ok(page.includes(htmlEscape(t('bot.seats.confidence', {confidence: 'high'}))), 'confidence hint')
+    assert.equal(page.includes(htmlEscape(t('bot.seats.confidence', {confidence: 'high'}))), false, 'internal confidence is not shown')
     assert.ok(fixed.includes(htmlEscape(t('bot.seats.resetAt', {time: botTime(NOW + 3600000), rel: botRelTime(NOW + 3600000, NOW)}))), 'absolute + relative resetAt (fixed now)')
     assert.ok(fixed.includes(htmlEscape(t('bot.relTime.hours', {n: 1}))), 'relative resetAt uses the injected now')
-    assert.ok(page.includes('data-bot="quotaRetry"') && page.includes('data-member="codex"') && page.includes(htmlEscape(t('bot.seats.retry'))))
+    assert.ok((page.match(/data-bot="quotaRetry"/g) || []).length === 2 && page.includes(htmlEscape(t('bot.seats.retry'))))
     // 脱敏 reason 折叠展示，内容转义。
     assert.ok(page.includes('<details class="bot-seat-reason"><summary>' + htmlEscape(t('bot.seats.reason')) + '</summary><code>429 quota &lt;redacted&gt;</code></details>'))
     assert.equal(page.includes('<redacted>') || page.includes('Grok <cli>'), false, 'all seat text escaped')
@@ -4731,7 +4723,7 @@ test('v0.22 M3 dispatch approvals: pending cards pin to top of tasks with full p
     setLangValue(id)
     const chat = {view: 'standalone', current: null, projects: [], settings: {lang: id, permission: 'ask'}, messages: [], summary: null, context: null,
       thread: {id: 1, title: 'Daily', kind: 'bot', workdir: 'D:\\w', access: null}, bot: null}
-    const page = botPageHtml(chat, 'tasks', {runs: []}, {bots: botFixtures(), busy: new Set(), dispatch})
+    const page = botPageHtml(chat, 'chat', {runs: []}, {bots: botFixtures(), busy: new Set(), dispatch})
     assert.ok(page.includes('data-bot-dispatch'), 'dispatch approvals section present')
     const card = '<article class="bot-dispatch-card is-neutral" data-dispatch-item="41" data-package-hash="h-1a2b3c4d5e6f" data-isolation="neutral">'
     assert.ok(page.includes(card), 'neutral isolation card marked on the article')
@@ -4744,17 +4736,17 @@ test('v0.22 M3 dispatch approvals: pending cards pin to top of tasks with full p
     assert.ok(page.includes(htmlEscape(t('bot.dispatch.approve'))) && page.includes(htmlEscape(t('bot.dispatch.deny'))))
     // 置顶：派发审批在提案/工作项/任务之前（任务面板第一个区块）；同页有值班栏时紧跟在其后。
     const iDuty = page.indexOf('data-bot-duty='), iDispatch = page.indexOf('data-bot-dispatch'), iProposal = page.indexOf('data-bot-proposals'), iItems = page.indexOf('data-bot-items=')
-    assert.ok(iDispatch >= 0 && (iDuty < 0 || iDispatch > iDuty) && (iProposal < 0 || iDispatch < iProposal) && iDispatch < iItems, 'dispatch approvals pinned above proposals and work items')
+    assert.ok(iDispatch >= 0 && (iDuty < 0 || iDispatch > iDuty) && (iProposal < 0 || iDispatch < iProposal) && iItems < 0, 'approvals wait above the composer, before proposals')
     const dutyBot = {...botFixtures()[0], schedules: [{...botFixtures()[0].schedules[0], gate: 'workdir_changed', paths: ['src/**']}]}
-    const paged = botPageHtml(chat, 'tasks', {runs: []}, {bots: [dutyBot], busy: new Set(), dispatch})
+    const paged = botPageHtml(chat, 'chat', {runs: []}, {bots: [dutyBot], busy: new Set(), dispatch})
     const d1 = paged.indexOf('data-bot-duty='), d2 = paged.indexOf('data-bot-dispatch')
-    assert.ok(d2 >= 0 && d1 > d2 && paged.indexOf('class="bot-more"') < d1, 'routine duty sits in the collapsed section below decisions')
+    assert.ok(d2 >= 0 && d1 < 0, 'routine duty lives in the settings, not among decisions')
     assert.equal(page.includes('<dirty>') || page.includes('<b>x</b>'), false, 'package text escaped')
     assert.equal(/<dialog|window\.(alert|confirm|prompt)/.test(page), false, 'no new dialog')
     assert.doesNotMatch(page, /bot\.dispatch\.\w+/, 'no raw i18n keys')
     if (id === 'en') assert.equal(HAN.test(page), false, 'English dispatch view contains no Han')
     // 无待审批 → 不渲染区块（非任务页同样不渲染）
-    const none = botPageHtml(chat, 'tasks', {runs: []}, {bots: botFixtures(), busy: new Set(), dispatch: []})
+    const none = botPageHtml(chat, 'chat', {runs: []}, {bots: botFixtures(), busy: new Set(), dispatch: []})
     assert.equal(none.includes('data-bot-dispatch'), false)
     const settings = botPageHtml(chat, 'settings', {runs: []}, {bots: botFixtures(), busy: new Set(), dispatch})
     assert.equal(settings.includes('data-bot-dispatch'), false, 'cards only on the tasks tab')
@@ -4871,9 +4863,10 @@ test('v0.22 M3 dispatch entry: plain items offer the form, dispatched items offe
   for (const {id} of LANGS) {
     setLangValue(id)
     const plain = card({})
-    assert.ok(plain.includes('data-bot-form="dispatch"') && has(plain, 'itemRun') && !has(plain, 'dispatchRun'))
-    for (const m of seats.members) assert.ok(plain.includes('<option value="' + m.id + '">'), m.id)
-    assert.ok(plain.includes('Grok &lt;cli&gt;') && !plain.includes('Grok <cli>'), 'seat labels escaped')
+    assert.ok(!plain.includes('data-bot-form="dispatch"') && has(plain, 'itemRun') && !has(plain, 'dispatchRun'))
+    const moved = card({status: 'needs_you', dispatch: {state: 'needs_you', seat: 'codex'}, question: {reason: 'dispatch_failed', text: 'x'}})
+    for (const m of seats.members) assert.ok(moved.includes('<option value="' + m.id + '">'), m.id)
+    assert.ok(moved.includes('Grok &lt;cli&gt;') && !moved.includes('Grok <cli>'), 'seat labels escaped')
     assert.equal(plain.includes('value="work"'), false, 'no write scene is offered')
     assert.doesNotMatch(plain, /bot\.dispatch\.\w+/, 'no raw i18n keys')
     if (id === 'en') assert.equal(HAN.test(plain), false)
@@ -4973,7 +4966,7 @@ test('the assembled page reads the same state the actions write: items, timeline
   await h.ui.load(); await h.ui.loadItemEvents(7); await h.ui.itemEdit(1, 7)
   const chat = {view: 'standalone', current: null, projects: [], settings: {lang: 'en', permission: 'ask'}, messages: [], summary: null, context: null, thread: {id: 1, title: 'Daily', kind: 'bot', workdir: '', access: null}, bot: null}
   const html = botPageHtml(chat, 'tasks', h.ui.tasksOf(1), {bots: h.ui.bots, ...h.ui.view(1)})
-  for (const part of ['Kept', 'timeline-row', 'data-key="item-edit-7"', 'data-tpl="Mine"']) assert.ok(html.includes(part), part)
+  for (const part of ['Kept', 'timeline-row', 'data-key="item-edit-7"']) assert.ok(html.includes(part), part)
 })
 
 test('v0.28 run card shows recorded steps, escapes them, links only web sources and never claims verification', ctx => {
@@ -5010,8 +5003,8 @@ test('v0.25 crew: review, expired approvals and unverified acceptance only offer
 
 test('v0.23 progress: phase shows only on the matching running card, budget and route reason only when reported', ctx => {
   ctx.after(() => setLangValue('en'))
-  const page = (phase, dispatch = []) => botPageHtml({view: 'standalone', current: null, projects: [], settings: {lang: 'en', permission: 'ask'}, messages: [], summary: null, context: null,
-    thread: {id: 1, title: 'Daily', kind: 'bot', workdir: 'D:\\w', access: null}, bot: null}, 'tasks',
+  const page = (phase, dispatch = [], tab = 'tasks') => botPageHtml({view: 'standalone', current: null, projects: [], settings: {lang: 'en', permission: 'ask'}, messages: [], summary: null, context: null,
+    thread: {id: 1, title: 'Daily', kind: 'bot', workdir: 'D:\\w', access: null}, bot: null}, tab,
   {runs: [{id: 5, bot: 1, kind: 'manual', status: 'running', started: BOT_NOW}, {id: 4, bot: 1, kind: 'manual', status: 'done', started: BOT_NOW}]},
   {bots: [{...botFixtures()[0], phase}], busy: new Set(), dispatch, items: {items: [{id: 10, bot: 1, status: 'working', title: 'W', paused: 0, checks: []}, {id: 11, bot: 1, status: 'planned', title: 'P', paused: 0, checks: []}]}})
   const count = html => (html.match(/data-bot-phase=/g) || []).length
@@ -5024,9 +5017,9 @@ test('v0.23 progress: phase shows only on the matching running card, budget and 
     }
     assert.equal(count(page({run: 5, item: null, name: 'asking', since: BOT_NOW})), 1)
     for (const none of [undefined, null, {run: 4, item: 11, name: 'asking'}, {run: 5, item: 10, name: '<x>'}]) assert.equal(count(page(none)), 0)
-    const card = page(null, [{...m3Dispatch()[0], budget: {used: 3, limit: 10}, routeReason: 'auto'}])
+    const card = page(null, [{...m3Dispatch()[0], budget: {used: 3, limit: 10}, routeReason: 'auto'}], 'chat')
     assert.ok(card.includes(htmlEscape(t('bot.dispatch.budgetValue', {used: 3, limit: 10}))) && card.includes(htmlEscape(t('bot.dispatch.route.auto'))))
-    const old = page(null, [{...m3Dispatch()[0], routeReason: null}])
+    const old = page(null, [{...m3Dispatch()[0], routeReason: null}], 'chat')
     assert.ok(!old.includes(htmlEscape(t('bot.dispatch.budget'))) && !old.includes(htmlEscape(t('bot.dispatch.route.auto'))), 'nothing is invented when the backend does not report it')
   }
 })

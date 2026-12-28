@@ -5,7 +5,7 @@ import {existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync,
 import {dirname, join, resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {setTimeout as delay} from 'node:timers/promises'
-import {runProcess, which, newest, launchSpec} from './assistants-process.mjs'
+import {runProcess, resolveCommand, which, newest, launchSpec} from './assistants-process.mjs'
 import {safeError} from './cast-output.mjs'
 import {createServer} from 'node:http'
 import {chatEndpoint} from './assistants-http.mjs'
@@ -40,6 +40,12 @@ const cliSource = String.raw`
 import {readFileSync, writeFileSync} from 'node:fs'
 import {spawn} from 'node:child_process'
 const [kind,...args]=process.argv.slice(2)
+if(kind==='codex'&&args[0]==='mcp'){
+ // FIXTURE_MCP: servers from the user's config; "stuck" ones ignore the override.
+ if(process.env.FIXTURE_MCP==='broken'){console.log('not json');process.exit(0)}
+ const off=args.filter(a=>/^mcp_servers\..+\.enabled=false$/.test(a)).map(a=>a.split('.')[1])
+ console.log(JSON.stringify((process.env.FIXTURE_MCP||'').split(',').filter(Boolean).map(name=>({name,enabled:name.startsWith('stuck')||!off.includes(name)}))));process.exit(0)
+}
 const input=readFileSync(0,'utf8')
 if(process.env.FIXTURE_MODE==='quota'){console.error('quota exceeded token=fixture-secret-value C:\\private\\credentials');process.exit(2)}
 const record={kind,args,input,cwd:process.cwd(),pid:process.pid,ppid:process.ppid,env:Object.fromEntries(['PHARNESS_CHAT','PHARNESS_PROJECT','AGENT_CAST_ACTIVE','CLAUDECODE','CODEX_THREAD_ID','FIXTURE_VALUE'].map(k=>[k,process.env[k]??null]))}
@@ -230,13 +236,40 @@ test('dispatched work uses an enforced read-only mode or does not start',async t
     assert.equal(await f.api.ask('local','question','','',{dispatch:true}),'answer')
     const args=f.read().args.join(' ')
     assert.ok(!/bypass|acceptEdits|workspace-write/.test(args),args)
-    assert.ok(kind==='codex'?args.includes('sandbox_mode="read-only"'):args.includes('--tools Read,Glob,Grep --strict-mcp-config --permission-mode manual'),args)
+    assert.ok(kind==='codex'?args.includes('sandbox_mode="read-only"'):args.includes('--restricted --tools Read,Glob,Grep --strict-mcp-config --permission-mode manual'),args)
   }
   for(const kind of ['agy','qoder','zcode','openclaw']){
     const f=await fixture(t);f.configure({local:{kind,cmd:[process.execPath,f.cli,kind]}})
     await assert.rejects(f.api.ask('local','question','','',{dispatch:true}),/只读模式/)
     assert.throws(()=>f.read(),undefined,kind+' never started')
   }
+})
+
+test('a restricted Codex starts only after its configured external tools are confirmed off',async t=>{
+  const f=await fixture(t);f.configure({local:{kind:'codex',cmd:[process.execPath,f.cli,'codex']}})
+  writeFileSync(f.cli,readFileSync(f.cli,'utf8').replace('sandbox: workspace-write','sandbox: read-only'))
+  const run=()=>f.api.ask('local','question','','',{policy:'read'})
+  for(const value of ['stuck_one','bad name','broken']){
+    process.env.FIXTURE_MCP=value
+    await assert.rejects(run(),/未按受限策略启动/);assert.throws(()=>f.read(),undefined,value+' never started')
+  }
+  process.env.FIXTURE_MCP='docs,browser';assert.equal(await run(),'answer')
+  const args=f.read().args.join(' ')
+  for(const part of ['--disable plugins','--disable apps','--disable hooks','web_search="disabled"','mcp_servers.docs.enabled=false','mcp_servers.browser.enabled=false','notify=[]'])assert.ok(args.includes(part),part)
+  assert.equal(await f.api.ask('local','question','','',{policy:'chat'}).catch(e=>e.message)!==undefined,true)
+  assert.equal(f.read().args.includes('--disable'),false,'ordinary chats keep the user configuration')
+})
+
+test('policy decides access: desktop only for a restricted Claude, unknown policies never start',async t=>{
+  const f=await fixture(t);f.configure({local:{kind:'claude',cmd:[process.execPath,f.cli,'claude']},cx:{kind:'codex',cmd:[process.execPath,f.cli,'codex']}})
+  await assert.rejects(f.api.ask('local','q','','',{policy:'anything'}));assert.throws(()=>f.read())
+  await f.api.ask('local','q','','',{policy:'read'});assert.equal(f.read().args.includes('--mcp-config'),false)
+  await f.api.ask('local','q','','',{policy:'read',desktop:true})
+  const {args}=f.read(),file=args[args.indexOf('--mcp-config')+1]
+  assert.equal(args[args.indexOf('--allowedTools')+1],'mcp__pharness-desktop');assert.ok(args.includes('--restricted'));assert.equal(existsSync(file),false,'removed after the run')
+  writeFileSync(f.cli,readFileSync(f.cli,'utf8').replace('sandbox: workspace-write','sandbox: read-only'))
+  await f.api.ask('cx','q','','',{policy:'read',desktop:true})
+  assert.match(f.read().input,/Desktop control is not available/);assert.equal(f.read().args.includes('--mcp-config'),false)
 })
 
 test('dispatched edits are confined to the given directory and refused on other adapters',async t=>{
@@ -380,6 +413,18 @@ test('Pi direct works without Python or configuration and retains its text-only 
   assert.equal(which('python'),undefined)
 })
 
+test('capability evidence is recorded for Pi and follows the ask-scene model that really ran',async t=>{
+  const f=await fixture(t),pi=join(f.root,win?'pi.cmd':'pi'),entry=join(f.root,'node_modules/@earendil-works/pi-coding-agent/dist/cli.js')
+  mkdirSync(dirname(entry),{recursive:true});writeFileSync(entry,"process.argv.splice(2,0,'pi');\n"+cliSource)
+  if(win)writeFileSync(pi,'@echo off\r\n');else{writeFileSync(pi,'#!'+process.execPath+'\n'+"process.argv.splice(2,0,'pi');\n"+cliSource);chmodSync(pi,0o755)}
+  assert.equal(f.api.memberFacts()['pi-direct'].evidence,null)
+  await f.api.discover();await f.api.ask('pi-direct','q');let fact=f.api.memberFacts()['pi-direct'];assert.ok(fact.fp);assert.equal(fact.evidence.read.fp,fact.fp)
+  f.configure({local:{kind:'claude',cmd:[process.execPath,f.cli,'claude'],model:'base'}},{scenes:{ask:{set:{local:{model:'scene-model'}}}}})
+  await f.api.discover();await f.api.ask('local','q','','',{policy:'read'});assert.equal(f.read().args[f.read().args.indexOf('--model')+1],'scene-model')
+  fact=f.api.memberFacts().local;assert.equal(fact.evidence.read.fp,fact.fp,'fresh evidence is not stale');assert.equal(fact.evidence.chat,undefined)
+  const saved=JSON.parse(readFileSync(f.api.config));saved.scenes.ask.set.local.model='other';writeFileSync(f.api.config,JSON.stringify(saved));fact=f.api.memberFacts().local;assert.notEqual(fact.evidence.read.fp,fact.fp)
+})
+
 test('ACP initializes, applies grouped options, answers permissions, rejects unsupported RPC and reaps',async t=>{
   const f=await fixture(t,{kimi:'acp'})
   f.configure({kimi:{kind:'acp',cmd:[process.execPath,f.acp],model:'Fixture',effort:'high'}})
@@ -461,6 +506,33 @@ test('path resolution expands wildcards numerically and Windows npm wrappers byp
     const result=await runProcess({args:[wrapper,'safe value'],cwd:f.root,env:process.env,timeoutMs:3000})
     assert.equal(result.code,0);assert.equal(result.stdout.trim(),'safe value')
   }
+})
+
+test('Windows npm installs: the POSIX script is skipped and every shim form reaches the Node entry',{skip:!win},async t=>{
+  const f=await fixture(t),dir=join(f.root,'npm 全局 目录'),entry=join(dir,'node_modules','@earendil-works','pi-coding-agent','dist','bundle','cli.js')
+  mkdirSync(dirname(entry),{recursive:true});writeFileSync(join(dir,'package.json'),'{"type":"module"}')
+  writeFileSync(entry,"let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log('PI:'+process.argv.slice(2).join(' ')+':'+s.includes('MARK')))")
+  const shim='@ECHO off\r\nIF EXIST "%dp0%\\node.exe" (\r\n  SET "_prog=%dp0%\\node.exe"\r\n)\r\n"%_prog%"  "%dp0%\\node_modules\\@earendil-works\\pi-coding-agent\\dist\\bundle\\cli.js" %*'
+  const names={sh:join(dir,'pi'),cmd:join(dir,'pi.cmd'),ps1:join(dir,'pi.ps1')}
+  writeFileSync(names.sh,'#!/bin/sh\nexec node "$basedir/cli.js" "$@"\n');writeFileSync(names.cmd,shim);writeFileSync(names.ps1,'& node cli.js $args')
+  const env={...process.env,PATH:dir}
+  assert.equal(which('pi',env).toLowerCase(),names.cmd.toLowerCase())
+  for(const cmd of ['pi',names.sh,names.cmd,names.ps1])assert.deepEqual(resolveCommand([cmd,'--print'],env),[process.execPath,entry,'--print'],cmd)
+  // PATH 在运行中更新后立即生效，走生产 ask 与发现流程。
+  assert.equal((await f.api.discover()).agents.some(a=>a.id==='pi-direct'),false)
+  process.env.PATH=dir;assert.ok((await f.api.discover()).agents.some(a=>a.id==='pi-direct'))
+  assert.equal(await f.api.ask('pi-direct','MARK'),'PI:--print --no-session --no-tools --no-extensions --no-skills --no-context-files:true')
+  // 包装还在、入口脚本没了：明确报入口损坏，不启动，也不再列为可用。
+  rmSync(entry);assert.throws(()=>resolveCommand(['pi'],env),/启动入口已损坏/);await assert.rejects(f.api.ask('pi-direct','q'),/启动入口已损坏/)
+  assert.equal((await f.api.discover()).agents.some(a=>a.id==='pi-direct'),false)
+  // 只剩 POSIX 脚本时视为未安装；真正的无后缀可执行映像仍可用。
+  rmSync(names.cmd);rmSync(names.ps1);assert.equal(which('pi',env),undefined);assert.throws(()=>resolveCommand([names.sh],env),/重新扫描/)
+  writeFileSync(names.sh,Buffer.from('MZ fake image'));assert.equal(which('pi',env),names.sh)
+})
+
+test('POSIX keeps running an extensionless script by its shebang',{skip:win},async t=>{
+  const f=await fixture(t),file=join(f.root,'pi');writeFileSync(file,'#!/bin/sh\n');chmodSync(file,0o755)
+  assert.equal(which('pi',{PATH:f.root}),file);assert.deepEqual(resolveCommand(['pi','--print'],{PATH:f.root}),[file,'--print'])
 })
 
 test('ask validates text and attachment types before launching',async t=>{

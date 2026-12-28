@@ -20,7 +20,7 @@ const until=async(fn,label='condition')=>{for(let i=0;i<250;i++){const v=await f
 async function setup(t,{tasks=[T('a'),T('b'),T('c',['a','b'])],members,boss,worker,rule,file,...options}={}){
  const root=mkdtempSync(join(realpathSync.native(tmpdir()),'pharness-crew-')),path=file||join(root,'t.sqlite')
  const log=[],live={now:0,max:0};let clock=Date.parse('2026-12-01T08:00:00Z'),closed=false
- const api=service(undefined,path,{botAuto:false,secrets:memoryBox(),botClock:()=>clock,members:members||(()=>({alpha:{kind:'cli',provider:'a'},beta:{kind:'acp',provider:'b'},gamma:{kind:'cli',provider:'c'}})),
+ const api=service(undefined,path,{askFirst:true,botAuto:false,secrets:memoryBox(),botClock:()=>clock,members:members||(()=>({alpha:{kind:'cli',provider:'a'},beta:{kind:'acp',provider:'b'},gamma:{kind:'cli',provider:'c'}})),
   ask:async(id,text,image,dir,meta)=>{
    if(id==='boss'){text=[text,meta.context?.instructions,meta.context?.reference].join('\n');log.push({boss:text});return boss?await boss(text,log):text.includes('pharness-plan')?plan(tasks):'Final report'}
    const key=JSON.parse(text.split('\n')[1]).title.slice(5),call={key,seat:id,text,signal:meta.signal};log.push(call)
@@ -165,8 +165,8 @@ test('crews stored before result notes existed still load, and seats without a v
 })
 
 test('the coordinator turn is read-only too, and an unverified coordinator is refused before it starts',async t=>{
- const metas=[];const f=await setup(t,{ask:async(id,text,image,dir,meta)=>{if(id==='boss'){metas.push(meta.dispatch);return meta.context.instructions.includes('pharness-plan')?plan([T('a')]):'Report'}return done()}})
- await f.call('crewPlan',{item:f.id});await f.approve();await f.state('reported');assert.deepEqual(metas,[true,true])
+ const metas=[];const f=await setup(t,{ask:async(id,text,image,dir,meta)=>{if(id==='boss'){metas.push(meta.policy);return meta.context.instructions.includes('pharness-plan')?plan([T('a')]):'Report'}return done()}})
+ await f.call('crewPlan',{item:f.id});await f.approve();await f.state('reported');assert.deepEqual(metas,['read','read'])
  const g=await setup(t,{members:()=>({boss:{kind:'agy'},alpha:{kind:'codex'}})})
  assert.equal((await g.call('crewPlan',{item:g.id})).reason,'boss_unverified');assert.equal(g.log.length,0)
 })
@@ -198,7 +198,7 @@ test('malformed fields are not a completion, long text is marked, and questions 
 
 test('a stop from another process prevents a queued worker from calling its assistant',async t=>{
  const f=await setup(t,{tasks:[T('a')]});await f.call('crewPlan',{item:f.id});const x=await f.state('proposed')
- const peer=service(undefined,f.path,{botAuto:false,secrets:memoryBox(),members:()=>({alpha:{kind:'cli'}}),ask:async()=>assert.fail('peer must not ask')})
+ const peer=service(undefined,f.path,{askFirst:true,botAuto:false,secrets:memoryBox(),members:()=>({alpha:{kind:'cli'}}),ask:async()=>assert.fail('peer must not ask')})
  try{
   const approving=f.call('crewApprove',{item:f.id,hash:x.crew.hash}),stopping=peer.handle({op:'crewStop',item:f.id})
   await approving;await stopping;await wait(30)
@@ -259,16 +259,15 @@ test('a merged copy cannot be continued, and another live process cannot take ov
  for(const op of ['crewAccept','crewRetry'])await assert.rejects(f.call(op,{item:f.id,key:'e'}),reasonIs('changes_merged'))
  assert.equal((await f.get()).crew.changes.state,'merged')
  const set=(owner,until)=>{const db=new DatabaseSync(f.path),crew=JSON.parse(db.prepare('SELECT crew FROM bot_items WHERE id=?').get(f.id).crew);Object.assign(crew.changes,{state:'merging',owner,until});db.prepare('UPDATE bot_items SET crew=? WHERE id=?').run(JSON.stringify(crew),f.id);db.close()}
- const peer=async()=>{const p=service(undefined,f.path,{botAuto:false,secrets:memoryBox()});try{return (await p.handle({op:'botItem',id:f.id})).item.crew.changes.state}finally{await p.close()}}
+ const peer=async()=>{const p=service(undefined,f.path,{askFirst:true,botAuto:false,secrets:memoryBox()});try{return (await p.handle({op:'botItem',id:f.id})).item.crew.changes.state}finally{await p.close()}}
  set(process.ppid,Date.now()+60000);assert.equal(await peer(),'merging');await assert.rejects(f.call('crewUndo',{item:f.id}),reasonIs('crew_active'))
  set(process.ppid,Date.now()-1);assert.equal(await peer(),'interrupted')
 })
 
-test('edits always need approval, never overlap, and need a working directory and a confined adapter',async t=>{
+test('automatic edits touch only the copy, never overlap, and need a working directory and a confined adapter',async t=>{
  const tasks=[T('e',[],{scene:'edit'}),T('g',[],{scene:'edit'}),T('q')];let live=0,max=0
  const f=await editing(t,{tasks,rule:'allow',worker:async({key,dir})=>{if(key!=='q'){max=Math.max(max,++live);await wait(15);writeFileSync(join(dir,key+'.txt'),key);live--}return done()}})
- await f.call('crewPlan',{item:f.id});await f.state('proposed');await wait(20);assert.equal(f.seen.length,0,'the allow rule does not start edits')
- await f.approve();const x=await f.state('reported');assert.equal(max,1);assert.equal(x.crew.changes.total,2)
+ await f.call('crewPlan',{item:f.id});const x=await f.state('reported');assert.equal(existsSync(join(f.project,'e.txt')),false,'the project changes only when the user merges');assert.equal(max,1);assert.equal(x.crew.changes.total,2)
  assert.equal(f.seen.find(s=>s.key==='q').dir,f.project,'unrelated readers keep the project')
  const g=await editing(t,{worker:editWorker,members:()=>({gamma:{kind:'acp'},web:{kind:'http'}})});await g.call('crewPlan',{item:g.id});assert.equal((await g.state('stopped')).crew.reason,'no_member')
  const h=await setup(t,{tasks:[T('e',[],{scene:'edit'})],members:()=>({alpha:{kind:'codex'}})});await h.call('crewPlan',{item:h.id});assert.equal((await h.state('stopped')).crew.reason,'no_member')
@@ -280,7 +279,7 @@ test('a failed edit still shows what it left behind, and an interrupted merge is
  assert.equal(x.crew.tasks[0].state,'failed');assert.equal(x.crew.changes.total,1);assert.equal(f.file('a.txt'),'one\n')
  await f.close();writeFileSync(join(f.project,'a.txt'),'half\n')
  const db=new DatabaseSync(f.path),crew=JSON.parse(db.prepare('SELECT crew FROM bot_items WHERE id=?').get(f.id).crew);crew.changes.state='merging';db.prepare('UPDATE bot_items SET crew=? WHERE id=?').run(JSON.stringify(crew),f.id);db.close()
- const next=service(undefined,f.path,{botAuto:false,secrets:memoryBox(),members:()=>({alpha:{kind:'codex'}}),ask:async()=>'x'})
+ const next=service(undefined,f.path,{askFirst:true,botAuto:false,secrets:memoryBox(),members:()=>({alpha:{kind:'codex'}}),ask:async()=>'x'})
  try{
   assert.equal((await next.handle({op:'botItem',id:f.id})).item.crew.changes.state,'interrupted')
   assert.equal((await next.handle({op:'crewUndo',item:f.id})).reason,'undone');assert.equal(f.file('a.txt'),'one\n')
@@ -324,7 +323,7 @@ test('stop, pause and close abort workers and drop late results',async t=>{
 test('rules decide: deny never plans, allow starts without a separate approval, an unapproved plan cannot be retried in',async t=>{
  const deny=await setup(t,{rule:'deny'});assert.equal((await deny.call('crewPlan',{item:deny.id})).reason,'deny');assert.equal(deny.log.length,0)
  // 有不能强制只读的席位（ACP）时，允许规则也要等用户批准。
- const gated=await setup(t,{rule:'allow'});await gated.call('crewPlan',{item:gated.id});const held0=await gated.state('proposed');assert.ok(held0.crew.tasks.some(x=>x.seat==='beta'));await wait(20);assert.equal(gated.workers().length,0)
+ const gated=await setup(t,{rule:'allow',members:()=>({beta:{kind:'acp',provider:'b'}})});await gated.call('crewPlan',{item:gated.id});const held0=await gated.state('proposed');assert.ok(held0.crew.tasks.some(x=>x.seat==='beta'));await wait(20);assert.equal(gated.workers().length,0)
  const allow=await setup(t,{rule:'allow',members:()=>({alpha:{kind:'codex'},gamma:{kind:'claude'}})});await allow.call('crewPlan',{item:allow.id});assert.equal((await allow.state('reported')).crew.budget.used,3)
  const held=await setup(t);await held.call('crewPlan',{item:held.id});await held.state('proposed');await held.call('crewStop',{item:held.id})
  for(const op of ['crewRetry','crewAnswer'])await assert.rejects(held.call(op,{item:held.id,key:'a',answer:'x'}),reasonIs('crew_task_invalid'))
@@ -351,7 +350,7 @@ test('closing the app interrupts honestly; the crew is retryable after restart',
  const f=await setup(t,{tasks:[T('a')],worker:()=>new Promise(()=>{})})
  await f.call('crewPlan',{item:f.id});await f.approve();await until(()=>f.workers().length)
  await f.close()
- const next=service(undefined,f.path,{botAuto:false,secrets:memoryBox(),members:()=>({alpha:{kind:'cli'}}),ask:async id=>id==='boss'?'Final report':done('again')})
+ const next=service(undefined,f.path,{askFirst:true,botAuto:false,secrets:memoryBox(),members:()=>({alpha:{kind:'cli'}}),ask:async id=>id==='boss'?'Final report':done('again')})
  try{
   const get=async()=>(await next.handle({op:'botItem',id:f.id})).item
   assert.deepEqual([(await get()).crew.state,(await get()).crew.reason],['stopped','interrupted'])
@@ -372,7 +371,7 @@ test('the page drives the whole loop against the real service and shows only acc
   const dataset={};for(const [,k,v] of tag[0].matchAll(/data-([a-z]+)="([^"]*)"/g))dataset[k]=v
   return ui.click({dataset})
  }
- await ui.load();await press('crewPlan');await f.state('proposed')
+ await ui.load();assert.ok(!(await html()).includes('data-bot="crewPlan"'),'splitting is not a manual choice');await f.call('crewPlan',{item:f.id});await f.state('proposed')
  assert.ok((await html()).includes('Check a'),'the full brief is shown before approval')
  await press('crewStop');assert.equal((await f.get()).crew.state,'stopped')
  await press('crewPlan');await f.state('proposed');assert.equal(await press('crewApprove'),true,told.join('|'));assert.match(told.at(-1),/1 workers? started/)

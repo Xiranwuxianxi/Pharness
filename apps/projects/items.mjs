@@ -888,6 +888,7 @@ export function decide({
   error = '',
   hardBoundary = '',
   action = '',
+  observed = '',
 } = {}) {
   const curChain = Number.isFinite(item?.chain) && item.chain >= 0 ? Math.trunc(item.chain) : 0
   const curStall = Number.isFinite(item?.stall) && item.stall >= 0 ? Math.trunc(item.stall) : 0
@@ -1040,6 +1041,8 @@ export function decide({
     }
 
     // Checks exist and did not all pass: treat as progress with reason='checks_failed'.
+    // Unless the host saw nothing change either: then another identical round is not progress.
+    if (observed === 'none') return stalled('no_new_evidence')
     return evaluateContinue(
       0,
       'checks_failed',
@@ -1047,25 +1050,28 @@ export function decide({
     )
   }
 
-  if (rev.verdict === 'no_progress') {
+  // The model's own "progress" does not count when the host saw no new source and no changed check.
+  if (rev.verdict === 'no_progress') return stalled('no_progress')
+  if (observed === 'none') return stalled('no_new_evidence')
+
+  function stalled(reason) {
     const nextStall = curStall + 1
     if (nextStall >= stallCap) {
       return ask('stall_limit_reached', '连续运行未取得进展，请选择下一步。' + (attemptSummary ? '\n' + attemptSummary : '') + (latestResult ? '\nLatest result: '+latestResult : ''), ['继续换思路', '调整目标', '关闭'], {stall: nextStall})
     }
     const result = evaluateContinue(
       nextStall,
-      'no_progress',
+      reason,
       'No progress was made on the last run. Approve whether to continue.',
       true,
     )
     if (result.action === 'retry_alt') result.attempt = {
-      reason: 'no_progress',
+      reason,
       error: clipChars(rev.evidence?.join('; ') || 'No progress in the last run.', 200),
       approach: 'Change approach: stop repeating the previous method; decompose the task, try another method or consult references within the existing goal and permissions.',
     }
     return result
   }
-
   // verdict === 'progress'
   return evaluateContinue(0, null, null)
 }

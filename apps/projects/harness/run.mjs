@@ -1,36 +1,91 @@
 // 共享执行循环：模型请求 → 工具调用 → 结果回传 → 继续，直到交付、取消或到达上限。
 // 不依赖 Bot、数据库或界面；模型调用、工具和事件都由调用方注入。
+import {createHash} from 'node:crypto'
 import {classifyRunError,createBudget,createProgressGuard,parseToolCalls} from './contracts.mjs'
 
 const CLOSING='The tool budget for this run is used up. Answer now with what you have. Say plainly what is still missing or unverified.'
 const STUCK='The last tool calls repeated without progress. Do not repeat them. Answer with what you have and say what is missing.'
+const NARROW='\n[Host note: the last few steps returned nothing new. Narrow the question, or answer with what you have and name the missing material. The remaining budget does not change.]'
 const canceled=()=>Object.assign(Error('Canceled'),{name:'AbortError'})
+const late=()=>Object.assign(Error('Deadline'),{deadline:true})
+// 查得越多，前面的长结果越占位置：超过额度就把较早的缩短，最近几条保持完整。
+function shorten(thread,cost,max){
+ if(!max||cost(thread,[]).input<=max)return
+ const tools=thread.filter(m=>m.role==='tool');for(const m of tools.slice(0,-4)){
+  if(m.content.length>900)m.content=m.content.slice(0,700)+'\n[earlier result shortened; open it again if you need the rest]'
+  if(cost(thread,[]).input<=max)return
+ }
+}
+// 单步等待同时受用户取消与截止时间约束：对方不响应中断也会按时返回，迟到的结果一律不用。
+async function within(work,{signal,until,now}){
+ if(signal?.aborted)throw canceled()
+ const left=until-now();if(left<=0)throw late()
+ const own=new AbortController();let timer,cancel
+ try{
+  const gone=new Promise((_,reject)=>{
+   const end=e=>{reject(e);own.abort(e)}
+   cancel=()=>end(canceled());signal?.addEventListener('abort',cancel,{once:true})
+   timer=setTimeout(()=>end(late()),Math.min(left,2147483647))
+  })
+  const value=await Promise.race([gone,(async()=>work(own.signal))()])
+  if(signal?.aborted)throw canceled()
+  if(now()>=until)throw late()
+  return value
+ }finally{clearTimeout(timer);signal?.removeEventListener('abort',cancel)}
+}
+export const RUN_LIMITS=Object.freeze({maxSteps:12,maxMs:300000,closeMs:60000,maxTokens:300000})
 
 /**
  * turn(messages,tools,{signal}) → {message:{content,tool_calls},usage}
  * emit(type,data)：先记录意图再执行，结果随后记录；抛错会中止本次运行。
+ * 总时限 maxMs 含收尾预留 closeMs：查资料最多用到 maxMs-closeMs，剩下的时间只用来作答。
+ * maxTokens 为整次运行累计上限（0 为不限）：每次请求前按 cost() 的估算预留，返回后按实际用量结算；
+ * 服务商没给有效用量时按估算计入，并标记 usage.estimated。
+ * 已发出却被中断、或结果不明的请求，服务商可能照样计费：按“估算输入＋最大输出”计入，并记 usage.interrupted 次数。
+ * plain()：服务商不接受工具参数时改用的消息；仍在同一次运行的时限与用量内完成。
  * 返回 {status,text,reason,steps,sources,usage}；status 为 completed|failed|canceled。
  */
-export async function runLoop({turn,tools,messages,signal,emit=()=>{},limits={},now=Date.now}){
- const budget=createBudget({maxSteps:12,maxMs:300000,maxTokens:0,now,...limits}),guard=createProgressGuard()
- const thread=[...messages],sources=[],specs=tools.specs.map(({name,description,parameters})=>({type:'function',function:{name,description,parameters}}))
- let input=0,output=0,closing='',empty=false
- const usage=()=>({input,output}),done=(status,text,reason='')=>({status,text,reason,steps:budget.snapshot().steps,sources,usage:usage()})
+export async function runLoop({turn,tools,messages,plain,signal,emit=()=>{},limits={},cost=()=>({input:0,output:0}),now=Date.now}){
+ const L={...RUN_LIMITS,maxTokens:0,...limits},closeMs=Math.min(L.closeMs,Math.floor(L.maxMs/3)),begun=now(),end=begun+L.maxMs,workEnd=end-closeMs
+ const budget=createBudget({maxSteps:L.maxSteps,maxMs:L.maxMs-closeMs,maxTokens:L.maxTokens,now}),guard=createProgressGuard()
+ const thread=[...messages],sources=[],offered=()=>(tools.available?.()??tools.specs).map(({name,description,parameters})=>({type:'function',function:{name,description,parameters}}))
+ let input=0,output=0,estimated=false,interrupted=0,closing='',empty=false,textOnly=false
+ const whole=v=>Number.isSafeInteger(v)&&v>=0
+ const add=(i,o)=>{input+=i;output+=o;budget.tokens(i+o)}
+ const usage=()=>({input,output,...(estimated?{estimated:true}:{}),...(interrupted?{interrupted}:{})}),done=(status,text,reason='')=>({status,text,reason,steps:budget.snapshot().steps,sources,usage:usage()})
  const stop=()=>{if(signal?.aborted)throw canceled()}
  try{
   for(;;){
    stop()
    // 上限或原地打转：再给一次不带工具的机会，让模型交出已有结果，而不是直接丢弃。
-   if(!closing){const why=budget.check();if(why)closing=why}
+   if(!closing){
+    // 留出一次收尾请求的用量；不够再查一轮就直接收尾。
+    const next=cost(thread,textOnly?[]:offered()),why=budget.check()||(L.maxTokens&&input+output+2*(next.input+next.output)>L.maxTokens?'tokens':'')
+    if(why)closing=why
+   }
    if(closing)thread.push({role:'user',content:closing==='no_progress'?STUCK:CLOSING})
+   shorten(thread,cost,L.maxThread)
+   const specs=closing||textOnly?[]:offered(),need=cost(thread,specs)
+   if(L.maxTokens&&input+output+need.input+need.output>L.maxTokens)return done('failed','','tokens')
    emit('model_waiting',{turn:thread.filter(m=>m.role==='assistant').length+1,...(closing?{closing}:{})})
-   const reply=await turn(thread,closing?[]:specs,{signal})
-   stop()
-   input+=Number(reply?.usage?.prompt_tokens)||0;output+=Number(reply?.usage?.completion_tokens)||0
-   budget.tokens((Number(reply?.usage?.prompt_tokens)||0)+(Number(reply?.usage?.completion_tokens)||0))
-   const message=reply?.message??{},text=typeof message.content==='string'?message.content.trim():'',{calls}=closing?{calls:[]}:parseToolCalls(message)
+   let reply
+   try{reply=await within(s=>turn(thread,specs,{signal:s}),{signal,until:closing?end:workEnd,now})}
+   catch(e){
+    // 服务商明确拒绝（4xx）才算没有用量。
+    if(!(e?.status>=400&&e.status<500)){estimated=true;interrupted++;add(need.input,need.output)}
+    if(e?.toolsUnsupported&&specs.length&&plain&&!signal?.aborted&&!budget.snapshot().steps){
+     emit('tools_unsupported',{});thread.splice(0,thread.length,...plain());textOnly=true;continue
+    }
+    if(!e?.deadline)throw e
+    if(closing||now()>=end)return done('failed','','time')
+    emit('model_timeout',{});closing='time';continue
+   }
+   const u=reply?.usage
+   if(whole(u?.prompt_tokens)&&u.prompt_tokens>0&&whole(u.completion_tokens))add(u.prompt_tokens,u.completion_tokens)
+   else{estimated=true;add(need.input,Math.min(need.output,cost([reply?.message??{}],[]).input))}
+   const message=reply?.message??{},text=typeof message.content==='string'?message.content.trim():'',{calls}=closing||textOnly?{calls:[]}:parseToolCalls(message,{maxArgs:L.maxArgs})
    if(!calls.length){
-    if(text)return done('completed',text,closing)
+    if(text)return done('completed',text,closing||(textOnly?'tools_unsupported':''))
     // 空回复只重试一次。
     if(empty||closing)return done('failed','','invalid_response')
     empty=true;continue
@@ -42,17 +97,32 @@ export async function runLoop({turn,tools,messages,signal,emit=()=>{},limits={},
     stop()
     const over=closing||budget.check()
     let result
+    const trace={}
     if(over)result={ok:false,code:'not_run',text:''}
     else{
      budget.step()
-     emit('tool_started',{id:call.id,name:call.name,args:call.args})
-     result=call.error?{ok:false,code:call.error,text:''}:await tools.run(call.name,call.args,{signal})
-     stop()
+     // 无法执行的调用只记“被拒绝”，不先声称已开始。
+     const code=call.error||(specs.some(s=>s.function.name===call.name)?'':'unknown_tool')
+     if(code)emit('tool_rejected',{id:call.id,name:call.name,code,nameLength:call.nameLength})
+     else emit('tool_started',{id:call.id,name:call.name,args:call.args})
+     try{result=code?{ok:false,code,text:code==='bad_json'||code==='args_too_long'?'The arguments were cut off or invalid. Send less at once; write long files in parts with append.':''}:await within(s=>tools.run(call.name,call.args,{signal:s,trace}),{signal,until:workEnd,now})}
+     catch(e){
+      if(e?.deadline){result={ok:false,code:'timeout',text:''};closing='time'}
+      else{
+       // 取消时也留下结果，说明查询是否已经发出。
+       if(signal?.aborted)try{emit('tool_result',{id:call.id,name:call.name,ok:false,code:'canceled',...trace})}catch{}
+       throw e
+      }
+     }
      for(const s of result.source??[])if(!sources.includes(s)&&sources.length<100)sources.push(s)
-     emit('tool_result',{id:call.id,name:call.name,ok:!!result.ok,code:result.code??'',source:(result.source??[]).slice(0,20),truncated:!!result.truncated,chars:(result.text??'').length})
-     if(guard.note(call.name,call.args??{},!!result.ok,result.code))closing='no_progress'
+     // 按结果内容判断有没有新证据：换路径、换说法但拿到同样的内容不算推进。
+     const novelty=guard.fresh(createHash('sha256').update(result.ok?'ok\n'+(result.text??''):'fail\n'+call.name+'\n'+(result.code??'')).digest('hex'))
+     if(novelty==='no_progress'&&!closing)closing='no_progress'
+     if(novelty==='narrow')trace.note=NARROW
+     if(!code)emit('tool_result',{fresh:!novelty,id:call.id,name:call.name,ok:!!result.ok,code:result.code??'',source:(result.source??[]).slice(0,20),truncated:!!result.truncated,chars:(result.text??'').length,egress:trace.egress,cancel:trace.cancel,url:trace.url,via:trace.via})
+     if(!closing&&guard.note(call.name,call.args??{},!!result.ok,result.code))closing='no_progress'
     }
-    thread.push({role:'tool',tool_call_id:call.id,content:result.ok?result.text||'(empty result)':'Tool failed: '+(result.code||'failed')+(result.text?'\n'+result.text:'')})
+    thread.push({role:'tool',tool_call_id:call.id,content:(result.ok?result.text||'(empty result)':'Tool failed: '+(result.code||'failed')+(result.text?'\n'+result.text:''))+(trace?.note??'')})
    }
   }
  }catch(e){

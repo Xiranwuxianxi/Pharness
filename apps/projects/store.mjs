@@ -10,6 +10,8 @@ import { WRITE_FILTER } from './memory.mjs'
 import {QUOTA_COOLDOWN_MS,QUOTA_REASONS,quotaReason} from './classify.mjs'
 import {validatePackage} from './dispatch.mjs'
 import {crewColumn,importCrew} from './crew.mjs'
+import {eventJson} from './harness/events.mjs'
+import {toggleTodo} from './harness/todo.mjs'
 
 const dispatchStates=new Set(['planned','approved','dispatched','collecting','verified','needs_you','done','canceled'])
 function canonicalDispatch(value){
@@ -183,7 +185,7 @@ export function openStore(file,initial,options={}){
  // v4：常驻 Bot、上下文摘要与调度/通道/运行记录；消息仍复用 chats/messages。
  // chats.kind 为可空列：NULL/'chat' 是普通对话，'bot' 是 Bot 长会话。
  const botTables=`CREATE TABLE IF NOT EXISTS chat_summaries(chat INTEGER PRIMARY KEY REFERENCES chats ON DELETE CASCADE,
- summary TEXT NOT NULL,source INTEGER,source_title TEXT NOT NULL DEFAULT '',updated INTEGER NOT NULL);
+ summary TEXT NOT NULL,source INTEGER,source_title TEXT NOT NULL DEFAULT '',covered INTEGER NOT NULL DEFAULT 0,updated INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS bot_config(bot INTEGER PRIMARY KEY REFERENCES chats ON DELETE CASCADE,
  name TEXT NOT NULL,instructions TEXT NOT NULL DEFAULT '',model TEXT NOT NULL DEFAULT 'api-auto',paused INTEGER NOT NULL DEFAULT 0,workdir TEXT,created INTEGER NOT NULL,avatar TEXT,
  rules TEXT,watch TEXT,watch_dismissed TEXT,notify TEXT,notify_secret TEXT);
@@ -300,12 +302,26 @@ export function openStore(file,initial,options={}){
    db.exec(`CREATE TABLE IF NOT EXISTS harness_runs(id INTEGER PRIMARY KEY AUTOINCREMENT,chat INTEGER NOT NULL REFERENCES chats ON DELETE CASCADE,message INTEGER,bot_run INTEGER,
      origin TEXT NOT NULL,model TEXT NOT NULL DEFAULT '',status TEXT NOT NULL,reason TEXT NOT NULL DEFAULT '',steps INTEGER NOT NULL DEFAULT 0,sources TEXT NOT NULL DEFAULT '[]',
      usage TEXT,owner_pid INTEGER,owner_start INTEGER,started INTEGER NOT NULL,ended INTEGER);
+    CREATE TABLE IF NOT EXISTS web_trust(chat INTEGER PRIMARY KEY REFERENCES chats ON DELETE CASCADE,created INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS harness_runs_chat ON harness_runs(chat,id);
     CREATE TABLE IF NOT EXISTS harness_events(run INTEGER NOT NULL REFERENCES harness_runs ON DELETE CASCADE,seq INTEGER NOT NULL,type TEXT NOT NULL,data TEXT NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(run,seq));`)
+   for(const [name,type] of [['deadline','INTEGER'],['budget','TEXT'],['executor','TEXT'],['visibility','TEXT'],['policy','TEXT'],['item','INTEGER'],['materials','TEXT'],['edits','TEXT']])if(!db.prepare('PRAGMA table_info(harness_runs)').all().some(x=>x.name===name))db.exec('ALTER TABLE harness_runs ADD COLUMN '+name+' '+type)
    if(!db.prepare('PRAGMA table_info(bot_items)').all().some(x=>x.name==='dispatch'))
     db.exec('ALTER TABLE bot_items ADD COLUMN dispatch TEXT')
    if(!db.prepare('PRAGMA table_info(bot_items)').all().some(x=>x.name==='crew'))
     db.exec('ALTER TABLE bot_items ADD COLUMN crew TEXT')
+   // v0.33：消息图片、运行任务清单、MCP 服务器配置，以及命令/浏览器/压缩等工具开关。
+   db.exec(`CREATE TABLE IF NOT EXISTS message_images(id INTEGER PRIMARY KEY AUTOINCREMENT,message INTEGER NOT NULL REFERENCES messages ON DELETE CASCADE,
+     name TEXT NOT NULL DEFAULT '',mime TEXT NOT NULL,data BLOB NOT NULL,created INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS message_images_message ON message_images(message);
+    CREATE TABLE IF NOT EXISTS run_todos(run INTEGER PRIMARY KEY REFERENCES harness_runs ON DELETE CASCADE,chat INTEGER NOT NULL,items TEXT NOT NULL,updated INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS mcp_servers(name TEXT PRIMARY KEY,command TEXT NOT NULL,args TEXT NOT NULL DEFAULT '[]',env TEXT NOT NULL DEFAULT '',
+     enabled INTEGER NOT NULL DEFAULT 1,created INTEGER NOT NULL,updated INTEGER NOT NULL);`)
+   if(!db.prepare('PRAGMA table_info(chat_summaries)').all().some(x=>x.name==='covered'))db.exec('ALTER TABLE chat_summaries ADD COLUMN covered INTEGER NOT NULL DEFAULT 0')
+   for(const [name,type] of [['shell_mode',"TEXT CHECK(shell_mode IS NULL OR shell_mode IN ('off','ask','auto'))"],
+    ['browser_profile',"TEXT CHECK(browser_profile IS NULL OR browser_profile IN ('isolated','shared'))"],
+    ['auto_compact','INTEGER'],['skills_on','INTEGER'],['memory_on','INTEGER']])
+    if(!db.prepare('PRAGMA table_info(prefs)').all().some(x=>x.name===name))db.exec('ALTER TABLE prefs ADD COLUMN '+name+' '+type)
    db.exec('COMMIT')
  }catch(e){db.exec('ROLLBACK');db.close();throw e}
  // 模型目录只新增表，自身不改变 user_version。
@@ -418,13 +434,15 @@ export function openStore(file,initial,options={}){
    return {budget,maxMessages}
  }
  function summaryRow(chatId){
-   const row=one('SELECT summary,source,source_title,updated FROM chat_summaries WHERE chat=?',chatId)
+   const row=one('SELECT summary,source,source_title,covered,updated FROM chat_summaries WHERE chat=?',chatId)
    if(!row)return null
-   return {summary:row.summary,source:row.source,sourceTitle:row.source_title,updated:row.updated}
+   return {summary:row.summary,source:row.source,sourceTitle:row.source_title,covered:row.covered??0,updated:row.updated}
  }
  // 界面“本轮上下文”与模型/本机助手共用同一份装配结果（摘要 + 最近消息）。
  function threadContext(messages,summary,limits){
-   const prior=messages.filter(m=>m.role!=='pending'&&m.role!=='error')
+   // 已被摘要覆盖的消息不再重复进入上下文：它们的内容已经在摘要里。
+   const covered=Number.isSafeInteger(summary?.covered)?summary.covered:0
+   const prior=messages.filter(m=>m.role!=='pending'&&m.role!=='error'&&!(covered>0&&Number.isSafeInteger(m.id)&&m.id<=covered))
    const opts={summary:summary?.summary||'',messages:prior,budget:limits.budget,maxMessages:limits.maxMessages}
    const assembled=assembleContext(opts)
    return {summary:assembled.summary,messages:assembled.messages,meta:assembled.meta,status:contextStatus(opts)}
@@ -467,7 +485,9 @@ export function openStore(file,initial,options={}){
    return Object.fromEntries(BACKUP_TABLES.map(table=>{
      const columns=tableColumns(table)
      const keys=columns.filter(c=>c.pk).sort((a,b)=>a.pk-b.pk).map(c=>c.name)
-     return [table,columns.length?all('SELECT * FROM '+table+' ORDER BY '+keys.join(',')):[]]
+     const list=columns.length?all('SELECT * FROM '+table+' ORDER BY '+keys.join(',')):[]
+     // 图片是二进制：导出时转成 base64，否则 JSON 会把它写成下标对象，导入后无法还原。
+     return [table,table==='message_images'?list.map(row=>({...row,data:Buffer.from(row.data??new Uint8Array()).toString('base64')})):list]
    }))
  }
  function backupRoots(){
@@ -487,7 +507,7 @@ export function openStore(file,initial,options={}){
        if(counterKey(table)!==table)result[category][counterKey(table)]+=n
      }
      const rows=table=>data[table]||[]
-      const maps={projects:new Map(),chats:new Map(),tasks:new Map(),schedules:new Map(),connections:new Map(),
+      const maps={projects:new Map(),chats:new Map(),messages:new Map(),tasks:new Map(),schedules:new Map(),connections:new Map(),
         items:new Map(),runs:new Map(),channels:new Map()}
      const mapped=(map,id)=>id==null?null:map.get(String(id))??null
      const overwrite=(kind,key)=>Object.hasOwn(decisions,kind+':'+key)&&decisions[kind+':'+key]==='overwrite'
@@ -522,7 +542,15 @@ export function openStore(file,initial,options={}){
      for(const row of rows('messages')){
        const chat=mapped(maps.chats,row.chat)
        if(chat==null){count('skipped','messages');continue}
-       insert('messages',{...row,chat,...(row.role==='pending'?{role:'error',body:'上次调用已中断，未自动重发。'}:{})})
+       maps.messages.set(String(row.id),insert('messages',{...row,chat,...(row.role==='pending'?{role:'error',body:'上次调用已中断，未自动重发。'}:{})}))
+     }
+     // 附件跟着消息走：找不到对应消息的图片直接丢弃，不留孤儿行。
+     for(const row of rows('message_images')){
+       const message=mapped(maps.messages,row.message)
+       if(message==null){count('skipped','message_images');continue}
+       const data=Buffer.from(typeof row.data==='string'?row.data:'', 'base64')
+       if(!data.length){count('skipped','message_images');continue}
+       insert('message_images',{...row,message,data})
      }
       for(const row of rows('tasks')){
         const project=mapped(maps.projects,row.project)
@@ -632,6 +660,8 @@ export function openStore(file,initial,options={}){
        }
      }else count('skipped','prefs',rows('prefs').length)
      for(const row of rows('desktop_profile'))insert('desktop_profile',row,empty?'INSERT':'INSERT OR IGNORE')
+     // MCP 的环境变量在本机加密，导出包里的密文拿到别的机器上打不开：只带走启动方式，密钥要重新填。
+     for(const row of rows('mcp_servers'))insert('mcp_servers',{...row,env:''},'INSERT OR REPLACE')
      for(const row of rows('kb_items'))insert('kb_items',row)
      count('skipped','kb_vault',rows('kb_vault').length)
      return result
@@ -678,14 +708,44 @@ export function openStore(file,initial,options={}){
    run('UPDATE projects SET current=NULL WHERE current IS NOT NULL AND NOT EXISTS(SELECT 1 FROM chats WHERE chats.id=projects.current AND chats.project=projects.id)')
  })
  const owned=new Set()
- function begin({project:p,chat:c,agent,text}){
+ // 图片：只收四种格式，按文件头核对类型，单张 2 MB、单条消息最多 4 张共 6 MB。
+ const IMAGE_MIME=new Set(['image/png','image/jpeg','image/webp','image/gif'])
+ const IMAGE_MAX=2*1024*1024,IMAGES_MAX=4,IMAGES_TOTAL=6*1024*1024
+ function parseImages(list){
+  if(list==null)return []
+  if(!Array.isArray(list)||list.length>IMAGES_MAX)throw Error('最多附加 4 张图片')
+  let total=0
+  return list.map(item=>{
+   if(!item||typeof item!=='object'||!IMAGE_MIME.has(item.mime)||typeof item.data!=='string')throw Error('只支持 PNG、JPEG、WebP 或 GIF 图片')
+   const clean=item.data.replace(/\s+/g,'')
+   if(!/^[A-Za-z0-9+/]*={0,2}$/.test(clean)||clean.length%4===1)throw Error('图片数据无效')
+   const data=Buffer.from(clean,'base64')
+   if(!data.length||data.length>IMAGE_MAX||data.toString('base64').replace(/=+$/,'')!==clean.replace(/=+$/,''))throw Error('图片数据无效或超过 2 MB')
+   const head=data.subarray(0,12)
+   const kind=head.subarray(0,8).equals(Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]))?'image/png'
+    :head[0]===0xff&&head[1]===0xd8&&head[2]===0xff?'image/jpeg'
+    :head.subarray(0,4).toString('latin1')==='GIF8'?'image/gif'
+    :head.subarray(0,4).toString('latin1')==='RIFF'&&head.subarray(8,12).toString('latin1')==='WEBP'?'image/webp':''
+   if(kind!==item.mime)throw Error('图片内容与格式不符')
+   total+=data.length
+   if(total>IMAGES_TOTAL)throw Error('图片总大小超过 6 MB')
+   return {name:typeof item.name==='string'?item.name.replace(/[\u0000-\u001f\u007f]/g,'').slice(0,200):'',mime:item.mime,data}
+  })
+ }
+ const shellMode=()=>one('SELECT shell_mode FROM prefs WHERE id=1')?.shell_mode??'off'
+ const browserProfile=()=>one('SELECT browser_profile FROM prefs WHERE id=1')?.browser_profile??'isolated'
+ const toolsSettings=()=>{const row=one('SELECT shell_mode,browser_profile,auto_compact,skills_on,memory_on FROM prefs WHERE id=1')??{}
+  return {shell:row.shell_mode??'off',browserProfile:row.browser_profile??'isolated',autoCompact:(row.auto_compact??1)===1,skills:(row.skills_on??1)===1,memory:(row.memory_on??1)===1}}
+ function begin({project:p,chat:c,agent,text,images}){
    const id=transact(()=>{
      const t=chat(p,c)
      if(t.archived)throw Error('请先恢复已归档的对话')
      if(typeof agent!=='string'||!/^[a-zA-Z0-9_-]{1,64}$/.test(agent)||['user','pending','error'].includes(agent))throw Error('请选择本机助手')
      if(one("SELECT 1 FROM messages WHERE chat=? AND role='pending'",c))throw Error('这个对话已有助手正在回复，请稍候')
      required(text,16000)
-     call({op:'message',project:p,chat:c,text})
+     const pictures=parseImages(images)
+     const userId=call({op:'message',project:p,chat:c,text})
+     for(const image of pictures)run('INSERT INTO message_images(message,name,mime,data,created) VALUES(?,?,?,?,?)',userId,image.name,image.mime,image.data,Date.now())
      const id=run("INSERT INTO messages(chat,role,body,created) VALUES(?,'pending',?,?)",c,agent,Date.now()).lastInsertRowid
      run('INSERT INTO pending_jobs(message,owner_pid,owner_start) VALUES(?,?,?)',id,process.pid,myStart())
      return id
@@ -704,28 +764,43 @@ export function openStore(file,initial,options={}){
    })
    owned.delete(id)
  }
- const webSearchOn=()=>one('SELECT web_search FROM prefs WHERE id=1')?.web_search===1
+ const webSearchOn=()=>(one('SELECT web_search FROM prefs WHERE id=1')?.web_search??1)===1
  // ===== v0.28 共享执行内核的运行记录 =====
  const RUN_KEEP=1000
- const runRow=r=>r?{...r,sources:jsonValue(r.sources,[]),usage:jsonValue(r.usage,null),owner_pid:undefined,owner_start:undefined}:null
+ // result 只说明结果的可信程度：运行结束仅代表助手交了答复，不代表已核验。
+ const runRow=r=>r?{...r,executor:r.executor??'api-auto',visibility:r.visibility??'native_tools',result:r.status==='completed'?'reported':'unknown',sources:jsonValue(r.sources,[]),usage:jsonValue(r.usage,null),budget:jsonValue(r.budget,null),materials:jsonValue(r.materials,null),edits:jsonValue(r.edits,null),owner_pid:undefined,owner_start:undefined}:null
  const runs={
-   start({chat,message=null,botRun=null,origin,model=''}){
+   start({chat,message=null,botRun=null,origin,model='',budget=null,executor='api-auto',visibility='native_tools',policy=null,item=null,materials=null}){
      return transact(()=>{
-       const id=Number(run('INSERT INTO harness_runs(chat,message,bot_run,origin,model,status,owner_pid,owner_start,started) VALUES(?,?,?,?,?,?,?,?,?)',chat,message,botRun,origin,model,'running',process.pid,myStart(),Date.now()).lastInsertRowid)
+       const started=Date.now()
+       const id=Number(run('INSERT INTO harness_runs(chat,message,bot_run,origin,model,status,owner_pid,owner_start,started,deadline,budget,executor,visibility,policy,item,materials) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',chat,message,botRun,origin,model,'running',process.pid,myStart(),started,budget?.maxMs?started+budget.maxMs:null,budget?JSON.stringify(budget):null,executor,visibility,policy,item,materials?JSON.stringify(materials):null).lastInsertRowid)
        run('DELETE FROM harness_runs WHERE status!=? AND id<=(SELECT max(id) FROM harness_runs)-?','running',RUN_KEEP)
        return id
      })
    },
+   ofMessage:(chat,message)=>runRow(one('SELECT * FROM harness_runs WHERE chat=? AND message=? ORDER BY id DESC LIMIT 1',chat,message)),
+   edits(id,value){run('UPDATE harness_runs SET edits=? WHERE id=?',value?JSON.stringify(value):null,id)},
+   trusted:chat=>!!one('SELECT 1 FROM web_trust WHERE chat=?',chat),
+   trust(chat){run('INSERT OR IGNORE INTO web_trust(chat,created) VALUES(?,?)',chat,Date.now())},
+   projectOf:chat=>one('SELECT project FROM chats WHERE id=?',chat)?.project??null,
+   withEdits:()=>all('SELECT * FROM harness_runs WHERE edits IS NOT NULL').map(runRow),
+   pendingEdits:chat=>all('SELECT * FROM harness_runs WHERE chat=? AND edits IS NOT NULL ORDER BY id DESC LIMIT 20',chat).map(runRow).find(r=>r.edits?.state==='pending')??null,
+   materials(id,labels){run('UPDATE harness_runs SET materials=? WHERE id=?',JSON.stringify(labels),id)},
+   // 任务清单按运行保存；模型整份重写，用户在界面上勾选也走这里。
+   todo(id,chat,items){run('INSERT INTO run_todos(run,chat,items,updated) VALUES(?,?,?,?) ON CONFLICT(run) DO UPDATE SET items=excluded.items,updated=excluded.updated',id,chat,JSON.stringify(items),Date.now())},
+   todoOf:id=>jsonValue(one('SELECT items FROM run_todos WHERE run=?',id)?.items,[]),
    event(id,type,data={}){
-     run('INSERT INTO harness_events(run,seq,type,data,created) SELECT ?,coalesce(max(seq),0)+1,?,?,? FROM harness_events WHERE run=?',id,type,JSON.stringify(data).slice(0,4000),Date.now(),id)
+     run('INSERT INTO harness_events(run,seq,type,data,created) SELECT ?,coalesce(max(seq),0)+1,?,?,? FROM harness_events WHERE run=?',id,type,eventJson(type,data),Date.now(),id)
    },
    // 终态只写一次：迟到的结果不能改写已结束的运行。
    finish(id,{status,reason='',steps=0,sources=[],usage=null}){
      return Number(run("UPDATE harness_runs SET status=?,reason=?,steps=?,sources=?,usage=?,ended=? WHERE id=? AND status='running'",status,reason,steps,JSON.stringify(sources),usage?JSON.stringify(usage):null,Date.now(),id).changes)>0
    },
    get:id=>runRow(one('SELECT * FROM harness_runs WHERE id=?',id)),
-   list:(chat,limit=100)=>all('SELECT * FROM harness_runs WHERE chat=? ORDER BY id DESC LIMIT ?',chat,limit).map(runRow),
-   active:chat=>runRow(one("SELECT * FROM harness_runs WHERE chat=? AND status='running' ORDER BY id DESC LIMIT 1",chat)),
+   list:(chat,limit=100)=>all('SELECT * FROM harness_runs WHERE chat=? AND message IS NOT NULL ORDER BY id DESC LIMIT ?',chat,limit).map(runRow),
+   // 同一目标的全部尝试：主助手的运行经 bot_runs 关联，worker 的直接带任务编号。
+   ofItem:(item,limit=100)=>all('SELECT * FROM harness_runs WHERE item=? OR bot_run IN (SELECT id FROM bot_runs WHERE item=?) ORDER BY id DESC LIMIT ?',item,item,limit).map(runRow),
+   active:chat=>runRow(one("SELECT * FROM harness_runs WHERE chat=? AND message IS NOT NULL AND status='running' ORDER BY id DESC LIMIT 1",chat)),
    events:(id,after=0)=>all('SELECT seq,type,data,created FROM harness_events WHERE run=? AND seq>? ORDER BY seq LIMIT 500',id,after).map(e=>({...e,data:jsonValue(e.data,{})})),
    // 启动时：所有者进程已不在的运行标为中断，不自动重跑。
    recover(){
@@ -1332,6 +1407,42 @@ export function openStore(file,initial,options={}){
    // 含真实值：只供 desktop.mjs 在本机展开占位符与脱敏，service.handle 会拒绝转发。
    desktopProfileValues(){return {values:Object.fromEntries(all('SELECT name,value FROM desktop_profile ORDER BY name').map(x=>[x.name,x.value]))}}
  }
+ const MESSAGE_QUERY='SELECT messages.*,(SELECT count(*) FROM message_images WHERE message=messages.id) AS images FROM messages WHERE chat=? ORDER BY id'
+ // 全局工具设置与 MCP 服务器配置不绑定对话。
+ function toolOps(a){
+  const now=Date.now()
+  if(a.op==='setTools'){
+   const bad='工具设置无效',patch={}
+   if(a.shell!==undefined)patch.shell_mode=oneOf(a.shell,['off','ask','auto'],bad)
+   if(a.browserProfile!==undefined)patch.browser_profile=oneOf(a.browserProfile,['isolated','shared'],bad)
+   for(const [key,column] of [['autoCompact','auto_compact'],['skills','skills_on'],['memory','memory_on']])
+    if(a[key]!==undefined)patch[column]=+oneOf(a[key],[true,false],bad)
+   if(!Object.keys(patch).length)throw Error(bad)
+   prefsSet(patch)
+   return {settings:{tools:toolsSettings()}}
+  }
+  // 只给服务层用：取出本机加密后的环境变量密文引用（明文永远不经过这里）。调用方必须自己把关。
+  if(a.op==='mcpEnvRef')return one('SELECT env FROM mcp_servers WHERE name=?',String(a.name??''))?.env??''
+  if(a.op==='mcpServers')
+   return all('SELECT name,command,args,env,enabled,created,updated FROM mcp_servers ORDER BY name').map(r=>({name:r.name,command:r.command,args:jsonValue(r.args,[]),hasEnv:!!r.env,enabled:!!r.enabled,created:r.created,updated:r.updated}))
+  if(a.op==='mcpSave'){
+   const name=String(a.name??'').trim()
+   if(!/^[a-z0-9][a-z0-9_-]{0,31}$/i.test(name))throw Error('服务器名称需为字母、数字、下划线或连字符')
+   const command=required(a.command,300)
+   const args=Array.isArray(a.args)?a.args.map(x=>{if(typeof x!=='string'||x.length>2000)throw Error('启动参数无效');return x}):[]
+   if(args.length>32)throw Error('启动参数过多')
+   // env 由服务层加密后传入；留空表示沿用已保存的值。
+   const env=typeof a.env==='string'?a.env.slice(0,20000):''
+   run(`INSERT INTO mcp_servers(name,command,args,env,enabled,created,updated) VALUES(?,?,?,?,?,?,?)
+     ON CONFLICT(name) DO UPDATE SET command=excluded.command,args=excluded.args,env=CASE WHEN excluded.env='' THEN mcp_servers.env ELSE excluded.env END,updated=excluded.updated`,
+     name,command,JSON.stringify(args),env,a.enabled===false?0:1,now,now)
+   return
+  }
+  if(a.op==='mcpRemove'){run('DELETE FROM mcp_servers WHERE name=?',String(a.name??''));return}
+  if(typeof a.enabled!=='boolean')throw Error('开关设置无效')
+  if(!run('UPDATE mcp_servers SET enabled=?,updated=? WHERE name=?',+a.enabled,now,String(a.name??'')).changes)throw Error('服务器不存在')
+  return
+ }
  function call(a){
    const p=a.project,c=a.chat,now=Date.now()
    if(Object.hasOwn(desktopOps,a.op))return desktopOps[a.op](a)
@@ -1344,7 +1455,8 @@ export function openStore(file,initial,options={}){
    }
    if(a.op==='setWebSearch'){
      if(typeof a.on!=='boolean')throw Error('请选择支持的选项')
-     prefsSet({web_search:+a.on});return
+     // 关闭联网时，之前“本对话都允许”的选择一并作废。
+     prefsSet({web_search:+a.on});if(!a.on)run('DELETE FROM web_trust');return
    }
    if(a.op==='setLang'){
      if(a.lang!=='en'&&a.lang!=='zh')throw Error('请选择支持的语言')
@@ -1424,7 +1536,7 @@ export function openStore(file,initial,options={}){
      const prefs=one('SELECT * FROM prefs WHERE id=1')
      const limits=contextLimits()
      const threadLimits=thread=>thread?.kind==='bot'?botLimits(limits):limits
-     const settings={webSearch:webSearchOn(),permission:prefs?.permission||'ask',lang:prefs?.lang==='zh'?'zh':'en',langChosen:prefs?.lang==='zh'||prefs?.lang==='en',context:limits}
+     const settings={webSearch:webSearchOn(),permission:prefs?.permission||'ask',lang:prefs?.lang==='zh'?'zh':'en',langChosen:prefs?.lang==='zh'||prefs?.lang==='en',context:limits,tools:toolsSettings()}
      const standaloneChats=all("SELECT id,title,pin,archived,updated,workdir FROM chats WHERE project IS NULL AND archived=0 AND (kind IS NULL OR kind='chat') ORDER BY pin DESC,updated DESC,id DESC")
      const view=['project','standalone'].includes(a.scope)?a.scope:(p!=null?'project':prefs?.view||'project')
      const q=String(a.query||'').trim()
@@ -1436,7 +1548,7 @@ export function openStore(file,initial,options={}){
        const botChat=id=>one("SELECT id FROM chats WHERE project IS NULL AND kind='bot' AND id=?",id??null)
        const active=botChat(c)??chats.find(x=>x.id===c)??botChat(prefs?.standalone)??chats.find(x=>x.id===prefs?.standalone)??chats[0]
        const thread=active?{...chat(null,active.id),scope:view,access:access(null,active.id)}:null
-       const messages=thread?all('SELECT * FROM messages WHERE chat=? ORDER BY id',thread.id):[]
+       const messages=thread?all(MESSAGE_QUERY,thread.id):[]
        const summary=thread?summaryRow(thread.id):null
        const context=thread?threadContext(messages,summary,threadLimits(thread)):null
        const bot=thread?.kind==='bot'?one('SELECT bot,name,instructions,model,paused,workdir,created,avatar,role,memory FROM bot_config WHERE bot=?',thread.id)??null:null
@@ -1452,7 +1564,7 @@ export function openStore(file,initial,options={}){
        ORDER BY pin DESC,updated DESC,id DESC`,id,+!!a.archived,q,q)
      const active=chats.find(x=>x.id===c)??chats.find(x=>x.id===current.current)??chats[0]
      const thread=active?{...chat(id,active.id),scope:view,access:access(id,active.id)}:null
-     const messages=thread?all('SELECT * FROM messages WHERE chat=? ORDER BY id',thread.id):[]
+     const messages=thread?all(MESSAGE_QUERY,thread.id):[]
      const summary=thread?summaryRow(thread.id):null
      const context=thread?threadContext(messages,summary,threadLimits(thread)):null
      return {projects,current,tasks,chats,thread,messages,summary,context,settings,view,standaloneChats,bot:null}
@@ -1491,6 +1603,13 @@ export function openStore(file,initial,options={}){
      // 复制消息前缀与工作目录，不复制目录授权。项目对话的 workdir 恒为 NULL。
      const id=run('INSERT INTO chats(project,title,updated,workdir) VALUES(?,?,?,?)',p??null,'分支 · '+source.title.slice(0,110),now,source.workdir).lastInsertRowid
      run("INSERT INTO messages(chat,role,body,created) SELECT ?,role,body,created FROM messages WHERE chat=? AND id<=? AND role!='pending' ORDER BY id",id,c,a.message)
+     // 分支带着图片走：新旧消息按顺序一一对应。
+     const from=all("SELECT id FROM messages WHERE chat=? AND id<=? AND role!='pending' ORDER BY id",c,a.message)
+     const to=all('SELECT id FROM messages WHERE chat=? ORDER BY id',id)
+     for(const [i,source] of from.entries()){
+      if(!to[i])break
+      run('INSERT INTO message_images(message,name,mime,data,created) SELECT ?,name,mime,data,created FROM message_images WHERE message=?',to[i].id,source.id)
+     }
      show(p,id);return id
    }
    if(a.op==='setWorkdir'){
@@ -1516,6 +1635,7 @@ export function openStore(file,initial,options={}){
      scopedChat(p,c)
      run('DELETE FROM chat_grants WHERE chat=?',c);return
    }
+   if(['setTools','mcpServers','mcpEnvRef','mcpSave','mcpRemove','mcpToggle'].includes(a.op))return toolOps(a)
    const t=scopedChat(p,c)
    switch(a.op){
      case 'open':show(p,c);break
@@ -1527,9 +1647,13 @@ export function openStore(file,initial,options={}){
          if(!Number.isSafeInteger(a.source)||a.source<1)throw Error('摘要来源对话无效')
          source=a.source;sourceTitle=String(a.sourceTitle??'').slice(0,200)
        }
-       run(`INSERT INTO chat_summaries(chat,summary,source,source_title,updated) VALUES(?,?,?,?,?)
-         ON CONFLICT(chat) DO UPDATE SET summary=excluded.summary,source=excluded.source,source_title=excluded.source_title,updated=excluded.updated`,
-         c,summary,source,sourceTitle,now)
+       // covered：摘要已经包含到哪一条消息。自动压缩才会推进它；手动压缩不改变覆盖范围。
+       const covered=a.covered===undefined?null:Number(a.covered)
+       if(covered!==null&&(!Number.isSafeInteger(covered)||covered<0))throw Error('摘要覆盖范围无效')
+       run(`INSERT INTO chat_summaries(chat,summary,source,source_title,covered,updated) VALUES(?,?,?,?,?,?)
+         ON CONFLICT(chat) DO UPDATE SET summary=excluded.summary,source=excluded.source,source_title=excluded.source_title,
+         covered=CASE WHEN ? IS NULL THEN chat_summaries.covered ELSE excluded.covered END,updated=excluded.updated`,
+         c,summary,source,sourceTitle,covered??0,now,covered)
        return summaryRow(c)
      }
      case 'clearSummary':run('DELETE FROM chat_summaries WHERE chat=?',c);break
@@ -1550,13 +1674,30 @@ export function openStore(file,initial,options={}){
        if(a.op==='draft'){run('UPDATE chats SET draft=? WHERE id=?',a.text,c);break}
        const body=required(a.text,100000)
        const title=t.kind!=='bot'&&t.title==='新对话'?Array.from(body.split('\n')[0]).slice(0,32).join(''):t.title
-       run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,'user',body,now)
-       run("UPDATE chats SET title=?,draft='',updated=? WHERE id=?",title,now,c);break
+       const id=Number(run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,'user',body,now).lastInsertRowid)
+       run("UPDATE chats SET title=?,draft='',updated=? WHERE id=?",title,now,c)
+       return id
+     }
+     case 'messageImages':{
+       if(!Number.isSafeInteger(a.message)||!one('SELECT 1 FROM messages WHERE id=? AND chat=?',a.message,c))throw Error('消息不存在')
+       return all('SELECT id,name,mime,data FROM message_images WHERE message=? ORDER BY id',a.message).map(r=>({id:r.id,name:r.name,mime:r.mime,data:Buffer.from(r.data).toString('base64')}))
+     }
+     case 'todoToggle':{
+       const row=Number.isSafeInteger(a.run)?one('SELECT id,chat FROM harness_runs WHERE id=?',a.run):null
+       if(!row||row.chat!==c)throw Error('运行记录不存在')
+       const items=toggleTodo(jsonValue(one('SELECT items FROM run_todos WHERE run=?',a.run)?.items,[]),a.index)
+       run('UPDATE run_todos SET items=?,updated=? WHERE run=?',JSON.stringify(items),now,a.run)
+       return {items}
      }
      default:throw Error('未知命令')
    }
  }
- return {models,bots,quota,runs,webSearchOn,begin,finish,close,access,exportTables,backupRoots,importTables,dataVersion:currentVersion,record:(p,c,role,text)=>transact(()=>{chat(p,c);const now=Date.now();run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,role,text,now);run('UPDATE chats SET updated=? WHERE id=?',now,c)}),call:a=>a.op==='state'?call(a):transact(()=>call(a))}
+ // 回合开始时取当前这条用户消息的附件：只按对话归属取，不接受外部传入的消息编号。
+ const imagesFor=(chatId,messageId)=>{
+  if(!Number.isSafeInteger(messageId)||!one('SELECT 1 FROM messages WHERE id=? AND chat=?',messageId,chatId))return []
+  return all('SELECT id,name,mime,data FROM message_images WHERE message=? ORDER BY id',messageId).map(r=>({id:r.id,name:r.name,mime:r.mime,data:Buffer.from(r.data).toString('base64')}))
+ }
+ return {models,bots,quota,runs,webSearchOn,shellMode,browserProfile,toolsSettings,begin,finish,close,access,exportTables,backupRoots,importTables,imagesFor,dataVersion:currentVersion,record:(p,c,role,text)=>transact(()=>{chat(p,c);const now=Date.now();run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,role,text,now);run('UPDATE chats SET updated=? WHERE id=?',now,c)}),call:a=>a.op==='state'?call(a):transact(()=>call(a))}
 }
 
 const unit=(v,name)=>{
@@ -1577,8 +1718,15 @@ export function modelCatalog(db,statements=createStatementCache(db)){
  name TEXT NOT NULL,quality REAL NOT NULL,cost REAL NOT NULL,reasoning INTEGER NOT NULL,vision INTEGER NOT NULL,tools INTEGER NOT NULL,
  source TEXT NOT NULL CHECK(source IN ('discovered','manual')),enabled INTEGER NOT NULL DEFAULT 1,edited INTEGER NOT NULL DEFAULT 0,
  created INTEGER NOT NULL,updated INTEGER NOT NULL,UNIQUE(connection,name));
- CREATE TABLE IF NOT EXISTS model_usage(id INTEGER PRIMARY KEY,uses INTEGER NOT NULL DEFAULT 0,last INTEGER NOT NULL DEFAULT 0);`)
+ CREATE TABLE IF NOT EXISTS model_usage(id INTEGER PRIMARY KEY,uses INTEGER NOT NULL DEFAULT 0,last INTEGER NOT NULL DEFAULT 0);
+
+ CREATE TABLE IF NOT EXISTS model_retired(connection INTEGER PRIMARY KEY REFERENCES model_connections ON DELETE CASCADE,
+ reason TEXT NOT NULL DEFAULT 'key',at INTEGER NOT NULL DEFAULT 0,retry_at INTEGER NOT NULL DEFAULT 0,
+ dismissed INTEGER NOT NULL DEFAULT 0,ready_at INTEGER NOT NULL DEFAULT 0);`)
  const {one,all,run}=statements
+ // 旧库补列：pick_all=0 表示用户只导入了所选模型，刷新时不再自动加回其他模型。
+ if(!all('PRAGMA table_info(model_connections)').some(r=>r.name==='pick_all'))
+  db.exec('ALTER TABLE model_connections ADD COLUMN pick_all INTEGER NOT NULL DEFAULT 1')
  function transact(fn){
    if(db.isTransaction)return fn()
    db.exec('BEGIN IMMEDIATE')
@@ -1595,9 +1743,21 @@ export function modelCatalog(db,statements=createStatementCache(db)){
    if(!m)throw Error('模型不存在')
    return m
  }
+ // 请求发起时的连接快照：写入前比对。等待期间连接被删除、被恢复或被改过都算过时，
+ // 迟到的结果一律作废，不能写库、更不能把已删除的连接重建出来。
+ const retiredOf=id=>one('SELECT reason,at,retry_at,dismissed,ready_at FROM model_retired WHERE connection=?',id)
+ const fingerprintOf=(c,r)=>[c.id,c.base,c.label,c.secret,c.status,c.pick_all,c.updated,
+   r?.reason||'',r?.at||0,r?.retry_at||0,r?.dismissed||0,r?.ready_at||0].join('\u0001')
+ const staleError=()=>Object.assign(new Error('模型连接已变更或已删除'),{stale:true})
  return {
    connection,model,
-   connections:()=>all('SELECT * FROM model_connections ORDER BY id'),
+   fingerprint(id){
+     const c=one('SELECT * FROM model_connections WHERE id=?',Number(id)||0)
+     return c?fingerprintOf(c,retiredOf(c.id)):''
+   },
+   connections:()=>all(`SELECT c.*,COALESCE(r.reason,'') AS retired_reason,COALESCE(r.at,0) AS retired_at,
+     COALESCE(r.retry_at,0) AS retired_retry_at,COALESCE(r.dismissed,0) AS retired_dismissed,COALESCE(r.ready_at,0) AS retired_ready_at
+     FROM model_connections c LEFT JOIN model_retired r ON r.connection=c.id ORDER BY c.id`),
    byBase:base=>one('SELECT * FROM model_connections WHERE base=?',base),
    models:()=>all(`SELECT e.*,c.label,c.base,c.status FROM model_entries e JOIN model_connections c ON c.id=e.connection ORDER BY c.id,e.name,e.id`),
    // 同类模型均衡轮换用的使用记录：只保存次数与最近使用时间，不上传、不导出。
@@ -1607,11 +1767,17 @@ export function modelCatalog(db,statements=createStatementCache(db)){
      run('INSERT INTO model_usage(id,uses,last) VALUES(?,1,?) ON CONFLICT(id) DO UPDATE SET uses=uses+1,last=excluded.last',Number(id)||0,now)
    },
    // 写入连接并按服务返回的列表对账：消失的自动发现模型删除，手动模型保留。
-   save({base,label,secret},list){
+   // pickAll=false 记下“只导入了所选模型”，之后的刷新不会把没选过的模型加回来。
+   save({base,label,secret,pickAll,expect},list){
      return transact(()=>{
        const now=Date.now(),old=one('SELECT * FROM model_connections WHERE base=?',base)
-       const id=old?old.id:run("INSERT INTO model_connections(base,label,secret,status,updated) VALUES(?,?,?,'active',?)",base,label,secret,now).lastInsertRowid
-       if(old)run("UPDATE model_connections SET label=?,secret=?,status='active',updated=? WHERE id=?",label,secret,now,id)
+       // 带快照的写入只允许落在发起请求时的同一条连接上；连接已删或已变，整体作废。
+       if(expect!==undefined&&(!old||fingerprintOf(old,retiredOf(old.id))!==expect))throw staleError()
+       const pick=old?(pickAll===undefined?old.pick_all:(pickAll?1:0)):(pickAll===false?0:1)
+       const id=old?old.id:run("INSERT INTO model_connections(base,label,secret,status,pick_all,updated) VALUES(?,?,?,'active',?,?)",base,label,secret,pick,now).lastInsertRowid
+       // 写入即复活：状态回到可用，废弃记录一并清掉。
+       if(old)run("UPDATE model_connections SET label=?,secret=?,status='active',pick_all=?,updated=? WHERE id=?",label,secret,pick,now,id)
+       run('DELETE FROM model_retired WHERE connection=?',id)
        const seen=new Map(list.map(m=>[m.id,m]))
        let added=0,removed=0,updated=0
        for(const row of all('SELECT * FROM model_entries WHERE connection=?',id)){
@@ -1627,12 +1793,39 @@ export function modelCatalog(db,statements=createStatementCache(db)){
        return {id:Number(id),added,removed,updated}
      })
    },
-   // 凭据失效：标记过期并清空密钥引用，返回旧引用供调用方删除钥匙串条目。
-   expire(id){
+   // 整组停用并移入废弃区：密钥保留（否则无法一键恢复），原因与下次试探时间一并记下。
+   expire(id,{reason='key',retryAt=0,dismissed=0,keepAt=false,expect}={}){
      return transact(()=>{
-       const c=one('SELECT secret FROM model_connections WHERE id=?',id)
-       run("UPDATE model_connections SET status='expired',secret='',updated=? WHERE id=?",Date.now(),id)
-       return c?.secret||''
+       const c=one('SELECT * FROM model_connections WHERE id=?',id)
+       // 没写任何东西时返回 null：连接已删，或快照已过时。
+       if(!c)return null
+       if(expect!==undefined&&fingerprintOf(c,retiredOf(c.id))!==expect)return null
+       const now=Date.now()
+       run("UPDATE model_connections SET status='expired',updated=? WHERE id=?",now,id)
+       // keepAt：只是试探失败后的续期，不改“什么时候停用的”。
+       const tail=keepAt?'reason=excluded.reason,retry_at=excluded.retry_at,dismissed=excluded.dismissed,ready_at=0'
+         :'reason=excluded.reason,at=excluded.at,retry_at=excluded.retry_at,dismissed=excluded.dismissed,ready_at=0'
+       run(`INSERT INTO model_retired(connection,reason,at,retry_at,dismissed,ready_at) VALUES(?,?,?,?,?,0)
+        ON CONFLICT(connection) DO UPDATE SET ${tail}`,
+        id,reason==='quota'?'quota':'key',now,Number.isFinite(retryAt)&&retryAt>0?Math.floor(retryAt):0,dismissed?1:0)
+       return c.secret||''
+     })
+   },
+   // 试探成功：只记下“可以恢复了”，是否恢复由用户点。
+   markReady(id,readyAt=Date.now(),{expect}={}){
+     return transact(()=>{
+       const c=one('SELECT * FROM model_connections WHERE id=?',id)
+       if(!c)return false
+       if(expect!==undefined&&fingerprintOf(c,retiredOf(c.id))!==expect)return false
+       run('UPDATE model_retired SET ready_at=?,retry_at=0 WHERE connection=?',Math.floor(readyAt),id)
+       return true
+     })
+   },
+   // 不再询问：不再提示也不再试探，直到用户自己去废弃区恢复。
+   dismissRetired(id){
+     return transact(()=>{
+       const changed=run('UPDATE model_retired SET dismissed=1,ready_at=0 WHERE connection=?',Number(id)||0).changes>0
+       return changed
      })
    },
    add(conn,m){

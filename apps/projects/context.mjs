@@ -349,3 +349,52 @@ export function buildSummaryMessages(options) {
     {role: 'user', content: parts.join('\n\n')},
   ]
 }
+
+// ---- 自动压缩计划（纯函数）----
+// 决定把哪些旧消息折进摘要、哪些必须原样保留。只折叠“能完整放进摘要请求的最旧前缀”，
+// 放不下的留在上下文里等下一次；覆盖范围只前进到真正折进去的最后一条，绝不丢消息。
+
+// 最近若干条消息永远原样保留，不进摘要。
+export const DEFAULT_KEEP_TAIL = 4
+// 摘要请求最多容纳的 token（已有摘要 + 待折消息正文）。
+export const DEFAULT_SUMMARY_BUDGET = 12000
+// 每条消息的固定开销估计（编号、日期、角色行等元信息）。
+const MESSAGE_OVERHEAD_TOKENS = 8
+
+export function planCompaction(options) {
+  const o = readOptions(options)
+  const budget = checkBudget(o.budget === undefined ? DEFAULT_BUDGET : o.budget)
+  const maxMessages = checkMaxMessages(o.maxMessages === undefined ? DEFAULT_MAX_MESSAGES : o.maxMessages)
+  const warnRatio = checkWarnRatio(o.warnRatio === undefined ? DEFAULT_WARN_RATIO : o.warnRatio)
+  const keepTail = checkMaxMessages(o.keepTail === undefined ? DEFAULT_KEEP_TAIL : o.keepTail)
+  const summaryBudget = checkBudget(o.summaryBudget === undefined ? DEFAULT_SUMMARY_BUDGET : o.summaryBudget)
+  const tokenFactor = typeof o.tokenFactor === 'number' && Number.isFinite(o.tokenFactor) ? Math.min(3, Math.max(0.5, o.tokenFactor)) : 1
+  const covered = Number.isSafeInteger(o.covered) && o.covered > 0 ? o.covered : 0
+  const summary = normalizeText(asString(o.summary))
+  // 回答的角色是执行器名（模型或本机助手），不是固定的 assistant：只要不是 pending/error 就算历史。
+  const all = checkMessages(o.messages).filter(m => isPlainObject(m) && typeof m.role === 'string' && m.role !== 'pending' && m.role !== 'error')
+  // 已被摘要覆盖的消息不再重复进入上下文。
+  const live = all.filter(m => !(Number.isSafeInteger(m.id) && m.id <= covered))
+  // 只在 token 真的吃紧时压缩：消息条数超限仍由 selectContext 丢弃旧消息，不因此额外调一次模型。
+  const picked = selectContext(readAssembleOptions({summary, messages: live, budget, maxMessages, tokenFactor}))
+  const ratio = budget > 0 ? picked.used / budget : 0
+  const pressure = ratio >= warnRatio || picked.messageTruncated || picked.summaryTruncated
+  const status = {used: picked.used, budget, ratio, droppedCount: picked.droppedCount, overBudget: ratio >= 1 || picked.messageTruncated || picked.summaryTruncated}
+  const base = {status, covered, keepTail, live: live.length, summaryBudget}
+  if (!pressure) return {...base, needed: false, reason: 'within_budget', fold: [], nextCovered: covered}
+  const count = text => Math.ceil(estimateTokens(text) * tokenFactor) + MESSAGE_OVERHEAD_TOKENS
+  let spent = count(summary)
+  const foldable = live.slice(0, Math.max(0, live.length - keepTail))
+  const fold = []
+  for (const m of foldable) {
+    // 没有编号就无法记录覆盖范围：宁可不折，也不能让消息悄悄消失。
+    if (!Number.isSafeInteger(m.id)) break
+    if (fold.length >= DEFAULT_SUMMARY_SOURCE_MESSAGES) break
+    const cost = count(asString(m.body))
+    if (spent + cost > summaryBudget) break
+    spent += cost
+    fold.push(m.id)
+  }
+  if (!fold.length) return {...base, needed: false, reason: spent > summaryBudget ? 'summary_full' : 'nothing_to_fold', fold: [], nextCovered: covered}
+  return {...base, needed: true, reason: status.overBudget ? 'over_budget' : 'near_limit', fold, nextCovered: fold[fold.length - 1]}
+}

@@ -1,7 +1,8 @@
 import {spawn, spawnSync} from 'node:child_process'
-import {accessSync, constants, existsSync, readdirSync, statSync, readFileSync, writeFileSync, unlinkSync} from 'node:fs'
+import {accessSync, closeSync, constants, existsSync, openSync, readSync, readdirSync, statSync, readFileSync, writeFileSync, unlinkSync} from 'node:fs'
 import {delimiter, dirname, extname, isAbsolute, join, resolve} from 'node:path'
 import {homedir} from 'node:os'
+import {fileURLToPath} from 'node:url'
 import {safeError} from './cast-output.mjs'
 import {classify} from './classify.mjs'
 import {readAccess} from './access.mjs'
@@ -13,13 +14,41 @@ export const expandHome = p => String(p).replace(/^~(?=$|[\\/])/, homedir())
 function runnable(p) {
   try { if (!statSync(p).isFile()) return false; if (!win) accessSync(p, constants.X_OK); return true } catch { return false }
 }
+// Windows cannot start an extensionless script. npm installs one next to pi.cmd and pi.ps1
+// (first line "#!/bin/sh"); only a real executable image may be used without an extension.
+function startable(p) {
+  if (!runnable(p)) return false
+  if (!win || extname(p)) return true
+  let fd
+  try { fd = openSync(p, 'r'); const head = Buffer.alloc(2); return readSync(fd, head, 0, 2, 0) === 2 && head.toString('latin1') === 'MZ' }
+  catch { return false } finally { if (fd !== undefined) closeSync(fd) }
+}
+// Trying every suffix in every PATH folder costs tens of thousands of file checks on a long PATH.
+// On Windows, list each folder once and re-list it only when the folder itself changes.
+const listings = new Map()
+function listed(dir) {
+  let mtime
+  try { mtime = statSync(dir).mtimeMs } catch { listings.delete(dir); return null }
+  const old = listings.get(dir)
+  if (old?.mtime === mtime) return old.names
+  let names
+  try { names = new Set(readdirSync(dir).map(n => n.toLowerCase())) } catch { return null }
+  listings.set(dir, {mtime, names})
+  return names
+}
 export function which(name, env = process.env) {
   if (!name) return undefined
   const suffixes = win && !extname(name) ? ['', ...(env.PATHEXT || '.EXE;.CMD;.BAT;.COM;.PS1').split(';')] : ['']
   const dirs = isAbsolute(name) || /[\\/]/.test(name) ? [''] : (env.PATH || env.Path || '').split(delimiter).filter(isAbsolute)
-  for (const dir of dirs) for (const suffix of suffixes) {
+  const searched = win && dirs[0] !== ''
+  for (const dir of searched ? new Set(dirs) : dirs) {
+    const names = searched ? listed(dir) : null
+    if (searched && !names) continue
+    for (const suffix of suffixes) {
+    if (names && !names.has((name + suffix).toLowerCase())) continue
     const p = dir ? join(dir, name + suffix) : name + suffix
-    if (runnable(p)) return p
+    if (startable(p)) return p
+    }
   }
 }
 export function newest(pattern) {
@@ -41,20 +70,27 @@ export function newest(pattern) {
 }
 export function resolveCommand(cmd, env = process.env) {
   if (!Array.isArray(cmd) || !cmd.length || cmd.some(s => typeof s !== 'string')) throw Error('助手启动命令无效')
-  const target = newest(cmd[0]) || which(expandHome(cmd[0]), env)
+  // A saved path may still name the extensionless npm script; which() then finds its sibling.
+  const exact = newest(cmd[0])
+  const target = (exact && startable(exact) ? exact : undefined) || which(exact || expandHome(cmd[0]), env)
   if (!target) throw Error('找不到助手程序，请重新扫描本机助手')
   if (/\.[cm]?js$/i.test(target)) return [process.execPath, target, ...cmd.slice(1)]
   if (win && /\.(cmd|bat)$/i.test(target)) {
     // npm shims expose the Node entry point. Bypass cmd.exe where possible.
     const wrapper = readFileSync(target, 'utf8')
+    let entry = false
     for (const m of wrapper.matchAll(/(?:%~dp0|%dp0%)[\\/]?([^"\r\n]*?\.[cm]?js)/gi)) {
+      entry = true
       const script = resolve(dirname(target), m[1])
       if (existsSync(script)) return [process.execPath, script, ...cmd.slice(1)]
     }
+    // The wrapper names a Node script that is gone: starting it could only fail later with a vaguer error.
+    if (entry) throw Error('助手的启动入口已损坏，请重新安装该助手')
   }
   if (win && /\.ps1$/i.test(target)) {
     const sibling = target.slice(0, -4) + '.cmd'
-    return existsSync(sibling) ? [sibling, ...cmd.slice(1)] : [join(process.env.SystemRoot || 'C:/Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe'), '-NoProfile', '-File', target, ...cmd.slice(1)]
+    if (existsSync(sibling)) return resolveCommand([sibling, ...cmd.slice(1)], env)
+    return [join(process.env.SystemRoot || 'C:/Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe'), '-NoProfile', '-File', target, ...cmd.slice(1)]
   }
   return [target, ...cmd.slice(1)]
 }
@@ -174,7 +210,31 @@ export function extractJsonObject(text) {
   }
   return result
 }
-export async function callCli({member, cwd, prompt, env, timeoutMs, signal, scratch, quotaClock=Date.now, strict=false, write=false}) {
+/**
+ * Codex's sandbox covers its own shell and file tools, not the MCP servers, plugins and hooks from the
+ * user's configuration, nor Codex's hosted web search: those run outside it. Turn them all off for this launch, then have the same
+ * binary list what is left. Anything still enabled, or a list we cannot read, refuses the launch.
+ */
+const CODEX_OFF = ['--disable', 'plugins', '--disable', 'apps', '--disable', 'hooks', '--disable', 'image_generation', '-c', 'web_search="disabled"']
+export async function codexIsolation({cmd, cwd, env, signal, timeoutMs = 20000}) {
+  const list = async extra => {
+    const r = await runProcess({args: [...cmd, 'mcp', 'list', '--json', ...CODEX_OFF, ...extra], cwd, env, input: '', timeoutMs, signal})
+    const rows = r.code === 0 ? JSON.parse(r.stdout) : null
+    if (!Array.isArray(rows) || rows.some(x => typeof x?.name !== 'string' || typeof x.enabled !== 'boolean')) throw Error('unreadable')
+    return rows.filter(x => x.enabled).map(x => x.name)
+  }
+  try {
+    const names = await list([])
+    if (names.some(n => !/^[A-Za-z0-9_-]{1,100}$/.test(n))) throw Error('name')
+    const off = names.flatMap(n => ['-c', 'mcp_servers.' + n + '.enabled=false'])
+    if (names.length && (await list(off)).length) throw Error('still enabled')
+    return [...CODEX_OFF, ...off, '-c', 'notify=[]']
+  } catch (e) {
+    if (signal?.aborted) throw e
+    throw Object.assign(Error('无法确认 Codex 的外部工具已关闭，未按受限策略启动'), {code: 3, refused: true}) // refused, not a failed run
+  }
+}
+export async function callCli({member, cwd, prompt, env, timeoutMs, signal, scratch, quotaClock=Date.now, strict=false, write=false, desktop=false}) {
   const {kind, model = '', effort = '', firm = false} = member
   // Dispatched work never starts an adapter without a verified read-only mode.
   if (strict && readAccess(kind) !== 'enforced') throw Error('该助手没有已验证的只读模式，不能派发')
@@ -182,7 +242,7 @@ export async function callCli({member, cwd, prompt, env, timeoutMs, signal, scra
   const cmd = resolveCommand(member.cmd, env)
   const batch = win && /\.(cmd|bat)$/i.test(cmd[0])
   const tomlString = value => batch && !value.includes("'") ? "'" + value + "'" : JSON.stringify(value)
-  let args = [...cmd], input = prompt, answerFile = '', promptFile = ''
+  let args = [...cmd], input = prompt, answerFile = '', promptFile = '', mcpFile = ''
   let cliPrompt = prompt
   if (['agy', 'zcode'].includes(kind) && (Buffer.byteLength(prompt) > (win ? 20000 : 100000) || (win && /\.(cmd|bat)$/i.test(cmd[0]) && /[\r\n"&|<>^%!]/.test(prompt)))) {
     promptFile = join(scratch, 'cli-prompt.txt'); writeFileSync(promptFile, prompt, {mode: 0o600})
@@ -191,7 +251,8 @@ export async function callCli({member, cwd, prompt, env, timeoutMs, signal, scra
   try {
     if (kind === 'codex') {
       answerFile = join(scratch, 'answer.txt')
-      args.push('exec', '--skip-git-repo-check', '-c', 'sandbox_mode=' + tomlString(codexSandbox))
+      const isolation = strict ? await codexIsolation({cmd, cwd, env, signal}) : []
+      args.push('exec', '--skip-git-repo-check', '-c', 'sandbox_mode=' + tomlString(codexSandbox), ...isolation)
       // Dispatched edits stay inside the isolated copy: no temp folders, no network, no escalation.
       if (strict && write) args.push('-c', 'sandbox_workspace_write.network_access=false', '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true', '-c', 'sandbox_workspace_write.exclude_slash_tmp=true', '-c', 'approval_policy=' + tomlString('never'))
       if (model) args.push('-c', 'model=' + tomlString(model))
@@ -201,9 +262,17 @@ export async function callCli({member, cwd, prompt, env, timeoutMs, signal, scra
       args.push('-p', '--output-format', 'json')
       if (model) args.push('--model', model)
       if (effort) args.push('--effort', effort)
-      if (strict) args.push('--tools', write ? 'Read,Glob,Grep,Edit,Write' : 'Read,Glob,Grep', '--strict-mcp-config', '--permission-mode', write ? 'acceptEdits' : 'manual')
-      else if (win) args.push('--permission-mode', 'bypassPermissions')
-      else args.push('--permission-mode', 'acceptEdits', '--settings', JSON.stringify({sandbox: {enabled: true, autoAllowBashIfSandboxed: true}}))
+      // --restricted: ignores user, project and local settings (hooks included) and keeps file tools inside cwd.
+      if (strict) args.push('--restricted', '--tools', write ? 'Read,Glob,Grep,Edit,Write' : 'Read,Glob,Grep', '--strict-mcp-config', '--permission-mode', write ? 'acceptEdits' : 'manual')
+      // Strict mode drops the user's MCP servers. Desktop control stays available only where the user
+      // enabled it for this conversation, and only through Pharness's own audited server.
+      if (strict && desktop) {
+        mcpFile = join(scratch, 'desktop-mcp.json')
+        writeFileSync(mcpFile, JSON.stringify({mcpServers: {'pharness-desktop': {command: process.execPath, args: [fileURLToPath(new URL('./desktop-mcp.mjs', import.meta.url))]}}}), {mode: 0o600})
+        args.push('--mcp-config', mcpFile, '--allowedTools', 'mcp__pharness-desktop')
+      }
+      if (!strict && win) args.push('--permission-mode', 'bypassPermissions')
+      else if (!strict) args.push('--permission-mode', 'acceptEdits', '--settings', JSON.stringify({sandbox: {enabled: true, autoAllowBashIfSandboxed: true}}))
     } else if (kind === 'qoder') {
       args.push('-p', '--output-format', 'json', '--no-session-persistence')
       if (model) args.push('-m', model)
@@ -248,6 +317,6 @@ export async function callCli({member, cwd, prompt, env, timeoutMs, signal, scra
     }
     return {answer, problems}
   } finally {
-    for (const file of [answerFile, promptFile]) if (file) try { unlinkSync(file) } catch {}
+    for (const file of [answerFile, promptFile, mcpFile]) if (file) try { unlinkSync(file) } catch {}
   }
 }

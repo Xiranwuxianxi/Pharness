@@ -5,7 +5,8 @@ import {dirname,join,isAbsolute} from 'node:path'
 import {tmpdir,homedir} from 'node:os'
 import {storagePath,openStore} from './store.mjs'
 import {classify} from './classify.mjs'
-import {canDispatch,canWrite} from './access.mjs'
+import {resolvePolicy} from './access.mjs'
+import {fingerprint} from './capabilities.mjs'
 import {validatePackage} from './dispatch.mjs'
 import {PARTNER_GUIDE,REFERENCE_NOTE} from './context.mjs'
 import {PROGRESS_GUIDE} from './gateway.mjs'
@@ -70,6 +71,33 @@ export function seatMembers(){
  if(!members['pi-direct']&&piArgs())members['pi-direct']={kind:'cli',short:'Pi'}
  return members
 }
+// 能力卡用到的本机事实：入口是否能解析、程序指纹、以前真实回答过的记录。不启动助手。
+// 实际调用时生效的成员：ask 场景可以单独指定模型与强度，能力证据必须按同一份配置计算。
+const effective=(data,id,m)=>{const own=data?.scenes?.ask?.set?.[id]||{};return {...m,model:own.model||m.model||'',effort:own.effort||m.effort||'',firm:Boolean(own.effort||m.effort)}}
+function launchFacts(id,m){
+ if(m.kind==='http')return {launch:'remote',fp:fingerprint({kind:m.kind,model:m.model,effort:m.effort,files:[String(m.url)]})}
+ let cmd
+ try{cmd=id==='pi-direct'?piArgs(true):resolveCommand(m.cmd)}catch(e){return {launch:/已损坏/.test(e?.message||'')?'broken':'missing',fp:''}}
+ if(!cmd)return {launch:'missing',fp:''}
+ const files=[]
+ for(const p of cmd.slice(0,2))try{const s=statSync(p);if(s.isFile())files.push([p,s.size,Math.round(s.mtimeMs)])}catch{}
+ return {launch:'ok',fp:fingerprint({kind:m.kind,model:m.model,effort:m.effort,files})}
+}
+export function memberFacts(){
+ let data={tested:{}}
+ try{data=loadConfig()}catch{}
+ return Object.fromEntries(Object.entries(seatMembers()).map(([id,m])=>[id,{...launchFacts(id,effective(data,id,m)),evidence:data.tested[id]?.by??null}]))
+}
+// 真实回答过才记；记录跟着程序指纹走，程序更新后自动失效。
+function noteAnswer(id,member,policy){
+ try{
+   const latest=loadConfig(),pi=id==='pi-direct'
+   if(!pi&&!latest.members[id])return
+   const at=new Date().toISOString().slice(0,10),old=latest.tested[id]
+   latest.tested[id]={...old,at,answers:true,by:{...old?.by,[policy]:{at,fp:launchFacts(id,effective(latest,id,member)).fp}}}
+   saveConfig(latest)
+ }catch{}
+}
 function quotaDomain(id,m){
  const provider=typeof m.provider==='string'?m.provider.trim().toLowerCase():m.kind
  const base=m.url||m.base
@@ -115,10 +143,14 @@ export async function ask(id,text,image='',dir='',meta={}){
    {quota:meta.quota||owned.quota,members:seatMembers(),clock:meta.quotaClock||Date.now})}
  finally{owned?.close()}
 }
-function piArgs(){
+// 与其他助手共用同一套启动解析；没装返回 undefined，入口损坏则由调用方决定如何提示。
+function piArgs(strict=false){
  const pi=which('pi')
  if(!pi)return
- if(!pi.toLowerCase().endsWith('.cmd'))return [pi]
+ let found
+ try{found=resolveCommand([pi])}catch(e){if(strict)throw e;return}
+ if(!/\.(cmd|bat)$/i.test(found[0]))return found
+ // 包装文件里没有写明入口（其他包管理器或旧版）：按已知的包目录查找。
  for(const pkg of ['@earendil-works','@mariozechner'])for(const f of ['dist/bundle/cli.js','dist/cli.js']){
     const script=join(dirname(pi),'node_modules',pkg,'pi-coding-agent',f)
     if(existsSync(script))return [process.execPath,script]
@@ -286,22 +318,28 @@ async function askOnce(id,text,image='',dir='',meta={}){
    // HTTP members have no tools, so they always get an isolated empty directory and never see the user's path.
    job=prepare(id,promptWithContext(text,meta.context),image,http?'':dir)
    if(id==='pi-direct'){
-     const cmd=piArgs()
+     const cmd=piArgs(true)
      if(!cmd)throw Error('找不到助手程序，请重新扫描本机助手')
      dispatched=true
      const result=await runProcess({args:[...cmd,'--print','--no-session','--no-tools','--no-extensions','--no-skills','--no-context-files'],env,cwd:job.workspace,input:job.text,timeoutMs,signal:meta.signal})
      if(result.code!==0)throw Object.assign(Error('助手运行失败：'),result)
-     return cleanAnswer(result.stdout)
+     const answer=cleanAnswer(result.stdout)
+     // Pi 在任何入口都以同样的无工具方式启动，因此回答过就是受限模式下的证据。
+     if(answer)noteAnswer(id,{kind:'cli'},'read')
+     return answer
    }
    if(!saved)throw Error('助手未配置，请重新扫描本机助手')
    if(data.tested[id]&&!data.tested[id].answers)throw Error('助手上次检查未通过，请修复后重新测试')
-   const own=data.scenes.ask?.set?.[id]||{}
-   const member={...saved,model:own.model||saved.model||'',effort:own.effort||saved.effort||'',firm:Boolean(own.effort||saved.effort)}
-   const strict=meta.dispatch===true,write=strict&&meta.write===true
+   const member=effective(data,id,saved)
+   // 唯一的策略判定点：调用方没有明说时按原有标记推出，未知策略一律不启动。
+   const policy=meta.policy??(meta.dispatch===true?meta.write===true?'copy_edit':'read':'chat'),verdict=resolvePolicy(member.kind,policy,{attended:meta.attended!==false})
+   if(verdict==='deny')throw Object.assign(Error('执行策略无效，未启动助手'),{quotaSkip:true})
+   if(verdict==='needs_human')throw Object.assign(Error('此主助手无法强制只读，没有人在场时不会自动运行；请手动运行，或更换为 Codex、Claude 或 API 模型'),{quotaSkip:true})
+   const strict=policy!=='chat',write=policy==='copy_edit',desktop=policy==='read'&&member.kind==='claude'&&meta.desktop===true
    // Edits only ever run in a host-made copy and only on adapters that confine writes to it.
-   if(write&&(!canWrite(member.kind)||!job.real))throw Object.assign(Error('该助手不能在独立副本中写文件'),{quotaSkip:true})
+   if(write&&(verdict!=='allow'||!job.real))throw Object.assign(Error('该助手不能在独立副本中写文件'),{quotaSkip:true})
    if(write)timeoutMs=Math.max(timeoutMs,WRITE_TIMEOUT_MS)
-   if(strict&&!canDispatch(member.kind))throw Object.assign(Error('该助手没有已验证的只读模式，不能派发'),{quotaSkip:true})
+   if(verdict!=='allow')throw Object.assign(Error('该助手没有已验证的只读模式，不能派发'),{quotaSkip:true})
    const childEnv=memberEnv(member,env)
    // This is the old ask scene's read-only policy and one-shot task framing.
    const prompt=[http
@@ -309,8 +347,9 @@ async function askOnce(id,text,image='',dir='',meta={}){
        :write
        ?'[Runtime constraints] You may create, edit and delete files only inside the project directory below. It is an isolated copy: secrets, dependencies and ignored files are missing, and nothing you do reaches the real project until the user reviews and merges it. Do not write anywhere else, commit, push, install packages, or delegate to another assistant.'
        :strict&&member.kind==='claude'
-       ?'[Runtime constraints] Read only: you can read and search files in the project directory. No command, write or network tool is available. Do not delegate to another assistant.'
+       ?'[Runtime constraints] Read only: you can read and search files in the project directory. No command, write or network tool is available.'+(desktop?' The pharness-desktop tools are available because the user enabled them for this conversation; Pharness checks every action.':'')+' Do not delegate to another assistant.'
        :'[Runtime constraints] Read only: you may read files and run commands to inspect the current state. Do not modify files, commit, push, change external state, or delegate to another assistant.',
+     ...(meta.desktop===true&&!desktop&&strict?['Desktop control is not available with this main assistant. If the task needs it, say so plainly; do not try another way.']:[]),
      'Another assistant is asking on behalf of the user. Answer directly. Mark facts as checked or inferred; state uncertainty and do not invent facts. Put the answer in your final reply.',
      ...(http?[]:['Project directory: '+job.workspace]),'Task:\n'+job.text].join('\n\n')
    const before=snapshot(job.workspace)
@@ -319,15 +358,12 @@ async function askOnce(id,text,image='',dir='',meta={}){
      ?await callHttp({member,env:childEnv,prompt,timeoutMs,signal:meta.signal})
      :member.kind==='acp'
      ?await callAcp({cmd:member.cmd,model:member.model,effort:member.effort,firm:member.firm,env:childEnv,cwd:job.workspace,prompt,timeoutMs,signal:meta.signal,strict})
-     :await callCli({member,strict,write,env:childEnv,cwd:job.workspace,prompt,timeoutMs,signal:meta.signal,scratch:dirname(job.task),quotaClock:meta.quotaClock||Date.now})
+     :await callCli({member,strict,write,desktop,env:childEnv,cwd:job.workspace,prompt,timeoutMs,signal:meta.signal,scratch:dirname(job.task),quotaClock:meta.quotaClock||Date.now})
    const answer=cleanAnswer(got.answer)
    if(!answer)throw Error('助手未返回有效结果，请检查本机助手状态。')
    const changed=!write&&before!==snapshot(job.workspace)
    noteResult(id)
-   try{
-     const latest=loadConfig()
-     if(latest.members[id]){latest.tested[id]={...latest.tested[id],at:new Date().toISOString().slice(0,10),answers:true};saveConfig(latest)}
-   }catch{}
+   if(!changed&&!got.problems?.length)noteAnswer(id,member,policy)
    if(changed||got.problems?.length){
      const message='只读运行检查发现异常，请核对工作目录和回答'
      throw Object.assign(Error(message),{code:3,stdout:answer,stderr:message})
@@ -337,7 +373,7 @@ async function askOnce(id,text,image='',dir='',meta={}){
    const answer=flaggedAnswer(e,job?.real)
    if(answer)return answer
    if(dispatched&&e?.code!==3)noteResult(id,e)
-   throw Object.assign(Error(safeError(e)),{quotaSkip:!dispatched||e?.code===3,code:e?.code==='ABORT_ERR'?'ABORT_ERR':undefined,quotaResult:e?.quotaResult||classify({text:[e?.message,e?.stderr,e?.stdout].filter(Boolean).join('\n'),exitCode:1,
+   throw Object.assign(Error(safeError(e)),{quotaSkip:!dispatched||e?.code===3,started:dispatched&&!e?.refused,code:e?.code==='ABORT_ERR'?'ABORT_ERR':undefined,quotaResult:e?.quotaResult||classify({text:[e?.message,e?.stderr,e?.stdout].filter(Boolean).join('\n'),exitCode:1,
      httpStatus:e?.httpStatus||/\bHTTP (\d{3})\b/.exec(e?.message||'')?.[1],now:(meta.quotaClock||Date.now)()})})
  }finally{job?.cleanup()}
 }

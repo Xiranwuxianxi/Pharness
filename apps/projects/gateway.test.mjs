@@ -188,40 +188,44 @@ test('refresh reconciles discovered models, keeps manual ones and survives offli
  assert.equal(api.info().count,1)
 })
 
-test('401/403 expires the connection, clears the key and stops routing; 404 drops the model',async()=>{
+test('401/403 retires the whole connection with the key kept and stops routing; 404 drops only that model',async()=>{
  const s=fakeServer(['alpha-mini','alpha-pro'])
  const v=fakeVault()
  const api=gateway(s.fetch,{secrets:v.box})
  await api.connect({endpoint:'https://example.org/v1',key:'sk-very-secret'})
  s.chatStatus=404
  await assert.rejects(api.answer('你好'),e=>e.safe&&/alpha-mini.*已从本地列表移除/.test(e.message))
+ // 只删服务上已经不存在的那一个，同组其他模型与连接不受影响。
  assert.deepEqual(names(api.info()),['alpha-pro'])
+ assert.equal(api.info().connections[0].status,'active')
  s.chatStatus=401
  await assert.rejects(api.answer('你好'),e=>{
    assert.ok(e.safe&&e.expired)
-   assert.match(e.message,/过期/)
+   assert.match(e.message,/废弃区/)
    assert.doesNotMatch(e.message,/sk-very-secret/)
    return true
  })
  const info=api.info()
  assert.equal(info.connections[0].status,'expired')
- assert.equal(info.connections[0].hasKey,false)
+ assert.equal(info.connections[0].hasKey,true,'密钥保留，否则无法一键恢复')
+ assert.equal(info.connections[0].retired.reason,'key')
  assert.equal(info.count,0)
  assert.equal(info.total,1)
- assert.equal(v.map.size,0)
- assert.deepEqual(v.removed,['fake:1'])
+ assert.equal(v.map.size,1)
+ assert.deepEqual(v.removed,[])
  const before=s.calls.length
- await assert.rejects(api.answer('你好'),/过期/)
- await assert.rejects(api.refresh(),/过期/)
+ await assert.rejects(api.answer('你好'),/废弃区/)
+ await assert.rejects(api.refresh(),/废弃区/)
  assert.equal(s.calls.length,before)
  // 重新导入 Key 后恢复
  s.chatStatus=200
  await api.connect({endpoint:'https://example.org/v1',key:'sk-new'})
  assert.equal(api.info().connections[0].status,'active')
+ assert.equal(api.info().connections[0].retired,null)
  assert.equal(api.info().count,2)
  await api.answer('你好')
  assert.equal(s.calls.at(-1).req.headers.Authorization,'Bearer sk-new')
- // 403 刷新同样过期
+ // 403 刷新同样移入废弃区
  s.modelStatus=403
  await assert.rejects(api.refresh(),/HTTP 403/)
  assert.equal(api.info().connections[0].status,'expired')
@@ -392,7 +396,7 @@ test('complete validates system, messages and total length before any network ca
  assert.equal(s.calls.length,before)
 })
 
-test('complete without models, 401 expiry and 404 removal reuse the gateway rules',async()=>{
+test('complete without models, 401 retirement and 404 removal reuse the gateway rules',async()=>{
  const empty=gateway(fakeServer().fetch,{secrets:fakeVault().box})
  await assert.rejects(empty.complete({system:'s',messages:[{role:'user',content:'u'}]}),/连接模型服务/)
  const s=fakeServer(['alpha-mini','alpha-pro'])
@@ -410,7 +414,8 @@ test('complete without models, 401 expiry and 404 removal reuse the gateway rule
    return true
  })
  assert.equal(api.info().connections[0].status,'expired')
- assert.equal(v.map.size,0)
+ assert.equal(api.info().connections[0].hasKey,true,'密钥保留')
+ assert.equal(v.map.size,1)
 })
 
 test('modelTest 探测地址与 Key：返回模型数，不保存连接、模型或密钥，失败不改动已保存内容',async()=>{
@@ -418,7 +423,12 @@ test('modelTest 探测地址与 Key：返回模型数，不保存连接、模型
  const v=fakeVault()
  const api=gateway(s.fetch,{secrets:v.box})
  const r=await api.test({endpoint:'https://example.org/v1/',key:'sk-probe'})
- assert.deepEqual(r,{ok:true,count:2,total:2,sample:['alpha-mini','alpha-pro']})
+ assert.equal(r.ok,true)
+ assert.equal(r.count,2)
+ assert.deepEqual(r.sample,['alpha-mini','alpha-pro'])
+ // 完整清单给界面勾选导入：只给名字与能力，不含密钥。
+ assert.deepEqual(r.models.map(m=>m.name),['alpha-mini','alpha-pro'])
+ assert.ok(r.models.every(m=>!('key' in m)&&!('secret' in m)))
  assert.equal(s.calls.length,1)
  assert.equal(s.calls[0].url,'https://example.org/v1/models')
  assert.equal(s.calls[0].req.headers.Authorization,'Bearer sk-probe')
