@@ -1,0 +1,149 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {mkdirSync,mkdtempSync,realpathSync,rmSync,writeFileSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {execFile} from 'node:child_process'
+import {promisify} from 'node:util'
+import {fileURLToPath} from 'node:url'
+import {existsSync} from 'node:fs'
+import {service} from './service.mjs'
+import {memoryBox} from './store.mjs'
+import {runCli} from './cli.mjs'
+import {permits,readPermissions} from './permissions.mjs'
+
+const call=(id,name,args)=>({id,type:'function',function:{name,arguments:JSON.stringify(args)}})
+
+function rig(t,script=['终端里的回答']){
+  const root=mkdtempSync(join(realpathSync.native(tmpdir()),'pharness-cli-')),dir=join(root,'docs')
+  mkdirSync(dir);writeFileSync(join(dir,'a.txt'),'内容')
+  let turn=0
+  const api=service(undefined,join(root,'t.sqlite'),{botAuto:false,secrets:memoryBox(),members:()=>({}),noFetch:true,searchProvider:null,
+    memoryRoot:join(root,'memory'),modelProbe:false,commandAskMs:20000,
+    fetch:async(url,q)=>{
+      if(url.endsWith('/models'))return {ok:true,status:200,json:async()=>({data:[{id:'gpt-test'}]})}
+      const m=script[turn++%script.length]
+      return {ok:true,status:200,json:async()=>({choices:[{message:typeof m==='string'?{content:m}:{content:null,tool_calls:m}}],usage:{prompt_tokens:5,completion_tokens:1}})}
+    }})
+  t.after(async()=>{await api.close();rmSync(root,{recursive:true,force:true})})
+  const run=async(argv,opts={})=>{
+    let out='',err=''
+    const code=await runCli(argv,{api,dbPath:join(root,'t.sqlite'),interactive:false,
+      stdout:{write:s=>{out+=s}},stderr:{write:s=>{err+=s}},...opts})
+    return {code,out,err}
+  }
+  return {api,dir,root,run,call:(op,a={})=>api.handle({op,...a})}
+}
+
+async function ready(f){
+  await f.call('modelConnect',{endpoint:'https://x.test/v1',key:'k'})
+  return f.call('newStandalone')
+}
+
+test('help 和未知命令',async t=>{
+  const f=rig(t)
+  const help=await f.run(['help'])
+  assert.equal(help.code,0)
+  assert.match(help.out,/pharness status/)
+  const bad=await f.run(['nope'])
+  assert.equal(bad.code,2)
+  assert.match(bad.err,/pharness status/)
+})
+
+test('status 只报数量和开关，不含任何密钥',async t=>{
+  const f=rig(t)
+  await ready(f)
+  const {code,out}=await f.run(['status','--json'])
+  assert.equal(code,0)
+  const view=JSON.parse(out)
+  assert.equal(view.projects,0)
+  assert.equal(view.standaloneChats,1)
+  assert.equal(view.models>=1,true)
+  assert.doesNotMatch(out,/secret|"key"|sk-/i)
+})
+
+test('new 与 chats：命令行建对话，列表里立刻看得到',async t=>{
+  const f=rig(t)
+  const made=await f.run(['new','--json'])
+  assert.equal(made.code,0)
+  const id=JSON.parse(made.out).chat
+  const list=await f.run(['chats','--json'])
+  assert.ok(JSON.parse(list.out).some(c=>c.id===id))
+})
+
+test('ask：终端发消息，答案写回同一份对话数据',async t=>{
+  const f=rig(t)
+  const chat=await ready(f)
+  const {code,out}=await f.run(['ask','--chat',String(chat),'你好'])
+  assert.equal(code,0)
+  assert.match(out,/终端里的回答/)
+  const st=await f.call('state',{scope:'standalone',chat})
+  assert.deepEqual(st.messages.map(m=>m.role),['user','gpt-test'])
+  assert.equal(st.messages[0].body,'你好')
+})
+
+test('ask：缺少 --chat 或正文时按用法错误退出',async t=>{
+  const f=rig(t)
+  assert.equal((await f.run(['ask','你好'])).code,2)
+  assert.equal((await f.run(['ask','--chat','1'])).code,2)
+})
+
+test('ask：非交互环境下需要批准的命令一律拒绝，不执行',async t=>{
+  const f=rig(t,[[call('1','run_command',{command:['mytool','x']})],'没跑成'])
+  const chat=await ready(f)
+  await f.call('setWorkdir',{project:null,chat,path:f.dir,allow:true})
+  await f.call('setTools',{shell:'ask'})
+  const {code,out,err}=await f.run(['ask','--chat',String(chat),'跑一下'])
+  assert.equal(code,0)
+  assert.match(err,/not a terminal: denied/)
+  assert.match(out,/没跑成/)
+  const {runs}=await f.call('chatRuns',{chat})
+  const run=runs.reduce((a,b)=>(a.id>b.id?a:b))
+  const types=(await f.call('chatRuns',{chat,run:run.id})).events.map(e=>e.type)
+  assert.ok(types.includes('command_request'))
+  assert.equal(types.includes('command_started'),false)
+})
+
+test('permissions：查看、授予，永久授权落进选定文件夹',async t=>{
+  const f=rig(t)
+  const chat=await ready(f)
+  await f.call('setWorkdir',{project:null,chat,path:f.dir,allow:true})
+  const before=await f.run(['permissions','--chat',String(chat),'--json'])
+  assert.equal(before.code,0)
+  assert.deepEqual(JSON.parse(before.out).allow.command,[])
+  const granted=await f.run(['permissions','grant','command','npm run','--chat',String(chat)])
+  assert.equal(granted.code,0)
+  assert.equal(permits(readPermissions(f.dir).permissions,'command','npm run'),true)
+  const revoked=await f.run(['permissions','revoke','command','npm run','--chat',String(chat)])
+  assert.equal(revoked.code,0)
+  assert.equal(permits(readPermissions(f.dir).permissions,'command','npm run'),false)
+  assert.equal((await f.run(['permissions','grant','command','npm run'])).code,2)
+})
+
+test('真实入口：--db 指定数据库，不会误用相对路径当库名',async t=>{
+  const root=mkdtempSync(join(realpathSync.native(tmpdir()),'pharness-cli-exec-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const db=join(root,'own.sqlite')
+  const cli=fileURLToPath(new URL('./cli.mjs',import.meta.url))
+  const {stdout}=await promisify(execFile)(process.execPath,[cli,'status','--json','--db',db],{cwd:root})
+  assert.equal(JSON.parse(stdout).database,db)
+  assert.equal(existsSync(join(root,'status')),false)
+  assert.equal(existsSync(db),true)
+})
+
+test('参数解析：--json 不吞掉后面的正文，用法错误返回 2',async t=>{
+  const f=rig(t)
+  const chat=await ready(f)
+  const asked=await f.run(['ask','--chat',String(chat),'--json','你好'])
+  assert.equal(asked.code,0)
+  const view=JSON.parse(asked.out)
+  assert.equal(view.chat,chat)
+  assert.equal(view.text,'终端里的回答')
+  const messages=await f.call('state',{scope:'standalone'})
+  assert.ok(messages.messages.some(m=>m.role==='user'&&m.body==='你好'))
+  // 用法错误是 2，运行失败是 1，未知命令也是 2。
+  assert.equal((await f.run(['ask','--chat',String(chat),'--project','abc','你好'])).code,2)
+  assert.equal((await f.run(['chats','--project','0'])).code,2)
+  assert.equal((await f.run(['nope'])).code,2)
+  assert.equal((await f.run(['ask','--chat',String(chat)])).code,2)
+})

@@ -106,3 +106,15 @@ test('bundle.resources 的每条映射都指向真实文件，目标路径不越
       '资源目标路径不合法: ' + dst)
   }
 })
+
+test('命令行入口：package.json 的 bin 指向真实文件，并随桌面资源一起打包', () => {
+  const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+  const entry = pkg.bin?.pharness
+  assert.ok(entry, 'package.json 缺少 bin.pharness')
+  const abs = resolve(root, entry)
+  assert.ok(existsSync(abs), '命令行入口不存在: ' + entry)
+  assert.ok(covered(abs), 'bundle.resources 未覆盖命令行入口: ' + entry)
+  const source = readFileSync(abs, 'utf8')
+  assert.match(source, /^#!/, '命令行入口需要 shebang')
+  assert.match(source, /from '\.\/service\.mjs'/, '命令行必须与桌面共用同一套服务层')
+})

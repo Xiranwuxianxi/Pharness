@@ -530,3 +530,20 @@ The comparison also discusses planned work. The [feature overview](#features-ove
 
 <p align="center"><a href="docs/compare.md">Comparison</a> &nbsp; · &nbsp; <a href="docs/design/README.md">Design Docs</a> &nbsp; · &nbsp; <a href="docs/packaging.md">Packaging</a></p>
 <p align="center"><strong>English</strong> &nbsp; | &nbsp; <a href="README.zh-CN.md">简体中文</a></p>
+
+## Command line (CLI)
+
+Talk to models and assistants from a terminal, using exactly the same conversations, runs and memory as the desktop app.
+
+```bash
+pharness status [--json]
+pharness chats [--project <id>] [--json]
+pharness new [--project <id>] [--json]
+pharness ask --chat <id> [--agent <id>] [--timeout <seconds>] [--json] <text>
+pharness permissions --chat <id>            # show permanent grants for the selected folder
+pharness permissions grant|revoke <cap> <key> --chat <id>
+```
+
+- Exit codes: 0 success, 1 run failure, 2 usage error or unknown command.
+- Runs started from a terminal are attended; pipes and scripts deny every approval.
+- `--db <path>` or `PHARNESS_DB` selects the database.

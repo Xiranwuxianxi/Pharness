@@ -530,3 +530,20 @@ Pharness 与 OpenClaw、Claude Code、Codex、Cursor、GitHub Copilot、Google A
 
 <p align="center"><a href="docs/compare.md">产品对比</a> &nbsp; · &nbsp; <a href="docs/design/README.md">设计记录</a> &nbsp; · &nbsp; <a href="docs/packaging.md">打包指南</a></p>
 <p align="center"><a href="README.md">English</a> &nbsp; | &nbsp; <strong>简体中文</strong></p>
+
+## 命令行（CLI）
+
+终端里和模型、助手说话，用的是与桌面版完全相同的对话、运行状态与记忆。
+
+```bash
+pharness status [--json]
+pharness chats [--project <id>] [--json]
+pharness new [--project <id>] [--json]
+pharness ask --chat <id> [--agent <id>] [--timeout <秒>] [--json] <正文>
+pharness permissions --chat <id>            # 查看当前文件夹的永久授权
+pharness permissions grant|revoke <cap> <key> --chat <id>
+```
+
+- 退出码：成功 0，运行失败 1，用法错误或未知命令 2。
+- 终端里直接发起的运行按有人值守处理；管道、脚本等非交互环境一律拒绝批准。
+- `--db <路径>` 或 `PHARNESS_DB` 可指定数据库。
