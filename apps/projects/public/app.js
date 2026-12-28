@@ -1,5 +1,5 @@
 import {knowledgeView} from './knowledge.js'
-import {LANGS,getLang,setLangValue,t,localize,applyDocumentLang,isUnknownOp,localeTag,localizeRouteReason,localizeReplyNotice} from './i18n.js'
+import {LANGS,getLang,setLangValue,t,localize,applyDocumentLang,isUnknownOp,isQuotaError,localeTag,localizeRouteReason,localizeReplyNotice} from './i18n.js'
 // diffkit（stableHash/appendOnly）内联于本文件（与 apps/projects/diffkit.mjs 同算法，i18n.test 校验一致）。
 const $=id=>document.getElementById(id)
 const escape=v=>String(v??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]))
@@ -53,6 +53,7 @@ function payload(op,extra={}){
 let pollTimer,composing=false
 function pending(){return state.messages?.some(m=>m.role==='pending')}
 export const QUEUE_DELAY_MS=3000
+const confirmedSends=new Set()
 let messageQueue=[],queueId=0,queueTimer,dispatching=false,confirmingSend=false,renderedSeq=0
 const chatContext=()=>({scope:solo()?'standalone':'project',project:solo()?undefined:state.current?.id,chat:state.thread?.id})
 const sameChat=(a,b)=>a.scope===b.scope&&a.project===b.project&&a.chat===b.chat
@@ -131,6 +132,7 @@ function schedulePoll(){
     // v0.21：仅追加（长度+末条 id+末条内容 hash 三条件）时只 append 新节点，否则全量重绘。
     // v0.21 M2b：长对话仅渲染尾部窗口，追加同样走快路径。
     appendLogMessages(log,state)
+    syncRuns()
     if(follow)log.scrollTop=log.scrollHeight
     updateComposer()
     flushQueue()
@@ -182,6 +184,7 @@ async function refresh(p=state.current?.id,keep=false,chat){
  renderUpdateBanner()
  renderUpdateSection()
  schedulePoll()
+ if($('log'))syncRuns()
  // 侧栏 Bot 入口与 Bot 会话头部的状态：限频预取，失败静默。
  if(!activeKb&&section!=='knowledge')botUi.prefetch()
  // 进入 Bot 单页时任务列表随首次渲染拉取（轮询由 botUi.syncPoll 接管）。
@@ -215,6 +218,83 @@ function board(){
 }
 // 常规聊天布局：用户消息靠右（me），模型与系统消息靠左（ai），两侧同底色，只靠位置区分角色。
 // 消息上不放常驻按钮；「从此处分叉」走右键菜单（msgMenuHtml）。
+// ===== v0.28 运行卡：普通对话、项目对话与 Bot 共用。只显示宿主记录的真实步骤，不推测进度。 =====
+const runInfo={chat:null,byMsg:new Map(),events:new Map(),active:null,key:''}
+let runTimer
+export function runStepText(e){
+ const a=e?.data?.args||{},q=s=>oneLine(String(s??''),80)
+ if(e?.type==='tool_started'){
+  const k={read_file:['run.read',a.path],list_files:['run.list',a.path||'.'],search_files:['run.find',a.query],web_search:['run.web',a.query]}[e.data?.name]
+  return k?t(k[0],{what:q(k[1])}):t('run.tool',{what:q(e.data?.name)})
+ }
+ if(e?.type==='tool_result'&&!e.data?.ok)return t('run.failed',{reason:botLabel('run.code.',e.data?.code)})
+ if(e?.type==='tools_unsupported')return t('run.unsupported')
+ return ''
+}
+export function runCardHtml(run,events=[],{live=false}={}){
+ const steps=events.map(runStepText).filter(Boolean),src=Array.isArray(run?.sources)?run.sources:[]
+ const link=s=>/^https?:\/\//i.test(s)?'<a href="'+escape(s)+'" target="_blank" rel="noopener noreferrer">'+escape(s)+'</a>':'<code>'+escape(s)+'</code>'
+ if(live){
+  const last=events.at(-1)?.type
+  return '<div class="run-live" aria-live="polite">'+(steps.length?'<ol>'+steps.slice(-4).map(s=>'<li>'+escape(s)+'</li>').join('')+'</ol>':'')+'<small>'+escape(t(last==='tool_started'?'run.working':'run.thinking'))+'</small></div>'
+ }
+ const why=['steps','time','tokens','no_progress','tools_unsupported','interrupted','canceled'].includes(run?.reason)?'<p>'+escape(t('run.why.'+run.reason))+'</p>':''
+ if(!run?.steps&&!why)return ''
+ return '<details class="run-card" data-run-card="'+escape(run.id)+'"><summary>'+escape(t('run.summary',{steps:run.steps,sources:src.length}))+'</summary>'+why+
+  (steps.length?'<ol>'+steps.map(s=>'<li>'+escape(s)+'</li>').join('')+'</ol>':run.steps?'<small>'+escape(t('common.loading'))+'</small>':'')+
+  (src.length?'<p>'+escape(t('run.sources'))+'</p><ul>'+src.map(s=>'<li>'+link(s)+'</li>').join('')+'</ul>':'')+'<small>'+escape(t('run.unverified'))+'</small></details>'
+}
+// 联网开关：只对 API 模型有意义，默认关闭；查询词会发给必应。
+export function webChipHtml(st=state){
+ const on=!!st?.settings?.webSearch
+ return '<button type="button" data-go="webToggle" class="web-chip'+(on?' on':'')+'" aria-pressed="'+on+'" title="'+escape(t('web.hint'))+'">'+icon('search')+escape(t(on?'web.on':'web.off'))+'</button>'
+}
+function decorateRuns(){
+ const log=$('log');if(!log?.querySelectorAll||runInfo.chat!==state.thread?.id)return
+ for(const el of log.querySelectorAll('article.msg[data-msg]')){
+  const waiting=el.classList.contains('waiting'),run=runInfo.byMsg.get(String(el.dataset.msg)),old=el.querySelector(':scope>.run-slot')
+  // 额度用完时直接给出能用的下一步。
+  const spent=el.classList.contains('failed')&&el===log.querySelector('article.msg:last-of-type')&&isQuotaError(state.messages.find(m=>String(m.id)===el.dataset.msg)?.body)
+  const html=spent?(state.thread?.kind==='bot'?botBtn('edit',t('run.switchBot'),state.thread.id,'primary small'):btn('switchAgent',t('run.switch'),'team','primary small')):waiting?(run?runCardHtml(run,runInfo.events.get(run.id)||[],{live:true}):'')+(desktop?btn('stopTurn',t('run.stop'),'','small run-stop'):''):run?runCardHtml(run,runInfo.events.get(run.id)||[]):''
+  if(!html){old?.remove();continue}
+  if(old?._html===html)continue
+  const open=!!old?.querySelector('details')?.open,slot=document.createElement('div')
+  slot.className='run-slot';slot.innerHTML=html;slot._html=html
+  if(open&&slot.querySelector('details'))slot.querySelector('details').open=true
+  if(old)old.replaceWith(slot);else el.append(slot)
+ }
+}
+async function loadRuns(){
+ const chat=state.thread?.id;if(chat==null)return
+ if(runInfo.chat!==chat){runInfo.chat=chat;runInfo.byMsg.clear();runInfo.events.clear();runInfo.active=null}
+ const r=await rpc({op:'chatRuns',chat}).catch(()=>null)
+ if(!r||state.thread?.id!==chat)return
+ for(const x of r.runs||[])if(x.message!=null)runInfo.byMsg.set(String(x.message),x)
+ runInfo.active=r.active??null
+ if(r.active&&r.events?.length)runInfo.events.set(r.active,r.events)
+ decorateRuns();pollRun()
+}
+function pollRun(){
+ clearTimeout(runTimer)
+ if(typeof document==='undefined'||document.hidden||!pending()||state.thread?.id==null)return
+ runTimer=setTimeout(async()=>{
+  const chat=state.thread?.id,id=runInfo.active
+  if(!id)return loadRuns()
+  const have=runInfo.events.get(id)||[],r=await rpc({op:'chatRuns',chat,run:id,after:have.at(-1)?.seq||0}).catch(()=>null)
+  if(state.thread?.id!==chat)return
+  if(r?.events?.length){
+   const log=$('log'),follow=log&&log.scrollHeight-log.clientHeight-log.scrollTop<40
+   runInfo.events.set(id,[...have,...r.events]);decorateRuns()
+   if(follow)log.scrollTop=log.scrollHeight
+  }
+  pollRun()
+ },900)
+}
+// 对话切换或消息变化时才重新取；同一画面反复重绘只补装饰。
+function syncRuns(){
+ const last=state.messages?.at?.(-1),key=[state.thread?.id,last?.id,last?.role].join(':')
+ if(key!==runInfo.key){runInfo.key=key;loadRuns()}else decorateRuns()
+}
 function messageArticle(m){
  // v0.21 仅追加：已落 DOM 的旧 <article> 不再重画，故新建的 <article> 不随当前时刻（fmt 的分钟）变化；
  // 待定轮次（pending）由后端 2 秒轮询原地替换/移除，不走仅追加，可安全带上当前时刻。
@@ -699,7 +779,7 @@ export function thread(st=state,embedded=false){
  // v0.21 M2b：短对话（<= 上限）输出与旧 messages(st) 逐字一致；长对话只渲染尾部窗口并在顶部带「加载更早」。
  const logHtml=(st.messages||[]).length<=CHAT_RENDER_LIMIT?messages(st):windowedLogHtml(st)
  return '<div class="thread'+(bot?' bot-thread':'')+'">'+(embedded?'':head)+'<div id="log" role="log">'+logHtml+'</div><div class="to-bottom"><button type="button" id="to-bottom" data-go="toBottom" hidden title="'+escape(t('chat.toBottom'))+'" aria-label="'+escape(t('chat.toBottom'))+'">'+icon('down')+'</button></div>'+
- (th.archived?'':('<div class="compose"><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="message-queue" aria-live="polite"></div><header>'+chip+picker+btn('optimize',t('chat.optimize'),'wand','','',t('chat.optimizeHint'))+'<small id="saving"></small>'+contextPanelHtml(st,ctxOpen)+btn('save',bot||selected?t('chat.ask'):t('common.save'),'send','primary')+'</header></div>'))+'</div>'
+ (th.archived?'':('<div class="compose"><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="message-queue" aria-live="polite"></div><header>'+chip+picker+(modelId==='api-auto'?webChipHtml(st):'')+btn('optimize',t('chat.optimize'),'wand','','',t('chat.optimizeHint'))+'<small id="saving"></small>'+contextPanelHtml(st,ctxOpen)+btn('save',bot||selected?t('chat.ask'):t('common.save'),'send','primary')+'</header></div>'))+'</div>'
 }
 // 「本轮上下文」：发送按钮旁的小圆环（<summary>），点击展开靠近输入框的浮层（.ctx-body）。
 // 圆环颜色三档：正常 ctx-ok（蓝）、status.shouldWarn 时 ctx-mid（琥珀）、overBudget 或用量比 ≥ 0.9 时 ctx-high（红）。
@@ -2592,7 +2672,7 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
    showError('')
    const release=holdButton(d.querySelector('[type=submit]'),t('common.saving'))
    try{
-    await rpc(base?{op:'botUpdate',id:base.id,...payload,...(v.workdir?{allow:true}:{})}:{op:'botCreate',...payload,...(v.workdir?{allow:true}:{})})
+    await rpc(base?{op:'botUpdate',id:base.id,...payload,...(v.workdir&&folderKey(v.workdir)!==folderKey(base.workdir||'')?{allow:true}:{})}:{op:'botCreate',...payload,...(v.workdir?{allow:true}:{})})
    }catch(e){
     saving=false;release()
     const msg=message(e)
@@ -4693,6 +4773,9 @@ async function perform(action,id){
  case 'pick':{const field=$('dialog').querySelector('[name=path]'),p=await pickFolder(field?.value);if(p&&field?.isConnected){field.value=p;field.form?.requestSubmit?.()}break}
  case 'pickHere':{const p=await pickFolder(folderState(state).dir);if(p){if($('dialog').open)$('dialog').close();await applyFolder(p)}break}
  case 'useFolder':{const x=folderChoices()[id];if(x){if($('dialog').open)$('dialog').close();await applyFolder(x.path)}break}
+ case 'switchAgent':return perform('agents')
+ case 'webToggle':{const on=!state.settings?.webSearch;await rpc({op:'setWebSearch',on});if(state.settings)state.settings.webSearch=on;const b=document.querySelector('[data-go=webToggle]');if(b)b.outerHTML=webChipHtml();tell(t(on?'web.onToast':'web.offToast'));break}
+ case 'stopTurn':await rpc({op:'stopTurn',chat:th?.id});break
  case 'toBottom':{const log=$('log');if(log)log.scrollTo({top:log.scrollHeight,behavior:'smooth'});break}
  case 'select':selected='';await switchScope('project',id,'projects');break
  case 'grid':case 'list':list=action==='list';render();break
@@ -4732,13 +4815,16 @@ async function perform(action,id){
     ac.decision='allow'
    }
    const dirNote=local&&ac.decision==='allow'?t('chat.sendConfirmDirNote',{dir:ac.dir}):''
-   const confirmBody=agent==='api-auto'?t('chat.sendConfirmAuto'):t('chat.sendConfirmLocal',{agent:assistantLabel(agent),dirNote})
-   if(!bot&&selected){
+   const confirmBody=agent==='api-auto'?t('chat.sendConfirmAuto')+(ac.decision==='allow'&&ac.dir?' '+t('chat.sendConfirmFiles',{dir:ac.dir}):''):t('chat.sendConfirmLocal',{agent:assistantLabel(agent),dirNote})
+   // 每个对话对同一助手只确认第一次；换助手或换目录会重新说明。
+   const sendKey=[th.id,agent,ac.decision==='allow'?ac.dir:''].join('|')
+   if(!bot&&selected&&!confirmedSends.has(sendKey)){
     confirmingSend=true
     let confirmed
     try{confirmed=await askConfirm(t('chat.sendConfirmTitle'),confirmBody,t('chat.sendConfirmOk'))}
     finally{confirmingSend=false}
     if(!confirmed){flushQueue();return}
+    confirmedSends.add(sendKey)
    }
    if(busy||ticket!==seq||!sameChat(context,chatContext())){flushQueue();return}
    if(th.kind==='bot'&&pending())return
@@ -5230,6 +5316,7 @@ document.addEventListener('submit',e=>{
 // Bot 周报 <details> 展开时按需取数（toggle 不冒泡，用捕获阶段）。
 document.addEventListener('toggle',e=>{
  const r=e.target
+ if(r?.dataset?.runCard!=null&&r.open){const id=Number(r.dataset.runCard);if(!runInfo.events.has(id))rpc({op:'chatRuns',chat:state.thread?.id,run:id}).then(x=>{runInfo.events.set(id,x?.events||[]);decorateRuns()}).catch(fail);return}
  if(r?.dataset?.crewItem!=null&&r.open)botUi.crewDetails(r.dataset.crewItem).catch(fail)
  if(r?.dataset?.botReport==null)return
  botUi.reportToggle?.(r.dataset.botReport,r.open)
@@ -5326,6 +5413,7 @@ document.addEventListener('visibilitychange',()=>{
   if(desktopAvailable&&desktopState?.risk==='ask'&&state.thread)pollDesktopPending()
  }
  if(document.visibilityState==='visible'){
+  pollRun()
   if(desktop&&!updateStopped)loadUpdateStatus().then(syncUpdatePolling)
  }else{
   stopUpdatePolling()

@@ -22,6 +22,8 @@ export const BACKEND_EN = {
   '没有可处理的副本改动': 'There are no copy changes to handle.',
   '副本中还有未合入的改动，请先合入或丢弃': 'The copy has unmerged changes. Merge or discard them first.',
   'worker 正在停止，请稍候': 'The worker is stopping. Try again in a moment.',
+  '已停止。': 'Stopped.',
+  '请选择支持的选项': 'Choose a supported option.',
   'worker 计划无效': 'Invalid worker plan.',
   'worker 计划过大': 'The worker plan is too large.',
   'worker 计划进行中，请先停止': 'A worker plan is in progress. Stop it first.',
@@ -761,6 +763,9 @@ export const BACKEND_PATTERNS = [
   [/^HTTP 助手请求失败：([\s\S]*)$/, 'HTTP assistant request failed: $1'],
 
   // gateway.mjs
+  [/^模型服务额度已用完，预计 (\d+) 月 (\d+) 日恢复。请换用本机助手，或连接其他模型服务。$/, 'The model service quota is used up, expected back on $1/$2. Use a local assistant or connect another model service.'],
+  [/^模型服务额度已用完。请换用本机助手，或连接其他模型服务。$/, 'The model service quota is used up. Use a local assistant or connect another model service.'],
+  [/^模型服务请求过于频繁，请稍后再试。$/, 'Too many requests to the model service. Try again shortly.'],
   [/^模型服务 HTTP (\d+)$/, 'Model service returned HTTP $1.'],
   [/^模型服务拒绝了保存的凭据（HTTP (\d+)），「(.+)」已标记为过期并停止使用，请在「模型路由」重新导入 Key。$/, 'Model service rejected the saved credential (HTTP $1). "$2" has been marked expired and disabled. Please re-import the key in Model Routing.'],
   [/^无法读取「(.+)」保存的密钥，连接已标记为过期，请在「模型路由」重新导入 Key。$/, 'Could not read the saved key for "$1". The connection has been marked expired; please re-import the key in Model Routing.'],

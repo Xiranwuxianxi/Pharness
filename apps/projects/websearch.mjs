@@ -20,7 +20,7 @@ function clean(text){
     .replace(/\s+/g,' ')
     .trim()
 }
-export async function webSearch(query,{limit=6,fetchImpl=fetch,timeoutMs=15000}={}){
+export async function webSearch(query,{limit=6,fetchImpl=fetch,timeoutMs=15000,signal}={}){
   if(typeof query!=='string'||!query.trim())throw Error('搜索词不能为空')
   const q=query.trim().slice(0,200)
   const max=Math.max(1,Math.min(20,Math.floor(Number(limit))||6))
@@ -28,7 +28,7 @@ export async function webSearch(query,{limit=6,fetchImpl=fetch,timeoutMs=15000}=
   let response
   try{
     response=await fetchImpl(url,{method:'GET',headers:{'User-Agent':UA,Accept:'application/rss+xml,application/xml,text/xml,*/*'},
-      redirect:'error',signal:AbortSignal.timeout(timeoutMs)})
+      redirect:'error',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(timeoutMs)]):AbortSignal.timeout(timeoutMs)})
   }catch(e){
     if(e?.name==='TimeoutError'||e?.name==='AbortError')throw Error('搜索超时，请稍后重试')
     throw Error('无法连接搜索服务，请检查网络')

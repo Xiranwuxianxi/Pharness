@@ -295,6 +295,13 @@ export function openStore(file,initial,options={}){
     if(!db.prepare('PRAGMA table_info('+table+')').all().some(x=>x.name===column))db.exec('ALTER TABLE '+table+' ADD COLUMN '+column+' '+type)
    // 新表也放在同一事务内，失败时与补列一起回滚；IF NOT EXISTS 保证重复启动安全。
    db.exec(itemTables)
+   if(!db.prepare('PRAGMA table_info(prefs)').all().some(x=>x.name==='web_search'))db.exec('ALTER TABLE prefs ADD COLUMN web_search INTEGER')
+   // v0.28 运行记录：只保存步骤与来源，不保存工具原文；不进备份，随对话删除。
+   db.exec(`CREATE TABLE IF NOT EXISTS harness_runs(id INTEGER PRIMARY KEY AUTOINCREMENT,chat INTEGER NOT NULL REFERENCES chats ON DELETE CASCADE,message INTEGER,bot_run INTEGER,
+     origin TEXT NOT NULL,model TEXT NOT NULL DEFAULT '',status TEXT NOT NULL,reason TEXT NOT NULL DEFAULT '',steps INTEGER NOT NULL DEFAULT 0,sources TEXT NOT NULL DEFAULT '[]',
+     usage TEXT,owner_pid INTEGER,owner_start INTEGER,started INTEGER NOT NULL,ended INTEGER);
+    CREATE INDEX IF NOT EXISTS harness_runs_chat ON harness_runs(chat,id);
+    CREATE TABLE IF NOT EXISTS harness_events(run INTEGER NOT NULL REFERENCES harness_runs ON DELETE CASCADE,seq INTEGER NOT NULL,type TEXT NOT NULL,data TEXT NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(run,seq));`)
    if(!db.prepare('PRAGMA table_info(bot_items)').all().some(x=>x.name==='dispatch'))
     db.exec('ALTER TABLE bot_items ADD COLUMN dispatch TEXT')
    if(!db.prepare('PRAGMA table_info(bot_items)').all().some(x=>x.name==='crew'))
@@ -639,6 +646,13 @@ export function openStore(file,initial,options={}){
  // 本进程 PID 也要核对 owner_start：旧进程崩溃后它的 PID 可能正好被现在这个进程复用。
  // 相差超过容差才判定 PID 被复用；owner_start 为 NULL（旧库）或取不到启动时间时保留，宁可漏杀不可误杀。
  // OS 启动时间查询可能起子进程，放在写事务之外计算；任何异常都不阻断打开。
+ const ownerAlive=({owner_pid:pid,owner_start:start})=>{
+   if(pid===process.pid)return start==null||Math.abs(start-myStart())<=PID_REUSE_TOLERANCE_MS
+   try{process.kill(pid,0)}catch(e){if(e.code==='ESRCH')return false}
+   if(start==null)return true
+   const actual=pidStart(pid)
+   return actual==null||Math.abs(actual-start)<=PID_REUSE_TOLERANCE_MS
+ }
  const stale=[]
  const startCache=new Map()
  const lookupStart=pid=>{
@@ -690,7 +704,39 @@ export function openStore(file,initial,options={}){
    })
    owned.delete(id)
  }
+ const webSearchOn=()=>one('SELECT web_search FROM prefs WHERE id=1')?.web_search===1
+ // ===== v0.28 共享执行内核的运行记录 =====
+ const RUN_KEEP=1000
+ const runRow=r=>r?{...r,sources:jsonValue(r.sources,[]),usage:jsonValue(r.usage,null),owner_pid:undefined,owner_start:undefined}:null
+ const runs={
+   start({chat,message=null,botRun=null,origin,model=''}){
+     return transact(()=>{
+       const id=Number(run('INSERT INTO harness_runs(chat,message,bot_run,origin,model,status,owner_pid,owner_start,started) VALUES(?,?,?,?,?,?,?,?,?)',chat,message,botRun,origin,model,'running',process.pid,myStart(),Date.now()).lastInsertRowid)
+       run('DELETE FROM harness_runs WHERE status!=? AND id<=(SELECT max(id) FROM harness_runs)-?','running',RUN_KEEP)
+       return id
+     })
+   },
+   event(id,type,data={}){
+     run('INSERT INTO harness_events(run,seq,type,data,created) SELECT ?,coalesce(max(seq),0)+1,?,?,? FROM harness_events WHERE run=?',id,type,JSON.stringify(data).slice(0,4000),Date.now(),id)
+   },
+   // 终态只写一次：迟到的结果不能改写已结束的运行。
+   finish(id,{status,reason='',steps=0,sources=[],usage=null}){
+     return Number(run("UPDATE harness_runs SET status=?,reason=?,steps=?,sources=?,usage=?,ended=? WHERE id=? AND status='running'",status,reason,steps,JSON.stringify(sources),usage?JSON.stringify(usage):null,Date.now(),id).changes)>0
+   },
+   get:id=>runRow(one('SELECT * FROM harness_runs WHERE id=?',id)),
+   list:(chat,limit=100)=>all('SELECT * FROM harness_runs WHERE chat=? ORDER BY id DESC LIMIT ?',chat,limit).map(runRow),
+   active:chat=>runRow(one("SELECT * FROM harness_runs WHERE chat=? AND status='running' ORDER BY id DESC LIMIT 1",chat)),
+   events:(id,after=0)=>all('SELECT seq,type,data,created FROM harness_events WHERE run=? AND seq>? ORDER BY seq LIMIT 500',id,after).map(e=>({...e,data:jsonValue(e.data,{})})),
+   // 启动时：所有者进程已不在的运行标为中断，不自动重跑。
+   recover(){
+     let n=0
+     for(const r of all("SELECT id,owner_pid,owner_start FROM harness_runs WHERE status='running'"))if(!ownerAlive(r))n+=Number(run("UPDATE harness_runs SET status='interrupted',reason='interrupted',ended=? WHERE id=? AND status='running'",Date.now(),r.id).changes)
+     return n
+   },
+   interruptMine(){run("UPDATE harness_runs SET status='interrupted',reason='interrupted',ended=? WHERE status='running' AND owner_pid=? AND owner_start IS ?",Date.now(),process.pid,myStart())}
+ }
  function close(){
+   try{runs.interruptMine()}catch{}
    if(owned.size)transact(()=>{for(const id of owned)interrupt(id)})
    owned.clear()
    statements.close()
@@ -1296,6 +1342,10 @@ export function openStore(file,initial,options={}){
      if(!['full','ask','none'].includes(a.permission))throw Error('全局权限需为 full、ask 或 none')
      prefsSet({permission:a.permission});return
    }
+   if(a.op==='setWebSearch'){
+     if(typeof a.on!=='boolean')throw Error('请选择支持的选项')
+     prefsSet({web_search:+a.on});return
+   }
    if(a.op==='setLang'){
      if(a.lang!=='en'&&a.lang!=='zh')throw Error('请选择支持的语言')
      prefsSet({lang:a.lang})
@@ -1374,7 +1424,7 @@ export function openStore(file,initial,options={}){
      const prefs=one('SELECT * FROM prefs WHERE id=1')
      const limits=contextLimits()
      const threadLimits=thread=>thread?.kind==='bot'?botLimits(limits):limits
-     const settings={permission:prefs?.permission||'ask',lang:prefs?.lang==='zh'?'zh':'en',langChosen:prefs?.lang==='zh'||prefs?.lang==='en',context:limits}
+     const settings={webSearch:webSearchOn(),permission:prefs?.permission||'ask',lang:prefs?.lang==='zh'?'zh':'en',langChosen:prefs?.lang==='zh'||prefs?.lang==='en',context:limits}
      const standaloneChats=all("SELECT id,title,pin,archived,updated,workdir FROM chats WHERE project IS NULL AND archived=0 AND (kind IS NULL OR kind='chat') ORDER BY pin DESC,updated DESC,id DESC")
      const view=['project','standalone'].includes(a.scope)?a.scope:(p!=null?'project':prefs?.view||'project')
      const q=String(a.query||'').trim()
@@ -1506,7 +1556,7 @@ export function openStore(file,initial,options={}){
      default:throw Error('未知命令')
    }
  }
- return {models,bots,quota,begin,finish,close,access,exportTables,backupRoots,importTables,dataVersion:currentVersion,record:(p,c,role,text)=>transact(()=>{chat(p,c);const now=Date.now();run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,role,text,now);run('UPDATE chats SET updated=? WHERE id=?',now,c)}),call:a=>a.op==='state'?call(a):transact(()=>call(a))}
+ return {models,bots,quota,runs,webSearchOn,begin,finish,close,access,exportTables,backupRoots,importTables,dataVersion:currentVersion,record:(p,c,role,text)=>transact(()=>{chat(p,c);const now=Date.now();run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,role,text,now);run('UPDATE chats SET updated=? WHERE id=?',now,c)}),call:a=>a.op==='state'?call(a):transact(()=>call(a))}
 }
 
 const unit=(v,name)=>{

@@ -11,7 +11,7 @@ import {openStore} from './store.mjs'
 // v0.21 M2b：长对话采用「尾部渲染上限 200 条 + 顶部『加载更早』分页 prepend」（非固定行高虚拟化，故 window.mjs 只做测试输入、不入 app.js），
 // app.js 不新增 import（「no new imports」断言保持原样）；新增导出的窗口/分页/定位纯函数及断言见下方 M2b 测试块。
 import {stableHash as dkStableHash, appendOnly as dkAppendOnly} from './diffkit.mjs'
-import {BOT_RULE_ACTIONS, CHAT_PAGE_SIZE, CHAT_RENDER_LIMIT, QUEUE_DELAY_MS, anchoredScrollTop, appendLog, appendLogWindow, appendMessages, appendOnly, earlierBarHtml, chatWindowRange, chatWindowState, focusMessage, loadEarlierMessages, loadEarlierPage, loadEarlierStart, locateMessageWindow, locateScrollDelta, logInnerHtml, prependLogDom, renderWindowOf, renderedMessages, resetRenderWindow, setRenderWindow, getRenderWindow, syncEarlierBar, windowedLogHtml, afterLogAppend, queueListHtml, langChoiceHtml, agentsButtonHtml, anyDialogOpen, archivedSectionHtml, backupActions, backupSectionHtml, botActions, botAvatarSrc, botAvatarValue, botDutyBarHtml, botEntryHtml, botHeaderHtml, botLessonsHtml, botMemoryHistoryHtml, botDispatchCardsHtml, botOverviewHtml, botPageHtml, botPageSchedulesHtml, botProposalCardsHtml, botQuotaState, botRelTime, botRulesFormHtml, botSeatsHtml, botSettingsHtml, botSettingsPaneHtml, botSidebarHtml, botTime, botWatchHtml, botWorkItemsHtml, chatSearchHtml, chatSearchResultsHtml, contextActions, contextPanelHtml, ctxLevel, ctxRingSvg, folderChip, folderDialogHtml, folderState, highlightSnippet, historyHtml, historyToolsHtml, messages, moveFolderHtml, moveFolders, msgMenuHtml, navigationHtml, normalizeQuestions, optAnswers, optPick, optQuestionsHtml, optResultHtml, parseArchivedId, restoreView, sameJson, saveBackupFile, settingsButtonHtml, settingsHtml, sidebarHtml, stableHash, standaloneMain, submitContextLimits, thread} from './public/app.js'
+import {BOT_RULE_ACTIONS, CHAT_PAGE_SIZE, CHAT_RENDER_LIMIT, QUEUE_DELAY_MS, anchoredScrollTop, appendLog, appendLogWindow, appendMessages, appendOnly, earlierBarHtml, chatWindowRange, chatWindowState, focusMessage, loadEarlierMessages, loadEarlierPage, loadEarlierStart, locateMessageWindow, locateScrollDelta, logInnerHtml, prependLogDom, renderWindowOf, runCardHtml, renderedMessages, resetRenderWindow, setRenderWindow, getRenderWindow, syncEarlierBar, windowedLogHtml, afterLogAppend, queueListHtml, langChoiceHtml, agentsButtonHtml, anyDialogOpen, archivedSectionHtml, backupActions, backupSectionHtml, botActions, botAvatarSrc, botAvatarValue, botDutyBarHtml, botEntryHtml, botHeaderHtml, botLessonsHtml, botMemoryHistoryHtml, botDispatchCardsHtml, botOverviewHtml, botPageHtml, botPageSchedulesHtml, botProposalCardsHtml, botQuotaState, botRelTime, botRulesFormHtml, botSeatsHtml, botSettingsHtml, botSettingsPaneHtml, botSidebarHtml, botTime, botWatchHtml, botWorkItemsHtml, chatSearchHtml, chatSearchResultsHtml, contextActions, contextPanelHtml, ctxLevel, ctxRingSvg, folderChip, folderDialogHtml, folderState, highlightSnippet, historyHtml, historyToolsHtml, messages, moveFolderHtml, moveFolders, msgMenuHtml, navigationHtml, normalizeQuestions, optAnswers, optPick, optQuestionsHtml, optResultHtml, parseArchivedId, restoreView, sameJson, saveBackupFile, settingsButtonHtml, settingsHtml, sidebarHtml, stableHash, standaloneMain, submitContextLimits, thread} from './public/app.js'
 import {knowledgeView} from './public/knowledge.js'
 import {
   DICT, LANGS, applyDocumentLang, getLang, isUnknownOp,
@@ -751,7 +751,7 @@ test('confirmation cannot race automatic dispatch or enqueue after navigating to
   await h.settle()
   assert.deepEqual(h.calls.filter(c => c.op === 'message').map(c => c.text), ['first'])
   assert.equal(h.ui.queue[0].text, 'second')
-  const another = h.input('wrong conversation', 'codex')
+  const another = h.input('wrong conversation', 'claude')
   await h.settle()
   h.ui.go({...h.hooks.server, thread: {id: 99, draft: 'B'}})
   confirm(true)
@@ -1566,6 +1566,7 @@ const DYNAMIC_FRAGMENTS = new Map([
 
 // Non-UI / internal / MCP schema / LLM prompt / exported note / data / Rust test literals with explicit reasons.
 const ALLOW = new Map([
+  ...['模型服务额度已用完', '，预计 ', ' 月 ', ' 日恢复', '。请换用本机助手，或连接其他模型服务。'].map(s => [s, 'gateway.mjs: assembled quota message, covered by two BACKEND_PATTERNS']),
   ['[已隐藏]', 'cast-output.mjs: internal CLI stderr redaction token'],
   ['[邮箱]', 'cast-output.mjs: internal CLI stderr redaction token'],
   ['[路径]', 'cast-output.mjs: internal CLI stderr redaction token'],
@@ -4973,6 +4974,20 @@ test('the assembled page reads the same state the actions write: items, timeline
   const chat = {view: 'standalone', current: null, projects: [], settings: {lang: 'en', permission: 'ask'}, messages: [], summary: null, context: null, thread: {id: 1, title: 'Daily', kind: 'bot', workdir: '', access: null}, bot: null}
   const html = botPageHtml(chat, 'tasks', h.ui.tasksOf(1), {bots: h.ui.bots, ...h.ui.view(1)})
   for (const part of ['Kept', 'timeline-row', 'data-key="item-edit-7"', 'data-tpl="Mine"']) assert.ok(html.includes(part), part)
+})
+
+test('v0.28 run card shows recorded steps, escapes them, links only web sources and never claims verification', ctx => {
+  ctx.after(() => setLangValue('en'))
+  const run = {id: 3, steps: 2, status: 'completed', reason: 'steps', sources: ['src/<a>.js', 'https://example.com/?a=1&b=2', 'javascript:alert(1)']}
+  const events = [{seq: 1, type: 'tool_started', data: {name: 'read_file', args: {path: 'src/<a>.js'}}}, {seq: 2, type: 'tool_result', data: {ok: false, code: 'sensitive'}}, {seq: 3, type: 'model_waiting', data: {}}]
+  for (const {id} of LANGS) {
+    setLangValue(id)
+    const html = runCardHtml(run, events)
+    assert.ok(html.includes('src/&lt;a&gt;.js') && !html.includes('<a>.js') && html.includes(htmlEscape(t('run.unverified'))) && html.includes(htmlEscape(t('run.why.steps'))) && html.includes(htmlEscape(t('run.code.sensitive'))))
+    assert.deepEqual([...html.matchAll(/href="([^"]+)"/g)].map(m => m[1]), ['https://example.com/?a=1&amp;b=2'])
+    const live = runCardHtml(run, events, {live: true}); assert.ok(live.includes(htmlEscape(t('run.thinking'))) && !/%/.test(live))
+    assert.equal(runCardHtml({id: 4, steps: 0, sources: [], reason: ''}), '', 'an answer without tools adds no noise')
+  }
 })
 
 test('v0.25 crew: review, expired approvals and unverified acceptance only offer what the backend accepts', ctx => {

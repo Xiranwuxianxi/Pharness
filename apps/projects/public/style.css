@@ -653,3 +653,10 @@ form.bot-memo{background:#fafbfd}
 .bot-item-more[open]>.bot-item-actions,.bot-crew-list[open]>ol{margin-top:6px}
 .bot-page[data-bot-tab=chat]{flex:1;min-height:0}
 .bot-page[data-bot-tab=chat]>.thread{flex:1 1 0;min-height:0}
+.run-slot{display:grid;gap:6px;margin-top:6px;font-size:12px;color:var(--muted);max-width:100%;overflow-wrap:anywhere}
+.run-slot ol,.run-slot ul{margin:4px 0;padding-left:20px}
+.run-slot p{margin:6px 0 0}
+.run-card>summary{cursor:pointer}
+.run-stop{justify-self:start;border:1px solid var(--line);color:#a12622}
+.web-chip{padding:6px 10px;border-radius:999px;color:var(--muted);font-size:13px}
+.web-chip.on{background:#eef0ff;color:#3037b8}

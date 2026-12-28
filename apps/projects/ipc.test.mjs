@@ -5,7 +5,7 @@ import {spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {createInterface} from 'node:readline'
 import {mkdirSync,mkdtempSync,rmSync,readFileSync} from 'node:fs'
-import {basename,join,resolve} from 'node:path'
+import {join,resolve,posix} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {serve,publicError} from './service.mjs'
 
@@ -151,7 +151,7 @@ test('The desktop bundle includes every script the service loads',()=>{
    seen.add(name)
    assert.equal(resources['../apps/projects/'+name],'apps/projects/'+name,name+' is missing from the desktop bundle')
    const code=readFileSync(new URL('./'+name,import.meta.url),'utf8')
-   for(const [,file] of code.matchAll(/from\s+'(\.\/[^']+)'/g))queue.push(basename(file))
+   for(const [,file] of code.matchAll(/from\s+'(\.{1,2}\/[^']+)'/g))queue.push(posix.normalize(posix.join(posix.dirname(name),file)))
  }
  assert.ok(seen.size>5)
 })

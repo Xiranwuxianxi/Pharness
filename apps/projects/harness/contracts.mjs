@@ -1,0 +1,153 @@
+export const RUN_STATES=Object.freeze(['queued','running','awaiting_human','completed','failed','canceled','interrupted'])
+const transitions={queued:{start:'running',cancel:'canceled',interrupt:'interrupted'},
+ running:{ask:'awaiting_human',complete:'completed',fail:'failed',cancel:'canceled',interrupt:'interrupted'},
+ awaiting_human:{resume:'running',cancel:'canceled'},interrupted:{resume:'running',cancel:'canceled'}}
+export function nextState(state,event){
+ return Object.hasOwn(transitions,state)&&Object.hasOwn(transitions[state],event)?transitions[state][event]:null
+}
+const object=v=>v!==null&&typeof v==='object'&&!Array.isArray(v)&&[Object.prototype,null].includes(Object.getPrototypeOf(v))
+const forbidden=new Set(['__proto__','prototype','constructor'])
+const limit=(n,fallback)=>Number.isSafeInteger(n)&&n>=0?n:fallback
+function inspect(value,maxDepth=64){
+ const seen=new Set()
+ function visit(v,depth){
+  if(v===null||['string','boolean'].includes(typeof v))return
+  if(typeof v==='number'&&Number.isFinite(v))return
+  if(typeof v!=='object'||(!Array.isArray(v)&&!object(v))||seen.has(v))throw Error('bad_shape')
+  if(depth>maxDepth)throw Error('args_too_deep')
+  seen.add(v)
+  for(const key of Object.keys(v)){
+   const d=Object.getOwnPropertyDescriptor(v,key)
+   if(forbidden.has(key)||!d||!Object.hasOwn(d,'value'))throw Error('bad_shape')
+   visit(d.value,depth+1)
+  }
+  seen.delete(v)
+ }
+ visit(value,1)
+}
+function stable(value){
+ inspect(value)
+ const sort=v=>Array.isArray(v)?v.map(sort):object(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,sort(v[k])])):v
+ return JSON.stringify(sort(value))
+}
+export function parseToolCalls(message,options={}){
+ let raw
+ try{raw=message?.tool_calls}catch{return {calls:[]}}
+ if(raw==null)return {calls:[]}
+ if(!Array.isArray(raw))raw=[null]
+ const maxCalls=limit(options?.maxCalls,8),maxArgs=limit(options?.maxArgs,16000),maxDepth=limit(options?.maxDepth,8)
+ const reserved=new Set(),used=new Set()
+ for(const call of raw){try{if(typeof call?.id==='string'&&call.id.trim())reserved.add(call.id)}catch{}}
+ const calls=[]
+ for(let i=0;i<raw.length;i++){
+  let id='',name='',args=null,error=''
+  try{
+   const c=raw[i]
+   if(typeof c?.id==='string'&&c.id.trim())id=c.id
+   if(typeof c?.function?.name==='string')name=c.function.name
+   if(id&&used.has(id))error='duplicate_id'
+   if(id)used.add(id)
+   if(!error&&i>=maxCalls)error='too_many'
+   if(!error&&(!object(c)||c.type!=='function'||!object(c.function)||!name.trim()||typeof c.function.arguments!=='string'))error='bad_shape'
+   if(!error){
+    const text=c.function.arguments
+    if(text.length>maxArgs)error='args_too_long'
+    else{
+     try{args=JSON.parse(text)}catch{error='bad_json'}
+     if(!error){if(!object(args))error='bad_shape';else inspect(args,maxDepth)}
+    }
+   }
+  }catch(e){error=e?.message==='args_too_deep'?'args_too_deep':'bad_shape'}
+  if(!id){
+   id='harness_call_'+(i+1)
+   while(reserved.has(id)||used.has(id))id+='_'
+   used.add(id)
+  }
+  calls.push({id,name,args:error?null:args,error})
+ }
+ return {calls}
+}
+export function checkArgs(schema,args){
+ const errors=[]
+ const add=s=>{if(errors.length<16&&!errors.includes(s))errors.push(s)}
+ try{
+  inspect(args)
+  function check(s,v,depth=0){
+   if(depth>64||!object(s)){add('Invalid schema');return}
+   const valid={object:()=>object(v),array:()=>Array.isArray(v),string:()=>typeof v==='string',
+    integer:()=>Number.isInteger(v),number:()=>typeof v==='number'&&Number.isFinite(v),boolean:()=>typeof v==='boolean'}
+   if(!Object.hasOwn(valid,s.type)){add('Unsupported type');return}
+   if(!valid[s.type]()){add('Wrong type');return}
+   if(s.enum!==undefined&&(!Array.isArray(s.enum)||!s.enum.some(x=>stable(x)===stable(v))))add('Not in enum')
+   if(s.type==='object'){
+    const props=object(s.properties)?s.properties:Object.create(null)
+    for(const key of s.required??[])if(!Object.hasOwn(v,key))add('Missing required property')
+    for(const key of Object.keys(v)){
+     if(Object.hasOwn(props,key))check(props[key],v[key],depth+1)
+     else if(s.additionalProperties===false)add('Unexpected property')
+    }
+   }
+   if(s.type==='string'){
+    const n=Array.from(v).length
+    if(s.minLength!==undefined&&n<s.minLength)add('String too short')
+    if(s.maxLength!==undefined&&n>s.maxLength)add('String too long')
+   }
+   if(s.type==='number'||s.type==='integer'){
+    if(s.minimum!==undefined&&v<s.minimum)add('Number too small')
+    if(s.maximum!==undefined&&v>s.maximum)add('Number too large')
+   }
+   if(s.type==='array'){
+    if(s.maxItems!==undefined&&v.length>s.maxItems)add('Too many items')
+    if(s.items)for(const item of v)check(s.items,item,depth+1)
+   }
+  }
+  check(schema,args)
+ }catch{add('Invalid data')}
+ return {ok:errors.length===0,errors}
+}
+export function createBudget({maxSteps=12,maxMs=300000,maxTokens=0,now=Date.now}={}){
+ maxSteps=limit(maxSteps,12);maxMs=limit(maxMs,300000);maxTokens=limit(maxTokens,0)
+ let steps=0,tokens=0,elapsedMs=0
+ const start=now()
+ const elapsed=()=>elapsedMs=Math.max(elapsedMs,Number(now())-start||0)
+ const check=()=>steps>=maxSteps?'steps':elapsed()>=maxMs?'time':maxTokens>0&&tokens>=maxTokens?'tokens':''
+ return {step(){const reason=check();if(!reason)steps++;return reason},
+  tokens(n){if(Number.isFinite(n)&&n>0)tokens+=Math.ceil(n);return check()},check,
+  snapshot:()=>({steps,tokens,elapsedMs:elapsed(),maxSteps,maxMs,maxTokens})}
+}
+export function createProgressGuard({maxSame=2}={}){
+ maxSame=Math.max(1,limit(maxSame,2))
+ let last='',count=0
+ const successes=new Map()
+ return {note(name,args,ok,code){
+  let key
+  try{key=stable([name,args])}catch{return 'no_progress'}
+  if(ok){last='';count=0;const n=(successes.get(key)||0)+1;successes.set(key,n);return n>=3?'no_progress':''}
+  key=stable([key,code??''])
+  count=key===last?count+1:1;last=key
+  return count>=maxSame?'no_progress':''
+ }}
+}
+export function classifyRunError(e){
+ try{
+  const text=[e?.name,e?.code,e?.message].filter(v=>typeof v==='string').join(' ').toLowerCase(),status=Number(e?.httpStatus??e?.status)
+  if(/aborterror|abort_err|cancel(?:ed|led)?|取消/.test(text))return 'canceled'
+  if(/timeouterror|etimedout|timeout|timed out|超时/.test(text)||status===408||status===504)return 'timeout'
+  if(/quota|insufficient_quota|billing|credit|余额|额度/.test(text)||status===402)return 'quota'
+  if(status===401||/authentication|\bauth(?:[_ -]?error)?\b|unauthori[sz]ed|invalid[_ -]?(?:api[_ -]?)?key|凭据|密钥/.test(text))return 'auth'
+  if(status===429||/rate[_ -]?limit|too many requests/.test(text))return 'rate_limit'
+  if(/policy|content[_ -]?filter|moderation|safety|策略/.test(text))return 'policy'
+  if(status===403)return 'auth'
+  if([404,405,501].includes(status)||/unsupported|not supported|不支持/.test(text))return 'unsupported'
+  if(/syntaxerror|invalid[_ -]?response|invalid json|parse|malformed|空回复|没有返回文本|无法解析/.test(text))return 'invalid_response'
+  if(/network|fetch failed|econn|enetunreach|ehostunreach|enotfound|eai_again|连接|网络/.test(text))return 'network'
+ }catch{}
+ return 'unknown'
+}
+export function trimToolText(text,max=12000){
+ const chars=Array.from(String(text??'')),total=chars.length,mark='[truncated]'
+ max=limit(max,12000)
+ if(total<=max)return {text:chars.join(''),truncated:false,total}
+ // The explicit marker is the minimum output even when max is smaller than it.
+ return {text:chars.slice(0,Math.max(0,max-mark.length)).join('')+mark,truncated:true,total}
+}
