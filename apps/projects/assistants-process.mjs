@@ -3,6 +3,8 @@ import {accessSync, constants, existsSync, readdirSync, statSync, readFileSync, 
 import {delimiter, dirname, extname, isAbsolute, join, resolve} from 'node:path'
 import {homedir} from 'node:os'
 import {safeError} from './cast-output.mjs'
+import {classify} from './classify.mjs'
+import {readAccess} from './access.mjs'
 
 export const win = process.platform === 'win32'
 export const AUTH_RE = /login|sign.?in|authenticat|unauthori[sz]ed|api.?key|not logged in|\u767b\u5f55/i
@@ -172,8 +174,11 @@ export function extractJsonObject(text) {
   }
   return result
 }
-export async function callCli({member, cwd, prompt, env, timeoutMs, signal, scratch}) {
+export async function callCli({member, cwd, prompt, env, timeoutMs, signal, scratch, quotaClock=Date.now, strict=false}) {
   const {kind, model = '', effort = '', firm = false} = member
+  // Dispatched work never starts an adapter without a verified read-only mode.
+  if (strict && readAccess(kind) !== 'enforced') throw Error('该助手没有已验证的只读模式，不能派发')
+  const codexSandbox = strict ? 'read-only' : 'workspace-write'
   const cmd = resolveCommand(member.cmd, env)
   const batch = win && /\.(cmd|bat)$/i.test(cmd[0])
   const tomlString = value => batch && !value.includes("'") ? "'" + value + "'" : JSON.stringify(value)
@@ -186,7 +191,7 @@ export async function callCli({member, cwd, prompt, env, timeoutMs, signal, scra
   try {
     if (kind === 'codex') {
       answerFile = join(scratch, 'answer.txt')
-      args.push('exec', '--skip-git-repo-check', '-c', 'sandbox_mode=' + tomlString('workspace-write'))
+      args.push('exec', '--skip-git-repo-check', '-c', 'sandbox_mode=' + tomlString(codexSandbox))
       if (model) args.push('-c', 'model=' + tomlString(model))
       if (effort) args.push('-c', 'model_reasoning_effort=' + tomlString(effort))
       args.push('-o', answerFile, '-')
@@ -194,7 +199,8 @@ export async function callCli({member, cwd, prompt, env, timeoutMs, signal, scra
       args.push('-p', '--output-format', 'json')
       if (model) args.push('--model', model)
       if (effort) args.push('--effort', effort)
-      if (win) args.push('--permission-mode', 'bypassPermissions')
+      if (strict) args.push('--tools', 'Read,Glob,Grep', '--strict-mcp-config', '--permission-mode', 'manual')
+      else if (win) args.push('--permission-mode', 'bypassPermissions')
       else args.push('--permission-mode', 'acceptEdits', '--settings', JSON.stringify({sandbox: {enabled: true, autoAllowBashIfSandboxed: true}}))
     } else if (kind === 'qoder') {
       args.push('-p', '--output-format', 'json', '--no-session-persistence')
@@ -230,10 +236,11 @@ export async function callCli({member, cwd, prompt, env, timeoutMs, signal, scra
       const qoderResult = kind === 'qoder' && typeof data.result === 'string' && data.result.trim() ? data.result : ''
       const raw = String(qoderResult || result.stderr || data.error?.message || data.error || data.result || result.stdout || '助手未返回有效结果，请检查本机助手状态。')
       const detail = safeError(raw.slice(0, 2048) + (raw.length > 2048 ? '\n' + raw.slice(-2048) : ''))
-      throw Error((AUTH_RE.test(detail) ? '助手需要登录，请先在终端登录：' : '助手运行失败：') + detail)
+      throw Object.assign(Error((AUTH_RE.test(detail) ? '助手需要登录，请先在终端登录：' : '助手运行失败：') + detail),
+        {quotaResult:classify({text:raw,exitCode:result.code||1,now:quotaClock()})})
     }
     const problems = []
-    if (kind === 'codex') for (const [label, want] of [['sandbox', 'workspace-write'], ['model', model], ['reasoning effort', effort]]) {
+    if (kind === 'codex') for (const [label, want] of [['sandbox', codexSandbox], ['model', model], ['reasoning effort', effort]]) {
       const got = new RegExp('^' + label + ': (\\S+)', 'm').exec(result.stderr)?.[1]
       if (want && got !== want) problems.push('Unexpected ' + label)
     }

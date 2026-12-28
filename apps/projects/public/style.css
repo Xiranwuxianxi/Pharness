@@ -526,3 +526,91 @@ form.bot-memo{background:#fafbfd}
  .bot-item-form footer button,.bot-notify footer button{white-space:normal;max-width:100%}
  .bot-presets label{flex-basis:100%}
 }
+/* v0.22 M3：助手席位内联区、派发审批卡与 dispatch.* 时间线（全部内联，无新弹窗） */
+.bot-seats,.bot-dispatch{display:flex;flex-direction:column;gap:8px;min-width:0;padding:12px;border:1px solid var(--line);border-radius:12px;background:#fbfbff}
+.bot-dispatch{border-color:#f0e0b5;background:#fffdf7}
+.bot-seats h4,.bot-dispatch h4{display:flex;align-items:center;gap:6px;margin:0;font-size:13px}
+.bot-seats-hint,.bot-seats-pending,.bot-dispatch-hint{color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.bot-seat-list,.bot-dispatch-materials{display:grid;gap:8px;margin:0;padding:0;list-style:none;min-width:0}
+.bot-seat{display:flex;flex-direction:column;gap:4px;min-width:0;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:white;overflow-wrap:anywhere}
+.bot-seat-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.bot-seat-head strong{min-width:0;overflow-wrap:anywhere}
+.bot-seat-head button{margin-left:auto;white-space:normal;max-width:100%}
+.bot-seat-kind,.bot-seat-quota{display:inline-block;padding:1px 6px;border-radius:999px;font-size:11px;white-space:nowrap}
+.bot-seat-kind{background:#eef0f6;color:#4a5368}
+.bot-seat-quota.ok{background:#e3f6f2;color:#1d7a5c}
+.bot-seat-quota.warn{background:#fff5de;color:#8f6214}
+.bot-seat-quota.bad{background:#fde8e8;color:#a12b2b}
+.bot-seat-quota.muted{background:#e9ebf2;color:var(--muted)}
+.bot-seat-reset,.bot-seat-cooldown,.bot-seat-confidence{color:var(--muted);font-size:12px}
+.bot-seat-reason summary{color:var(--blue);font-size:12px;cursor:pointer}
+.bot-seat-reason code{display:block;margin-top:4px;padding:6px 8px;border-radius:8px;background:#f4f5fb;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}
+.bot-dispatch-card{display:flex;flex-direction:column;gap:6px;min-width:0;padding:10px 12px;border:1px solid #e8d9b0;border-radius:10px;background:white}
+.bot-dispatch-card.is-neutral{border-color:#d59b2f;box-shadow:inset 3px 0 0 #d59b2f}
+.bot-dispatch-card>header{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.bot-dispatch-card>header strong{min-width:0;overflow-wrap:anywhere}
+.bot-dispatch-tag{display:inline-block;padding:1px 6px;border-radius:6px;background:#fff5de;color:#7a5410;font-size:11px;font-weight:600;white-space:nowrap}
+.bot-dispatch-field{display:grid;grid-template-columns:minmax(72px,auto) minmax(0,1fr);gap:8px;min-width:0;font-size:13px}
+.bot-dispatch-field small{color:var(--muted);font-size:12px}
+.bot-dispatch-field span{min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}
+.bot-dispatch-field.neutral span{font-weight:600}
+.bot-dispatch-materials li{padding:4px 8px;border-radius:8px;background:#f6f7fb;font-size:12px;overflow-wrap:anywhere;word-break:break-word}
+.bot-dispatch-neutral{display:inline-block;padding:1px 7px;border-radius:999px;background:#ffe9b8;color:#7a4b00;font-size:11px;font-weight:700;white-space:nowrap}
+.bot-dispatch-hash code,.bot-dispatch-hash small{display:inline-block;max-width:100%;padding:1px 5px;border-radius:5px;background:#f3f4f8;font-size:11px;word-break:break-all;overflow-wrap:anywhere}
+.bot-dispatch-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.bot-dispatch-actions button,.bot-dispatch-deny button{padding:5px 10px;border:1px solid var(--line);font-size:12px;white-space:normal}
+.bot-dispatch-deny{display:flex;flex-direction:column;gap:6px;min-width:0}
+.bot-dispatch-deny label{display:flex;flex-direction:column;gap:4px;min-width:0;font-size:12px;color:#4a5368}
+.bot-dispatch-deny input{width:100%;max-width:100%;padding:7px 9px;border:1px solid #d8dce7;border-radius:8px;background:white}
+.bot-dispatch-deny footer{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0}
+.bot-dispatch-deny footer .danger{margin-right:auto}
+.bot-item-events .bot-event-dispatch{border-left:3px solid #c9cdf5;padding-left:8px}
+.bot-item-events .bot-event-dispatch[data-isolation=neutral]{border-left-color:#d59b2f;background:#fffaf0}
+.bot-item-events .bot-dispatch-ok{border-left-color:#8fd1bd}
+.bot-item-events .bot-dispatch-bad{border-left-color:#e3a9a1}
+.bot-item-events .bot-dispatch-warn{border-left-color:#e6c06a}
+.bot-dispatch-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:2px 0 0;min-width:0;font-size:12px;overflow-wrap:anywhere}
+.bot-dispatch-member,.bot-dispatch-scene,.bot-dispatch-iso,.bot-dispatch-reason{padding:1px 6px;border-radius:6px;background:#f3f4f8;color:#4a5368;max-width:100%;overflow-wrap:anywhere;word-break:break-word}
+@media(max-width:760px){
+ .bot-dispatch-field{grid-template-columns:1fr}
+ .bot-seat-head button,.bot-dispatch-actions button,.bot-dispatch-deny button{white-space:normal;max-width:100%}
+ .bot-seat-head button{margin-left:0}
+}
+.bot-dispatch-line{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0;min-width:0;font-size:12px;overflow-wrap:anywhere}
+.bot-dispatch-new>summary{cursor:pointer;font-size:12px;color:#4a5368}
+.bot-dispatch-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px;padding:10px;border:1px solid var(--line);border-radius:10px;background:#fbfbfe}
+.bot-dispatch-form>small,.bot-dispatch-form>footer{grid-column:1/-1}
+.bot-dispatch-form>small{color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.bot-dispatch-form label{display:flex;flex-direction:column;gap:4px;min-width:0;font-size:12px;color:#4a5368}
+.bot-dispatch-form select{width:100%;min-width:0;padding:7px 9px;border:1px solid #d8dce7;border-radius:8px;background:white}
+.bot-dispatch-form footer{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin:0}
+@media(max-width:760px){.bot-dispatch-form{grid-template-columns:1fr}}
+.bot-phase{margin:0;color:#4a5368;font-size:12px;overflow-wrap:anywhere}
+.bot-nav-worker{display:block;min-width:0;max-width:calc(100% - 24px);margin:2px 0 2px 24px;padding:4px 8px;text-align:left;font-size:12px;white-space:normal;overflow-wrap:anywhere}
+.bot-workers-count{color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.bot-crew{display:grid;gap:6px;min-width:0;padding:10px;border:1px solid var(--line);border-radius:10px;background:#fbfbfe;font-size:12px;overflow-wrap:anywhere}
+.bot-crew header,.bot-crew-actions,.bot-crew-answer footer{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.bot-crew p{margin:0;white-space:pre-wrap}
+.bot-crew-workers{display:grid;gap:10px;margin:0;padding-left:22px;min-width:0}
+.bot-crew-worker{min-width:0;padding:6px;border-left:2px solid var(--line)}
+.bot-crew-worker>p,.bot-crew-answer{margin-top:5px}
+.bot-crew-answer label{display:flex;flex-direction:column;gap:4px;min-width:0}
+.bot-crew-answer textarea{box-sizing:border-box;width:100%;min-width:0;padding:7px;border:1px solid var(--line);border-radius:8px;resize:vertical}
+.bot-crew-answer footer{justify-content:flex-end;margin-top:5px}
+.bot-crew button{max-width:100%;white-space:normal}
+.bot-crew-raw{min-width:0;font-size:12px;overflow-wrap:anywhere}
+.bot-crew-raw pre{max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere}
+@media(max-width:760px){.bot-crew{padding:8px}.bot-crew-workers{padding-left:16px}.bot-crew-answer button{width:100%}}
+/* 早期全局 section / article 规则（看板列高、聊天气泡）不适用于 Bot 单页。 */
+.bot-page section{min-height:0;margin:0}
+.bot-page>*,.bot-page .bot-panel>*{flex-shrink:0}
+.bot-page .bot-panel{display:flex;flex-direction:column;gap:12px;min-width:0;padding:0;background:none}
+.bot-page .bot-panel article:not(.msg){width:auto;max-width:none;min-width:0;margin:0}
+.bot-page .bot-panel article:not(.msg) p{margin:0;padding:0;border-radius:0;background:none}
+.bot-page .bot-panel section>header{margin:0}
+.bot-crew-worker{padding:4px 10px}
+.bot-crew-worker header strong{font-size:13px}
+.bot-crew-worker header code{color:var(--muted);font-size:11px}
+.bot-crew-worker header span,.bot-crew>header span{padding:1px 7px;border-radius:999px;background:#eceef6;color:#4a5368;font-size:11px;font-weight:600}
+.bot-page .bot-crew-summary{padding:10px 12px!important;border-radius:8px!important;background:#f3f4fb!important;font-size:13px}
+.bot-page .bot-crew-review,.bot-page .bot-crew-question{color:#7a5410}

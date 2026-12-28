@@ -31,10 +31,12 @@
     ],
     "resources": {
       "../apps/projects/store.mjs": "apps/projects/store.mjs",
-    "../apps/projects/context.mjs": "apps/projects/context.mjs",
+      "../apps/projects/context.mjs": "apps/projects/context.mjs",
       "../apps/projects/backup.mjs": "apps/projects/backup.mjs",
       "../apps/projects/schedule.mjs": "apps/projects/schedule.mjs",
       "../apps/projects/cast.mjs": "apps/projects/cast.mjs",
+      "../apps/projects/classify.mjs": "apps/projects/classify.mjs",
+      "../apps/projects/quota.mjs": "apps/projects/quota.mjs",
       "../apps/projects/assistants-process.mjs": "apps/projects/assistants-process.mjs",
       "../apps/projects/assistants-acp.mjs": "apps/projects/assistants-acp.mjs",
       "../apps/projects/assistants-http.mjs": "apps/projects/assistants-http.mjs",
@@ -59,7 +61,12 @@
       "../apps/projects/desktop.mjs": "apps/projects/desktop.mjs",
       "../apps/projects/desktop-mcp.mjs": "apps/projects/desktop-mcp.mjs",
       "../apps/projects/desktop/": "apps/projects/desktop/",
-      "../apps/projects/updater.mjs": "apps/projects/updater.mjs"
+      "../apps/projects/updater.mjs": "apps/projects/updater.mjs",
+      "../apps/projects/dispatch.mjs": "apps/projects/dispatch.mjs",
+      "../apps/projects/crew.mjs": "apps/projects/crew.mjs",
+      "../apps/projects/access.mjs": "apps/projects/access.mjs",
+      "../apps/projects/neutral.mjs": "apps/projects/neutral.mjs",
+      "../apps/projects/route.mjs": "apps/projects/route.mjs"
     }
   }
 }

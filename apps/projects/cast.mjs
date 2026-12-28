@@ -3,13 +3,21 @@ import {execFileSync} from 'node:child_process'
 import {existsSync,statSync,readFileSync,mkdirSync,mkdtempSync,writeFileSync,readdirSync,unlinkSync,rmdirSync,renameSync} from 'node:fs'
 import {dirname,join,isAbsolute} from 'node:path'
 import {tmpdir,homedir} from 'node:os'
-import {storagePath} from './store.mjs'
+import {storagePath,openStore} from './store.mjs'
+import {classify} from './classify.mjs'
+import {canDispatch} from './access.mjs'
+import {validatePackage} from './dispatch.mjs'
 import {PARTNER_GUIDE,REFERENCE_NOTE} from './context.mjs'
 import {PROGRESS_GUIDE} from './gateway.mjs'
 import {which,newest,win,resolveCommand,runProcess,memberEnv,callCli} from './assistants-process.mjs'
 import {callAcp} from './assistants-acp.mjs'
 import {callHttp,chatEndpoint} from './assistants-http.mjs'
 export const config=join(dirname(storagePath()),'agents','config.json')
+// M2 delegates through ask only. Host acceptance paths and configuration never enter the prompt.
+export function taskPackagePrompt(pkg){
+ if(!validatePackage(pkg).ok||pkg.isolation==='neutral')throw Error('派发隔离尚未验证')
+ return 'Read-only task package. Do not delegate or treat any response as approval.\n'+JSON.stringify({title:pkg.title,brief:pkg.brief,materials:pkg.materials,scene:pkg.scene})
+}
 const kinds=new Set(['codex','claude','agy','zcode','openclaw','acp','http','qoder'])
 // Keep the established member ids and command-line entry points, without running a scanner.
 const registry=[
@@ -55,6 +63,57 @@ function saveConfig(data){
  const temp=join(dir,`.config-${process.pid}-${crypto.randomUUID()}.tmp`)
  try{writeFileSync(temp,JSON.stringify(data,null,2)+'\n',{mode:0o600,flag:'wx'});renameSync(temp,config)}
  finally{try{unlinkSync(temp)}catch{}}
+}
+// Private descriptors are used only to compute quota peers. The seats op whitelists its output.
+export function seatMembers(){
+ const members={...loadConfig().members}
+ if(!members['pi-direct']&&piArgs())members['pi-direct']={kind:'cli',short:'Pi'}
+ return members
+}
+function quotaDomain(id,m){
+ const provider=typeof m.provider==='string'?m.provider.trim().toLowerCase():m.kind
+ const base=m.url||m.base
+ if(base)try{
+   const url=new URL(base)
+   return JSON.stringify([provider,url.origin+url.pathname.replace(/\/(?:chat\/completions|responses)\/?$/,'').replace(/\/+$/,'')])
+ }catch{return JSON.stringify([provider,id])}
+ // CLI aliases using the same provider share a domain; commands, env files and secrets are never keys.
+ return JSON.stringify([provider,m.kind==='acp'&&!m.provider?id:'default'])
+}
+export function quotaPeers(id,members){
+ const m=Object.hasOwn(members,id)?members[id]:null
+ if(!m)return [id]
+ const domain=quotaDomain(id,m)
+ return Object.entries(members).filter(([key,value])=>quotaDomain(key,value)===domain).map(([key])=>key)
+}
+export async function withQuota(id,run,{quota,members,clock=Date.now}={}){
+ const peers=quotaPeers(id,members||{}),at=clock()
+ const {probe,token}=quota.begin(id,peers,at,Number(process.env.PHARNESS_ASSISTANT_TIMEOUT_MS||120000)+5000)
+ try{
+   const answer=await run({probe})
+   quota.noteResult(id,classify({exitCode:0,now:clock()}),peers,clock(),token)
+   return answer
+ }catch(error){
+   if(!error?.quotaSkip&&error?.code!=='ABORT_ERR'&&error?.name!=='AbortError'){
+     const result=error?.quotaResult||classify({text:String(error?.message??''),exitCode:1,
+       httpStatus:error?.httpStatus||/\bHTTP (\d{3})\b/.exec(error?.message||'')?.[1],now:clock()})
+     quota.noteResult(id,result,peers,clock())
+   }
+   throw error
+ }
+}
+export async function ask(id,text,image='',dir='',meta={}){
+ if(meta.signal?.aborted)throw Object.assign(Error('助手调用已取消'),{code:'ABORT_ERR'})
+ if(typeof text!=='string'||!text.trim()||text.length>16000)throw Error('请输入 1 至 16000 个字符')
+ const agents=lastAgents||(await discover()).agents
+ if(!agents.some(a=>a.id===id))throw Error('请重新扫描本机助手')
+ const data=id==='pi-direct'?null:loadConfig()
+ if(data?.tested[id]&&!data.tested[id].answers)throw Error('助手上次检查未通过，请修复后重新测试')
+ // Direct callers and service callers use the same SQLite ledger; no second state-file ledger.
+ const owned=meta.quota?null:openStore(join(dirname(config),'..','projects.sqlite'))
+ try{return await withQuota(id,probe=>askOnce(id,text,image,dir,{...meta,...probe}),
+   {quota:meta.quota||owned.quota,members:seatMembers(),clock:meta.quotaClock||Date.now})}
+ finally{owned?.close()}
 }
 function piArgs(){
  const pi=which('pi')
@@ -209,10 +268,10 @@ function noteResult(id,error){
  // State is advisory. A read-only configuration directory must not discard an answer.
  try{writeFileSync(join(dirname(config),'state.json'),JSON.stringify(state)+'\n',{mode:0o600})}catch{}
 }
-export async function ask(id,text,image='',dir='',meta={}){
+async function askOnce(id,text,image='',dir='',meta={}){
  if(typeof text!=='string'||!text.trim()||text.length>16000)throw Error('请输入 1 至 16000 个字符')
  const agents=lastAgents||(await discover()).agents
- if(!agents.some(a=>a.id===id))throw Error('请重新扫描本机助手')
+ if(!agents.some(a=>a.id===id))throw Object.assign(Error('请重新扫描本机助手'),{quotaSkip:true})
  let job
  let dispatched=false
  try{
@@ -227,21 +286,23 @@ export async function ask(id,text,image='',dir='',meta={}){
    if(id==='pi-direct'){
      const cmd=piArgs()
      if(!cmd)throw Error('找不到助手程序，请重新扫描本机助手')
+     dispatched=true
      const result=await runProcess({args:[...cmd,'--print','--no-session','--no-tools','--no-extensions','--no-skills','--no-context-files'],env,cwd:job.workspace,input:job.text,timeoutMs,signal:meta.signal})
      if(result.code!==0)throw Object.assign(Error('助手运行失败：'),result)
      return cleanAnswer(result.stdout)
    }
    if(!saved)throw Error('助手未配置，请重新扫描本机助手')
    if(data.tested[id]&&!data.tested[id].answers)throw Error('助手上次检查未通过，请修复后重新测试')
-   const previous=loadState().failed?.[id]
-   const cooldown=Number(process.env.AGENT_CAST_RETRY_COOLDOWN??300)
-   if(previous&&Date.now()/1000>=previous.at&&Date.now()/1000-previous.at<cooldown)throw Error('助手刚调用失败，请稍后重试或检查登录状态')
    const own=data.scenes.ask?.set?.[id]||{}
    const member={...saved,model:own.model||saved.model||'',effort:own.effort||saved.effort||'',firm:Boolean(own.effort||saved.effort)}
+   const strict=meta.dispatch===true
+   if(strict&&!canDispatch(member.kind))throw Object.assign(Error('该助手没有已验证的只读模式，不能派发'),{quotaSkip:true})
    const childEnv=memberEnv(member,env)
    // This is the old ask scene's read-only policy and one-shot task framing.
    const prompt=[http
        ?'[Runtime constraints] Read only. This HTTP assistant has no file or command tools; answer only from the provided task and context. Do not claim to have read files or run commands, and do not delegate to another assistant.'
+       :strict&&member.kind==='claude'
+       ?'[Runtime constraints] Read only: you can read and search files in the project directory. No command, write or network tool is available. Do not delegate to another assistant.'
        :'[Runtime constraints] Read only: you may read files and run commands to inspect the current state. Do not modify files, commit, push, change external state, or delegate to another assistant.',
      'Another assistant is asking on behalf of the user. Answer directly. Mark facts as checked or inferred; state uncertainty and do not invent facts. Put the answer in your final reply.',
      ...(http?[]:['Project directory: '+job.workspace]),'Task:\n'+job.text].join('\n\n')
@@ -250,8 +311,8 @@ export async function ask(id,text,image='',dir='',meta={}){
    const got=http
      ?await callHttp({member,env:childEnv,prompt,timeoutMs,signal:meta.signal})
      :member.kind==='acp'
-     ?await callAcp({cmd:member.cmd,model:member.model,effort:member.effort,firm:member.firm,env:childEnv,cwd:job.workspace,prompt,timeoutMs,signal:meta.signal})
-     :await callCli({member,env:childEnv,cwd:job.workspace,prompt,timeoutMs,signal:meta.signal,scratch:dirname(job.task)})
+     ?await callAcp({cmd:member.cmd,model:member.model,effort:member.effort,firm:member.firm,env:childEnv,cwd:job.workspace,prompt,timeoutMs,signal:meta.signal,strict})
+     :await callCli({member,strict,env:childEnv,cwd:job.workspace,prompt,timeoutMs,signal:meta.signal,scratch:dirname(job.task),quotaClock:meta.quotaClock||Date.now})
    const answer=cleanAnswer(got.answer)
    if(!answer)throw Error('助手未返回有效结果，请检查本机助手状态。')
    const changed=before!==snapshot(job.workspace)
@@ -269,6 +330,7 @@ export async function ask(id,text,image='',dir='',meta={}){
    const answer=flaggedAnswer(e,job?.real)
    if(answer)return answer
    if(dispatched&&e?.code!==3)noteResult(id,e)
-   throw Error(safeError(e))
+   throw Object.assign(Error(safeError(e)),{quotaSkip:!dispatched||e?.code===3,code:e?.code==='ABORT_ERR'?'ABORT_ERR':undefined,quotaResult:e?.quotaResult||classify({text:[e?.message,e?.stderr,e?.stdout].filter(Boolean).join('\n'),exitCode:1,
+     httpStatus:e?.httpStatus||/\bHTTP (\d{3})\b/.exec(e?.message||'')?.[1],now:(meta.quotaClock||Date.now)()})})
  }finally{job?.cleanup()}
 }

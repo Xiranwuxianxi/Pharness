@@ -30,18 +30,21 @@ test('The browser server keeps its pages, headers and request checks',async t=>{
    assert.equal(page.headers['x-content-type-options'],'nosniff')
    assert.deepEqual(page.body,readFileSync(new URL('./public/'+name,import.meta.url)))
  }
- for(const path of ['/index.html','/../server.mjs','/constructor','/app.js?x=1','/avatars/bot-7.svg','/avatars/../server.mjs'])assert.equal((await send('GET',path)).status,403,path)
+ for(const path of ['/index.html','/../server.mjs','/constructor','/app.js?x=1','/avatars/bot-7.svg','/avatars/../server.mjs','/classify.mjs','/quota.mjs','/dispatch.mjs','/neutral.mjs','/route.mjs'])assert.equal((await send('GET',path)).status,403,path)
  assert.equal((await send('GET','/',{host:'example.org'})).status,403)
  const good={origin,host,'content-type':'application/json'},state='{"op":"state"}'
  assert.ok(JSON.parse((await send('POST','/api',good,state)).body).result.projects.length)
  for(const bad of [{origin:'http://example.org'},{'content-type':'text/plain'},{host:'example.org'}])
    assert.equal((await send('POST','/api',{...good,...bad},state)).status,403)
- for(const op of ['ask','kbSuggest','kbPoll','modelInfo','modelConnect'])
+ for(const op of ['ask','kbSuggest','kbPoll','modelInfo','modelConnect','quotaRetry','dispatchApprove','dispatchDeny','dispatchResume','dispatchRun','crewPlan','crewApprove','crewStop','crewRetry','crewAccept','crewAnswer'])
    assert.equal(JSON.parse((await send('POST','/api',good,JSON.stringify({op}))).body).error,'调用本机助手请使用桌面版')
  // Bot 2.0：会运行 Bot、读写目录或修改 Bot 的命令在浏览器版一律拒绝；只读命令保留。
  for(const op of ['botCreate','botUpdate','botDelete','botPause','botScheduleAdd','botScheduleUpdate','botScheduleRemove','botRunNow','botTask','botRetry','botRunReview','botMemoryAppend','botMemoryHistory','botMemoryRestore','botCheckNow','botProposalStart','botProposalDismiss','botTick'])
    assert.equal(JSON.parse((await send('POST','/api',good,JSON.stringify({op,bot:1,id:1,run:1,brief:'x',text:'x',name:'x',at:1,schedule:1}))).body).error,'调用本机助手请使用桌面版',op)
  const botState=JSON.parse((await send('POST','/api',good,'{"op":"botState"}')).body)
+ const seats=JSON.parse((await send('POST','/api',good,'{"op":"seats"}')).body)
+ assert.ok(Array.isArray(seats.result.members))
+ for(const m of seats.result.members)assert.deepEqual(Object.keys(m).sort(),['access','id','kind','label','quota'])
  assert.deepEqual(botState.result.bots,[])
  assert.ok(Number.isSafeInteger(botState.result.version))
  assert.deepEqual(JSON.parse((await send('POST','/api',good,'{"op":"botState"}')).body),botState)
@@ -51,7 +54,7 @@ test('The browser server keeps its pages, headers and request checks',async t=>{
  // 拦截依赖显式清单，不是前缀匹配。
  for(const op of ['botItemCreate','botItemUpdate','botItemRun','botItemAnswer','botItemAccept','botItemClose','botItemReopen','botItemPause','botRulesUpdate','botLessonAccept','botLessonDismiss','botWatch','botWatchDismiss','botNotifySave','botNotifyRemove','botNotifyTest','botNotifySend','botTemplatesUpdate'])
    assert.equal(JSON.parse((await send('POST','/api',good,JSON.stringify({op,bot:1,id:1}))).body).error,'调用本机助手请使用桌面版',op)
- for(const op of ['botItems','botItem','botDetail','botEvents','botItemCreateX','botWatchExtra','botNotifySaveX','botTemplatesUpdateX','botReport'])
+ for(const op of ['botItems','botItem','botDetail','botEvents','dispatch','dispatchRunExtra','botItemCreateX','botWatchExtra','botNotifySaveX','botTemplatesUpdateX','botReport'])
    assert.notEqual(JSON.parse((await send('POST','/api',good,JSON.stringify({op,bot:1,id:1}))).body).error,'调用本机助手请使用桌面版',op)
  assert.notEqual(JSON.parse((await send('POST','/api',good,'{"op":"botStateExtra"}')).body).error,'调用本机助手请使用桌面版')
 })

@@ -3,10 +3,53 @@ import { mkdirSync,realpathSync,statSync,writeFileSync,readFileSync,rmSync,chmod
 import { join,isAbsolute,basename,dirname } from 'node:path'
 import { homedir } from 'node:os'
 import { spawn,execFileSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { randomUUID,createHash } from 'node:crypto'
 import { assembleContext,contextStatus,normalizeSummary,botLimits,DEFAULT_BUDGET,DEFAULT_MAX_MESSAGES } from './context.mjs'
 import { BACKUP_TABLES,remapNotifyDedupe } from './backup.mjs'
 import { WRITE_FILTER } from './memory.mjs'
+import {QUOTA_COOLDOWN_MS,QUOTA_REASONS,quotaReason} from './classify.mjs'
+import {validatePackage} from './dispatch.mjs'
+import {crewColumn,importCrew} from './crew.mjs'
+
+const dispatchStates=new Set(['planned','approved','dispatched','collecting','verified','needs_you','done','canceled'])
+function canonicalDispatch(value){
+ if(Array.isArray(value))return value.map(canonicalDispatch)
+ if(value&&typeof value==='object')return Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonicalDispatch(value[k])]))
+ return value
+}
+export function dispatchHash(d){
+ const {package:pkg,seat,scene,isolation,depth,root}=d
+ return createHash('sha256').update(JSON.stringify(canonicalDispatch({package:pkg,seat,scene,isolation,depth,root}))).digest('hex')
+}
+function dispatchColumn(value){
+ if(value==null)return null
+ let d=typeof value==='string'?JSON.parse(value):structuredClone(value)
+ if(!d||typeof d!=='object'||Array.isArray(d)||Object.keys(d).some(k=>!['package','seat','scene','isolation','state','depth','attempt','root','packageHash'].includes(k))||
+   !validatePackage(d.package).ok||!quotaMember(d.seat)||!dispatchStates.has(d.state)||
+   d.scene!==d.package.scene||d.isolation!==d.package.isolation||d.depth!==d.package.depth||d.root!==d.package.root||
+   !Number.isSafeInteger(d.attempt)||d.attempt<0||d.packageHash!==dispatchHash(d))throw Error('派发任务包无效')
+ const text=JSON.stringify(d)
+ if(Buffer.byteLength(text,'utf8')>8192)throw Error('派发任务包过大')
+ return text
+}
+
+const quotaKinds=new Set(['quota','credits','rate_limit','auth','network','unknown'])
+const quotaMember=id=>typeof id==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/.test(id)
+const quotaTime=value=>Number.isSafeInteger(value)&&value>=0?value:null
+function quotaEntry(row={}){
+ const kind=quotaKinds.has(row?.kind)?row.kind:'unknown'
+ const confidence=['explicit','inferred','none'].includes(row?.confidence)?row.confidence:'none'
+ return {kind,exhausted:['quota','credits'].includes(kind)&&confidence==='explicit'&&row?.exhausted===true,
+   resetAt:quotaTime(row?.resetAt),confidence,reason:quotaReason(row?.reason),updated:quotaTime(row?.updated)??0,cooldownUntil:quotaTime(row?.cooldownUntil)}
+}
+function quotaLedger(raw){
+ if(raw==null)return {}
+ if(typeof raw!=='string'||Buffer.byteLength(raw)>65536)throw Error('额度账本格式无效或超过上限')
+ let value
+ try{value=JSON.parse(raw)}catch{throw Error('额度账本格式无效或超过上限')}
+ if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length>64||Object.keys(value).some(id=>!quotaMember(id)))throw Error('额度账本格式无效或超过上限')
+ return Object.fromEntries(Object.entries(value).map(([id,row])=>[id,quotaEntry(row)]))
+}
 
 export function storagePath(){
  const base=process.platform==='win32'?process.env.LOCALAPPDATA||join(homedir(),'AppData','Local')
@@ -228,6 +271,8 @@ export function openStore(file,initial,options={}){
    db.exec('ALTER TABLE pending_jobs ADD COLUMN owner_start INTEGER')
   if(!db.prepare('PRAGMA table_info(prefs)').all().some(x=>x.name==='lang'))
    db.exec('ALTER TABLE prefs ADD COLUMN lang TEXT')
+  if(!db.prepare('PRAGMA table_info(prefs)').all().some(x=>x.name==='quota_ledger'))
+   db.exec('ALTER TABLE prefs ADD COLUMN quota_ledger TEXT')
   if(!db.prepare('PRAGMA table_info(prefs)').all().some(x=>x.name==='context_budget'))
    db.exec('ALTER TABLE prefs ADD COLUMN context_budget INTEGER')
   if(!db.prepare('PRAGMA table_info(prefs)').all().some(x=>x.name==='context_budget_unit'))
@@ -250,6 +295,10 @@ export function openStore(file,initial,options={}){
     if(!db.prepare('PRAGMA table_info('+table+')').all().some(x=>x.name===column))db.exec('ALTER TABLE '+table+' ADD COLUMN '+column+' '+type)
    // 新表也放在同一事务内，失败时与补列一起回滚；IF NOT EXISTS 保证重复启动安全。
    db.exec(itemTables)
+   if(!db.prepare('PRAGMA table_info(bot_items)').all().some(x=>x.name==='dispatch'))
+    db.exec('ALTER TABLE bot_items ADD COLUMN dispatch TEXT')
+   if(!db.prepare('PRAGMA table_info(bot_items)').all().some(x=>x.name==='crew'))
+    db.exec('ALTER TABLE bot_items ADD COLUMN crew TEXT')
    db.exec('COMMIT')
  }catch(e){db.exec('ROLLBACK');db.close();throw e}
  // 模型目录只新增表，自身不改变 user_version。
@@ -284,6 +333,69 @@ export function openStore(file,initial,options={}){
    run('INSERT INTO prefs(id) VALUES(1) ON CONFLICT(id) DO NOTHING')
    const keys=Object.keys(patch)
    run('UPDATE prefs SET '+keys.map(k=>k+'=?').join(',')+' WHERE id=1',...Object.values(patch))
+ }
+ const readQuota=()=>quotaLedger(one('SELECT quota_ledger FROM prefs WHERE id=1')?.quota_ledger)
+ function saveQuota(ledger){
+   const text=JSON.stringify(ledger)
+   if(Object.keys(ledger).length>64||Buffer.byteLength(text)>65536)throw Error('额度账本格式无效或超过上限')
+   prefsSet({quota_ledger:text})
+ }
+ function quotaIds(member,peers=[]){
+   if(!quotaMember(member)||!Array.isArray(peers)||peers.some(id=>!quotaMember(id)))throw Error('席位不存在')
+   const ids=[...new Set([member,...peers])]
+   if(ids.length>64)throw Error('额度账本格式无效或超过上限')
+   return ids
+ }
+ function quotaSnapshot(ledger,ids,at){
+   // Combine domain constraints, including records made before another seat was added.
+   const entries=ids.map(id=>Object.hasOwn(ledger,id)?ledger[id]:null).filter(Boolean)
+   const manual=entries.find(q=>q.exhausted&&q.resetAt===null)
+   const blocked=entries.filter(q=>q.exhausted).sort((a,b)=>(b.resetAt??0)-(a.resetAt??0))[0]
+   const latest=entries.slice().sort((a,b)=>b.updated-a.updated)[0]
+   const q={...quotaEntry(manual||blocked||latest)}
+   q.cooldownUntil=entries.reduce((max,q)=>q.cooldownUntil!==null?Math.max(max??0,q.cooldownUntil):max,null)
+   q.available=!manual&&!(q.exhausted&&q.resetAt>at)&&!(q.cooldownUntil>at)
+   q.probe=q.available&&entries.some(q=>q.exhausted||q.cooldownUntil!==null||q.reason)
+   return q
+ }
+ const quotaToken=(ledger,ids)=>JSON.stringify(ids.map(id=>Object.hasOwn(ledger,id)?ledger[id]:null))
+ const quota={
+   ledger:()=>readQuota(),
+   status(member,peers=[],at=Date.now()){return quotaSnapshot(readQuota(),quotaIds(member,peers),at)},
+   begin(member,peers=[],at=Date.now(),leaseMs=125000){
+     return transact(()=>{
+       const ledger=readQuota(),ids=quotaIds(member,peers),q=quotaSnapshot(ledger,ids,at)
+       if(new Set([...Object.keys(ledger),...ids]).size>64)throw Error('额度账本格式无效或超过上限')
+       if(!q.available)throw Error(q.exhausted&&q.resetAt===null?'席位额度待核，请重试此席位后探测':'席位正在冷却，请稍后重试')
+       if(q.probe){
+         const lease=Number.isFinite(leaseMs)?Math.min(2147488647,Math.max(125000,leaseMs)):125000
+         for(const id of ids)Object.defineProperty(ledger,id,{value:quotaEntry({...q,updated:at,cooldownUntil:at+lease}),enumerable:true,writable:true,configurable:true})
+         saveQuota(ledger)
+       }
+       return Object.defineProperty({probe:q.probe},'token',{value:quotaToken(ledger,ids)})
+     })
+   },
+   noteResult(member,result,peers=[],at=Date.now(),expected){
+     return transact(()=>{
+       const ledger=readQuota(),ids=quotaIds(member,peers),entry=quotaEntry({...result,updated:at})
+       const success=entry.kind==='unknown'&&!entry.reason&&!entry.exhausted
+       // An older in-flight answer cannot clear a newer failure or manual retry.
+       if(success&&expected!==undefined&&quotaToken(ledger,ids)!==expected)return quotaSnapshot(ledger,ids,at)
+       entry.cooldownUntil=success?null:entry.exhausted?entry.resetAt:
+         at+Math.min(QUOTA_COOLDOWN_MS,Math.max(1000,(entry.resetAt??at+QUOTA_COOLDOWN_MS)-at))
+       for(const id of ids)Object.defineProperty(ledger,id,{value:{...entry},enumerable:true,writable:true,configurable:true})
+       saveQuota(ledger)
+       return quotaSnapshot(ledger,ids,at)
+     })
+   },
+   retry(member,peers=[],at=Date.now()){
+     return transact(()=>{
+       const ledger=readQuota(),ids=quotaIds(member,peers)
+       for(const id of ids)Object.defineProperty(ledger,id,{value:quotaEntry({reason:QUOTA_REASONS.manual,updated:at}),enumerable:true,writable:true,configurable:true})
+       saveQuota(ledger)
+       return quotaSnapshot(ledger,ids,at)
+     })
+   }
  }
  // 上下文预算与条数：存入 prefs，可空；缺失或非法时回到默认值。
  function contextLimits(){
@@ -338,6 +450,7 @@ export function openStore(file,initial,options={}){
    return {scope:owner?'project':'standalone',dir,mode,decision}
  }
  function transact(fn){
+   if(db.isTransaction)return fn()
    db.exec('BEGIN IMMEDIATE')
    try{const result=fn();db.exec('COMMIT');return result}catch(e){db.exec('ROLLBACK');throw e}
  }
@@ -439,20 +552,26 @@ export function openStore(file,initial,options={}){
           if(!c||typeof c!=='object'||Array.isArray(c))return c
           const {baseline,last,...check}=c;return check
         }):[]
-        const working=row.status==='working'
+        const working=row.status==='working',hasDispatch=row.dispatch!=null
+        if(hasDispatch)dispatchColumn(row.dispatch)
         const id=insert('bot_items',{...row,bot,checks:JSON.stringify(portableChecks),
           project:mapped(maps.projects,row.project),
           task:mapped(maps.tasks,row.task),
           parent:null,
           run:working?null:mapped(maps.runs,row.run),
-          ...(working?{status:'planned',paused:1,chain:0,stall:0}:{})})
+          ...(working||hasDispatch?{status:'planned',paused:1,chain:0,stall:0,run:null,question:null,review:null}:{}),dispatch:null,crew:row.crew==null?null:importCrew(row.crew,Date.now())})
         maps.items.set(String(row.id),id)
       }
       // 父项可能在数组里排在子项之后，全部插入后再按映射补一次。
       for(const row of rows('bot_items')){
-        if(row.parent==null)continue
         const id=mapped(maps.items,row.id)
         if(id!=null)run('UPDATE bot_items SET parent=? WHERE id=?',mapped(maps.items,row.parent),id)
+        if(id!=null&&row.dispatch!=null){
+          const d=JSON.parse(dispatchColumn(row.dispatch)),root=mapped(maps.items,d.root)
+          if(root==null||one('SELECT bot FROM bot_items WHERE id=?',root)?.bot!==one('SELECT bot FROM bot_items WHERE id=?',id)?.bot)throw Error('派发任务包无效')
+          d.root=root;d.package.root=root;d.state='planned';d.attempt=0;d.package.attempt=1;d.packageHash=dispatchHash(d)
+          run('UPDATE bot_items SET dispatch=? WHERE id=?',dispatchColumn(d),id)
+        }
       }
       // bot_runs.item 在插入运行时还不知道新工作项编号，工作项导入完成后回填。
       for(const row of rows('bot_runs')){
@@ -464,7 +583,13 @@ export function openStore(file,initial,options={}){
       for(const row of rows('bot_events')){
         const bot=mapped(maps.chats,row.bot)
         if(bot==null){count('skipped','bot_events');continue}
-        insert('bot_events',{...row,bot,...(Object.hasOwn(row,'dedupe')?{dedupe:remapNotifyDedupe(row.dedupe,(kind,id)=>mapped(maps[kind],id))}:{}),item:mapped(maps.items,row.item),
+        let eventData=row.data
+        if(row.type?.startsWith('dispatch.')){
+          const payload=jsonValue(row.data,{})
+          const {flight,leaseUntil,released,...history}=payload
+          eventData=JSON.stringify({...history,...(payload.root!=null?{root:mapped(maps.items,payload.root)}:{})})
+        }
+        insert('bot_events',{...row,bot,data:eventData,...(Object.hasOwn(row,'dedupe')?{dedupe:remapNotifyDedupe(row.dedupe,(kind,id)=>mapped(maps[kind],id))}:{}),item:mapped(maps.items,row.item),
           channel:mapped(maps.channels,row.channel),run:mapped(maps.runs,row.run)},'INSERT OR IGNORE')
       }
       const existingConnections=new Map(tables.model_connections.map(r=>[r.base,r]))
@@ -493,7 +618,11 @@ export function openStore(file,initial,options={}){
      }
      if(empty){
        run('DELETE FROM prefs');run('DELETE FROM desktop_profile')
-       for(const row of rows('prefs'))insert('prefs',row)
+       for(const row of rows('prefs')){
+         const ledger=quotaLedger(row.quota_ledger)
+         for(const id of Object.keys(ledger))ledger[id]=quotaEntry({reason:QUOTA_REASONS.imported,updated:importedAt,cooldownUntil:importedAt+QUOTA_COOLDOWN_MS})
+         insert('prefs',{...row,quota_ledger:row.quota_ledger==null?null:JSON.stringify(ledger)})
+       }
      }else count('skipped','prefs',rows('prefs').length)
      for(const row of rows('desktop_profile'))insert('desktop_profile',row,empty?'INSERT':'INSERT OR IGNORE')
      for(const row of rows('kb_items'))insert('kb_items',row)
@@ -622,7 +751,7 @@ export function openStore(file,initial,options={}){
     return {...row,
       checks:Array.isArray(checks)?checks:[],
       budget:budget&&typeof budget==='object'&&!Array.isArray(budget)?budget:{},
-      review,question:jsonValue(row.question,null)}
+      review,question:jsonValue(row.question,null),dispatch:jsonValue(row.dispatch,null),crew:jsonValue(row.crew,null)}
   }
   function eventRow(row){
     return row?{...row,data:jsonValue(row.data,{})}:null
@@ -913,6 +1042,17 @@ export function openStore(file,initial,options={}){
         updated DESC,id DESC`,botId??null).map(itemRow)
     },
     item:id=>itemRow(one('SELECT * FROM bot_items WHERE id=?',id??null)),
+    dispatchAtomic:fn=>transact(fn),
+    dispatchPending:bot=>Number(one("SELECT count(*) AS n FROM bot_items WHERE bot=? AND status='needs_you' AND json_valid(dispatch) AND json_extract(dispatch,'$.state')='planned'",bot).n),
+    dispatchActive:at=>all(`SELECT id FROM bot_items WHERE json_valid(dispatch) AND json_extract(dispatch,'$.state') IN ('dispatched','collecting') AND paused=0 AND status NOT IN ('done','canceled')
+      UNION ALL SELECT s.item AS id FROM bot_events s WHERE s.type='dispatch.start' AND json_valid(s.data)
+      AND json_extract(s.data,'$.leaseUntil')>? AND json_extract(s.data,'$.flight') IS NOT NULL
+      AND NOT EXISTS(SELECT 1 FROM bot_events e WHERE e.type='dispatch.route' AND json_valid(e.data)
+        AND json_extract(e.data,'$.released')=1 AND json_extract(e.data,'$.flight')=json_extract(s.data,'$.flight'))`,at),
+    crewActive:()=>all("SELECT id FROM bot_items WHERE crew IS NOT NULL AND json_valid(crew) AND json_extract(crew,'$.state') IN ('planning','running','reporting')").map(r=>r.id),
+    dispatchUsed(root,since){
+      return Number(one("SELECT count(*) AS n FROM bot_events WHERE type IN ('dispatch.start','dispatch.route') AND created>=? AND json_valid(data) AND json_extract(data,'$.charge')=1 AND json_extract(data,'$.root')=?",since,root).n)
+    },
     createItem({bot,title,note='',done_means='',checks,budget,kind='task',parent=null,project=null,task=null,origin='user'}={}){
       if(!Number.isSafeInteger(bot))throw Error('Bot 不存在')
       bots.get(bot)
@@ -939,6 +1079,8 @@ export function openStore(file,initial,options={}){
       return transact(()=>{
         if(!itemRef(id,'工作项')||!one('SELECT 1 FROM bot_items WHERE id=?',id))throw Error('工作项不存在')
         const values={}
+        if(Object.hasOwn(patch,'dispatch'))values.dispatch=dispatchColumn(patch.dispatch)
+        if(Object.hasOwn(patch,'crew'))values.crew=crewColumn(patch.crew)
         if(Object.hasOwn(patch,'kind')){
           if(!['goal','task'].includes(patch.kind))throw Error('工作项类型无效')
           values.kind=patch.kind
@@ -1009,7 +1151,8 @@ export function openStore(file,initial,options={}){
         // Keep sent receipts for quotas and UTC-day dedupe even when ordinary events are noisy.
         run(`DELETE FROM bot_events WHERE bot=? AND id NOT IN
           (SELECT id FROM bot_events WHERE bot=? ORDER BY id DESC LIMIT 1000)
-          AND NOT(type='notify' AND CASE WHEN json_valid(data) THEN json_extract(data,'$.status')='sent' ELSE 0 END AND created>=?)`,bot,bot,created-31*86400000)
+          AND NOT(type='notify' AND CASE WHEN json_valid(data) THEN json_extract(data,'$.status')='sent' ELSE 0 END AND created>=?)
+          AND NOT(type IN ('dispatch.start','dispatch.route') AND CASE WHEN json_valid(data) THEN json_extract(data,'$.charge')=1 OR json_extract(data,'$.released')=1 ELSE 0 END AND created>=?)`,bot,bot,created-31*86400000,created-86400000)
         return eventRow(one('SELECT * FROM bot_events WHERE id=?',info.lastInsertRowid))
       })
     },
@@ -1073,8 +1216,18 @@ export function openStore(file,initial,options={}){
     },
     // 只恢复已退出进程遗留的运行：会话里仍有 pending 消息（可能属于其他活进程）或本进程启动后开始的运行都不动。
    recoverRuns(before,ended,error){
-     return Number(run(`UPDATE bot_runs SET status='failed',ended=?,error=? WHERE status='running' AND started<?
-       AND NOT EXISTS(SELECT 1 FROM messages WHERE chat=bot_runs.bot AND role='pending')`,ended,error,before).changes)
+     return transact(()=>{
+       const changed=Number(run(`UPDATE bot_runs SET status='failed',ended=?,error=? WHERE status='running' AND started<?
+         AND NOT EXISTS(SELECT 1 FROM messages WHERE chat=bot_runs.bot AND role='pending')
+         AND NOT EXISTS(SELECT 1 FROM bot_events e WHERE e.item=bot_runs.item AND e.type='dispatch.start'
+           AND json_valid(e.data) AND json_extract(e.data,'$.leaseUntil')>?)`,ended,error,before,ended).changes)
+       for(const row of all(`SELECT i.* FROM bot_items i JOIN bot_runs r ON r.id=i.run WHERE r.reason='dispatch' AND r.status='failed'
+         AND r.error=? AND json_valid(i.dispatch) AND json_extract(i.dispatch,'$.state') IN ('dispatched','collecting')`,error)){
+         const d=JSON.parse(row.dispatch);d.state='planned';d.attempt=0;d.package.attempt=1;d.packageHash=dispatchHash(d)
+         run("UPDATE bot_items SET dispatch=?,status='planned',paused=1,run=NULL,question=NULL,review=NULL WHERE id=?",dispatchColumn(d),row.id)
+       }
+       return changed
+     })
    },
    language:()=>one('SELECT lang FROM prefs WHERE id=1')?.lang==='zh'?'zh':'en'
  }
@@ -1350,7 +1503,7 @@ export function openStore(file,initial,options={}){
      default:throw Error('未知命令')
    }
  }
- return {models,bots,begin,finish,close,access,exportTables,backupRoots,importTables,dataVersion:currentVersion,record:(p,c,role,text)=>transact(()=>{chat(p,c);const now=Date.now();run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,role,text,now);run('UPDATE chats SET updated=? WHERE id=?',now,c)}),call:a=>a.op==='state'?call(a):transact(()=>call(a))}
+ return {models,bots,quota,begin,finish,close,access,exportTables,backupRoots,importTables,dataVersion:currentVersion,record:(p,c,role,text)=>transact(()=>{chat(p,c);const now=Date.now();run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,role,text,now);run('UPDATE chats SET updated=? WHERE id=?',now,c)}),call:a=>a.op==='state'?call(a):transact(()=>call(a))}
 }
 
 const unit=(v,name)=>{

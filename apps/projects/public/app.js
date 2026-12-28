@@ -185,6 +185,7 @@ async function refresh(p=state.current?.id,keep=false,chat){
  if(!activeKb&&section!=='knowledge')botUi.prefetch()
  // 进入 Bot 单页时任务列表随首次渲染拉取（轮询由 botUi.syncPoll 接管）。
  if(!activeKb&&state.thread?.kind==='bot'&&!botUi.tasksOf(state.thread.id))botUi.loadTasks(state.thread.id)
+ if(!activeKb&&state.thread?.kind==='bot'&&!botUi.itemsOf(state.thread.id))botUi.loadItems(state.thread.id)
  if(desktop&&!updateInitStarted&&!updateStopped){
   updateInitStarted=true
   if(document.visibilityState==='visible')loadUpdateStatus().then(syncUpdatePolling)
@@ -1135,6 +1136,8 @@ export function botAvatarSrc(b){
 function botAvatarHtml(b,cls='',size=24){
  return '<img class="bot-avatar'+(cls?' '+cls:'')+'" src="'+escape(botAvatarSrc(b))+'" alt="" width="'+size+'" height="'+size+'" decoding="async">'
 }
+const botWorkers=b=>Array.isArray(b?.workers)?b.workers:[]
+const botWorkersHtml=b=>botWorkers(b).length?'<small class="bot-workers-count">'+escape(t('bot.crew.working',{count:botWorkers(b).length}))+'</small>':''
 // 侧栏里直接列出的 Bot 列表：一行一个，点击打开该 Bot 的对话。
 export function botSidebarHtml(bots=[],activeId=null){
  if(!Array.isArray(bots)||!bots.length)return ''
@@ -1148,7 +1151,8 @@ export function botSidebarHtml(bots=[],activeId=null){
    (Number(b?.awaiting)>0?'<b class="bot-count warn" title="'+escape(t('bot.awaitingCount',{count:b.awaiting}))+'">'+Number(b.awaiting)+'</b>':
     Number(b?.unread)>0?'<b class="bot-count" title="'+escape(t('bot.unreadCount',{count:b.unread}))+'">'+Number(b.unread)+'</b>':'')+
    (b?.running?'<i class="bot-live" aria-hidden="true"></i>':'')+
-   (b?.paused?'<i class="bot-paused" aria-hidden="true"></i>':'')+'</button>'
+   (b?.paused?'<i class="bot-paused" aria-hidden="true"></i>':'')+'</button>'+botWorkers(b).slice(0,3).map(w=>
+     botBtn('workerOpen',String(w?.title??'')+' · '+String(w?.seat??''),b.id,'bot-nav-worker')).join('')
  }).join('')+'</div>'
 }
 // 最近一次将要运行的启用规则。
@@ -1246,7 +1250,7 @@ export function botOverviewHtml(bots=[],o={}){
  const items=bots.map(b=>{
   const id=b.id,has=k=>busy.has(k+':'+id),running=!!b.running
   return '<li class="bot-mini'+(b.paused?' is-paused':'')+(running?' is-running':'')+'" data-bot-card="'+escape(id)+'"><div class="bot-mini-head">'+botAvatarHtml(b,'bot-mini-avatar',24)+'<strong>'+escape(b.name)+'</strong>'+botBadges(b)+'</div>'+
-   '<small class="bot-mini-next">'+escape(t('bot.nextRunAt',{time:botNextText(b)}))+'</small>'+botLastHtml(b.lastRun,140)+
+   botWorkersHtml(b)+'<small class="bot-mini-next">'+escape(t('bot.nextRunAt',{time:botNextText(b)}))+'</small>'+botLastHtml(b.lastRun,140)+
    '<div class="bot-actions">'+
    botBtn('open',t('bot.open'),id,'primary small',{busy:has('open')})+
    botBtn('settings',t('bot.settings'),id,'small',{title:t('bot.settingsHint')})+'</div></li>'
@@ -1255,7 +1259,7 @@ export function botOverviewHtml(bots=[],o={}){
   o.error?'<div class="bot-error" role="alert"><span>'+escape(t('bot.loadFailed',{reason:o.error}))+'</span>'+botBtn('retry',t('bot.retry'),'','small')+'</div>':
   o.loaded===false?'<small>'+escape(t('common.loading'))+'</small>':
   '<div class="bot-empty"><p>'+escape(t('bot.empty'))+'</p><small>'+escape(t('bot.emptyNote'))+'</small><div class="group">'+botBtn('create',t('bot.create'),'','primary')+botBtn('settings',t('bot.settings'))+'</div></div>'
- return '<div class="bot-overview-body"><header><h2>'+escape(t('bot.title'))+'</h2><button type="button" data-bot="closeOverview" class="small" title="'+escape(t('common.close'))+'" aria-label="'+escape(t('common.close'))+'">'+icon('close')+'</button></header>'+
+ return '<div class="bot-overview-body"><header><h2>'+escape(t('bot.title'))+'</h2>'+botWorkersHtml({workers:bots.flatMap(botWorkers)})+'<button type="button" data-bot="closeOverview" class="small" title="'+escape(t('common.close'))+'" aria-label="'+escape(t('common.close'))+'">'+icon('close')+'</button></header>'+
   '<small>'+escape(t('bot.intro'))+'</small>'+body+
   '<footer>'+botBtn('settings',t('bot.settings'))+botBtn('closeOverview',t('common.close'))+'</footer></div>'
 }
@@ -1273,7 +1277,7 @@ export function botHeaderHtml(st,bots=[],busy=new Set()){
  return '<div class="bot-head">'+botAvatarHtml({id,avatar},'bot-head-avatar',22)+'<strong>'+escape(name)+'</strong>'+
   (role?'<span class="bot-role" title="'+escape(role)+'">'+escape(role)+'</span>':'')+
   (paused?'<b class="bot-badge paused">'+escape(t('bot.paused'))+'</b>':'')+(running?'<b class="bot-badge run">'+escape(t('bot.running'))+'</b>':'')+
-  (th.archived?'':folderChip(st))+
+   botWorkersHtml(cached)+(th.archived?'':folderChip(st))+
   '<span class="bot-head-actions">'+
   botBtn('edit',t('bot.edit'),id,'small')+
   botBtn('settings',t('bot.settings'),id,'small',{title:t('bot.settingsHint')})+'</span></div>'
@@ -1340,6 +1344,13 @@ const BOT_TEMPLATES_MAX=20
 const BOT_TPL_NAME_MAX=40
 const BOT_NOTIFY_PROVIDERS=['feishu','dingtalk','wecom']
 const BOT_REPORT_DAYS=[7,30]
+// v0.22 M3：助手席位只读徽标、席位重试与派发审批（契约见 bot6-panel/fusion-v022.md）。全部内联，不新增弹窗。
+const BOT_QUOTA_CLASS={exhausted:'bad',cooldown:'warn',unknown:'muted',ok:'ok'}
+const BOT_QUOTA_KEYS=['exhausted','cooldown','unknown','ok']
+const BOT_DISPATCH_EVENT_CLASS={'dispatch.start':'run','dispatch.done':'ok','dispatch.deny':'bad','dispatch.quota':'warn','dispatch.route':''}
+const BOT_DISPATCH_EVENT_KEYS=['start','deny','done','quota','route']
+const BOT_DENY_REASON_MAX=200
+const BOT_MATERIALS_MAX=20
 const botNotifyLabel=p=>botLabel('bot.notifyProvider.',p)
 const botCheckTypeLabel=v=>botLabel('bot.itemCheck.type.',v)
 const botNotifyStateLabel=v=>botLabel('bot.notifyState.',v)
@@ -1398,6 +1409,12 @@ function botNoteFormHtml(r,bid){
   '<footer><small class="danger" role="alert" hidden></small>'+botBtn('noteCancel',t('common.cancel'),bid,'small',{attrs:' data-run="'+escape(r.id)+'"'})+
   '<button type="submit" class="primary small">'+escape(t('bot.noteSave'))+'</button></footer></form>'
 }
+// 运行阶段（botState.bots[].phase）：只认固定四种短码；旧后端没有该字段时不显示，不推测。
+const BOT_PHASES=['evidence','asking','checks','settling']
+function botPhaseHtml(phase,match){
+ if(!phase||typeof phase!=='object'||!BOT_PHASES.includes(phase.name)||!match)return ''
+ return '<p class="bot-phase" data-bot-phase="'+phase.name+'" role="status">'+escape(t('bot.phase.'+phase.name)+(phase.since?' · '+t('bot.phase.since',{time:botTime(phase.since)}):''))+'</p>'
+}
 export function botTaskCardHtml(r,o={}){
  const bid=o.bot??r?.bot,id=r.id,st=String(r?.status||''),cls=BOT_STATUS_CLASS[st]||'',unread=botRunUnread(r),busy=o.busy||new Set()
  const has=k=>busy.has(k+':'+id),attrs=' data-run="'+escape(id)+'"'
@@ -1412,6 +1429,7 @@ export function botTaskCardHtml(r,o={}){
  return '<article class="bot-task'+(cls?' '+cls:'')+(unread?' unread':'')+(st==='awaiting_human'?' awaiting':'')+'" data-run="'+escape(id)+'">'+
   '<header><b class="bot-status '+cls+'">'+escape(botStatusLabel(st))+'</b>'+(unread?'<b class="bot-badge unread">'+escape(t(st==='awaiting_human'?'bot.awaitingBadge':'bot.unread'))+'</b>':'')+
   '<button type="button" class="bot-task-title" data-bot="locate" data-bid="'+escape(bid)+'"'+attrs+' title="'+escape(title)+'">'+escape(title)+'</button><small>'+escape(meta)+'</small></header>'+
+  (st==='running'?botPhaseHtml(o.phase,o.phase?.run===r.id):'')+
   (brief&&brief!==title?'<p class="bot-task-brief">'+escape(oneLine(brief,400))+'</p>':'')+
   (r.error?'<p class="bot-detail danger">'+escape(oneLine(localize(String(r.error)),500))+'</p>':'')+
   (r.summary?'<p class="bot-detail">'+escape(r.summary)+'</p>':'')+
@@ -1501,6 +1519,61 @@ function botItemReviewHtml(review){
   (lesson?'<p class="bot-item-field"><strong>'+escape(t('bot.itemReviewLesson'))+': </strong>'+escape(lesson)+'</p>':'')+
   (nextTitle||nextBrief?'<p class="bot-item-field"><strong>'+escape(t('bot.itemReviewNext'))+': </strong>'+escape(nextTitle)+(nextTitle&&nextBrief?' — ':'')+escape(nextBrief)+'</p>':'')+'</div>'
 }
+// ===== v0.22 M3：派发事件（dispatch.*）与 isolation neutral 档 =====
+// 事件 data 可能是对象或 JSON 字符串（同其它 Bot 事件），统一解析为对象；失败返回 null。
+const botDispatchData=data=>{
+ const obj=botParseJson(data,null)
+ return obj&&typeof obj==='object'&&!Array.isArray(obj)?obj:null
+}
+// 隔离档位：neutral 显著标识（class + 徽标），其它值（worktree/shared/…）只按文本显示。
+const botDispatchIsolation=ev=>String(ev?.isolation??botDispatchData(ev?.data)?.isolation??'')
+function botDispatchEventHtml(ev){
+ const type=String(ev?.type??'')
+ const name=type.startsWith('dispatch.')?type.slice('dispatch.'.length):''
+ const data=botDispatchData(ev?.data)||{}
+ const member=data.member??data.seat??ev?.member,scene=data.scene??ev?.scene,isolation=botDispatchIsolation(ev),reason=data.reason??ev?.reason
+ const known=BOT_DISPATCH_EVENT_KEYS.includes(name)
+ const title=known?t('bot.dispatch.event.'+name):oneLine(botEventSummary(ev?.data)||'')
+ const meta=[]
+ if(member!=null&&member!=='')meta.push('<span class="bot-dispatch-member">'+escape(String(member))+'</span>')
+ if(scene!=null&&scene!=='')meta.push('<span class="bot-dispatch-scene">'+escape(String(scene))+'</span>')
+ if(isolation!=='')meta.push(isolation==='neutral'?'<b class="bot-dispatch-neutral">'+escape(t('bot.dispatch.isolation.neutral'))+'</b>':(()=>{
+  const key='bot.dispatch.isolation.'+isolation,v=t(key)
+  return '<span class="bot-dispatch-iso">'+escape(v===key?isolation:v)+'</span>'
+ })())
+ if(reason!=null&&reason!=='')meta.push('<span class="bot-dispatch-reason">'+escape(botDispatchReason(reason))+'</span>')
+ const cls=[known?'bot-event-dispatch':'','bot-dispatch-'+(BOT_DISPATCH_EVENT_CLASS[type]||'other')].filter(Boolean).join(' ')
+ const head='<div class="bot-event-head">'+(known?'<code class="bot-dispatch-tag">'+escape(title)+'</code>':'<code>'+escape(type||'')+'</code>')+
+  '<span class="bot-event-actor">'+escape(ev?.actor)+'</span><small>'+escape(botTime(ev?.created))+'</small></div>'
+ const detail=known?'':'<p class="bot-event-data">'+escape(title)+'</p>'
+ const body=meta.length?'<p class="bot-dispatch-meta">'+meta.join('')+'</p>':''
+ return '<li class="'+cls+'" data-dispatch-event="'+escape(type)+'"'+(isolation==='neutral'?' data-isolation="neutral"':'')+'>'+head+body+detail+'</li>'
+}
+// 固定原因码与状态码才有译文；未知值原样显示，不猜测含义。
+const botDispatchReason=r=>{const k='bot.dispatch.why.'+r,v=t(k);return v===k?String(r):v}
+const botDispatchState=s=>{const k='bot.dispatch.state.'+s,v=t(k);return v===k?String(s):v}
+// dispatchRun/Approve/Resume 的返回值决定提示：只有 started 才算已开始，其余说明停在哪里。
+function botDispatchOutcome(r,fallback){
+ if(r?.started)return t('bot.dispatch.started')
+ const reason=r?.reason
+ if(reason===undefined||reason===null||reason==='')return fallback
+ if(reason==='approval'||reason==='package_changed')return t('bot.dispatch.waiting')
+ return t('bot.dispatch.held',{reason:botDispatchReason(reason)})
+}
+const BOT_DISPATCH_SCENES=['ask','check','plan','review']
+// 发起派发：默认自动选席位；指定席位不会被静默替换。只读请求，结果仍需检查与验收。
+function botDispatchFormHtml(bid,item,o={}){
+ const id=item?.id,busy=o.busy||new Set(),key='dispatchRun:'+id
+ const seats=(Array.isArray(o.seats?.members)?o.seats.members:[]).filter(m=>m&&m.id!=null),again=!!o.dispatch,current=String(o.dispatch?.scene??'ask')
+ return '<details class="bot-dispatch-new" data-bot-details="dispatch-'+escape(id)+'"><summary>'+escape(t(again?'bot.dispatch.change':'bot.dispatch.new'))+'</summary>'+
+  '<form class="bot-dispatch-form" data-bot-form="dispatch" data-bid="'+escape(bid)+'" data-item="'+escape(id)+'" data-key="dispatch-'+escape(id)+'" data-scene="'+escape(current)+'" novalidate>'+
+  '<small>'+escape(t('bot.dispatch.newHint'))+'</small>'+
+  '<label>'+escape(t('bot.dispatch.seat'))+'<select name="seat"><option value="">'+escape(t('bot.dispatch.seatAuto'))+'</option>'+
+  seats.filter(m=>m.access!=='unverified').map(m=>'<option value="'+escape(m.id)+'">'+escape(String(m.label??m.id)+' · '+t('bot.seats.quota.'+botQuotaState(m.quota,o.now)))+'</option>').join('')+'</select></label>'+
+  '<label>'+escape(t('bot.dispatch.scene'))+'<select name="scene">'+BOT_DISPATCH_SCENES.map(s=>'<option value="'+s+'"'+(s===current?' selected':'')+'>'+escape(t('bot.dispatch.scene.'+s))+'</option>').join('')+'</select></label>'+
+  '<footer><small class="danger" role="alert" hidden></small><button type="submit" class="small"'+(busy.has(key)?' disabled':'')+'>'+escape(t(busy.has(key)?'bot.working':'bot.dispatch.submit'))+'</button></footer></form></details>'
+}
+// 工作项详情时间线：dispatch.* 事件走专用渲染（i18n 成对标题、neutral 档显著标识），其余事件保持原样。
 function botItemEventsHtml(bid,itemId,evState){
  const loading=!!evState?.loading
  const btnHtml=botBtn('itemEvents',t('bot.itemLoadEvents'),bid,'small',{busy:loading,busyLabel:t('bot.itemEventsLoading'),attrs:' data-item="'+escape(itemId)+'"'})
@@ -1511,13 +1584,122 @@ function botItemEventsHtml(bid,itemId,evState){
   else{
    const rows=(Array.isArray(evState.events)?evState.events:[]).slice(0,BOT_ITEM_EVENTS_MAX)
    body=rows.length?'<ol class="bot-item-events">'+rows.map(ev=>{
+    const type=String(ev?.type??'')
+    if(type.startsWith('dispatch.'))return botDispatchEventHtml(ev)
     const sum=botEventSummary(ev?.data)
-    return '<li><div class="bot-event-head"><code>'+escape(ev?.type)+'</code><span class="bot-event-actor">'+escape(ev?.actor)+'</span><small>'+escape(botTime(ev?.created))+'</small></div>'+
+    return '<li><div class="bot-event-head"><code>'+escape(type)+'</code><span class="bot-event-actor">'+escape(ev?.actor)+'</span><small>'+escape(botTime(ev?.created))+'</small></div>'+
      (sum?'<p class="bot-event-data">'+escape(sum)+'</p>':'')+'</li>'
    }).join('')+'</ol>':'<small>'+escape(t('bot.itemEventsEmpty'))+'</small>'
   }
  }
  return '<div class="bot-item-activity">'+btnHtml+body+'</div>'
+}
+// 相对时间（resetAt 用）：<60s 即将、<60m N 分钟、<24h N 小时、<7d N 天，否则按 botTime；无值返回空串。
+export function botRelTime(v,nowMs=Date.now()){
+ if(v==null||v==='')return ''
+ const ms=botMs(v)
+ if(Number.isNaN(ms))return String(v)
+ const diff=ms-nowMs
+ if(diff<=60000)return t('bot.relTime.soon')
+ const mins=Math.floor(diff/60000)
+ if(mins<60)return t('bot.relTime.minutes',{n:mins})
+ const hours=Math.floor(mins/60)
+ if(hours<24)return t('bot.relTime.hours',{n:hours})
+ const days=Math.floor(hours/24)
+ if(days<7)return t('bot.relTime.days',{n:days})
+ return botTime(v)
+}
+// 席位额度态：exhausted（额度用尽）/ cooldown（冷却）/ unknown（未知）/ ok（正常）。
+export function botQuotaState(q,nowMs=Date.now()){
+ const o=q&&typeof q==='object'&&!Array.isArray(q)?q:{}
+ if(o.exhausted||o.kind==='exhausted')return 'exhausted'
+ const cd=botMs(o.cooldownUntil)
+ if(o.kind==='cooldown'||(!Number.isNaN(cd)&&cd>nowMs))return 'cooldown'
+ if(o.unknown||o.kind==='unknown'||!o.kind)return 'unknown'
+ return 'ok'
+}
+// 设置与笔记段“助手席位”内联区（只读列表 + 重试按钮，quotaRetry 由父级 handler 处理）。
+export function botSeatsHtml(seats,o={}){
+ const busy=o.busy||new Set(),nowMs=o.now??Date.now()
+ const members=(Array.isArray(seats?.members)?seats.members:[]).filter(m=>m&&typeof m==='object').map((m,i)=>({...m,id:m.id??m.member??i}))
+ if(seats?.error)return '<section class="bot-seats" data-bot-seats><h4>'+escape(t('bot.seats.heading'))+'</h4><small class="danger" role="alert">'+escape(t('bot.seats.failed',{reason:seats.error}))+'</small></section>'
+ if(!members.length)return '<section class="bot-seats" data-bot-seats><h4>'+escape(t('bot.seats.heading'))+'</h4><small>'+escape(t('bot.seats.empty'))+'</small></section>'
+ const rows=members.map(m=>{
+  const q=m.quota&&typeof m.quota==='object'?m.quota:{}
+  const state=botQuotaState(q,nowMs),qcls=BOT_QUOTA_CLASS[state]||'muted'
+  const label=String(m.label??m.id??''),kind=m.kind!=null&&m.kind!==''?String(m.kind):''
+  const resetAt=q.resetAt??null,resetRel=resetAt!=null?botRelTime(resetAt,nowMs):''
+  const conf=q.confidence!=null&&q.confidence!==''?String(q.confidence):''
+  const confText=conf?t('bot.seats.confidence',{confidence:conf}):''
+  const reason=typeof q.reason==='string'?q.reason.trim():''
+  const cd=q.cooldownUntil!=null&&q.cooldownUntil!==''?botRelTime(q.cooldownUntil,nowMs):''
+  const mid=m.id??m.member??''
+  const key='seatRetry:'+String(mid||label)
+  return '<li class="bot-seat" data-seat="'+escape(String(mid??''))+'" data-quota="'+state+'">'+
+   '<div class="bot-seat-head"><strong>'+escape(label)+'</strong>'+
+   (kind?'<span class="bot-seat-kind">'+escape(kind)+'</span>':'')+
+   (['enforced','no_tools','gated','unverified'].includes(m.access)?'<span class="bot-seat-kind" data-access="'+m.access+'">'+escape(t('bot.access.'+m.access))+'</span>':'')+
+   '<b class="bot-seat-quota '+qcls+'">'+escape(t('bot.seats.quota.'+state))+'</b>'+
+   botBtn('quotaRetry',t('bot.seats.retry'),String(mid),'small',{busy:busy.has(key),busyLabel:t('bot.seats.retrying'),attrs:' data-member="'+escape(String(mid))+'"'})+'</div>'+
+   (resetRel?'<small class="bot-seat-reset">'+escape(t('bot.seats.resetAt',{time:botTime(resetAt),rel:resetRel}))+'</small>':'')+
+   (cd?'<small class="bot-seat-cooldown">'+escape(t('bot.seats.cooldownUntil',{time:botTime(q.cooldownUntil),rel:cd}))+'</small>':'')+
+   (confText?'<small class="bot-seat-confidence">'+escape(confText)+'</small>':'')+
+   (reason?'<details class="bot-seat-reason"><summary>'+escape(t('bot.seats.reason'))+'</summary><code>'+escape(reason)+'</code></details>':'')+
+   '</li>'
+ }).join('')
+ const sum=seats&&Number.isFinite(Number(seats.pending))?t('bot.seats.pending',{count:Number(seats.pending)}):''
+ return '<section class="bot-seats" data-bot-seats><h4>'+escape(t('bot.seats.heading'))+'</h4>'+
+  '<small class="bot-seats-hint">'+escape(t('bot.seats.hint'))+'</small>'+
+  (sum?'<small class="bot-seats-pending">'+escape(sum)+'</small>':'')+
+  '<ul class="bot-seat-list">'+rows+'</ul></section>'
+}
+// 任务页待审批卡（dispatchPending>0 时置顶）：完整任务包 + 内联原因输入 + 批准/拒绝，均带上包哈希 packageHash。
+function botDispatchPackageHtml(item,bid,o={}){
+ const busy=o.busy||new Set(),hash=String(item?.packageHash??item?.package_hash??'')
+ const title=String(item?.title??''),brief=String(item?.brief??item?.note??''),scene=String(item?.scene??''),isolation=botDispatchIsolation(item)
+ const seat=String(item?.member??item?.seat??item?.seatLabel??'')
+ const matsRaw=Array.isArray(item?.materials)?item.materials:[]
+ const mats=matsRaw.slice(0,BOT_MATERIALS_MAX).map(x=>typeof x==='string'?x:String(x?.path??x?.name??x?.label??JSON.stringify(x))).filter(Boolean)
+ const id=item?.item??item?.itemId??item?.id??item?.key
+ const iid=String(id??''),attrs=' data-item="'+escape(iid)+'" data-package="'+escape(hash)+'"'
+ const key='dispatch:'+iid
+ // neutral 档单独加醒目样式；其它值只按文本（有本地化就本地化）。
+ const isoOpt=isolation==='neutral'?'<b class="bot-dispatch-neutral">'+escape(t('bot.dispatch.isolation.neutral'))+'</b>':
+  isolation?(t('bot.dispatch.isolation.'+isolation)===('bot.dispatch.isolation.'+isolation)?escape(isolation):escape(t('bot.dispatch.isolation.'+isolation))):escape('—')
+ const isoHtml=isoOpt
+ const field=(label,val,cls='')=>'<div class="bot-dispatch-field'+(cls?' '+cls:'')+'"><small>'+escape(label)+'</small><span>'+val+'</span></div>'
+ const isoClass=isolation==='neutral'?' is-neutral':''
+ return '<article class="bot-dispatch-card'+isoClass+'" data-dispatch-item="'+escape(iid)+'" data-package-hash="'+escape(hash)+'"'+(isolation==='neutral'?' data-isolation="neutral"':'')+'>'+
+  '<header><b class="bot-dispatch-tag">'+escape(t('bot.dispatch.pendingTag'))+'</b><strong>'+escape(title||oneLine(brief,80))+'</strong></header>'+
+  field(t('bot.dispatch.title'),escape(title||'—'))+
+  field(t('bot.dispatch.brief'),escape(brief||'—'))+
+  field(t('bot.dispatch.scene'),escape(scene||'—'))+
+  field(t('bot.dispatch.isolation'),isoHtml,isolation==='neutral'?'neutral':'')+
+  field(t('bot.dispatch.seat'),escape(seat||'—')+(['selected','retained','auto','none'].includes(item?.routeReason)?' <small>'+escape(t('bot.dispatch.route.'+item.routeReason))+'</small>':''))+
+  (Number.isFinite(item?.budget?.used)&&Number.isFinite(item?.budget?.limit)?field(t('bot.dispatch.budget'),escape(t('bot.dispatch.budgetValue',{used:item.budget.used,limit:item.budget.limit}))):'')+
+  field(t('bot.dispatch.materials'),mats.length?('<ul class="bot-dispatch-materials">'+mats.map(x=>'<li>'+escape(x)+'</li>').join('')+'</ul>'):escape('—'))+
+  '<div class="bot-dispatch-hash"><small>'+escape(t('bot.dispatch.hash',{hash}))+'</small></div>'+
+  (o.error?'<small class="danger" role="alert">'+escape(o.error)+'</small>':'')+
+  '<div class="bot-dispatch-actions">'+
+  botBtn('dispatchApprove',t('bot.dispatch.approve'),bid,'primary small',{busy:busy.has('dispatchApprove:'+iid),busyLabel:t('bot.dispatch.approving'),attrs})+
+  '</div>'+
+  '<div class="bot-dispatch-deny" data-bot-deny="'+escape(iid)+'" data-bot-form="dispatchDeny" data-key="dispatch-deny-draft-'+escape(iid)+'">'+
+  '<label>'+escape(t('bot.dispatch.reason'))+'<input type="text" name="dispatchReason" maxlength="'+BOT_DENY_REASON_MAX+'" autocomplete="off" placeholder="'+escape(t('bot.dispatch.reasonPlaceholder'))+'"></label>'+
+  '<small class="danger" role="alert" hidden></small>'+
+  botBtn('dispatchDeny',t('bot.dispatch.deny'),bid,'small danger',{busy:busy.has('dispatchDeny:'+iid),busyLabel:t('bot.dispatch.denying'),attrs:attrs+' data-key="dispatch-deny-'+escape(iid)+'"'})+
+  '</div>'+
+  '</article>'
+}
+export function botDispatchCardsHtml(items,o={}){
+ const list=(Array.isArray(items)?items:[]).filter(x=>x&&typeof x==='object')
+ if(!list.length)return ''
+ // 只渲染仍待审批的项（pending===false 或 0 视为已处理）；没有待审批项时整块不出现（dispatchPending>0 才置顶）。
+ const shown=list.filter(x=>x.pending!==false&&x.pending!==0)
+ if(!shown.length)return ''
+ return '<section class="bot-dispatch" data-bot-dispatch><h4>'+escape(t('bot.dispatch.heading'))+
+  '<span class="bot-count warn">'+escape(String(shown.length))+'</span></h4>'+
+  '<small class="bot-dispatch-hint">'+escape(t('bot.dispatch.hint'))+'</small>'+
+  shown.map(x=>botDispatchPackageHtml(x,o.bid??x?.bot??'',{busy:o.busy,error:o.errors?.get?.(String(o.bid??x?.bot??'')+':'+String(x?.item??x?.itemId??x?.id??x?.key??''))})).join('')+'</section>'
 }
 // v0.19：工作项手动表单 / 模板 / 通知 / 周报的纯逻辑辅助（不做 DOM 操作，便于测试）。
 function botBudgetOf(item){
@@ -1681,6 +1863,56 @@ function botReportHtml(id,report,o={}){
  }
  return '<details class="bot-report" data-bot-report="'+escape(id)+'" data-report-days="'+days+'"'+(o.open?' open':'')+'>'+head+body+'</dl></details>'
 }
+const botCrew=item=>{const c=botParseJson(item?.crew,null);return c&&typeof c==='object'&&!Array.isArray(c)?c:null}
+const botCrewActive=c=>['planning','proposed','running','reporting'].includes(c?.state)
+const botCrewReason=r=>botLabel('bot.crew.why.',r)
+const botCrewBusyKey=(act,item,key)=>act+':'+item+(key==null?'':':'+key)
+function botCrewOutcome(r){
+ if(Number(r?.started)>0)return t('bot.crew.started',{count:r.started})
+ if(r?.reason!=null&&r.reason!=='')return t('bot.crew.held',{reason:botCrewReason(r.reason)})
+ return t('bot.crew.received')
+}
+function botCrewHtml(item,bid,o={}){
+ const c=botCrew(item)
+ if(!c)return ''
+ const id=item.id,busy=o.busy||new Set(),tasks=Array.isArray(c.tasks)?c.tasks:[],closed=['done','canceled'].includes(item.status)
+ const locked=closed||!!item.paused||!!o.botPaused,attrs=' data-item="'+escape(id)+'"'
+ const button=(act,label,extra='',key)=>botBtn(act,t('bot.crew.'+label),bid,act==='crewApprove'?'primary small':'small',{busy:busy.has(botCrewBusyKey(act,id,key)),disabled:locked,attrs:attrs+extra})
+ // 导入后批准已作废、或内容已变化：后端会拒绝继续，只留重新拆解。
+ const usable=c.approved!==false&&!c.stale,expired=['stopped','reported'].includes(c.state)&&!usable&&tasks.some(w=>['failed','review','question','waiting'].includes(w?.state))
+ const rows=tasks.map(w=>{
+  const key=String(w?.key??''),wa=' data-key="'+escape(key)+'"',after=Array.isArray(w?.after)?w.after:[]
+  const retry=usable&&['failed','review'].includes(w?.state)&&Number(w.attempt)<3&&['stopped','reported','running'].includes(c.state)?button('crewRetry','retry',wa,key):''
+  const adopt=usable&&w?.state==='review'&&['stopped','reported','running'].includes(c.state)?'<p class="bot-crew-review">'+escape(t(w.note==='partial'?'bot.crew.reviewPartial':'bot.crew.reviewUnstructured'))+'</p>'+button('crewAccept','adopt',wa,key):''
+  const answer=usable&&w?.state==='question'&&!closed?'<form class="bot-crew-answer" data-bot-form="crewAnswer" data-bid="'+escape(bid)+'" data-item="'+escape(id)+'" data-worker="'+escape(key)+'" data-key="'+escape(JSON.stringify(['crewAnswer',String(bid),String(id),key]))+'" novalidate>'+
+   '<label>'+escape(t('bot.crew.answer'))+'<textarea name="answer" rows="2" maxlength="2000"'+(locked?' disabled':'')+'></textarea></label>'+
+   '<footer><small class="danger" role="alert" hidden></small><button type="submit" class="small"'+(locked||busy.has(botCrewBusyKey('crewAnswer',id,key))?' disabled':'')+'>'+escape(t('bot.crew.sendAnswer'))+'</button></footer></form>':''
+  return '<li class="bot-crew-worker"><header><strong>'+escape(w?.title)+'</strong><code>'+escape(key)+'</code><span>'+escape(w?.state==='done'&&w.accepted?t('bot.crew.adopted'):botLabel('bot.crew.task.',w?.state))+'</span></header>'+
+   '<p>'+escape(t('bot.dispatch.seat'))+': '+escape(w?.seat)+' · '+escape(t('bot.dispatch.scene'))+': '+escape(botLabel('bot.dispatch.scene.',w?.scene))+(after.length?' · '+escape(t('bot.crew.after'))+': '+after.map(k=>escape(tasks.find(x=>x?.key===k)?.title??k)).join(', '):'')+'</p>'+
+   (c.state==='proposed'?'<p>'+escape(t('bot.crew.brief'))+': '+escape(w?.brief)+'</p>':'')+
+   (w?.summary?'<p>'+escape(w.summary)+'</p>':'')+(w?.error?'<p class="danger">'+escape(localize(String(w.error)))+'</p>':'')+
+   (w?.state==='question'?'<p class="bot-crew-question">'+escape(t('bot.crew.question'))+': '+escape(w?.question)+'</p>':'')+adopt+retry+answer+'</li>'
+ }).join('')
+ const actions=closed?'':c.state==='proposed'?button('crewApprove','approve',' data-hash="'+escape(c.hash)+'"')+button('crewPlan','replan')+button('crewStop','discard'):
+  botCrewActive(c)?button('crewStop','stop'):['stopped','reported'].includes(c.state)?button('crewPlan','replan'):''
+ return '<section class="bot-crew" aria-label="'+escape(t('bot.crew.title'))+'"><header><strong>'+escape(t('bot.crew.title'))+'</strong><span>'+escape(botLabel('bot.crew.state.',c.state))+'</span></header>'+
+  (c.reason?'<p>'+escape(t('bot.crew.reason'))+': '+escape(botCrewReason(c.reason))+'</p>':'')+
+  (expired&&!closed?'<p>'+escape(t('bot.crew.expired'))+'</p>':'')+
+  (c.budget?'<p>'+escape(t('bot.crew.budget',{used:c.budget.used,limit:c.budget.limit}))+'</p>':'')+
+  (['planning','reporting'].includes(c.state)?'<p role="status">'+escape(t('bot.crew.hint.'+c.state))+'</p>':'')+
+  (c.state==='proposed'?'<small>'+escape(t('bot.crew.approvalHint'))+'</small>':'')+
+  (rows?'<ol class="bot-crew-workers">'+rows+'</ol>':'')+
+  (c.state==='reported'&&c.summary?'<p class="bot-crew-summary">'+escape(c.summary)+'</p>':'')+
+  (actions?'<div class="bot-crew-actions">'+actions+'</div>':'')+'</section>'
+}
+function botCrewRawHtml(item,evState){
+ const c=botCrew(item),full=botCrew(evState?.item)
+ if(!c||!full||c.hash!==full.hash)return ''
+ const tasks=Array.isArray(c.tasks)?c.tasks:[]
+ const rows=(Array.isArray(full.tasks)?full.tasks:[]).filter(w=>w?.answer!=null&&tasks.some(x=>x.key===w.key&&x.attempt===w.attempt&&x.state===w.state)).map(w=>
+  '<div><strong>'+escape(w.title)+'</strong><pre>'+escape(w.answer)+'</pre></div>').join('')
+ return rows?'<details class="bot-crew-raw" data-bot-details="crew-raw-'+escape(item.id)+'"><summary>'+escape(t('bot.crew.untrusted'))+'</summary>'+rows+'</details>':''
+}
 function botWorkItemCardHtml(item,bid,o={}){
  const id=item?.id,st=String(item?.status||'planned'),cls=BOT_ITEM_STATUS_CLASS[st]||''
  const paused=!!item?.paused,closed=st==='done'||st==='canceled',busy=o.busy||new Set()
@@ -1689,6 +1921,10 @@ function botWorkItemCardHtml(item,bid,o={}){
  const qChecks=Array.isArray(q?.checks)?q.checks:null
  const hasPendingQ=!!(q&&typeof q==='object'&&!Array.isArray(q)&&!q.answeredAt&&!Object.hasOwn(q,'answered'))
  const attrs=' data-item="'+escape(id)+'"'
+ // 派发项走独立审批：普通回答/选项会被后端拒绝，因此这里只留验收；恢复与重派用专用操作。
+ const rawDispatch=botParseJson(item?.dispatch,null),dp=rawDispatch&&typeof rawDispatch==='object'&&!Array.isArray(rawDispatch)?rawDispatch:null
+ const dState=String(dp?.state??''),dEnded=dState==='done'||dState==='canceled',dPending=dState==='planned'&&st==='needs_you'
+ const crew=botCrew(item),crewActive=botCrewActive(crew)
  const checksBadge=qChecks&&qChecks.length?(()=>{
   const passed=qChecks.filter(c=>c?.pass).length
   return '<b class="bot-item-checks'+(passed===qChecks.length?' ok':' warn')+'">'+escape(t('bot.itemChecksResult',{passed,total:qChecks.length}))+'</b>'
@@ -1696,18 +1932,18 @@ function botWorkItemCardHtml(item,bid,o={}){
  const links=(item?.project!=null?'<b class="bot-item-tag">'+escape(t('bot.itemProject',{id:item.project}))+'</b>':'')+
   (item?.task!=null?'<b class="bot-item-tag">'+escape(t('bot.itemTask',{id:item.task}))+'</b>':'')
  let qHtml=''
- if(hasPendingQ){
+ if(hasPendingQ&&!crewActive){
   const qText=String(q.text??q.question??'').trim()
-  const opts=Array.isArray(q.options)?q.options.map(x=>String(x??'').trim()).filter(Boolean):[]
+  const opts=!dp&&Array.isArray(q.options)?q.options.map(x=>String(x??'').trim()).filter(Boolean):[]
   const checkList=qChecks&&qChecks.length?'<ul class="bot-item-check-list">'+qChecks.map(c=>
    '<li class="'+(c?.pass?'ok':'bad')+'"><code>'+escape(c?.type)+'</code><span>'+escape(t(c?.pass?'bot.itemCheckPass':'bot.itemCheckFail'))+(c?.detail?' · '+escape(c.detail):'')+'</span></li>'
   ).join('')+'</ul>':''
-  const acceptBtn=q.kind==='accept'?botBtn('itemAccept',t('bot.itemAccept'),bid,'primary small',{busy:busy.has('itemAccept:'+id),attrs}):''
+  const acceptBtn=q.kind==='accept'?botBtn('itemAccept',t(crew?.state==='reported'&&!checks.length?'bot.crew.acceptUnverified':'bot.itemAccept'),bid,'primary small',{busy:busy.has('itemAccept:'+id),attrs}):''
   const optBtns=opts.map(opt=>botBtn('itemOption',opt,bid,'small bot-item-opt',{busy:busy.has('itemAnswer:'+id),attrs:attrs+' data-answer="'+escape(opt)+'"'})).join('')
-  const answerForm=st==='needs_you'?'<form class="bot-item-answer-form" data-bot-form="itemAnswer" data-bid="'+escape(bid)+'" data-item="'+escape(id)+'" data-key="item-answer-'+escape(id)+'" novalidate>'+
+  const answerForm=st==='needs_you'&&!dp?'<form class="bot-item-answer-form" data-bot-form="itemAnswer" data-bid="'+escape(bid)+'" data-item="'+escape(id)+'" data-key="item-answer-'+escape(id)+'" novalidate>'+
    '<textarea name="answer" rows="2" maxlength="2000" placeholder="'+escape(t('bot.itemAnswerPlaceholder'))+'"></textarea>'+
    '<footer><small class="danger" role="alert" hidden></small><button type="submit" class="primary small"'+(busy.has('itemAnswer:'+id)?' disabled':'')+'>'+escape(busy.has('itemAnswer:'+id)?t('common.saving'):t('bot.itemAnswerSubmit'))+'</button></footer></form>':''
-  qHtml='<div class="bot-item-question">'+(qText?'<p class="bot-item-question-text">'+escape(qText)+'</p>':'')+checkList+
+  qHtml='<div class="bot-item-question">'+(qText?'<p class="bot-item-question-text">'+escape(localize(qText))+'</p>':'')+checkList+
    (acceptBtn||optBtns?'<div class="bot-item-options">'+acceptBtn+optBtns+'</div>':'')+answerForm+'</div>'
  }
  const editing=!!o.editor&&String(o.editor)===String(id),running=!!o.running||busy.has('itemRun:'+id)
@@ -1715,29 +1951,36 @@ function botWorkItemCardHtml(item,bid,o={}){
  const notifyKey='notifySend:'+id,notifyMsg=itemNotifyMessage(bid,id)
  const notifyBtn=canNotify?botBtn('itemNotify',t('bot.sendNotify'),bid,'small',{busy:busy.has(notifyKey),busyLabel:t('bot.sendNotifySending'),attrs}):''
  const notifyResult=notifyMsg?'<small class="'+(notifyMsg.err?'danger':'ok')+'" role="status" data-bot-notify-send="'+escape(id)+'">'+escape(notifyMsg.text)+'</small>':''
- const editBtn=editing?'':botBtn('itemEdit',t('bot.itemEdit'),bid,'small',{disabled:running,title:running?t('bot.itemRunningEdit'):'',attrs})
+ const editBtn=editing||crewActive?'':botBtn('itemEdit',t('bot.itemEdit'),bid,'small',{disabled:running,title:running?t('bot.itemRunningEdit'):'',attrs})
  const actions=closed?
    botBtn('itemReopen',t('bot.itemReopen'),bid,'small',{busy:busy.has('itemReopen:'+id),attrs}):
-   [st==='working'?'':botBtn('itemRun',t('bot.itemRun'),bid,'small',{busy:busy.has('itemRun:'+id),disabled:paused,attrs}),
+   [crewActive||st==='working'||dp&&(dPending||dEnded||dState==='verified')?'':dp?
+     botBtn('dispatchRun',t(dState==='needs_you'?'bot.dispatch.again':'bot.dispatch.submit'),bid,'small',{busy:busy.has('dispatchRun:'+id),disabled:paused,attrs}):
+     botBtn('itemRun',t('bot.itemRun'),bid,'small',{busy:busy.has('itemRun:'+id),disabled:paused,attrs}),
+    dp&&paused&&!dEnded?botBtn('dispatchResume',t('bot.dispatch.resume'),bid,'small',{busy:busy.has('dispatchResume:'+id),disabled:!!o.botPaused,title:o.botPaused?t('bot.dispatch.resumeBotFirst'):'',attrs}):
     botBtn('itemPause',t(paused?'bot.toggleEnable':'bot.togglePause'),bid,'small',{busy:busy.has('itemPause:'+id),attrs:attrs+' data-paused="'+(paused?1:0)+'"'}),
     botBtn('itemClose',t('bot.itemClose'),bid,'small danger',{busy:busy.has('itemClose:'+id),attrs}),
-    editBtn,notifyBtn].join('')
+    editBtn,notifyBtn,!dp&&!crew&&!paused&&st!=='working'&&!item?.running&&!running?botBtn('crewPlan',t('bot.crew.plan'),bid,'small',{busy:busy.has('crewPlan:'+id),disabled:!!o.botPaused,attrs}):''].join('')
   const evState=o.itemEvents?.get?.(String(id))||null
+  const whyText=dp&&hasPendingQ&&typeof q.reason==='string'&&q.reason&&(!dEnded||q.reason==='dispatch_denied')?botDispatchReason(q.reason):''
+  const dLine=dp?'<p class="bot-dispatch-line"><b class="bot-dispatch-tag">'+escape(t('bot.dispatch.line'))+'</b><span>'+
+   escape([dp.seat&&dp.seat!=='unavailable'?String(dp.seat):'',botDispatchState(dState),whyText].filter(Boolean).join(' · '))+'</span></p>':''
+  const dForm=crewActive||dp&&dState!=='needs_you'||closed||paused||st==='working'||editing?'':botDispatchFormHtml(bid,item,{busy,seats:o.seats,now:o.now,dispatch:dp})
   const note=String(item?.note??'').trim(),doneMeans=String(item?.done_means??'').trim(),closeNote=String(item?.close_note??'').trim()
-  const details='<details class="bot-item-details" data-bot-details="item-'+escape(id)+'"'+(evState?' open':'')+'><summary>'+escape(t('bot.itemDetails'))+'</summary>'+
+  const details='<details class="bot-item-details" data-bot-details="item-'+escape(id)+'"'+(crew?' data-crew-item="'+escape(id)+'"':'')+(evState&&!crew?' open':'')+'><summary>'+escape(t('bot.itemDetails'))+'</summary>'+
    '<div class="bot-item-details-body">'+
    (note?'<p class="bot-item-field"><strong>'+escape(t('bot.itemNoteLabel'))+': </strong>'+escape(note)+'</p>':'')+
    (doneMeans?'<p class="bot-item-field"><strong>'+escape(t('bot.itemDoneMeansLabel'))+': </strong>'+escape(doneMeans)+'</p>':'')+
    (closeNote?'<p class="bot-item-field"><strong>'+escape(t('bot.itemCloseNoteLabel'))+': </strong>'+escape(closeNote)+'</p>':'')+
-   botItemReviewHtml(review)+botItemEventsHtml(bid,id,evState)+'</div></details>'
-  const editor=editing&&!running?botWorkItemFormHtml(bid,item,{busy,running:false,templates:o.templates}):''
+   botItemReviewHtml(review)+botCrewRawHtml(item,evState)+botItemEventsHtml(bid,id,evState)+'</div></details>'
+  const editor=editing&&!running&&!crewActive?botWorkItemFormHtml(bid,item,{busy,running:false,templates:o.templates}):''
   const runningNote=editing&&running?'<small class="danger" data-item-running role="alert">'+escape(t('bot.itemRunningEdit'))+'</small>':''
   return '<article class="bot-item'+(cls?' '+cls:'')+(paused?' is-paused':'')+'" data-item="'+escape(id)+'">'+
    '<header><b class="bot-status '+cls+'">'+escape(botItemStatusLabel(st))+'</b>'+
    (paused?'<b class="bot-badge paused">'+escape(t('bot.paused'))+'</b>':'')+
    (item?.kind==='goal'?'<b class="bot-item-tag">'+escape(t('bot.itemKind.goal'))+'</b>':'')+
-   '<strong>'+escape(item?.title)+'</strong>'+links+checksBadge+'</header>'+
-   qHtml+'<div class="bot-item-actions">'+actions+'</div>'+notifyResult+runningNote+editor+details+'</article>'
+   '<strong>'+escape(item?.title)+'</strong>'+links+checksBadge+(st==='done'&&crew&&!checks.length?'<b class="bot-item-checks warn">'+escape(t('bot.crew.unverified'))+'</b>':'')+'</header>'+
+   (st==='working'?botPhaseHtml(o.phase,o.phase?.item!=null&&o.phase.item===id):'')+dLine+botCrewHtml(item,bid,o)+qHtml+'<div class="bot-item-actions">'+actions+'</div>'+dForm+notifyResult+runningNote+editor+details+'</article>'
 }
 export function botWorkItemsHtml(bid,data,o={}){
  const busy=o.busy||new Set()
@@ -1901,6 +2144,7 @@ export function botSettingsPaneHtml(st,b,o={}){
   '<small class="bot-memo-count" data-bot-count>'+escape(t('bot.memoryCount',{count:memory.length}))+'</small><small>'+escape(t('bot.memoryHint'))+'</small>'+
   '<footer><small class="danger" role="alert" hidden></small><button type="submit" class="small">'+escape(t('bot.memorySave'))+'</button></footer></form>'+
   botMemoryHistoryHtml(id,o.history,{busy})+
+  botSeatsHtml(o.seats,{busy,now:o.now})+
   botAccessHtml(st,id)+
   botRulesFormHtml(id,b,{busy})+
   botNotifyFormHtml(id,b,{busy,testMsg:o.notifyTest?.msg,testErr:o.notifyTest?.err})+
@@ -1920,14 +2164,14 @@ export function botPageHtml(st=state,tab='tasks',data={},o={}){
  const actions=th.archived?'':btn('pin',th.pin?t('chat.unpin'):t('chat.pin'))+btn('rename',t('chat.rename'))+btn('archive',t('chat.archive'))+btn('export',t('common.export'))+btn('delete',t('common.delete'),'','danger')
  const head='<header class="bot-page-head">'+botHeaderHtml(st,bots,busy)+actions+'</header>'
  const panel=cur==='chat'?thread(st,true):
-  cur==='settings'?'<section class="bot-panel bot-panel-settings">'+botSettingsPaneHtml(st,b,{busy,history:o.history,notifyTest:o.notifyTest})+'</section>':
-  '<section class="bot-panel bot-panel-tasks">'+botDutyBarHtml(b,{busy})+botProposalCardsHtml(b,{busy})+
+  cur==='settings'?'<section class="bot-panel bot-panel-settings">'+botSettingsPaneHtml(st,b,{busy,history:o.history,notifyTest:o.notifyTest,seats:o.seats,now:o.now})+'</section>':
+  '<section class="bot-panel bot-panel-tasks">'+botDutyBarHtml(b,{busy})+botDispatchCardsHtml(o.dispatch,{bid,busy,errors:o.dispatchErrors})+botProposalCardsHtml(b,{busy})+
    botLessonsHtml(b,{busy})+
-   botWorkItemsHtml(bid,{...(o.items||{}),templates:o.templates},{busy,itemEvents:o.itemEvents,editor:o.editor,running:o.itemEditor?.running,templates:o.templates,notifyRule:b.rules?.['notify.im'],notifyConfigured:!!b.notify?.configured,notifyMessages:o.notifyMessages})+
+   botWorkItemsHtml(bid,{...(o.items||{}),templates:o.templates},{busy,itemEvents:o.itemEvents,editor:o.editor,running:o.itemEditor?.running,templates:o.templates,notifyRule:b.rules?.['notify.im'],notifyConfigured:!!b.notify?.configured,notifyMessages:o.notifyMessages,seats:o.seats,now:o.now,phase:b.phase,botPaused:!!b.paused})+
    botWatchHtml(bid,o.watch||null,{busy})+
    botReportHtml(bid,o.report??null,{days:o.report?.days,open:o.report?.open})+
    botTaskFormHtml(bid,{busy:busy.has('task:'+bid)})+
-   botTasksHtml(bid,data||{},{bot:bid,busy,evidence:o.evidence,evidenceOpen:o.evidenceOpen,noteOpen:o.noteOpen})+'</section>'
+   botTasksHtml(bid,data||{},{bot:bid,busy,evidence:o.evidence,evidenceOpen:o.evidenceOpen,noteOpen:o.noteOpen,phase:b.phase})+'</section>'
  return '<div class="bot-page" data-bot-page="'+escape(bid)+'" data-bot-tab="'+cur+'">'+head+'<div class="bot-tabbar">'+botTabsHtml(cur,b)+'</div>'+panel+'</div>'
 }
 // 重绘时保留表单里已输入的内容、提示与焦点（轮询刷新不能吞掉用户输入）。
@@ -2018,7 +2262,17 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
  // 单页状态：每个 Bot 的标签、任务列表、已加载的证据、展开的证据、内联笔记框、笔记历史、工作项、事件记录与巡检建议。
  const tabs=new Map(),tasks=new Map(),evidence=new Map(),evidenceOpen=new Set(),noteOpen=new Set(),history=new Map(),workItems=new Map(),itemEvents=new Map(),watchState=new Map()
  let bots=[],models=[],modelsLoaded=false,loaded=false,error='',lastTry=-Infinity,ticket=0,pollId=null,slot=null,overviewDialog=null
- let lastVersion=null,paintedKey=''
+ // v0.22 M3：席位（只读，全局一份）与派发待审批（按 Bot 存 {items,error}）+ 逐项审批错误提示。
+ let seats=null,seatsError=''
+ const dispatches=new Map(),dispatchErrors=new Map()
+ const dispatchList=bid=>{const d=dispatches.get(String(bid??''));return d&&Array.isArray(d.items)?d.items.filter(x=>x&&typeof x==='object'&&!(x.bot!=null&&String(x.bot)!==String(bid??''))):[]}
+ const dispatchPendingOf=bid=>dispatchList(bid).filter(x=>x&&typeof x==='object'&&x.pending!==false&&x.pending!==0).length
+ const dispatchKey=(bid,iid)=>String(bid??'')+':'+String(iid??'')
+ const dispatchErrList=bid=>[...dispatchErrors].filter(([k])=>k.startsWith(String(bid??'')+':')).map(([k,v])=>[k.slice(String(bid??'').length+1),v])
+ const msNum=v=>{const ms=botMs(v);return Number.isNaN(ms)?0:ms}
+ const earliestReset=items=>{const ts=items.map(x=>msNum(x?.quota?.resetAt??x?.resetAt)).filter(Boolean);return ts.length?Math.min(...ts):null}
+ const seatsView=()=>seatsError?{members:[],error:seatsError}:(seats?{...seats}:null)
+ let lastVersion=null,paintedKey='',lastPending=0
  const find=id=>bots.find(b=>String(b?.id)===String(id))
  const findSchedule=id=>{for(const b of bots)for(const s of b?.schedules||[])if(String(s?.id)===String(id))return s;return null}
  const view=()=>({agents:models,busy,error,loaded})
@@ -2027,6 +2281,13 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
  const minuteBoundary=t=>{
   const d=new Date(t)
   return [d.getFullYear(),d.getMonth(),d.getDate(),d.getHours(),d.getMinutes()].join('-')
+ }
+ // 单页自己的数据（标签、任务、工作项、展开状态等）也决定画面，漏掉任何一项都会让取回的数据不显示。
+ const pageKey=()=>{
+  const page=pageBot()
+  if(page==null)return null
+  const id=String(page),list=v=>v instanceof Map?[...v]:v instanceof Set?[...v].sort():v??null
+  return [tabs.get(id),tasks.get(id),workItems.get(id),history.get(id),watchState.get(id),itemEditorOf(page),notifyTest.get(id),reportOf(page),itemEvents,evidence,evidenceOpen,noteOpen,notifyMessages].map(list)
  }
  const paintKey=()=>{
   // 时间边界：当前本地分钟 + 渲染区下一个整分钟（跨分钟即重画，展示的 minute 字段不会过期）。
@@ -2039,10 +2300,13 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
    each(botMs(b?.created));each(botMs(b?.updated))
    for(const s of b?.schedules||[]){each(botMs(s?.nextAt));each(botMs(s?.lastAt))}
    each(botMs(b?.lastRun?.started));each(botMs(b?.lastRun?.ended))
+   each(botMs(earliestReset(dispatches.get(String(b?.id))?.items||[])))
   }
+  // v0.22 M3：席位 resetAt/cooldownUntil 的相对时间与派发待审批内容也属于展示字段。
+  if(seats)for(const m of Array.isArray(seats.members)?seats.members:[]){each(botMs(m?.quota?.resetAt));each(botMs(m?.quota?.cooldownUntil))}
   // 消息区日志节点存在与否会改变 Bot 单页上由 render() 决定的内容，计入键。
   const hasLog=typeof document!=='undefined'&&document.getElementById?.('log')?1:0
-  return [stableHash({bots,agents:models,busy:[...busy].sort(),error,loaded,locale:localeTag(),page:pageBot(),overview:!!overviewDialog?.open,hasLog}),
+  return [stableHash({bots,agents:models,busy:[...busy].sort(),error,loaded,locale:localeTag(),page:pageBot(),overview:!!overviewDialog?.open,hasLog,seats:seatsView(),seatsError,dispatch:pageBot()==null?null:dispatchList(pageBot()),dispatchErrors:pageBot()==null?null:dispatchErrList(pageBot()),view:pageKey()}),
    minuteBoundary(nowMs),minuteBoundary(next)].join('|')
  }
  function paint(force=false){
@@ -2070,12 +2334,13 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
   // v0.21：页面隐藏时停轮询；可见时由 visibilitychange 钩子调用 syncPoll 恢复。
   if(typeof document!=='undefined'&&document.hidden)return
   const page=pageBot()
-  const runningAny=bots.some(b=>b?.running||b?.lastRun?.status==='running')
+  const runningAny=bots.some(b=>b?.running||b?.lastRun?.status==='running'||botWorkers(b).length)
   const visible=typeof document==='undefined'||document.visibilityState==='visible'
   // 单页任务/对话可见时：有运行中或等待授权的任务（或进行中的工作项）也轮询；否则沿用原条件（设置 Bot 标签或概览可见且有 Bot 在运行）。
   const pageBusy=page!=null&&visible&&(runningAny||Number(find(page)?.awaiting)>0||Number(find(page)?.items?.working)>0||
    (tasks.get(String(page))?.runs||[]).some(r=>r?.status==='running')||
-   (workItems.get(String(page))?.items||[]).some(x=>x?.status==='working'))
+   Number(find(page)?.dispatchPending)>0||dispatchPendingOf(page)>0||
+   (workItems.get(String(page))?.items||[]).some(x=>x?.status==='working'||botCrewActive(botCrew(x))))
   if(!(active()&&runningAny)&&!pageBusy)return
   pollId=timer.set(async()=>{
    pollId=null
@@ -2100,19 +2365,35 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
   const ver=r&&typeof r==='object'&&'version' in r?r.version:null
   const sameVersion=ver!=null&&lastVersion!=null&&ver===lastVersion
   const cur=page==null?null:bots.find(b=>String(b?.id)===pageKey)
-  const pageRunning=!!cur&&(cur.running||cur.lastRun?.status==='running'||
+  const pageRunning=!!cur&&(cur.running||cur.lastRun?.status==='running'||botWorkers(cur).length||
+   Number(cur?.dispatchPending)>0||dispatchPendingOf(pageKey)>0||
    (tasks.get(pageKey)?.runs||[]).some(x=>x?.status==='running')||
-   (workItems.get(pageKey)?.items||[]).some(x=>x?.status==='working'))
+   (workItems.get(pageKey)?.items||[]).some(x=>x?.status==='working'||botCrewActive(botCrew(x))))
   const dataStale=page!=null&&(!tasks.has(pageKey)||!workItems.has(pageKey)||!tasks.get(pageKey)?.runs||!workItems.get(pageKey)?.items)
-  const skip=!!r&&Array.isArray(r.bots)&&sameVersion&&!pageRunning&&!dataStale&&loaded===true&&!error&&busy.size===0
+  // v0.22 M3：待审批数变化（含首次出现）必须重走全量，不能因版本相同跳过。
+  const pendChanged=Number(r?.dispatchPending??0)!==lastPending
+  const workersChanged=stableHash(bots.map(b=>[b.id,b.workers]))!==stableHash((Array.isArray(r?.bots)?r.bots:[]).map(b=>[b.id,b.workers]))
+  const skip=!!r&&Array.isArray(r.bots)&&sameVersion&&!pageRunning&&!dataStale&&!pendChanged&&!workersChanged&&loaded===true&&!error&&busy.size===0
   if(skip){paint();syncPoll();return bots}
-  const [list,itemList]=await Promise.all([
+  // v0.22 M3：seats 只读全局一份；dispatch 仅单页取。旧后端未实现该 op 时静默降级（不阻塞、无错误）。
+  const [list,itemList,dispatchRes]=await Promise.all([
    page==null?null:rpc({op:'botRuns',bot:page,limit:BOT_TASKS_LIMIT}).catch(e=>({error:message(e)})),
    page==null?null:rpc({op:'botItems',bot:page}).catch(e=>({error:message(e)})),
+   page==null?null:Promise.resolve().then(()=>rpc({op:'dispatch',bot:page})).catch(e=>({error:message(e)})),
   ])
   if(mine!==ticket)return bots
   bots=Array.isArray(r?.bots)?r.bots:[]
   if(ver!=null)lastVersion=ver
+  lastPending=Number(r?.dispatchPending??0)
+  // v0.22 M3：seats 只读（写操作用户点按钮时现取）。后端未实现该 op 时静默降级为空列表；领域错误保留为内联错误态。
+  const noOp=e=>/unknown|unsupported|not implemented/i.test(String(e?.message||e))
+  if(!sameVersion){
+   // 静默降级判定必须看后端原始错误文本：message(e) 在 en 下会把「未知操作」本地化，丢掉 unknown/unsupported 关键词。
+  const seatsRes=await Promise.resolve().then(()=>rpc({op:'seats'})).catch(e=>({error:message(e),unsupported:noOp(e)||/unknown|unsupported|not implemented/i.test(String(e?.raw??e?.message??e))}))
+   if(mine!==ticket)return bots
+   if(seatsRes?.error&&!seatsRes.unsupported){seats=null;seatsError=seatsRes.error}else{seats=seatsRes&&typeof seatsRes==='object'&&!seatsRes.error?seatsRes:{members:[]};seatsError=''}
+   // seats 在 sameVersion 时跳过取数：沿用缓存；若从未取到过则视为旧后端降级后的空列表（与上面静默降级同形）。
+  }
   if(page!=null){
    // v0.19：预设挂在每个 Bot 上（botState.bots[].templates），botItems 不返回时用它；旧响应缺失时退为配置的默认预设。
    const key=pageKey,old=tasks.get(key),oldItems=workItems.get(key)
@@ -2120,6 +2401,9 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
    const templates=Array.isArray(itemList?.templates)?itemList.templates:Array.isArray(fromBot)?fromBot:Array.isArray(oldItems?.templates)?oldItems.templates:[]
    tasks.set(key,list?.error?{runs:old?.runs??null,error:list.error}:{runs:Array.isArray(list?.runs)?list.runs:[],error:''})
    workItems.set(key,itemList?.error?{items:oldItems?.items??null,error:itemList.error,templates}:{items:Array.isArray(itemList?.items)?itemList.items:[],error:'',templates})
+   // v0.22 M3：待审批派发包。后端返回 {items,error?}；无该 op 时 dispatchRes 为 {error}，清空旧列表。
+   const dItems=Array.isArray(dispatchRes?.items)&&!dispatchRes?.error?dispatchRes.items:[]
+   dispatches.set(key,{items:dItems,error:dispatchRes?.error?dispatchRes.error:''})
   }
   loaded=true;error=''
   // 数据与上次一致时 paint 按渲染键（stableHash 全展示字段 + 分钟边界）直接跳过：空轮 0 次真实重绘。
@@ -2544,6 +2828,8 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
  // ---- Bot 3.0 工作项 / 巡检建议 / 经验建议 / 自主规则动作 ----
  async function loadItems(bid){
   const ref=botIdOf(bid),key=String(ref)
+  // 未取到之前显示加载中，不能先显示“还没有工作项”。
+  if(!workItems.has(key))workItems.set(key,{items:null,error:''})
   try{
    const r=await rpc({op:'botItems',bot:ref})
    workItems.set(key,{items:Array.isArray(r?.items)?r.items:[],error:''})
@@ -2557,7 +2843,7 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
   paint()
   try{
    const r=await rpc({op:'botItem',id:iid})
-   const entry={loading:false,events:(Array.isArray(r?.events)?r.events:[]).slice(0,BOT_ITEM_EVENTS_MAX),error:''}
+   const entry={loading:false,item:r?.item,events:(Array.isArray(r?.events)?r.events:[]).slice(0,BOT_ITEM_EVENTS_MAX),error:''}
    itemEvents.set(key,entry)
    if(r?.item&&r.item.bot!=null){
     const bKey=String(r.item.bot),curItems=workItems.get(bKey)
@@ -2573,6 +2859,98 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
    itemEvents.set(key,entry);paint();tell(msg)
    return entry
   }
+ }
+ // v0.22 M3：席位重试（写，DESKTOP_ONLY）。失败在 busy/toast 中体现，不新增弹窗。
+ function quotaRetry(member){
+  const mid=String(member??'')
+  if(!mid)return Promise.resolve(false)
+  return op('seatRetry:'+mid,async()=>{
+   await rpc({op:'quotaRetry',member:mid})
+   tell(t('bot.seats.retried'))
+   await reload()
+  })
+ }
+ // v0.22 M3：到期的派发包批准（带 packageHash，前端展示与提交同一个哈希）。
+ function dispatchApprove(bid,itemId,packageHash){
+  const ref=botIdOf(bid),iid=String(itemId??''),hash=String(packageHash??'')
+  const dk=dispatchKey(ref,iid)
+  return op('dispatchApprove:'+iid,async()=>{
+   dispatchErrors.delete(dk)
+   let r
+   try{r=await rpc({op:'dispatchApprove',item:botIdOf(iid),packageHash:hash})}
+   catch(e){dispatchErrors.set(dk,message(e));throw e}
+   tell(botDispatchOutcome(r,t('bot.dispatch.approved')))
+   await reload()
+   await refresh(ref)
+  })
+ }
+ // 发起/重派与恢复都不直接宣称成功：按后端返回的 started/reason 提示。
+ async function dispatchSend(ref,iid,msg){
+  const r=await rpc(msg)
+  tell(botDispatchOutcome(r,t('bot.dispatch.waiting')))
+  await reload()
+  await refresh(ref)
+ }
+ function dispatchRun(bid,itemId){
+  const iid=botIdOf(itemId),ref=botIdOf(bid)
+  return op('dispatchRun:'+iid,()=>dispatchSend(ref,iid,{op:'dispatchRun',item:iid}))
+ }
+ function dispatchResume(bid,itemId){
+  const iid=botIdOf(itemId),ref=botIdOf(bid)
+  return op('dispatchResume:'+iid,()=>dispatchSend(ref,iid,{op:'dispatchResume',item:iid}))
+ }
+ function submitDispatch(form){
+  const ref=botIdOf(form.dataset.bid),iid=botIdOf(form.dataset.item)
+  const seat=String(form.querySelector('[name=seat]')?.value??''),scene=String(form.querySelector('[name=scene]')?.value??'')||'ask'
+  return formOp('dispatchRun:'+iid,form,async()=>{
+   // 默认选择直接交给后端规则；指定席位或场景时先生成对应任务包。
+   if(seat||scene!==(form.dataset.scene||'ask'))await rpc({op:'botItemUpdate',id:iid,patch:{dispatch:{scene,...(seat?{seat}:{})}}})
+   await dispatchSend(ref,iid,{op:'dispatchRun',item:iid})
+  })
+ }
+ // v0.22 M3：拒绝带原因（可空）。
+ function dispatchDeny(bid,itemId,packageHash,reason){
+  const ref=botIdOf(bid),iid=String(itemId??''),hash=String(packageHash??'')
+  const dk=dispatchKey(ref,iid)
+  return op('dispatchDeny:'+iid,async()=>{
+   dispatchErrors.delete(dk)
+   let r
+   try{r=await rpc({op:'dispatchDeny',item:botIdOf(iid),reason,packageHash:hash})}
+   catch(e){dispatchErrors.set(dk,message(e));throw e}
+   tell(r?.reason&&r.reason!=='denied'?t('bot.dispatch.denyHeld',{reason:botDispatchReason(r.reason)}):t('bot.dispatch.denied'))
+   await reload()
+   await refresh(ref)
+  })
+ }
+ async function crewSend(bid,msg,received){
+  const r=await rpc(msg)
+  received?.(r)
+  tell(botCrewOutcome(r))
+  await reload()
+  await refresh(botIdOf(bid))
+  return r
+ }
+ function crewAction(act,bid,itemId,extra={}){
+  const item=botIdOf(itemId)
+  return op(botCrewBusyKey(act,item,extra.key),()=>crewSend(bid,{op:act,item,...extra}))
+ }
+ function submitCrewAnswer(form){
+  const bid=botIdOf(form.dataset.bid),item=botIdOf(form.dataset.item),key=String(form.dataset.worker??''),field=form.querySelector('[name=answer]')
+  const answer=String(field?.value??'').trim()
+  if(!answer){showFormError(form,t('bot.itemAnswerEmpty'));return Promise.resolve(false)}
+  if([...answer].length>2000){showFormError(form,t('bot.itemAnswerTooLong'));return Promise.resolve(false)}
+  return formOp(botCrewBusyKey('crewAnswer',item,key),form,async()=>{
+   await crewSend(bid,{op:'crewAnswer',item,key,answer},r=>{if(Number(r?.started)>0&&field)field.value=''})
+  })
+ }
+ function crewDetails(itemId){
+  // 重绘会恢复展开状态并再次触发 toggle：只在没有缓存或 worker 进度已变化时重新读取。
+  const key=String(itemId),cached=itemEvents.get(key)
+  const sign=x=>JSON.stringify((botCrew(x)?.tasks||[]).map(w=>[w?.key,w?.attempt,w?.state]))
+  let current=null
+  for(const v of workItems.values())current??=(Array.isArray(v?.items)?v.items:[]).find(x=>String(x?.id)===key)
+  if(cached&&(cached.loading||cached.error||!current||sign(cached.item)===sign(current)))return Promise.resolve(cached)
+  return loadItemEvents(itemId)
  }
  function itemRun(bid,itemId){
   const iid=botIdOf(itemId),ref=botIdOf(bid)
@@ -2742,7 +3120,7 @@ const templatesCustom=bid=>templatesOf(bid).filter(x=>x&&x.source!=='builtin')
 const itemEditorOf=bid=>itemEditor.get(String(botIdOf(bid)))||null
 function itemEdit(bid,itemId){
  const ref=botIdOf(bid),iid=botIdOf(itemId),it=itemOf(ref,iid)
- if(!it)return Promise.resolve(false)
+ if(!it||botCrewActive(botCrew(it)))return Promise.resolve(false)
  itemEditor.set(String(ref),{item:String(iid),running:it.status==='working'||it.running===true})
  paint();return Promise.resolve(true)
 }
@@ -2983,6 +3361,12 @@ function reportToggle(bid,opened=true){
   case 'create':return editor(null)
   case 'edit':{const b=find(id);return b?editor(b):Promise.resolve(null)}
   case 'open':return open(id)
+  case 'workerOpen':return open(id).then(()=>setTab(id,'tasks'))
+  case 'crewPlan':return crewAction(act,id,el.dataset.item)
+  case 'crewApprove':return crewAction(act,id,el.dataset.item,{hash:String(el.dataset.hash??'')})
+  case 'crewStop':return crewAction(act,id,el.dataset.item)
+  case 'crewAccept':return crewAction(act,id,el.dataset.item,{key:String(el.dataset.key??'')})
+  case 'crewRetry':return crewAction(act,id,el.dataset.item,{key:String(el.dataset.key??'')})
   case 'pause':return pause(id,el.dataset.paused==null?undefined:el.dataset.paused==='1')
   case 'run':return runNow(id,el.dataset.name)
   case 'delete':return remove(id)
@@ -3030,6 +3414,18 @@ function reportToggle(bid,opened=true){
   case 'notifyTest':return notifyTestRun(id)
   case 'notifyRemove':return notifyRemove(id)
   case 'reportDays':return reportDays(id,el.dataset.days)
+  case 'quotaRetry':return quotaRetry(el.dataset.member??el.dataset.bid)
+  case 'dispatchRun':return dispatchRun(id,el.dataset.item)
+  case 'dispatchResume':return dispatchResume(id,el.dataset.item)
+  case 'dispatchApprove':return dispatchApprove(id,el.dataset.item,el.dataset.package)
+  case 'dispatchDeny':{
+   // 内联拒绝：原因从同卡 [data-bot-deny] 里的输入框取（[name=reason] 兼容旧结构），按钮所在卡片上的包哈希与批准共用同一个。
+   const card=el.closest?.('[data-bot-deny]')||el
+   const field=card.querySelector?.('[name=reason]')||card.querySelector?.('[name=dispatchReason]')
+   const reason=String(el.dataset.reason??field?.value??'').trim()
+   if([...reason].length>BOT_DENY_REASON_MAX){showFormError(card,t('bot.dispatch.reasonTooLong'));return Promise.resolve(false)}
+   return dispatchDeny(id,el.dataset.item,el.dataset.package,reason)
+  }
   }
   return Promise.resolve()
  }
@@ -3041,7 +3437,9 @@ function reportToggle(bid,opened=true){
   if(kind==='note')return submitNote(form)
   if(kind==='pageSchedule')return submitPageSchedule(form)
   if(kind==='itemAnswer')return submitItemAnswer(form)
+  if(kind==='crewAnswer')return submitCrewAnswer(form)
   if(kind==='rules')return submitRules(form)
+  if(kind==='dispatch')return submitDispatch(form)
   if(kind==='item')return submitItem(form)
   if(kind==='notify')return submitNotify(form)
   if(kind!=='schedule')return Promise.resolve(false)
@@ -3053,12 +3451,14 @@ function reportToggle(bid,opened=true){
  return {
   load,reload,prefetch,loadAgents,paint,syncPoll,mount,unmount,click,submit,overview,setTab,tab:tabOf,loadTasks,loadItems,loadItemEvents,
   tasksOf:bid=>tasks.get(String(bid))||null,itemsOf:bid=>workItems.get(String(bid))||null,watchOf:bid=>watchState.get(String(bid))||null,runOf,
-  view:bid=>({busy,evidence,evidenceOpen,noteOpen,history:history.get(String(bid))||null,items:workItems.get(String(bid))||null,itemEvents,watch:watchState.get(String(bid))||null,tab:tabOf(bid),
-   editor:itemEditorOf(bid)?.item??null,itemEditor:itemEditorOf(bid),notifyTest:notifyTest.get(String(bid))||null,notifyMessages,notifyOf:(b,i)=>itemNotifyMessage(b,i),report:reportOf(bid)}),
+  view:bid=>({templates:templatesOf(bid),busy,evidence,evidenceOpen,noteOpen,history:history.get(String(bid))||null,items:workItems.get(String(bid))||null,itemEvents,watch:watchState.get(String(bid))||null,tab:tabOf(bid),
+   editor:itemEditorOf(bid)?.item??null,itemEditor:itemEditorOf(bid),notifyTest:notifyTest.get(String(bid))||null,notifyMessages,notifyOf:(b,i)=>itemNotifyMessage(b,i),report:reportOf(bid),
+   seats:seatsView(),dispatch:dispatchList(bid),dispatchErrors,dispatchPending:dispatchPendingOf(bid)}),
   create:()=>editor(null),edit:id=>{const b=find(id);return b?editor(b):Promise.resolve(null)},
   pause,runNow,remove,open,runs,addSchedule,toggleSchedule,removeSchedule,ensureHistory,loadHistory,
   checkNow,proposalStart,proposalDismiss,restoreMemory,
   itemRun,itemAnswer,itemAccept,itemClose,itemReopen,itemPause,itemPauseAll,watchScan,watchCreate,watchDismiss,lessonAccept,lessonDismiss,
+  quotaRetry,dispatchApprove,dispatchDeny,dispatchRun,dispatchResume,crewDetails,
   itemEdit,itemEditCancel,applyPreset,tplSave,templatesRemove,notifyTestRun,notifyRemove,notifySend,reportDays,reportToggle,
   templatesOf,itemEditorOf,reportOf,
   get bots(){return bots},get agents(){return models},get busy(){return busy},get polling(){return pollId!=null},
@@ -3090,45 +3490,6 @@ export function askPrompt(label){
   d.querySelector?.('[name=value]')?.focus?.()
  })
 }
-// 单页重绘用到的 v0.19 附加状态：每个 Bot 的工作项编辑态，每个工作项的通知发送结果（键 item:<bot>:<item>）、
-// 通知试发结果（键 <bot>）与周报缓存（键 <bot>:{days,open,handles:{7,30}}）。纯函数式读写，便于在无 DOM 环境测试。
-export function botPageHelpers(){
- const itemEditor=new Map(),notifyTest=new Map(),reports=new Map()
- const pickDays=v=>BOT_REPORT_DAYS.includes(Number(v))?Number(v):null
- const reportOf=bid=>{
-  const entry=reports.get(String(bid))||{}
-  const days=pickDays(entry.days)||7
-  return {days,report:entry.handles?.[days]?.report??null,open:!!entry.open}
- }
- return {
-  itemEdit(bid,itemId,running){itemEditor.set(String(bid),{item:String(itemId),running:!!running});renderBotViews();return true},
-  itemCancel(bid){if(itemEditor.delete(String(bid))){renderBotViews();return true}return false},
-  editorOf:bid=>itemEditor.get(String(bid))||null,
-  notifyOf:(bid,itemId)=>itemNotifyMessage(bid,itemId),
-  say(bid,itemId,msg,err=false){if(msg)notifyMessages.set('item:'+String(bid)+':'+String(itemId),{text:msg,err});renderBotViews()},
-  notifyTestOf:bid=>notifyTest.get(String(bid))||null,
-  testMsg(bid,msg,err=false){if(msg){notifyTest.set(String(bid),{msg,err})}else notifyTest.delete(String(bid));renderBotViews()},
-  reportOf,
-  // 展开/切换窗口：未缓存时由调用方取数后 reportPut。
-  reportOpen(bid,days,open=true){
-   const key=String(bid),now=reports.get(key)||{},d=pickDays(days)||pickDays(now.days)||7
-   reports.set(key,{...now,days:d,open:!!open});renderBotViews();return !!now.handles?.[d]?.report
-  },
-  reportPut(bid,days,report,open){
-   const key=String(bid),now=reports.get(key)||{},d=pickDays(days)||7
-   reports.set(key,{...now,days:d,open:open===undefined?!!now.open:!!open,handles:{...(now.handles||{}),[d]:{report}}})
-   renderBotViews()
-  },
-  reportStore(bid,days,open){
-   const key=String(bid),cur=reports.get(key)||{},d=pickDays(days)||pickDays(cur.days)||7
-   reports.set(key,{...cur,days:d,open:open===undefined?!!cur.open:!!open})
-  },
-  view(bid,data){
-   const ed=itemEditor.get(String(bid))||null
-   return {templates:Array.isArray(data?.templates)?data.templates:[],editor:ed?ed.item:null,itemEditor:ed,notifyMessages,notifyTest:notifyTest.get(String(bid))||null,report:reportOf(bid)}
-  },
- }
-}
 // 只在内容变化时替换节点，避免反复重建抢走焦点。
 function swapBotNode(el,html){
  if(!el||el._botHtml===html)return
@@ -3151,7 +3512,7 @@ function renderBotViews(){
  if(pageEl&&pageEl.isConnected!==false){
   const data=botUi.tasksOf(activeId)||{},v=botUi.view(activeId),tab=botUi.tab(activeId)
   if(tab==='settings'&&!v.history)botUi.ensureHistory(activeId)
-  const html=botPageHtml(state,tab,data,{bots:botUi.bots,busy:botUi.busy,evidence:v.evidence,evidenceOpen:v.evidenceOpen,noteOpen:v.noteOpen,history:v.history,items:v.items,itemEvents:v.itemEvents,watch:v.watch,templates:v.templates,editor:v.editor,itemEditor:v.itemEditor,notifyTest:v.notifyTest,notifyMessages:v.notifyMessages,report:v.report})
+  const html=botPageHtml(state,tab,data,{bots:botUi.bots,busy:botUi.busy,evidence:v.evidence,evidenceOpen:v.evidenceOpen,noteOpen:v.noteOpen,history:v.history,items:v.items,itemEvents:v.itemEvents,watch:v.watch,templates:v.templates,editor:v.editor,itemEditor:v.itemEditor,notifyTest:v.notifyTest,notifyMessages:v.notifyMessages,report:v.report,seats:v.seats,dispatch:v.dispatch,dispatchErrors:v.dispatchErrors})
   if(pageEl._botHtml!==html){
    // 整页是同一个 .bot-page 节点：先存表单/草稿/滚动，再用新节点替换外层，避免嵌套重复。
    const snap=botSaveForms(pageEl)
@@ -3226,22 +3587,6 @@ const botUi=botActions({
  openSettings:id=>{botFocusId=id;openSettings('bot')},
  active:()=>document.visibilityState==='visible'&&(!!$('bot-overview')?.open||(!!$('settings')?.open&&settingsTab==='bot'&&!!$('bot-settings'))),
 })
-// 单页附加状态（编辑态、通知发送结果、周报缓存）与页面重绘共用；预取的 task 数据与 Bot 列表随调用即时取。
-const botExtras=botPageHelpers()
-const botBaseView=botUi.view
-Object.assign(botUi,{
- itemEdit:botExtras.itemEdit,itemCancel:botExtras.itemCancel,editorOf:botExtras.editorOf,
- notifyOf:botExtras.notifyOf,say:botExtras.say,notifyTestOf:botExtras.notifyTestOf,testMsg:botExtras.testMsg,
- reportOf:botExtras.reportOf,reportOpen:botExtras.reportOpen,reportPut:botExtras.reportPut,reportStore:botExtras.reportStore,
- view:bid=>botExtras.view(bid,{...botBaseView(bid),templates:botUi.templatesOf(bid)}),
-})
-// 周报 <details> 的 toggle 由全局监听转发到这里：窗口未缓存或上次出错时才调 botReport。
-botUi.reportToggle=(bid,opened=true)=>{
- const ref=botIdOf(bid),days=botExtras.reportOf(ref).days,report=botExtras.reportOf(ref).report
- botExtras.reportOpen(ref,days,!!opened)
- if(!opened||(report!=null&&!report.error&&report.ok!==false))return Promise.resolve(report??null)
- return rpc({op:'botReport',bot:ref,days}).then(r=>{botExtras.reportPut(ref,days,r,true);return r},e=>{const r={error:message(e)};botExtras.reportPut(ref,days,r,true);return r})
-}
 async function loadBotSettings(){
  const slot=$('bot-settings')
  if(!slot)return
@@ -3641,7 +3986,7 @@ export function standaloneMain(st=state,o={}){
   const bid=st.thread.id,v=botUi.view(bid)
   return '<div class="workspace chat-page bot-workspace">'+botPageHtml(st,o.tab??botUi.tab(bid),o.tasks??botUi.tasksOf(bid)??{},
    {bots:o.bots??botUi.bots,busy:o.busy??botUi.busy,evidence:o.evidence??v.evidence,evidenceOpen:o.evidenceOpen??v.evidenceOpen,noteOpen:o.noteOpen??v.noteOpen,history:o.history??v.history,items:o.items??v.items,itemEvents:o.itemEvents??v.itemEvents,watch:o.watch??v.watch,
-    templates:o.templates??v.templates,editor:o.editor??v.editor,itemEditor:o.itemEditor??v.itemEditor,notifyTest:o.notifyTest??v.notifyTest,notifyMessages:o.notifyMessages??v.notifyMessages,report:o.report??v.report})+'</div>'
+    templates:o.templates??v.templates,editor:o.editor??v.editor,itemEditor:o.itemEditor??v.itemEditor,notifyTest:o.notifyTest??v.notifyTest,notifyMessages:o.notifyMessages??v.notifyMessages,report:o.report??v.report,seats:o.seats??v.seats,dispatch:o.dispatch??v.dispatch,dispatchErrors:o.dispatchErrors??v.dispatchErrors})+'</div>'
  }
  return '<div class="workspace chat-page">'+thread(st)+'</div>'
 }
@@ -4790,6 +5135,7 @@ document.addEventListener('submit',e=>{
 // Bot 周报 <details> 展开时按需取数（toggle 不冒泡，用捕获阶段）。
 document.addEventListener('toggle',e=>{
  const r=e.target
+ if(r?.dataset?.crewItem!=null&&r.open)botUi.crewDetails(r.dataset.crewItem).catch(fail)
  if(r?.dataset?.botReport==null)return
  botUi.reportToggle?.(r.dataset.botReport,r.open)
 },true)

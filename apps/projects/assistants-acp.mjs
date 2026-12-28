@@ -1,8 +1,9 @@
+import {acpPermission} from './access.mjs'
 import {startProcess, killTree, timeoutError, cancelledError, MAX_OUTPUT, AUTH_RE} from './assistants-process.mjs'
 import {safeError} from './cast-output.mjs'
 
 // ACP uses newline-delimited JSON-RPC. Each call owns its process and session.
-export async function callAcp({cmd, env, cwd, prompt, model = '', effort = '', firm = false, timeoutMs = 120000, signal}) {
+export async function callAcp({cmd, env, cwd, prompt, model = '', effort = '', firm = false, timeoutMs = 120000, signal, strict = false}) {
   if (signal?.aborted) throw cancelledError()
   const child = startProcess(cmd, {cwd, env})
   let sequence = 0, session = '', buffer = '', stderr = '', bytes = 0, parts = [''], failure, finished = false
@@ -39,8 +40,7 @@ export async function callAcp({cmd, env, cwd, prompt, model = '', effort = '', f
       if (u.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text') parts[parts.length - 1] += String(u.content.text ?? '')
       else if (u.sessionUpdate === 'tool_call') parts.push('')
     } else if (method === 'session/request_permission' && Object.hasOwn(message, 'id')) {
-      const options = Array.isArray(params.options) ? params.options : []
-      const option = options.find(o => o.kind === 'allow_once') || options.find(o => o.kind === 'allow_always')
+      const option = acpPermission(params, strict)
       const allowed = !failure && (!params.sessionId || params.sessionId === session) && option
       send({id: message.id, result: {outcome: allowed ? {outcome: 'selected', optionId: option.optionId} : {outcome: 'cancelled'}}})
     } else if (method && Object.hasOwn(message, 'id')) {

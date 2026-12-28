@@ -9,7 +9,8 @@ import {
   BACKUP_TABLES, BACKUP_FILE_ROOTS, backupFileName, normalizeBackupPath, buildBackup,
   parseBackup, analyzeConflicts, remapBackup,
 } from './backup.mjs'
-import {openStore} from './store.mjs'
+import {openStore,dispatchHash} from './store.mjs'
+import {classify,QUOTA_REASONS} from './classify.mjs'
 
 const now = Date.parse('2026-01-02T04:05:06.789+08:00')
 const file = {path: 'notes/例子.md', content: '甲'}
@@ -19,6 +20,74 @@ const json = fields => JSON.stringify({
   format: 'pharness-backup', version: 1, schemaVersion: 4, data: {}, ...fields,
 })
 const invalid = {message: '导出包内容无效'}
+
+test('M2 backup remaps dispatch roots and charges, clears in-flight attempts and all approval claims',()=>{
+ const source=openStore(':memory:'),target=openStore(':memory:')
+ try{
+   const bot=source.bots.create({name:'Source'}).id,root=source.bots.createItem({bot,title:'Root'})
+   const child=source.bots.createItem({bot,parent:root.id,title:'Child'})
+   const pkg={title:'Child',brief:'Inspect',materials:[],scene:'ask',isolation:'minimal',root:root.id,depth:1,attempt:3}
+   const d={package:pkg,seat:'alpha',scene:'ask',isolation:'minimal',root:root.id,depth:1,attempt:3,state:'dispatched'};d.packageHash=dispatchHash(d)
+   source.bots.updateItem(child.id,{dispatch:d,status:'working',review:{dispatchEvidence:'old output'},question:{approved:true}})
+   source.bots.addEvent({bot,item:child.id,type:'dispatch.start',data:{root:root.id,charge:1},created:Date.now()})
+   const existing=target.bots.create({name:'Existing'}).id
+   target.bots.createItem({bot:existing,title:'Keep ids occupied'})
+   const backup=parseBackup(JSON.stringify(buildBackup({data:source.exportTables()})))
+   target.importTables({data:backup.data})
+   const importedBot=target.bots.listSummary().find(b=>b.name==='Source').id
+   const imported=target.bots.items(importedBot),r=imported.find(i=>i.title==='Root'),c=imported.find(i=>i.title==='Child')
+   assert.notEqual(r.id,root.id);assert.equal(c.parent,r.id)
+   assert.equal(c.dispatch.root,r.id);assert.equal(c.dispatch.package.root,r.id)
+   assert.equal(c.dispatch.state,'planned');assert.equal(c.dispatch.attempt,0);assert.equal(c.dispatch.package.attempt,1)
+   assert.equal(c.dispatch.packageHash,dispatchHash(c.dispatch));assert.notEqual(c.dispatch.packageHash,d.packageHash)
+   assert.equal(c.status,'planned');assert.equal(c.paused,1);assert.equal(c.run,null);assert.equal(c.review,null);assert.equal(c.question,null)
+   assert.equal(target.bots.dispatchUsed(r.id,Date.now()-86400000),1)
+ }finally{source.close();target.close()}
+})
+
+test('M1 quota ledger roundtrips with prefs, but import replaces all quota claims with unknown',()=>{
+ const source=openStore(':memory:'),target=openStore(':memory:')
+ try{
+   source.quota.noteResult('seat',classify({text:'quota exceeded resets in 5s',exitCode:1,now:1000}),[],1000)
+   const backup=parseBackup(JSON.stringify(buildBackup({data:source.exportTables()})))
+   const saved=JSON.parse(backup.data.prefs[0].quota_ledger).seat
+   assert.equal(saved.exhausted,true);assert.equal(saved.resetAt,6000)
+   const before=Date.now()
+   target.importTables({data:backup.data})
+   const q=target.quota.ledger().seat
+   assert.deepEqual({kind:q.kind,exhausted:q.exhausted,resetAt:q.resetAt,confidence:q.confidence},
+     {kind:'unknown',exhausted:false,resetAt:null,confidence:'none'})
+   assert.equal(q.reason,QUOTA_REASONS.imported);assert.ok(q.updated>=before)
+   assert.equal(q.cooldownUntil,q.updated+30000)
+   assert.equal(target.quota.status('seat',[],q.cooldownUntil).probe,true)
+ }finally{source.close();target.close()}
+})
+
+test('M1 old backups lacking quota_ledger remain compatible and nullable',()=>{
+ const source=openStore(':memory:'),target=openStore(':memory:')
+ try{
+   source.quota.retry('seat')
+   const backup=source.exportTables()
+   delete backup.prefs[0].quota_ledger
+   target.importTables({data:backup})
+   assert.deepEqual(target.quota.ledger(),{})
+   assert.equal(target.exportTables().prefs[0].quota_ledger,null)
+ }finally{source.close();target.close()}
+})
+
+test('M1 invalid or oversized imported ledgers roll back all imported prefs',()=>{
+ for(const raw of ['{broken','[]',JSON.stringify(Object.fromEntries(Array.from({length:65},(_,i)=>['seat'+i,{}]))),
+   JSON.stringify({seat:{reason:'x'.repeat(65536)}})]){
+   const source=openStore(':memory:'),target=openStore(':memory:')
+   try{
+     source.quota.retry('seat')
+     const data=source.exportTables()
+     data.prefs[0].quota_ledger=raw
+     assert.throws(()=>target.importTables({data}),/超过上限/)
+     assert.deepEqual(target.quota.ledger(),{})
+   }finally{source.close();target.close()}
+ }
+})
 const invalidFormat = {message: '导出包格式无效'}
 const invalidMap = {message: '导入映射无效'}
 const tooNew = {message: '导出包版本过高，请升级 Pharness'}

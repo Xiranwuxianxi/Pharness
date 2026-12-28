@@ -1,4 +1,5 @@
 import {test} from 'node:test'
+import {acpPermission} from './access.mjs'
 import assert from 'node:assert/strict'
 import {existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, chmodSync, realpathSync} from 'node:fs'
 import {dirname, join, resolve} from 'node:path'
@@ -8,8 +9,20 @@ import {runProcess, which, newest, launchSpec} from './assistants-process.mjs'
 import {safeError} from './cast-output.mjs'
 import {createServer} from 'node:http'
 import {chatEndpoint} from './assistants-http.mjs'
-import {promptWithContext} from './cast.mjs'
+import {promptWithContext,taskPackagePrompt} from './cast.mjs'
 import {PROGRESS_GUIDE} from './gateway.mjs'
+import {openStore} from './store.mjs'
+import {classify} from './classify.mjs'
+import {quotaPeers,withQuota} from './cast.mjs'
+
+test('M2 task packages use the read-only ask framing and omit host paths and acceptance metadata',()=>{
+ const pkg={title:'Inspect',brief:'Check supplied evidence',materials:['public facts'],scene:'work',isolation:'minimal',depth:0,root:1,attempt:1,
+   acceptance:{workdir:'C:\\Private\\Repo',doneMeans:'PRIVATE ACCEPTANCE',checks:[]}}
+ const prompt=taskPackagePrompt(pkg)
+ assert.match(prompt,/Read-only task package/);assert.match(prompt,/Do not delegate/)
+ assert.doesNotMatch(prompt,/Private|ACCEPTANCE|acceptance|root|attempt/)
+ assert.throws(()=>taskPackagePrompt({...pkg,isolation:'neutral'}),/派发隔离尚未验证/)
+})
 
 test('v0.20 dispatch always carries the progress contract before optional untrusted context',()=>{
  for(const context of [undefined,{summary:'old',messages:[{role:'user',body:'earlier'}]},
@@ -28,6 +41,7 @@ import {readFileSync, writeFileSync} from 'node:fs'
 import {spawn} from 'node:child_process'
 const [kind,...args]=process.argv.slice(2)
 const input=readFileSync(0,'utf8')
+if(process.env.FIXTURE_MODE==='quota'){console.error('quota exceeded token=fixture-secret-value C:\\private\\credentials');process.exit(2)}
 const record={kind,args,input,cwd:process.cwd(),pid:process.pid,ppid:process.ppid,env:Object.fromEntries(['PHARNESS_CHAT','PHARNESS_PROJECT','AGENT_CAST_ACTIVE','CLAUDECODE','CODEX_THREAD_ID','FIXTURE_VALUE'].map(k=>[k,process.env[k]??null]))}
 if(process.env.FIXTURE_RECORD)writeFileSync(process.env.FIXTURE_RECORD,JSON.stringify(record))
 if(process.env.FIXTURE_MODE==='error'){
@@ -207,6 +221,31 @@ for(const kind of ['claude','codex','agy','zcode','openclaw','qoder'])test('CLI 
     assert.ok(record.args.includes(win?'bypass_permissions':'accept_edits'))
   }
   else assert.deepEqual(record.args.slice(0,4),['agent','exec','--message-file','-'])
+})
+
+test('dispatched work uses an enforced read-only mode or does not start',async t=>{
+  for(const kind of ['codex','claude']){
+    const f=await fixture(t);f.configure({local:{kind,cmd:[process.execPath,f.cli,kind]}})
+    if(kind==='codex')writeFileSync(f.cli,readFileSync(f.cli,'utf8').replace('sandbox: workspace-write','sandbox: read-only'))
+    assert.equal(await f.api.ask('local','question','','',{dispatch:true}),'answer')
+    const args=f.read().args.join(' ')
+    assert.ok(!/bypass|acceptEdits|workspace-write/.test(args),args)
+    assert.ok(kind==='codex'?args.includes('sandbox_mode="read-only"'):args.includes('--tools Read,Glob,Grep --strict-mcp-config --permission-mode manual'),args)
+  }
+  for(const kind of ['agy','qoder','zcode','openclaw']){
+    const f=await fixture(t);f.configure({local:{kind,cmd:[process.execPath,f.cli,kind]}})
+    await assert.rejects(f.api.ask('local','question','','',{dispatch:true}),/只读模式/)
+    assert.throws(()=>f.read(),undefined,kind+' never started')
+  }
+})
+
+test('ACP permission requests in dispatched work allow reading once and refuse everything else',()=>{
+  const options=[{kind:'allow_always',optionId:'aa'},{kind:'allow_once',optionId:'ao'},{kind:'reject_once',optionId:'ro'}]
+  const pick=(kind,strict=true,list=options)=>acpPermission({toolCall:kind===undefined?undefined:{kind},options:list},strict)?.optionId??null
+  for(const kind of ['read','search','think'])assert.equal(pick(kind),'ao')
+  for(const kind of ['edit','delete','move','execute','fetch','other','constructor',undefined])assert.equal(pick(kind),'ro')
+  assert.equal(pick('read',true,[options[0]]),null,'never a standing permission');assert.equal(pick('edit',true,options.slice(0,2)),null)
+  assert.equal(pick('edit',false),'ao','ordinary conversations keep their existing behaviour')
 })
 
 test('qoder not-logged-in result rejects with a login message and leaves tested unset',async t=>{
@@ -571,14 +610,77 @@ test('HTTP members time out and honour AbortSignal cancellation',async t=>{
   const server=await endpoint(t,()=>{})
   f.configure({slow:{kind:'http',url:server.url,model:'m'}})
   process.env.PHARNESS_ASSISTANT_TIMEOUT_MS='300'
-  await assert.rejects(f.api.ask('slow','q'),/超时/)
+  let clock=Date.now()
+  await assert.rejects(f.api.ask('slow','q','','',{quotaClock:()=>clock}),/超时/)
+  // Timeout now has a short quota cooldown. Expiry permits the next controlled probe.
+  clock+=30_000
   process.env.PHARNESS_ASSISTANT_TIMEOUT_MS='5000'
   const controller=new AbortController()
-  const rejected=assert.rejects(f.api.ask('slow','q','','',{signal:controller.signal}),/取消/)
+  const rejected=assert.rejects(f.api.ask('slow','q','','',{signal:controller.signal,quotaClock:()=>clock}),/取消/)
   await waitFor(()=>server.requests.length===2)
   controller.abort()
   await rejected
   const ready=new AbortController();ready.abort()
   await assert.rejects(f.api.ask('slow','q','','',{signal:ready.signal}),/取消/)
   assert.equal(server.requests.length,2)
+})
+
+test('M1 cast quota detection writes SQLite, shares provider cooldown and manual retry only enables a probe',async t=>{
+ const f=await fixture(t,{first:'claude',second:'claude'})
+ process.env.FIXTURE_MODE='quota'
+ await assert.rejects(f.api.ask('first','q'),/quota exceeded/)
+ const store=openStore(join(dirname(f.api.config),'..','projects.sqlite'))
+ try{
+   const q=store.quota.status('first')
+   assert.equal(q.kind,'quota');assert.equal(q.exhausted,true);assert.equal(q.resetAt,null)
+   assert.ok(!JSON.stringify(store.quota.ledger()).includes('fixture-secret-value'))
+   await assert.rejects(f.api.ask('second','q'),/额度待核/)
+   const retry=store.quota.retry('second',['first','second'])
+   assert.equal(retry.exhausted,false);assert.equal(retry.probe,true)
+   process.env.FIXTURE_MODE=''
+   assert.equal(await f.api.ask('first','q'),'answer')
+   assert.equal(store.quota.status('second').probe,false)
+ }finally{store.close()}
+})
+
+test('M1 quota peers use normalized provider and base, never model, command or env paths',()=>{
+ const members={a:{kind:'http',provider:'Example',url:'https://example.org/v1/chat/completions',model:'a',env_file:'/private/a'},
+   b:{kind:'http',provider:'example',base:'https://example.org/v1/',model:'b',env_file:'/private/b'},
+   c:{kind:'http',provider:'other',url:'https://example.org/v1'},d:{kind:'http',provider:'example',url:'https://other.org/v1'},
+   e:{kind:'acp',cmd:['/private/a']},f:{kind:'acp',cmd:['/private/a']}}
+ assert.deepEqual(quotaPeers('a',members),['a','b'])
+ assert.deepEqual(quotaPeers('e',members),['e'])
+ assert.deepEqual(quotaPeers('missing',members),['missing'])
+})
+
+test('M1 expired domain cooldown reserves one probe across two store connections, and success clears it',async()=>{
+ const root=mkdtempSync(join(here,'../../.local/quota-probe-')),file=join(root,'db.sqlite')
+ const first=openStore(file),second=openStore(file),members={a:{kind:'http',url:'https://example.org/v1'},b:{kind:'http',url:'https://example.org/v1'}}
+ let at=1000,release
+ try{
+   first.quota.noteResult('a',classify({text:'quota exceeded resets in 5s',exitCode:1,now:at}),['a','b'],at)
+   at=6000
+   const run=withQuota('b',meta=>{assert.equal(meta.probe,true);return new Promise(done=>{release=done})},{quota:first.quota,members,clock:()=>at})
+   assert.equal(first.quota.status('a',[],at).exhausted,true)
+   await assert.rejects(withQuota('a',()=>assert.fail('second probe started'),{quota:second.quota,members,clock:()=>at}),/冷却/)
+   at+=30_001 // a pending probe's lease exceeds the ordinary error cooldown
+   await assert.rejects(withQuota('a',()=>assert.fail('late duplicate probe'),{quota:second.quota,members,clock:()=>at}),/冷却/)
+   release('answer');assert.equal(await run,'answer')
+   assert.equal(second.quota.status('a',[],at).exhausted,false)
+   assert.equal(second.quota.status('a',[],at).probe,false)
+ }finally{first.close();second.close();rmSync(root,{recursive:true,force:true})}
+})
+
+test('M1 a late concurrent success cannot clear a newer shared-domain quota failure',async()=>{
+ const store=openStore(':memory:'),members={a:{kind:'http',url:'https://example.org/v1'},b:{kind:'http',url:'https://example.org/v1'}}
+ let release
+ try{
+   const older=withQuota('a',()=>new Promise(done=>{release=done}),{quota:store.quota,members,clock:()=>1000})
+   await assert.rejects(withQuota('b',()=>{throw Error('quota exceeded')},{quota:store.quota,members,clock:()=>1000}),/quota exceeded/)
+   release('answer');assert.equal(await older,'answer')
+   assert.equal(store.quota.status('a',[],1000).exhausted,true)
+   store.quota.retry('a',['b'],1000)
+   assert.equal(await withQuota('a',()=> 'verified',{quota:store.quota,members,clock:()=>1000}),'verified')
+   assert.equal(store.quota.status('b',[],1000).exhausted,false)
+ }finally{store.close()}
 })
