@@ -442,6 +442,7 @@ claude mcp add pharness-desktop -- node "<安装目录>/apps/projects/desktop-mc
 - **坐标点击** `expect` 核对受限于界面树深度 6 / 1000 节点上限（深层控件请改用 `ref`）且 macOS 尚未实现 `expect`。
 - **平台验证**仍需真机测试。Linux X11 适配器已在 CI 的 Xvfb + openbox 会话下通过 GTK3 冒烟，但尚未在实体 Linux 桌面验收；macOS 适配器仅通过离线模拟自测与 CI 只读容错检查，尚未在真实 macOS 桌面实测，请分别以对应平台的 `scripts/desktop-check.mjs` 与 `scripts/desktop-smoke.mjs` 实测为准。
 - 桌面端安装包目前未签名且未公证（Windows 可能出现 SmartScreen 提示，macOS 可能被 Gatekeeper 拦截）；Linux 自动退出更新仅支持设置 `APPIMAGE` 环境变量的 AppImage，`.deb` 用户需前往 GitHub Releases 手动下载更新。
+- **永久授权（v0.36）**写在选定文件夹的 `.pharness/permissions.json` 里，可随时查看、撤销或清空；目前只覆盖命令执行，联网出站与改文件不提供永久放行，授权查看界面尚未做。
 - **群聊（v0.35）**已上线，但成员目前只有「已启用的模型」和「本机助手席位」；任意 CLI 智能体、远程智能体、自建可调用智能体尚未接入，群聊轮次也还没有独立的运行账本，正式桌面版未按本轮代码重建。
 - 通用 Cordis 宿主、通用 MCP 接入仍在设计中；多助手协作限于用户批准后的 worker，改文件须经用户合入。
 - **会话自动压缩**已上线：只在 token 吃紧时把最早一段消息折进摘要，最新几条与当前输入原样保留，可关闭。**运行命令、任务清单、Skills、MCP、共享记忆、图片输入目前只有后端底座与服务接线，没有界面**；命令执行默认关闭，无人值守不执行；图片只保存与取回，尚未发送给模型；没有“改完再跑”的闭环。
