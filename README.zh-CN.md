@@ -70,7 +70,9 @@ npm run desktop
 npm run agents
 ```
 
-扫描结果只表示发现了助手入口。通过 `agent-cast` 派发任务前，需安装 Python 3，并安装、登录对应的 CLI。
+扫描结果只表示发现了助手入口。派发由 Node.js 的 `apps/projects/cast.mjs` 与 `assistants-*.mjs` 执行，不需要 Python 3；仍需安装、登录对应的 CLI。
+
+自 v0.22 起，桌面端提供助手席位和共享额度账本。明确耗尽证据会阻止调用；重置时间到期仅允许受控探测，不代表额度已恢复。Bot 派发使用任务包，默认需要审批，任务包变化须重新审包；批准与启动各计一次，同根目标滚动 24 小时上限为 10 次。派发沿用只读 ask 通道，`scene=work` 也不开放写入；回答仅作不可信证据，仍须宿主检查与人工验收。失败后不自动接力或换席；未验证的 neutral 隔离会被拒绝，只读 ask 也不等于进程沙箱。
 
 ### 桌面版与浏览器版差异
 
@@ -80,7 +82,7 @@ npm run agents
 | **个人知识库与共享记忆** | 支持 | 支持 |
 | **双语界面（SQLite `prefs.lang`）** | 支持（共享） | 支持（共享） |
 | **模型连接、自动路由与提示词优化** | 支持 | 不支持 |
-| **本机 CLI 助手派发（`agent-cast`）** | 支持 | 不支持 |
+| **本机 CLI 助手派发（Node.js）** | 支持 | 不支持 |
 | **桌面操控与本机 MCP IPC** | 支持 | 不支持 |
 | **自动更新（GitHub Releases）** | 支持（受平台限制） | 不支持 |
 
@@ -122,7 +124,7 @@ v0.8 实测数据（Windows 11、Node 24.19、调试构建、独立数据目录�
 
 - **模型侧**：兼容任何提供 `/models` 与 `/chat/completions` 接口的 OpenAI 风格文本服务。导入一次服务地址和 Key，自动发现模型并保存在本地，重启直接可用。同名模型按服务商区分，按任务分级自动选模，并展示上次请求的用量与耗时。
 - **模型列表**支持手动添加模型、修改路由属性、启停、删除与刷新对账；遇到 `401`/`403` 自动将连接标记为过期、清除密钥并停止参与路由，遇到 `404`/`410` 自动将已下架模型移出列表。
-- **助手侧**：内嵌 [agent-cast](https://github.com/KKKKhazix/khazix-skills/tree/main/agent-cast)（MIT 授权），兼容 Claude Code、DeepSeek Harness、Gemini / Antigravity、OpenCode 等多种本机 CLI 助手。助手「发现」与「可用性」分开判断；Pi 在没有 ACP 时支持只读文本直连。运行依赖本机 Python 3 以及各助手自身的安装与登录。
+- **助手侧**：通过 Node.js 适配器兼容 Claude Code、DeepSeek Harness、Gemini / Antigravity、OpenCode 等多种本机 CLI 助手。助手「发现」与「可用性」分开判断；Pi 在没有 ACP 时支持只读文本直连。运行仍需各助手自身的安装与登录，派发不需要 Python 3。
 - **知识库侧**：确认核验后直接写入本地笔记目录的标准 Markdown 与本地附件，应用关闭后依然可以脱离 Pharness 独立阅读与维护，不锁定专有格式。
 
 ### 3. 按项目和对话隔离工作
@@ -135,7 +137,7 @@ v0.8 实测数据（Windows 11、Node 24.19、调试构建、独立数据目录�
 ### 4. 轻量运行环境
 
 - **不打包浏览器内核**：Tauri 2 复用操作系统 WebView，不把一整套 Chromium 塞进安装包。
-- **直接复用 CLI**：内嵌的 `agent-cast` 只是一个单文件 Python 脚本（`vendor/agent-cast/cast.py`），直接复用你本机已经装好的助手 CLI，不额外部署一套调度服务。
+- **直接复用 CLI**：`apps/projects/cast.mjs` 与 `assistants-*.mjs` 通过 Node.js 直接调用本机已安装的助手 CLI，不额外部署调度服务。`vendor/agent-cast` 作为保留 MIT 授权的上游来源继续随包提供，运行时调度不调用其中的 Python 脚本。
 - **依赖克制、数据简单**：打包只通过 `scripts/prepare.mjs` 暂存一个 Node 24 运行时，双语界面与自动更新均未新增任何 npm 或 Rust 第三方依赖；工作记录保存在 SQLite，核验后的笔记和附件保存在本地笔记目录。
 
 ### 5. 本地存储与外发边界
@@ -168,7 +170,7 @@ flowchart TD
     mem["AgentsMemory"] -->|只读| svc
     svc <--> route["模型路由"]
     route <--> api["OpenAI 兼容接口<br/>/models<br/>/chat/completions"]
-    svc -->|agent-cast| cli["Claude Code<br/>OpenCode · dsh"]
+    svc -->|Node.js adapters| cli["Claude Code<br/>OpenCode · dsh"]
     cli -->|MCP| bridge["desktop-mcp.mjs"]
     bridge -->|127.0.0.1| ipc["桌面操控"]
 ```
@@ -188,7 +190,7 @@ flowchart TD
 | **历史对话** | 新建、保存、搜索正文、创建分支、重命名、置顶、归档、导出 Markdown / JSON；草稿单独持久化；后台回复与切换项目或对话互不串扰。 |
 | **提示词优化（v0.10）** | 输入框旁「优化提示词」入口；只编辑提示词，不执行原任务、不写入对话历史、不派发本机助手；支持一键优化与先提问澄清，并在遇到不确定事实时经 Bing RSS 检索核验。 |
 | **模型路由** | 兼容 `/models` 与 `/chat/completions`；导入一次自动发现并本地持久化；多服务商并存与同名模型区分；手动增改启停删除、刷新对账、过期清理与下架移除；按任务分级自动选模，显示上次请求用量与耗时。 |
-| **本机助手** | 通过 `npm run agents` 查看发现的入口；桌面端按次确认后发送；内嵌 `agent-cast` 兼容多家本机 CLI 助手（可按 PATH 自动发现，也可用 `PHARNESS_DSH`、`PHARNESS_OPENCODE` 指定可执行文件），Pi 无 ACP 时支持只读文本直连。 |
+| **本机助手** | 通过 `npm run agents` 查看发现的入口；桌面端按次确认后发送；通过 Node.js 适配器兼容多家本机 CLI 助手（可按 PATH 自动发现，也可用 `PHARNESS_DSH`、`PHARNESS_OPENCODE` 指定可执行文件），Pi 无 ACP 时支持只读文本直连。 |
 | **个人知识库** | 从消息点击「收藏到知识库」，或新建摘录、粘贴图片（本机 OCR 识别）；核对文字、分类、出处并填写核验依据后，写入本地笔记目录的 `Pharness/主题/` 目录。 |
 | **共享记忆** | 绑定本机 AgentsMemory 根目录，只读查找用户文档与活跃任务，随时可断开，不向记忆库回写内容。 |
 | **桌面操控（v0.11 / v0.12）** | 让本机助手查看窗口与界面结构、截图、点击、输入、快捷键与滚动；授权一次后自动执行；应用级后台定向输入，不占用本机键鼠与前台；Windows 和 Linux X11 坐标点击经 `expect` 核对控件；密码框禁止输入、敏感文本打码、本地资料夹占位符、截图不可逆涂黑；高危自动拦截；本地审计与一键停止；Windows / macOS / Linux 三平台适配。 |
@@ -424,7 +426,7 @@ claude mcp add pharness-desktop -- node "<安装目录>/apps/projects/desktop-mc
 ## 当前边界
 
 - 自动路由覆盖兼容 Chat Completions 的文本模型服务；质量与价格评分均为启发式估计；缓存命中读取服务商返回的用量字段，不提供客户端 KV 缓存引擎。
-- 本机助手的「发现」与「可用性」分开；实际派发需要本机安装 Python 3 以及各助手自身的安装与登录；Pi 无 ACP 时仅支持只读文本直连。
+- 本机助手的「发现」与「可用性」分开；Node.js 派发仍需各 CLI 安装并登录，不需要 Python 3；Pi 无 ACP 时仅支持只读文本直连。Linux 桌面控制仍有上文列出的独立 Python/AT-SPI 依赖。
 - 浏览器版（`npm start`）仅用于本机项目、记录和知识管理，不开放模型连接、模型路由、本机助手派发、桌面操控与自动更新。
 - 目录权限仅控制 Pharness 是否把目录交给助手，不是操作系统沙箱。
 - **桌面操控**只走应用级后台定向输入：目标应用不支持时如实报错，不退回物理键鼠模拟。
@@ -432,7 +434,7 @@ claude mcp add pharness-desktop -- node "<安装目录>/apps/projects/desktop-mc
 - **坐标点击** `expect` 核对受限于界面树深度 6 / 1000 节点上限（深层控件请改用 `ref`）且 macOS 尚未实现 `expect`。
 - **平台验证**仍需真机测试。Linux X11 适配器已在 CI 的 Xvfb + openbox 会话下通过 GTK3 冒烟，但尚未在实体 Linux 桌面验收；macOS 适配器仅通过离线模拟自测与 CI 只读容错检查，尚未在真实 macOS 桌面实测，请分别以对应平台的 `scripts/desktop-check.mjs` 与 `scripts/desktop-smoke.mjs` 实测为准。
 - 桌面端安装包目前未签名且未公证（Windows 可能出现 SmartScreen 提示，macOS 可能被 Gatekeeper 拦截）；Linux 自动退出更新仅支持设置 `APPIMAGE` 环境变量的 AppImage，`.deb` 用户需前往 GitHub Releases 手动下载更新。
-- 通用 Cordis 宿主、通用 MCP 接入以及自动多 Agent 编排仍在设计中。
+- 通用 Cordis 宿主、通用 MCP 接入仍在设计中；多助手协作限于用户批准后的只读 worker。
 
 ## 升级注意
 
@@ -497,7 +499,7 @@ GitHub Actions 的 [.github/workflows/desktop-smoke.yml](.github/workflows/deskt
 │   └── public/               #   前端界面（含 i18n.js、backend-en.js）与自动化测试
 ├── src-tauri/                # Rust + Tauri 2 原生桌面壳与打包配置
 ├── scripts/                  # 运行时与图标暂存、助手发现、桌面自检与冒烟脚本
-├── vendor/agent-cast/        # 内嵌的 MIT 授权本机 CLI 助手调度脚本
+├── vendor/agent-cast/        # 保留的上游来源及 MIT 授权；运行时调度不调用
 ├── docs/                     # 打包说明（packaging.md）、设计记录（design/）与 README 插图（assets/）
 └── .github/workflows/        # 三平台测试（test.yml）、桌面冒烟（desktop-smoke.yml）、打包（desktop.yml）
 ```
@@ -510,7 +512,7 @@ Pharness 与 OpenClaw、Claude Code、Codex、Cursor、GitHub Copilot、Google A
 
 ## 致谢与授权
 
-- 内嵌的本机助手调度脚本来自 [agent-cast](https://github.com/KKKKhazix/khazix-skills/tree/main/agent-cast)，保留其原始 [MIT 授权](vendor/agent-cast/LICENSE)。
+- 本机助手调度改编自 [agent-cast](https://github.com/KKKKhazix/khazix-skills/tree/main/agent-cast)，现已由 Node.js 执行。`vendor/agent-cast` 继续保留上游来源及原始 [MIT 授权](vendor/agent-cast/LICENSE)。
 - 桌面打包时暂存的 Node.js 运行时附带对应版本的 `NODE-LICENSE.txt`（位于 `src-tauri/runtime/NODE-LICENSE.txt`）。
 
 ---

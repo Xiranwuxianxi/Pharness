@@ -70,7 +70,11 @@ On Windows development machines with an existing debug build, you can also launc
 npm run agents
 ```
 
-Discovery lists candidates. To dispatch through `agent-cast`, install Python 3 and sign in to the CLI you want to use.
+Discovery lists candidates. Dispatch runs in Node.js through `apps/projects/cast.mjs` and `assistants-*.mjs`; it does not require Python 3. Install and sign in to the CLI you want to use.
+
+Since v0.22, the desktop app exposes assistant seats and a shared quota ledger. Clear exhaustion evidence blocks calls; an expired reset time only permits a controlled probe, not a claim that quota has recovered. Bot dispatch uses task packages, requires approval by default, and rechecks approval when the package changes; approvals and starts each count toward a rolling 24-hour limit of 10 per root goal. Dispatch uses the existing read-only ask channel, including for `scene=work`; answers are untrusted evidence and host checks plus human acceptance are still required. There is no automatic relay or seat switch after failure; unverified neutral isolation is refused, and read-only ask is not a process sandbox.
+
+A Bot can act as a coordinator (implemented in the workspace, not released yet): it splits one goal into up to 6 read-only tasks, you approve the whole plan once, up to 3 workers run in parallel, and the Bot reports when they stop. For dispatched work Codex uses its read-only sandbox and Claude gets reading tools only. ACP assistants have write requests refused, but they may not ask, so each plan needs your approval. Antigravity, Qoder, ZCode and OpenClaw have no verified read-only mode and take no dispatched work. A worker's "done" is its own statement; results that do not say whether they are finished wait for your review and never unlock later tasks.
 
 ### Desktop Edition vs. Browser Edition
 
@@ -80,7 +84,7 @@ Discovery lists candidates. To dispatch through `agent-cast`, install Python 3 a
 | **Personal Knowledge Base & Shared Memory** | Yes | Yes |
 | **Bilingual UI (`prefs.lang` in SQLite)** | Yes (shared) | Yes (shared) |
 | **Model connections, Auto Routing & Prompt Optimization** | Yes | No |
-| **Local CLI Assistant dispatch (`agent-cast`)** | Yes | No |
+| **Local CLI Assistant dispatch (Node.js)** | Yes | No |
 | **Desktop Control & local MCP IPC** | Yes | No |
 | **Auto-Update (GitHub Releases)** | Yes (platform-dependent) | No |
 
@@ -122,7 +126,7 @@ Measured v0.8 benchmarks (Windows 11, Node 24.19, debug build, isolated data dir
 
 - **Model routing** supports OpenAI-compatible text APIs with `/models` and `/chat/completions`. Enter a base URL and key once. Pharness discovers models, saves them locally and distinguishes identical names by provider. It routes tasks by tier and shows token usage and latency for the last request.
 - **Catalog management** lets you add, enable, disable or delete models, edit routing attributes and reconcile the list on refresh. A `401`/`403` expires the connection, clears the key and stops routing to it. A `404`/`410` removes a delisted model.
-- **Local assistants**: Bundles [agent-cast](https://github.com/KKKKhazix/khazix-skills/tree/main/agent-cast) (MIT license) to work with Claude Code, DeepSeek Harness, Gemini / Antigravity, OpenCode, and other local CLI assistants. Assistant discovery and availability are evaluated separately; Pi supports read-only plain-text direct calls when ACP is unavailable. Execution relies on a local Python 3 installation and each assistant's own installation and login.
+- **Local assistants**: Node.js adapters work with Claude Code, DeepSeek Harness, Gemini / Antigravity, OpenCode, and other local CLI assistants. Assistant discovery and availability are evaluated separately; Pi supports read-only plain-text direct calls when ACP is unavailable. Execution requires each assistant's own installation and login; Python 3 is not required for dispatch.
 - **Knowledge base**: After verification, Pharness writes standard Markdown notes and local attachments to its own local notes folder. Even if you close or stop using Pharness, your notes remain standalone and portable with no proprietary lock-in.
 
 ### 3. Project and conversation isolation
@@ -135,7 +139,7 @@ Measured v0.8 benchmarks (Windows 11, Node 24.19, debug build, isolated data dir
 ### 4. A small runtime footprint
 
 - **No bundled browser engine**: Tauri 2 reuses the OS WebView instead of shipping a full Chromium runtime.
-- **No redundant runtime layers**: The bundled `agent-cast` adapter is a single Python script (`vendor/agent-cast/cast.py`) that invokes your already-installed CLI assistants directly without running an extra orchestration daemon.
+- **No redundant runtime layers**: `apps/projects/cast.mjs` and `assistants-*.mjs` invoke your already-installed CLI assistants from Node.js without an extra orchestration daemon. `vendor/agent-cast` remains bundled as upstream source with its MIT license; the runtime dispatcher does not call its Python script.
 - **Restrained dependencies and simple storage**: Packaging stages only a Node 24 runtime via `scripts/prepare.mjs` alongside lightweight repository modules—bilingual support and auto-updating add zero external npm or Rust dependencies. SQLite holds workspace records. Verified notes and attachments live in the local notes folder.
 
 ### 5. Local storage and explicit network access
@@ -168,7 +172,7 @@ flowchart TD
     mem["AgentsMemory"] -->|read only| svc
     svc <--> route["Model router"]
     route <--> api["OpenAI-compatible API<br/>/models<br/>/chat/completions"]
-    svc -->|agent-cast| cli["Claude Code<br/>OpenCode · dsh"]
+    svc -->|Node.js adapters| cli["Claude Code<br/>OpenCode · dsh"]
     cli -->|MCP| bridge["desktop-mcp.mjs"]
     bridge -->|127.0.0.1| ipc["Desktop control"]
 ```
@@ -188,7 +192,7 @@ The browser edition uses `server.mjs` and local HTTP. It shares the database and
 | **Conversations** | Create, save, full-text search, branch, rename, pin, archive, and export to Markdown / JSON; independent draft persistence; background replies never cross-talk when switching projects or chats. |
 | **Prompt Optimization (v0.10)** | Available next to the composer. Edits prompts only without running tasks, writing to chat history, or dispatching local assistants; supports One-click optimize and Ask clarifying questions first, with Bing RSS factual checks when needed. |
 | **Model Routing** | OpenAI-compatible `/models` and `/chat/completions`; import once to auto-discover and persist locally; multi-provider support with provider-scoped duplicate names; manual add/edit/enable/disable/delete, refresh reconciliation, expiry cleanup, and delisted removal; task-tiered auto-selection with token usage and latency display. |
-| **Local Assistants** | Inspect discovered entries via `npm run agents`; desktop app confirms before sending; bundles `agent-cast` for multiple local CLI assistants (auto-discovered via `PATH` or overridden via `PHARNESS_DSH` / `PHARNESS_OPENCODE`); read-only text fallback for Pi without ACP. |
+| **Local Assistants** | Inspect discovered entries via `npm run agents`; desktop app confirms before sending; Node.js adapters support multiple local CLI assistants (auto-discovered via `PATH` or overridden via `PHARNESS_DSH` / `PHARNESS_OPENCODE`); read-only text fallback for Pi without ACP. |
 | **Personal Knowledge Base** | Collect from any message via "Save to Knowledge", or create new excerpts and paste images (with local OCR); review text, category, source, and verification evidence before writing to `Pharness/<Topic>/` under the local notes folder. |
 | **Shared Memory** | Bind a local AgentsMemory root folder for read-only lookup of user docs and active tasks; disconnect anytime; never writes back to the memory repository. |
 | **Desktop Control (v0.11 / v0.12)** | Let local assistants inspect windows and UI trees, take redacted screenshots, click, type, press keys, and scroll in the background without stealing your mouse, keyboard, or foreground focus; Windows and Linux X11 verify coordinate clicks via `expect`; password blocking, text masking, Local Profile placeholders, irreversible screenshot redaction, high-risk auto-blocking, local audit log, and one-click Stop across Windows, macOS, and Linux. |
@@ -424,7 +428,7 @@ The protection boundary is the current OS user account; other software running u
 ## Current Limitations
 
 - Auto routing targets OpenAI Chat Completions text APIs; quality and cost scores are heuristic estimates; cache hits reflect provider-reported usage fields rather than a client-side KV cache.
-- Local assistant discovery and usability are separate; dispatching requires local Python 3 plus each CLI installed and authenticated; Pi without ACP supports read-only text calls only.
+- Local assistant discovery and usability are separate; Node.js dispatch requires each CLI installed and authenticated, without Python 3; Pi without ACP supports read-only text calls only. Linux desktop control has separate Python/AT-SPI requirements listed above.
 - Browser mode (`npm start`) covers local project, conversation, and knowledge management only—model routing, local assistant dispatch, desktop control, and auto-updates are desktop-only.
 - Folder permissions only control whether Pharness passes a folder path to local assistants; they are not an OS sandbox.
 - **Desktop input** uses app-level directed background input only: unsupported applications return errors rather than falling back to physical mouse/keyboard simulation.
@@ -432,7 +436,7 @@ The protection boundary is the current OS user account; other software running u
 - **Coordinate clicks** use `expect` verification, which is capped by the depth-6 / 1000-node UI tree limit (use element `ref` for deeper controls) and is not yet implemented on macOS.
 - **Physical desktop testing is still pending for Linux and macOS.** Linux X11 passed CI smoke tests under Xvfb + openbox. macOS passed offline simulations and read-only CI checks for error handling. Verify on target hardware with `scripts/desktop-check.mjs` and `scripts/desktop-smoke.mjs`.
 - Desktop installers are currently unsigned and not notarized (Windows SmartScreen and macOS Gatekeeper may warn or block). Linux automatic exit-updates apply to AppImage with `APPIMAGE` set only; `.deb` users update manually from GitHub Releases.
-- General Cordis host integration, general-purpose MCP client support, and automated multi-agent orchestration remain in design.
+- General Cordis host integration, and general-purpose MCP client support remain in design. Multi-assistant work is limited to read-only workers the user approves.
 
 ## Upgrade Notes
 
@@ -497,7 +501,7 @@ GitHub Actions runs [.github/workflows/desktop-smoke.yml](.github/workflows/desk
 │   └── public/               #   frontend UI (including i18n.js & backend-en.js), and tests
 ├── src-tauri/                # Rust + Tauri 2 native desktop shell and bundle config
 ├── scripts/                  # Runtime/icon staging, assistant discovery, desktop check/smoke scripts
-├── vendor/agent-cast/        # Bundled MIT-licensed local CLI assistant adapter
+├── vendor/agent-cast/        # Retained upstream source and MIT license; not used by runtime dispatch
 ├── docs/                     # Packaging (packaging.md), design history (design/) and README artwork (assets/)
 └── .github/workflows/        # CI test suite (test.yml), desktop smoke (desktop-smoke.yml), packaging (desktop.yml)
 ```
@@ -510,7 +514,7 @@ The comparison also discusses planned work. The [feature overview](#features-ove
 
 ## Acknowledgements and Licensing
 
-- The bundled local assistant dispatcher is adapted from [agent-cast](https://github.com/KKKKhazix/khazix-skills/tree/main/agent-cast), retaining its original [MIT License](vendor/agent-cast/LICENSE).
+- Local assistant dispatch was adapted from [agent-cast](https://github.com/KKKKhazix/khazix-skills/tree/main/agent-cast) and now runs in Node.js. The upstream source remains in `vendor/agent-cast`, retaining its original [MIT License](vendor/agent-cast/LICENSE).
 - Desktop builds stage the corresponding Node.js runtime license at `src-tauri/runtime/NODE-LICENSE.txt`.
 
 ---
