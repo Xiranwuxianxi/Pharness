@@ -9,7 +9,7 @@ for(const name of ['assistants-process.mjs','assistants-acp.mjs','assistants-htt
 // 浏览器版不跑 Bot 15 秒调度循环，避免与桌面版重复执行同一条规则、调用本机助手。
 const api=service(initial,process.env.PHARNESS_TEST_DB||undefined,{botAuto:false})
 // 会运行 Bot、读写本机目录或修改 Bot 的命令只在桌面版可用；只读的 botState / botDetail / botRuns / botRun 保留。
-const DESKTOP_ONLY=new Set(['ask','kbSuggest','kbPoll','botCreate','botUpdate','botDelete','botPause','botScheduleAdd','botScheduleUpdate',
+const DESKTOP_ONLY=new Set(['ask','groupStart','groupTurn','kbSuggest','kbPoll','botCreate','botUpdate','botDelete','botPause','botScheduleAdd','botScheduleUpdate',
  'botScheduleRemove','botRunNow','botTask','botRetry','botRunReview','botMemoryAppend','botMemoryHistory','botMemoryRestore',
  'botCheckNow','botProposalStart','botProposalDismiss','botTick',
  'botItemCreate','botItemUpdate','botItemRun','botItemAnswer','botItemAccept','botItemClose','botItemReopen','botItemPause',

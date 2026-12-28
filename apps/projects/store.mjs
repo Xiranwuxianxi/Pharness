@@ -12,6 +12,7 @@ import {validatePackage} from './dispatch.mjs'
 import {crewColumn,importCrew} from './crew.mjs'
 import {eventJson} from './harness/events.mjs'
 import {toggleTodo} from './harness/todo.mjs'
+import {normalizeRoster,normalizeGroupText,normalizeModerator,normalizeBody} from './group.mjs'
 
 const dispatchStates=new Set(['planned','approved','dispatched','collecting','verified','needs_you','done','canceled'])
 function canonicalDispatch(value){
@@ -318,6 +319,16 @@ export function openStore(file,initial,options={}){
     CREATE TABLE IF NOT EXISTS mcp_servers(name TEXT PRIMARY KEY,command TEXT NOT NULL,args TEXT NOT NULL DEFAULT '[]',env TEXT NOT NULL DEFAULT '',
      enabled INTEGER NOT NULL DEFAULT 1,created INTEGER NOT NULL,updated INTEGER NOT NULL);`)
    if(!db.prepare('PRAGMA table_info(chat_summaries)').all().some(x=>x.name==='covered'))db.exec('ALTER TABLE chat_summaries ADD COLUMN covered INTEGER NOT NULL DEFAULT 0')
+   // v0.35 群聊：由主 agent 创建，成员、主持人与发言都落库；随对话一起删除。
+   db.exec(`CREATE TABLE IF NOT EXISTS group_chats(id INTEGER PRIMARY KEY AUTOINCREMENT,project INTEGER REFERENCES projects ON DELETE CASCADE,
+     chat INTEGER NOT NULL REFERENCES chats ON DELETE CASCADE,title TEXT NOT NULL,topic TEXT NOT NULL DEFAULT '',moderator TEXT NOT NULL DEFAULT 'host',
+     status TEXT NOT NULL DEFAULT 'open',created INTEGER NOT NULL,updated INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS group_chats_chat ON group_chats(chat,id);
+    CREATE TABLE IF NOT EXISTS group_members(grp INTEGER NOT NULL REFERENCES group_chats ON DELETE CASCADE,seat INTEGER NOT NULL,
+     kind TEXT NOT NULL,ref TEXT NOT NULL,name TEXT NOT NULL,avatar TEXT NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(grp,seat));
+    CREATE TABLE IF NOT EXISTS group_messages(id INTEGER PRIMARY KEY AUTOINCREMENT,grp INTEGER NOT NULL REFERENCES group_chats ON DELETE CASCADE,
+     speaker TEXT NOT NULL,name TEXT NOT NULL DEFAULT '',avatar TEXT NOT NULL DEFAULT '',body TEXT NOT NULL,created INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS group_messages_group ON group_messages(grp,id);`)
    for(const [name,type] of [['shell_mode',"TEXT CHECK(shell_mode IS NULL OR shell_mode IN ('off','ask','auto'))"],
     ['browser_profile',"TEXT CHECK(browser_profile IS NULL OR browser_profile IN ('isolated','shared'))"],
     ['auto_compact','INTEGER'],['skills_on','INTEGER'],['memory_on','INTEGER']])
@@ -1443,6 +1454,12 @@ export function openStore(file,initial,options={}){
   if(!run('UPDATE mcp_servers SET enabled=?,updated=? WHERE name=?',+a.enabled,now,String(a.name??'')).changes)throw Error('服务器不存在')
   return
  }
+ // 群聊只能在本对话内读写：编号不属于这个对话就当作不存在。
+ function groupOf(chatId,group){
+   const g=Number.isSafeInteger(group)?one('SELECT * FROM group_chats WHERE id=? AND chat=?',group,chatId):null
+   if(!g)throw Error('群聊不存在')
+   return g
+ }
  function call(a){
    const p=a.project,c=a.chat,now=Date.now()
    if(Object.hasOwn(desktopOps,a.op))return desktopOps[a.op](a)
@@ -1688,6 +1705,48 @@ export function openStore(file,initial,options={}){
        const items=toggleTodo(jsonValue(one('SELECT items FROM run_todos WHERE run=?',a.run)?.items,[]),a.index)
        run('UPDATE run_todos SET items=?,updated=? WHERE run=?',JSON.stringify(items),now,a.run)
        return {items}
+     }
+     // 群聊只在当前对话里可见：group 编号必须属于这个对话，不能跨对话读写。
+     case 'groupCreate':{
+       const {title,topic}=normalizeGroupText(a.title,a.topic)
+       const members=normalizeRoster(a.members)
+       const moderator=normalizeModerator(a.moderator,members)
+       const id=Number(run("INSERT INTO group_chats(project,chat,title,topic,moderator,status,created,updated) VALUES(?,?,?,?,?,'open',?,?)",
+         p??null,c,title,topic,moderator,now,now).lastInsertRowid)
+       for(const [seat,m] of members.entries())
+         run('INSERT INTO group_members(grp,seat,kind,ref,name,avatar,created) VALUES(?,?,?,?,?,?,?)',id,seat,m.kind,m.ref,m.name,m.avatar,now)
+       return id
+     }
+     case 'groupList':{
+       scopedChat(p,c)
+       return all(`SELECT g.*,(SELECT count(*) FROM group_members WHERE grp=g.id) AS members,
+         (SELECT count(*) FROM group_messages WHERE grp=g.id) AS messages FROM group_chats g WHERE g.chat=? ORDER BY g.id`,c)
+     }
+     case 'groupGet':{
+       const g=groupOf(c,a.group)
+       return {group:g,members:all('SELECT seat,kind,ref,name,avatar FROM group_members WHERE grp=? ORDER BY seat',g.id),
+         messages:all('SELECT id,speaker,name,avatar,body,created FROM group_messages WHERE grp=? ORDER BY id',g.id)}
+     }
+     case 'groupSay':{
+       const g=groupOf(c,a.group)
+       if(g.status!=='open')throw Error('群聊已结束')
+       const body=normalizeBody(a.body)
+       const id=Number(run('INSERT INTO group_messages(grp,speaker,name,avatar,body,created) VALUES(?,?,?,?,?,?)',
+         g.id,String(a.speaker??'owner').slice(0,120),String(a.name??'').slice(0,60),String(a.avatar??'').slice(0,40),body,now).lastInsertRowid)
+       run('UPDATE group_chats SET updated=? WHERE id=?',now,g.id)
+       return id
+     }
+     case 'groupModerator':{
+       const g=groupOf(c,a.group)
+       const members=normalizeRoster(all('SELECT kind,ref,name,avatar FROM group_members WHERE grp=? ORDER BY seat',g.id))
+       const moderator=normalizeModerator(a.moderator,members)
+       run('UPDATE group_chats SET moderator=?,updated=? WHERE id=?',moderator,now,g.id)
+       return moderator
+     }
+     case 'groupClose':{
+       const g=groupOf(c,a.group)
+       run("UPDATE group_chats SET status='closed',updated=? WHERE id=?",now,g.id)
+       return g.id
      }
      default:throw Error('未知命令')
    }

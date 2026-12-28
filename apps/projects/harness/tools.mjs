@@ -45,10 +45,11 @@ const WRITES=new Set(['write_file','edit_file','move_file','delete_file'])
 const NO_RESULTS='No usable results for this query. Do not guess or make up an address, and do not give figures, dates or citations you cannot back with a page you opened or a search result in this conversation. If the question can be asked in English, search again with an English query before you give up. If that also finds nothing, tell the user plainly that the search found nothing, and that they can pass the search engine\'s human check with the button under your reply, or set up a search service key.'
 const WEB_HELP={needs_person:'This site wants a person to sign in or pass a check. Do not try to get around it and do not guess addresses. Try another source, and tell the user they can press the button under your reply to sign in or pass the check themselves, then try again.',bad_url:'Only public web addresses can be opened.',unreachable:'The page could not be reached from this computer\'s network. Try another source.',refused:'This site refused an automated visit. Do not try to get around it. Try another source, and tell the user they can press the button under your reply to open it themselves.',search_failed:'The search service rejected the request. Try again later or use different words.',search_unreachable:'The search service could not be reached. Try again later.',not_page:'That address is a file, not a readable page.',no_browser:'Chrome or Edge is not installed, so pages cannot be opened.'}
 const obj=(properties,required=[])=>({type:'object',properties,required,additionalProperties:false})
+const list=(items,minItems=1,maxItems=8)=>({type:'array',items,minItems,maxItems})
 const str=(maxLength=1024)=>({type:'string',minLength:1,maxLength})
 const integer=(minimum,maximum)=>({type:'integer',minimum,maximum})
 
-export function createReadTools({root='',search=null,notes=null,limits={},authorized=()=>true,webAllowed=()=>true,approveWeb=null,onMaterial=()=>{},edits=null,openPage=null,onLinks=()=>{},shell=null,todo=null,memory=null,skills=null,mcp=null,compact=null}={}){
+export function createReadTools({root='',search=null,notes=null,limits={},authorized=()=>true,webAllowed=()=>true,approveWeb=null,onMaterial=()=>{},edits=null,openPage=null,onLinks=()=>{},shell=null,todo=null,memory=null,skills=null,mcp=null,compact=null,group=null}={}){
  const defaults={maxOutput:12000,maxFileBytes:256*1024,maxFiles:500,maxEntries:10000,maxDepth:8,maxLineLength:1000,maxResults:100,timeoutMs:5000,shellTimeoutMs:120000,mcpTimeoutMs:60000}
  const ceiling={...defaults,maxOutput:12000,maxFileBytes:4*1024*1024,maxEntries:20000,timeoutMs:30000,shellTimeoutMs:600000,mcpTimeoutMs:600000}
  const cap=Object.fromEntries(Object.entries(defaults).map(([k,v])=>[k,Number.isSafeInteger(limits[k])&&limits[k]>=0?Math.min(limits[k],ceiling[k]):v]))
@@ -91,6 +92,12 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
  if(skills){
   add('list_skills','List the installed skills with their one-line descriptions. Read one only when it fits the request.',obj({}))
   add('read_skill','Read the full instructions of one installed skill.',obj({name:str(64)},['name']))
+ }
+ if(group){
+  add('group_roster','List the agents that can join a group chat in this conversation: model ids and local assistant ids. Call it before group_start.',obj({}))
+  add('group_start','Start a group chat when the user asks you to talk with other agents. Give a short title, the topic, and two to eight members taken from group_roster (kind is "model" or "seat", ref is its id, name is how the member is shown). The host opens the panel and runs the discussion; do not write the members\' replies yourself.',
+   obj({title:str(80),topic:str(2000),moderator:str(120),
+     members:list(obj({kind:str(16),ref:str(120),name:str(40),avatar:str(40)}),2,8)},['title','topic','members']))
  }
  if(compact)add('compact_context','Ask the host to compress the older part of this conversation after your reply. Use it when the conversation has grown long and earlier details are no longer needed. Finish the current answer first.',obj({}),{sideEffect:'plan'})
  for(const spec of mcp?.specs??[])if(spec&&typeof spec.name==='string'&&/^mcp__[a-z0-9_-]{1,64}__.+$/i.test(spec.name))add(spec.name,spec.description||'External tool from an MCP server the user configured.',spec.parameters??obj({}),{sideEffect:'external',timeoutMs:cap.mcpTimeoutMs})
@@ -306,6 +313,17 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
    if(!result||typeof result!=='object')fail('failed')
    onMaterial('skill')
    return output(!!result.ok,result.code??'',String(result.text??''),[],!!result.truncated)
+  }
+  if(name==='group_roster'){
+   if(!group)fail('not_authorized')
+   const result=await group.roster({signal:ctx.signal})
+   return output(true,'',String(result?.text??''),[],false)
+  }
+  if(name==='group_start'){
+   if(!group)fail('not_authorized')
+   const result=await group.start(args,{signal:ctx.signal})
+   if(!result||typeof result!=='object')fail('failed')
+   return output(!!result.ok,result.code??'',String(result.text??''),[],false)
   }
   if(name==='compact_context'){
    if(compact)await compact({signal:ctx.signal})

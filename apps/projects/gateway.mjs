@@ -345,7 +345,7 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    useLog.set(entry.id,{uses:prev.uses+1,last:Date.now()})
  }
  // 共享选模：answer 与 complete 都走同一套路由键、回退与错误规则。
- function select(text,{tools=false,vision=false}={}){
+ function select(text,{tools=false,vision=false,modelId}={}){
    const connections=new Map(catalog.connections().map(c=>[c.id,c]))
    let rows=catalog.models().filter(m=>m.enabled&&m.status==='active')
    const usable=rows.filter(m=>!(spent.get(m.connection)>Date.now()))
@@ -357,6 +357,15 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    }
    // 需要工具时优先在支持工具的模型里选；一个都没有就照常选，由调用方改用纯文本。
    if(tools&&rows.some(m=>m.tools))rows=rows.filter(m=>m.tools)
+   // 群聊里点名了具体模型：只在这个模型上路由，绝不静默换成别的。
+   if(Number.isSafeInteger(modelId)){
+     const forced=rows.find(m=>m.id===modelId)
+     if(!forced)throw safe('指定的模型不可用：它可能已停用、已移入废弃区或已被移除。')
+     const owner=connections.get(forced.connection)
+     const key=modelKey(forced,owner)
+     const single=route(text,[{id:key,quality:forced.quality,cost:forced.cost,reasoning:!!forced.reasoning,vision:!!forced.vision,tools:!!forced.tools}],{prefer:[]})
+     return {entry:forced,c:owner,choice:{...single,model:key}}
+   }
    if(!rows.length)throw safe([...connections.values()].some(c=>c.status==='expired')?'模型连接已停用并移入废弃区。可在「模型路由」一键恢复、重新导入 Key 或删除。':'请先在「模型路由」连接模型服务。')
    // 同名模型可能来自不同服务商：路由键带上服务商标签，保证解析回正确连接。
    const counts=new Map()
@@ -409,7 +418,7 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
  // 选模后用同一份 token 裁剪生成发送内容与圆环数据；当前输入始终在历史之外。
  function prepare(text,history=[],options={}){
    const parts=imageParts(options.images)
-   const {entry,c,choice}=select(text,{tools:!!options.preferTools,vision:parts.length>0})
+   const {entry,c,choice}=select(text,{tools:!!options.preferTools,vision:parts.length>0,modelId:options.modelId})
    const instructions=typeof options.instructions==='string'?options.instructions.trim().slice(0,8000):''
     const base=choice.system+(options.toolGuide&&entry.tools?' '+options.toolGuide:''+TEXT_ONLY)+'\n\n'+PARTNER_GUIDE+'\n\n'+PROGRESS_GUIDE+
      (instructions?'\n\nPersistent bot instructions from the user (follow these for this task):\n'+instructions:'')

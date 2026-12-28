@@ -6,6 +6,7 @@ import {parseSchedule,nextRun,describeSchedule} from './schedule.mjs'
 import {optimizePrompt} from './prompt-optimizer.mjs'
 import {webSearch} from './websearch.mjs'
 import {openStore,storagePath,secretBox,memoryBox,dispatchHash} from './store.mjs'
+import {AVATARS,memberKey,moderatorPrompt,speakerPrompt,parseModerator,nextByRoundRobin,normalizeBody} from './group.mjs'
 import {ask,discover,memberFacts,seatMembers,quotaPeers,withQuota,taskPackagePrompt,WRITE_TIMEOUT_MS} from './cast.mjs'
 import {desktop} from './desktop.mjs'
 import {checkChanges,takeSnapshot,evidenceHead,normalizePaths} from './evidence.mjs'
@@ -507,7 +508,19 @@ export function service(initial,file=storagePath(),options={}){
    const skills=usable&&toolPrefs.skills?skillsAdapter(root):null
    const memory=usable&&toolPrefs.memory?memoryAdapter():null
    const mcp=usable&&!unattended?await mcpToolset():null
-   const tools=usable?createReadTools({root,authorized,edits,webAllowed,approveWeb,onMaterial,onLinks,search:web?findOnWeb:null,openPage:web?openPage:null,compact,shell,todo,skills,memory,mcp,limits:{timeoutMs:45000}}):{specs:[],run:async()=>({ok:false,code:'unknown_tool',text:''}),revokeWeb(){}}
+   // 群聊只能由在场的主 agent 发起；自动续跑、定时和后台汇总不建群。
+   const group=usable&&!unattended?{
+     start:async args=>{
+       const view=await groupStart({project,chat,...args})
+       return {ok:true,text:'Group chat "'+view.group.title+'" is open with '+view.members.map(m=>m.name).join(', ')+'. The host runs the discussion; tell the user it is on screen.'}
+     },
+     roster:async()=>{
+       const r=groupRoster()
+       const line=m=>m.kind+':'+m.ref+' = '+m.name+(m.where?' ('+m.where+')':'')
+       return {ok:true,text:'Models:\n'+(r.models.map(line).join('\n')||'(none)')+'\nLocal assistants:\n'+(r.seats.map(line).join('\n')||'(none)')}
+     }
+   }:null
+   const tools=usable?createReadTools({root,authorized,edits,webAllowed,approveWeb,onMaterial,onLinks,search:web?findOnWeb:null,openPage:web?openPage:null,compact,shell,todo,skills,memory,mcp,group,limits:{timeoutMs:45000}}):{specs:[],run:async()=>({ok:false,code:'unknown_tool',text:''}),revokeWeb(){}}
    let out
    webTools.add(tools)
    try{out=await runLoop({turn:session.turn,tools,messages:session.messages,plain:()=>{session.noTools();return session.plain()},signal,emit,limits:{...runLimits,...(web&&!options.runLimits?{maxSteps:30,maxMs:600000,maxTokens:600000,maxThread:45000}:{}),...(edits?{maxSteps:Math.max(runLimits.maxSteps,30),maxArgs:260000}:{})},cost:session.cost})}finally{webTools.delete(tools)}
@@ -2189,6 +2202,72 @@ export function service(initial,file=storagePath(),options={}){
    const row=store.bots.schedule(id)
    try{const snapshot=await takeSnapshot(access.dir,evidenceFor(row));if(!closed)store.bots.setScheduleNext(id,{snapshot,lastChecked:now()})}catch{}
  }
+ // ===== 群聊：主 agent 在用户要求“去跟其他几个 agent 沟通一下”时创建；主持人点名下一位 =====
+ const groupLive=new Set()
+ const groupDir=(project,chat)=>{try{const a=store.access(project,chat);return a.decision==='allow'&&a.dir?a.dir:''}catch{return ''}}
+ // 能进群聊的只有两类：模型路由里可用的模型，本机助手。不存在的对象不许进群。
+ function groupRoster(){
+   const api=(store.models.models()??[]).filter(m=>m.enabled&&m.status==='active')
+     .map(m=>({kind:'model',ref:String(m.id),name:m.name,where:m.label??''}))
+   const local=seats().members.map(s=>({kind:'seat',ref:s.id,name:s.label,where:s.kind}))
+   return {models:api,seats:local,avatars:AVATARS.map(a=>({id:a.id,label:a.label,color:a.color,path:a.path}))}
+ }
+ function groupResolve(list){
+   const all=[...groupRoster().models,...groupRoster().seats]
+   const known=new Map(all.map(m=>[memberKey(m),m]))
+   return list.map(m=>{
+     const key=String(m?.kind)+':'+String(m?.ref)
+     const found=known.get(key)
+     if(!found)throw Error('群聊成员不在可用的模型或助手里：'+String(m?.name??m?.ref??'').slice(0,40))
+     const name=String(m?.name??'').trim()
+     return {kind:found.kind,ref:found.ref,name:name||found.name,avatar:m?.avatar}
+   })
+ }
+ async function groupStart(a){
+   const project=a.project??null,chat=a.chat
+   if(!Number.isSafeInteger(chat))throw Error('群聊只能在对话里创建')
+   const members=groupResolve(Array.isArray(a.members)?a.members:[])
+   const id=store.call({op:'groupCreate',project,chat,title:a.title,topic:a.topic,moderator:a.moderator,members})
+   store.call({op:'groupSay',project,chat,group:id,speaker:'host',name:'主持人',avatar:'',
+     body:normalizeBody('群聊已建立。主题：'+(String(a.topic??'').trim()||'（未填写）'))})
+   return store.call({op:'groupGet',project,chat,group:id})
+ }
+ // 群聊里的发言一律只读：不给命令、网络和写文件，成员只能在群里说话。
+ async function groupSpeak(project,chat,member,prompt,signal){
+   if(member.kind==='model'){
+     if(options.groupModel)return options.groupModel(member,prompt)
+     return (await models.answer(prompt,[],{modelId:Number(member.ref)},signal)).text
+   }
+   return request(member.ref,prompt,null,groupDir(project,chat),{policy:'read',signal})
+ }
+ async function groupTurn(a){
+   const project=a.project??null,chat=a.chat
+   const view=store.call({op:'groupGet',project,chat,group:a.group})
+   if(view.group.status!=='open')throw Error('群聊已结束')
+   if(groupLive.has(view.group.id))throw Error('这个群聊正在发言，请稍等')
+   groupLive.add(view.group.id)
+   const signal=turnControllers.get(chat)?.signal
+   try{
+     const members=view.members,host=view.group.moderator==='host'
+     const moderator=members.find(m=>memberKey(m)===view.group.moderator)
+     const prompt=moderatorPrompt({title:view.group.title,topic:view.group.topic,members,messages:view.messages})
+     const note=host
+       ?await promptComplete({system:'你是群聊主持人，只负责决定下一位发言者。',messages:[{role:'user',content:prompt}],maxTokens:600})
+       :await groupSpeak(project,chat,moderator,prompt,signal)
+     const picked=parseModerator(note,members)
+    // 被指定的主持人自己也是成员：他的调度发言留在群里；主持人是主 agent 时只在收尾留一句。
+    if(!host||picked.done){
+       store.call({op:'groupSay',project,chat,group:view.group.id,speaker:host?'host':view.group.moderator,
+         name:host?'主持人':moderator?.name??'主持人',avatar:host?'':moderator?.avatar??'',body:normalizeBody(note)})
+    }
+    if(picked.done)return {...store.call({op:'groupGet',project,chat,group:view.group.id}),done:true}
+     const speaker=picked.speaker??nextByRoundRobin(members,view.messages)
+     const reply=await groupSpeak(project,chat,speaker,
+       speakerPrompt({title:view.group.title,topic:view.group.topic,member:speaker,members,messages:view.messages}),signal)
+     store.call({op:'groupSay',project,chat,group:view.group.id,speaker:memberKey(speaker),name:speaker.name,avatar:speaker.avatar,body:normalizeBody(reply)})
+     return store.call({op:'groupGet',project,chat,group:view.group.id})
+   }finally{groupLive.delete(view.group.id)}
+ }
  return {close(){
    if(probeTimer)clearInterval(probeTimer)
    for(const bot of phases.keys())clearPhase(bot)
@@ -2214,6 +2293,14 @@ export function service(initial,file=storagePath(),options={}){
    return done
  },resultText,startIpc:()=>desktopApi.startIpc(),callDesktop:(chat,op,args)=>desktopApi.call(chat,op,args),async handle(a){
    if(/^kb|^memory/.test(a.op))return library.handle(a)
+   // 群聊：建群由主 agent 发起；界面只看、发言、点名和结束。
+   if(a.op==='groupRoster')return groupRoster()
+   if(a.op==='groupStart')return groupStart(a)
+   if(a.op==='groupTurn')return groupTurn(a)
+   if(['groupList','groupGet','groupClose','groupModerator'].includes(a.op))
+     return store.call({op:a.op,project:a.project??null,chat:a.chat,group:a.group,moderator:a.moderator})
+   if(a.op==='groupSay')
+     return store.call({op:'groupSay',project:a.project??null,chat:a.chat,group:a.group,speaker:'owner',name:'',avatar:'',body:a.body})
    if(a.op==='pick')return pick()
    if(a.op==='updateStatus')return updater.status()
    if(a.op==='updateCheck')return updater.check({manual:true})

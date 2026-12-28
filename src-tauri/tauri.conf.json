@@ -32,6 +32,7 @@
     "resources": {
       "../apps/projects/store.mjs": "apps/projects/store.mjs",
       "../apps/projects/context.mjs": "apps/projects/context.mjs",
+      "../apps/projects/group.mjs": "apps/projects/group.mjs",
       "../apps/projects/backup.mjs": "apps/projects/backup.mjs",
       "../apps/projects/schedule.mjs": "apps/projects/schedule.mjs",
       "../apps/projects/cast.mjs": "apps/projects/cast.mjs",

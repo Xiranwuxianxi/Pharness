@@ -61,7 +61,7 @@ test('an ordinary chat and a Bot use the same loop, read the chosen folder and r
 })
 test('without permission there are no file tools; a text-only model answers exactly as before',async t=>{
  const f=await app(t,()=>({message:{content:'ok'}})),chat=await f.c('newStandalone');await f.c('setWorkdir',{project:null,chat,path:f.dir});await f.c('setWebSearch',{on:true});await f.c('ask',{project:null,chat,agent:'api-auto',text:'hi'});await f.done(chat)
- assert.deepEqual(f.bodies[0].tools.map(x=>x.function.name),['web_search','open_page','todo_write','memory_list','memory_read','memory_write','memory_search','list_skills','read_skill','compact_context'])
+ assert.deepEqual(f.bodies[0].tools.map(x=>x.function.name),['web_search','open_page','todo_write','memory_list','memory_read','memory_write','memory_search','list_skills','read_skill','group_roster','group_start','compact_context'])
  const g=await app(t,()=>({message:{content:'ok'}}),{model:'plain-model'}),chat2=await g.c('newStandalone');await g.c('ask',{project:null,chat:chat2,agent:'api-auto',text:'hi'});await g.done(chat2);assert.equal(g.bodies[0].tools,undefined);assert.deepEqual((await g.c('chatRuns',{chat:chat2})).runs.map(r=>[r.status,r.steps,r.policy]),[['completed',0,'text']])
 })
 test('repeated call ids cannot hang the loop',async()=>{
