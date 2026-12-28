@@ -74,7 +74,9 @@ Discovery lists candidates. Dispatch runs in Node.js through `apps/projects/cast
 
 Since v0.22, the desktop app exposes assistant seats and a shared quota ledger. Clear exhaustion evidence blocks calls; an expired reset time only permits a controlled probe, not a claim that quota has recovered. Bot dispatch uses task packages, requires approval by default, and rechecks approval when the package changes; approvals and starts each count toward a rolling 24-hour limit of 10 per root goal. Dispatch uses the existing read-only ask channel, including for `scene=work`; answers are untrusted evidence and host checks plus human acceptance are still required. There is no automatic relay or seat switch after failure; unverified neutral isolation is refused, and read-only ask is not a process sandbox.
 
-A Bot can act as a coordinator (implemented in the workspace, not released yet): it splits one goal into up to 6 read-only tasks, you approve the whole plan once, up to 3 workers run in parallel, and the Bot reports when they stop. For dispatched work Codex uses its read-only sandbox and Claude gets reading tools only. ACP assistants have write requests refused, but they may not ask, so each plan needs your approval. Antigravity, Qoder, ZCode and OpenClaw have no verified read-only mode and take no dispatched work. A worker's "done" is its own statement; results that do not say whether they are finished wait for your review and never unlock later tasks.
+A Bot can act as a coordinator (implemented in the workspace, not released yet): it splits one goal into up to 6 tasks, you approve the whole plan once, up to 3 workers run in parallel, and the Bot reports when they stop. For dispatched work Codex uses its read-only sandbox and Claude gets reading tools only. ACP assistants have write requests refused, but they may not ask, so each plan needs your approval. Antigravity, Qoder, ZCode and OpenClaw have no verified read-only mode and take no dispatched work. A worker's "done" is its own statement; results that do not say whether they are finished wait for your review and never unlock later tasks.
+
+When files need changing, a worker edits only an isolated copy (Codex and Claude only). Nothing reaches the project until you have seen the full diff and clicked merge, and a merge can be undone; if the project's files changed meanwhile, the whole merge is refused. Nothing is committed, pushed or installed automatically.
 
 ### Desktop Edition vs. Browser Edition
 
@@ -436,7 +438,7 @@ The protection boundary is the current OS user account; other software running u
 - **Coordinate clicks** use `expect` verification, which is capped by the depth-6 / 1000-node UI tree limit (use element `ref` for deeper controls) and is not yet implemented on macOS.
 - **Physical desktop testing is still pending for Linux and macOS.** Linux X11 passed CI smoke tests under Xvfb + openbox. macOS passed offline simulations and read-only CI checks for error handling. Verify on target hardware with `scripts/desktop-check.mjs` and `scripts/desktop-smoke.mjs`.
 - Desktop installers are currently unsigned and not notarized (Windows SmartScreen and macOS Gatekeeper may warn or block). Linux automatic exit-updates apply to AppImage with `APPIMAGE` set only; `.deb` users update manually from GitHub Releases.
-- General Cordis host integration, and general-purpose MCP client support remain in design. Multi-assistant work is limited to read-only workers the user approves.
+- General Cordis host integration, and general-purpose MCP client support remain in design. Multi-assistant work is limited to workers the user approves, and file changes need the user to merge them.
 
 ## Upgrade Notes
 

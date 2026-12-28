@@ -74,6 +74,10 @@ npm run agents
 
 自 v0.22 起，桌面端提供助手席位和共享额度账本。明确耗尽证据会阻止调用；重置时间到期仅允许受控探测，不代表额度已恢复。Bot 派发使用任务包，默认需要审批，任务包变化须重新审包；批准与启动各计一次，同根目标滚动 24 小时上限为 10 次。派发沿用只读 ask 通道，`scene=work` 也不开放写入；回答仅作不可信证据，仍须宿主检查与人工验收。失败后不自动接力或换席；未验证的 neutral 隔离会被拒绝，只读 ask 也不等于进程沙箱。
 
+Bot 可以当总管（工作区实现，尚未发布）：把一个目标拆成最多 6 个子任务，你一次批准整份计划，最多 3 个 worker 并行，结束后由 Bot 汇总。只读任务中，Codex 使用只读沙箱，Claude 只开放读取工具；ACP 助手的写入类权限请求会被拒绝，但它可能不请求，因此每次都要你批准；Antigravity、Qoder、ZCode、OpenClaw 没有已验证的只读模式，不参与派发。worker 说“完成”只是自述；没有说明是否完成的结果要由你复核，不会自动解锁后续任务。
+
+需要改文件时，worker 只在独立副本里改（仅限 Codex 和 Claude），你看过完整差异并点击确认后才合入项目，合入后可以撤销；项目里的文件若已变化则整体拒绝。不会自动提交、推送或安装依赖。
+
 ### 桌面版与浏览器版差异
 
 | 能力 | 桌面版（`npm run desktop` / 安装包） | 浏览器版（`npm start` / `server.mjs`） |
@@ -434,7 +438,7 @@ claude mcp add pharness-desktop -- node "<安装目录>/apps/projects/desktop-mc
 - **坐标点击** `expect` 核对受限于界面树深度 6 / 1000 节点上限（深层控件请改用 `ref`）且 macOS 尚未实现 `expect`。
 - **平台验证**仍需真机测试。Linux X11 适配器已在 CI 的 Xvfb + openbox 会话下通过 GTK3 冒烟，但尚未在实体 Linux 桌面验收；macOS 适配器仅通过离线模拟自测与 CI 只读容错检查，尚未在真实 macOS 桌面实测，请分别以对应平台的 `scripts/desktop-check.mjs` 与 `scripts/desktop-smoke.mjs` 实测为准。
 - 桌面端安装包目前未签名且未公证（Windows 可能出现 SmartScreen 提示，macOS 可能被 Gatekeeper 拦截）；Linux 自动退出更新仅支持设置 `APPIMAGE` 环境变量的 AppImage，`.deb` 用户需前往 GitHub Releases 手动下载更新。
-- 通用 Cordis 宿主、通用 MCP 接入仍在设计中；多助手协作限于用户批准后的只读 worker。
+- 通用 Cordis 宿主、通用 MCP 接入仍在设计中；多助手协作限于用户批准后的 worker，改文件须经用户合入。
 
 ## 升级注意
 
