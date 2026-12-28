@@ -623,3 +623,33 @@ form.bot-memo{background:#fafbfd}
 .bot-crew-diff .add{color:#166534;background:#e9f8ee}
 .bot-crew-diff .del{color:#a12622;background:#fdecea}
 .bot-crew-diff .hunk{color:var(--muted)}
+/* v0.28：回到底部、选文件夹、收拢 Bot 页 */
+.to-bottom{position:relative;height:0;z-index:3}
+.to-bottom button{position:absolute;right:max(14px,calc((100% - 900px)/2));bottom:12px;display:grid;place-items:center;width:36px;height:36px;padding:0;border:1px solid var(--line);border-radius:50%;background:white;color:var(--blue);box-shadow:0 3px 12px #1b284022}
+.to-bottom button[hidden]{display:none}
+.folder-pick{justify-content:center;width:100%;padding:11px}
+.folder-recent{display:grid;gap:4px;max-height:300px;overflow:auto}
+.folder-row{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;border:1px solid transparent;border-radius:9px;background:none;text-align:left}
+.folder-row:hover,.folder-row:focus-visible{border-color:var(--line);background:#f3f4fb}
+.folder-row span{display:grid;min-width:0}
+.folder-row b,.folder-row small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.folder-paste>summary{cursor:pointer;color:var(--muted);font-size:13px}
+.bot-menu{position:relative;margin-left:auto}
+.bot-menu>summary{display:grid;place-items:center;width:32px;height:32px;border-radius:8px;cursor:pointer;list-style:none}
+.bot-menu>summary::-webkit-details-marker{display:none}
+.bot-menu>summary:hover,.bot-menu[open]>summary{background:#eceef6}
+.bot-menu>summary svg{width:18px;stroke-width:3}
+.bot-menu-list{position:absolute;right:0;top:36px;z-index:20;display:grid;min-width:160px;padding:6px;border:1px solid var(--line);border-radius:10px;background:white;box-shadow:0 8px 28px #1b284026}
+.bot-menu-list button{justify-content:flex-start;width:100%;padding:8px 10px!important;border:0!important;text-align:left}
+.bot-page-head{display:block}
+.bot-page-head .bot-head{display:flex;align-items:center;gap:8px;min-width:0}
+.bot-more,.bot-past,.bot-fold{min-width:0;border:1px solid var(--line);border-radius:12px;background:white}
+.bot-more>summary,.bot-past>summary,.bot-fold>summary{padding:11px 14px;cursor:pointer;font-size:13px;font-weight:600}
+.bot-more[open],.bot-past[open]{padding-bottom:12px}
+.bot-more>:not(summary),.bot-past>:not(summary){margin:8px 12px 0!important}
+.bot-fold>:not(summary){margin:0!important;border:0!important;border-top:1px solid var(--line)!important;border-radius:0!important;background:none!important}
+.bot-fold h4{display:none}
+.bot-item-more>summary,.bot-crew-list>summary{cursor:pointer;color:var(--muted);font-size:12px}
+.bot-item-more[open]>.bot-item-actions,.bot-crew-list[open]>ol{margin-top:6px}
+.bot-page[data-bot-tab=chat]{flex:1;min-height:0}
+.bot-page[data-bot-tab=chat]>.thread{flex:1 1 0;min-height:0}

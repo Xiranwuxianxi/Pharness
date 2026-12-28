@@ -135,9 +135,9 @@ function writeBackupFiles(files,roots,dataDir,decisions){
 
 async function pick(){
  const [cmd,args]=process.platform==='win32'?['powershell.exe',['-NoProfile','-STA','-Command',
-   '[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $f=New-Object System.Windows.Forms.FolderBrowserDialog; $f.ShowNewFolderButton=$false; if($f.ShowDialog() -eq "OK"){ [Console]::Write($f.SelectedPath) }']]
+   '[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $f=New-Object System.Windows.Forms.FolderBrowserDialog; $f.ShowNewFolderButton=$true; $o=New-Object System.Windows.Forms.Form; $o.TopMost=$true; $o.ShowInTaskbar=$false; if($f.ShowDialog($o) -eq "OK"){ [Console]::Write($f.SelectedPath) }']]
    :process.platform==='darwin'?['osascript',['-e','POSIX path of (choose folder)']]:['zenity',['--file-selection','--directory']]
- try{return (await promisify(execFile)(cmd,args,{windowsHide:true,timeout:120000})).stdout.trim()}
+ try{return (await promisify(execFile)(cmd,args,{windowsHide:true})).stdout.trim()}
  catch(e){if(e.code===1)return '';throw Error('无法启动系统目录选择器，请直接粘贴完整路径')}
 }
 // Do not save raw CLI stderr: it may include paths, prompts or credentials.
@@ -729,6 +729,11 @@ export function service(initial,file=storagePath(),options={}){
        setRunning(original.bot,false)
      }
    }
+ }
+ // 目录由用户亲手选定时，选择本身就是授权；已明确设为“不允许”的全局规则仍然有效。
+ function allowChosenDir(chat){
+   const ac=store.access(null,chat)
+   if(ac.dir&&ac.mode==='ask'&&ac.decision!=='allow')store.call({op:'decideDir',project:null,chat,allow:true,path:ac.dir})
  }
  // ===== v0.25 总管与 worker =====
  // Bot 只负责拆解、答疑和汇总；worker 走既有只读 ask 通道。整份计划一次批准，内容或目录变化即失效。
@@ -2079,11 +2084,14 @@ export function service(initial,file=storagePath(),options={}){
      if(a.id!=null&&a.id!==bot.id)throw Error('Bot 不存在')
      return {bot:{...bot,paused:!!bot.paused,role:bot.role??'',memory:bot.memory??'',config:botConfig(bot.id)}}
    }
+   if(a.op==='botCreate'&&a.allow===true){const {allow,...rest}=a,made=await this.handle(rest);allowChosenDir(made.id);return made}
    if(a.op==='botCreate')return store.bots.create({name:a.name,instructions:typeof a.instructions==='string'?a.instructions:'',model:a.model,workdir:a.workdir,avatar:a.avatar,
      ...(Object.hasOwn(a,'role')?{role:a.role}:{}),...(Object.hasOwn(a,'memory')?{memory:a.memory}:{})})
    if(a.op==='botUpdate'){
      const patch=Object.fromEntries(['name','instructions','model','workdir','avatar','role','memory'].filter(k=>Object.hasOwn(a,k)&&a[k]!==undefined).map(k=>[k,a[k]]))
-     return store.bots.update(a.id,patch)
+     const updated=store.bots.update(a.id,patch)
+     if(a.allow===true)allowChosenDir(a.id)
+     return updated
    }
    if(a.op==='botDelete'){
      const bot=store.bots.get(a.id)

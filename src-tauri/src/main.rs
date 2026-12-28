@@ -403,6 +403,91 @@ fn start_pending_update(service: &Shared) {
     }
 }
 
+/// The standard Windows folder dialog: address bar, favourites and "New folder".
+/// It is owned by the main window, so it cannot end up hidden behind it, and it runs
+/// on its own thread, so the window keeps painting while the dialog is open.
+#[cfg(windows)]
+fn folder_dialog(owner: isize, start: &str) -> Result<Option<String>, String> {
+    use windows::{
+        core::HSTRING,
+        Win32::{
+            Foundation::{ERROR_CANCELLED, HWND},
+            System::Com::{
+                CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+            },
+            UI::Shell::{
+                FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
+                FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS,
+                SIGDN_FILESYSPATH,
+            },
+        },
+    };
+    unsafe fn show(owner: isize, start: &str) -> windows::core::Result<Option<String>> {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        dialog.SetOptions(
+            dialog.GetOptions()?
+                | FOS_PICKFOLDERS
+                | FOS_FORCEFILESYSTEM
+                | FOS_PATHMUSTEXIST
+                | FOS_NOCHANGEDIR,
+        )?;
+        if !start.is_empty() {
+            let item: windows::core::Result<IShellItem> =
+                SHCreateItemFromParsingName(&HSTRING::from(start), None);
+            if let Ok(item) = item {
+                let _ = dialog.SetFolder(&item);
+            }
+        }
+        if let Err(e) = dialog.Show(Some(HWND(owner as *mut _))) {
+            return if e.code() == ERROR_CANCELLED.to_hresult() {
+                Ok(None)
+            } else {
+                Err(e)
+            };
+        }
+        let name = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let path = name.to_string();
+        CoTaskMemFree(Some(name.0 as *const _));
+        Ok(Some(path?))
+    }
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)
+            .ok()
+            .map_err(|e| e.to_string())?;
+        let result = show(owner, start).map_err(|e| e.to_string());
+        CoUninitialize();
+        result
+    }
+}
+
+/// Returns None when the user cancels. Other platforms keep using the service's picker.
+#[tauri::command]
+async fn pick_folder(
+    window: tauri::WebviewWindow,
+    start: String,
+) -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    {
+        let owner = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+        let (done, wait) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = done.send(folder_dialog(owner, &start));
+        });
+        tauri::async_runtime::spawn_blocking(move || {
+            wait.recv().unwrap_or_else(|e| Err(e.to_string()))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, start);
+        Err("unsupported".into())
+    }
+}
+
 #[tauri::command]
 fn quit_app(app: tauri::AppHandle) {
     app.exit(0);
@@ -495,6 +580,7 @@ fn main() {
             export_chat,
             export_backup,
             set_close_action,
+            pick_folder,
             quit_app
         ])
         .build(context)

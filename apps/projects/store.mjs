@@ -1448,8 +1448,10 @@ export function openStore(file,initial,options={}){
      if(chat(null,c).kind==='bot')throw Error('Bot 的工作目录只能在 Bot 设置中修改')
      const path=String(a.path??'').trim()?canonical(required(a.path,4096)):null
      run('UPDATE chats SET workdir=? WHERE id=?',path,c)
-     // 设置、更换或清除目录后都要重新授权。
-     run('DELETE FROM chat_grants WHERE chat=?',c);return
+     // 更换或清除目录后旧授权作废；用户在界面上亲手选定的目录直接记为允许。
+     run('DELETE FROM chat_grants WHERE chat=?',c)
+     if(path&&a.allow===true)run('INSERT INTO chat_grants(chat,path,allowed,updated) VALUES(?,?,1,?)',c,path,now)
+     return
    }
    if(a.op==='decideDir'){
      const current=access(p,c)

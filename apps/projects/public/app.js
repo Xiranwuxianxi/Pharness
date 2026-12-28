@@ -8,6 +8,7 @@ paths.settings='M4 7h5m4 0h7M4 17h10m4 0h2M13 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M18 1
 paths.book='M12 6Q7 3 3 5v14q4-2 9 1 5-3 9-1V5q-4-2-9 1v14'
 paths.gear='M10 5.4L10.4 2.9h3.2l.4 2.5 1.2.5 2.1-1.4 2.2 2.2-1.4 2.1.5 1.2 2.5.4v3.2l-2.5.4-.5 1.2 1.4 2.1-2.2 2.2-2.1-1.4-1.2.5-.4 2.5h-3.2l-.4-2.5-1.2-.5-2.1 1.4-2.2-2.2 1.4-2.1-.5-1.2-2.5-.4v-3.2l2.5-.4.5-1.2-1.4-2.1 2.2-2.2 2.1 1.4zM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0'
 paths.bot='M12 3v4M7 7h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zM9.5 12.5h.01M14.5 12.5h.01M9.5 16h5M3 12v3M21 12v3'
+paths.down='M12 5v14M6 13l6 6 6-6';paths.more='M5 12h.01M12 12h.01M19 12h.01'
 const icon=k=>'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[k]+'"/></svg>'
 const btn=(action,label,ico='',cls='',id='',hint='')=>'<button type="button" data-go="'+action+'" data-id="'+id+'" class="'+cls+'" title="'+escape(hint||label)+'" aria-label="'+escape(hint||label)+'">'+(ico?icon(ico):'')+escape(label)+'</button>'
 const plus=(action,hint,id='')=>btn(action,'','plus','small',id,hint)
@@ -663,7 +664,13 @@ export function afterLogAppend(st=state){
 export function msgMenuHtml(id){
  return '<div class="msg-menu" id="msg-menu" role="menu" aria-label="'+escape(t('chat.msgMenu'))+'"><button type="button" role="menuitem" data-go="copy" data-id="'+escape(id)+'">'+escape(t('chat.copyMsg'))+'</button><button type="button" role="menuitem" data-go="fork" data-id="'+escape(id)+'">'+escape(t('chat.fork'))+'</button></div>'
 }
+// 离底部较远时才显示箭头。
+function syncToBottom(){
+ const log=$('log'),b=$('to-bottom');if(!log||!b)return
+ b.hidden=log.scrollHeight-log.clientHeight-log.scrollTop<160
+}
 function updateComposer(){
+ syncToBottom()
  if(!$('draft'))return
  const waiting=pending()
  const save=document.querySelector('[data-go=save]')
@@ -691,7 +698,7 @@ export function thread(st=state,embedded=false){
  const head='<header>'+(bot?botHeaderHtml(st,botUi.bots,botUi.busy):'<strong>'+escape(th.title)+'</strong>')+btn('pin',th.pin?t('chat.unpin'):t('chat.pin'))+btn('rename',t('chat.rename'))+btn('archive',t('chat.archive'))+btn('export',t('common.export'))+btn('delete',t('common.delete'),'','danger')+'</header>'
  // v0.21 M2b：短对话（<= 上限）输出与旧 messages(st) 逐字一致；长对话只渲染尾部窗口并在顶部带「加载更早」。
  const logHtml=(st.messages||[]).length<=CHAT_RENDER_LIMIT?messages(st):windowedLogHtml(st)
- return '<div class="thread'+(bot?' bot-thread':'')+'">'+(embedded?'':head)+'<div id="log" role="log">'+logHtml+'</div>'+
+ return '<div class="thread'+(bot?' bot-thread':'')+'">'+(embedded?'':head)+'<div id="log" role="log">'+logHtml+'</div><div class="to-bottom"><button type="button" id="to-bottom" data-go="toBottom" hidden title="'+escape(t('chat.toBottom'))+'" aria-label="'+escape(t('chat.toBottom'))+'">'+icon('down')+'</button></div>'+
  (th.archived?'':('<div class="compose"><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="message-queue" aria-live="polite"></div><header>'+chip+picker+btn('optimize',t('chat.optimize'),'wand','','',t('chat.optimizeHint'))+'<small id="saving"></small>'+contextPanelHtml(st,ctxOpen)+btn('save',bot||selected?t('chat.ask'):t('common.save'),'send','primary')+'</header></div>'))+'</div>'
 }
 // 「本轮上下文」：发送按钮旁的小圆环（<summary>），点击展开靠近输入框的浮层（.ctx-body）。
@@ -1056,6 +1063,16 @@ const LEVEL_KEYS=['full','ask','none']
 const levelLabel=k=>t('perm.level.'+k)
 // 输入框旁的文件夹入口：没有目录时显示「选择文件夹」，有目录时显示文件夹名。
 // 权限待确认或被拒绝只用状态点和颜色提示；允许、拒绝、撤销都收进弹窗，不再常驻横幅。
+let picking=false
+async function pickFolder(start=''){
+ if(picking)return ''
+ picking=true
+ try{
+  // Windows 桌面版用系统的文件夹窗口（可新建文件夹、收藏夹、地址栏）；其他情况用服务端的选择器。
+  if(desktop&&/Windows/i.test(globalThis.navigator?.userAgent||''))try{return await window.__TAURI__.core.invoke('pick_folder',{start:String(start||'')})||''}catch(e){console.error(e)}
+  return await rpc({op:'pick'})||''
+ }finally{picking=false}
+}
 export function folderState(st=state){
  const th=st?.thread||{},ac=th.access||{}
  const dir=ac.dir||th.workdir||''
@@ -1264,7 +1281,7 @@ export function botOverviewHtml(bots=[],o={}){
   '<footer>'+botBtn('settings',t('bot.settings'))+botBtn('closeOverview',t('common.close'))+'</footer></div>'
 }
 // Bot 会话头部；state.bot 为空时用 thread.title。非 Bot 会话返回空串。
-export function botHeaderHtml(st,bots=[],busy=new Set()){
+export function botHeaderHtml(st,bots=[],busy=new Set(),extra=''){
  const th=st?.thread
  if(th?.kind!=='bot')return ''
  const info=st.bot||null,id=info?.bot??th.id
@@ -1278,9 +1295,9 @@ export function botHeaderHtml(st,bots=[],busy=new Set()){
   (role?'<span class="bot-role" title="'+escape(role)+'">'+escape(role)+'</span>':'')+
   (paused?'<b class="bot-badge paused">'+escape(t('bot.paused'))+'</b>':'')+(running?'<b class="bot-badge run">'+escape(t('bot.running'))+'</b>':'')+
    botWorkersHtml(cached)+(th.archived?'':folderChip(st))+
-  '<span class="bot-head-actions">'+
+  '<details class="bot-menu bot-head-actions" data-bot-details="menu-'+escape(id)+'"><summary title="'+escape(t('bot.menu'))+'" aria-label="'+escape(t('bot.menu'))+'">'+icon('more')+'</summary><div class="bot-menu-list">'+
   botBtn('edit',t('bot.edit'),id,'small')+
-  botBtn('settings',t('bot.settings'),id,'small',{title:t('bot.settingsHint')})+'</span></div>'
+  botBtn('settings',t('bot.settings'),id,'small',{title:t('bot.settingsHint')})+extra+'</div></details></div>'
 }
 function botAvatarPickerHtml(b){
  const cur=botAvatarValue(b?.avatar)
@@ -1304,7 +1321,7 @@ function botFormHtml(b,models){
   '<label>'+escape(t('bot.instructionsField'))+'<textarea name="instructions" maxlength="20000">'+escape(b?.instructions||'')+'</textarea></label>'+
   '<small>'+escape(t('bot.instructionsNote'))+'</small>'+
   '<label>'+escape(t('bot.model'))+'<select name="model">'+options.map(([id,label])=>'<option value="'+escape(id)+'"'+(id===current?' selected':'')+'>'+escape(label)+'</option>').join('')+'</select></label>'+
-  '<label>'+escape(t('bot.workdirField'))+'<input name="workdir" maxlength="4096" autocomplete="off" placeholder="'+escape(t('bot.workdirPlaceholder'))+'" value="'+escape(b?.workdir||'')+'"></label>'+
+  '<div class="move-path"><label>'+escape(t('bot.workdirField'))+'<input name="workdir" maxlength="4096" autocomplete="off" placeholder="'+escape(t('bot.workdirPlaceholder'))+'" value="'+escape(b?.workdir||'')+'"></label><button type="button" data-bf="pick">'+icon('folder')+escape(t('common.browseFolder'))+'</button></div>'+
   '<small class="danger" role="alert" hidden></small>'+
   '<footer><button type="button" data-bf="cancel">'+escape(t('common.cancel'))+'</button><button type="submit" class="primary">'+escape(t('common.save'))+'</button></footer></form>'
 }
@@ -1393,7 +1410,7 @@ export function botTabsHtml(tab='tasks',b={}){
 export function botTaskFormHtml(id,o={}){
  return '<form class="bot-task-form" data-bot-form="task" data-bid="'+escape(id)+'" data-key="task-'+escape(id)+'" novalidate>'+
   '<label><span class="bot-field-label">'+escape(t('bot.taskHeading'))+'</span><textarea name="brief" maxlength="4000" rows="3" placeholder="'+escape(t('bot.taskPlaceholder'))+'"></textarea></label>'+
-  '<footer><small class="danger" role="alert" hidden></small><button type="submit" class="primary"'+(o.busy?' disabled':'')+'>'+escape(o.busy?t('common.saving'):t('bot.taskSubmit'))+'</button></footer></form>'
+  '<footer><small class="danger" role="alert" hidden></small>'+botBtn('taskCrew',t('bot.taskCrew'),id,'',{disabled:o.busy,title:t('bot.taskCrewHint')})+'<button type="submit" class="primary"'+(o.busy?' disabled':'')+' title="'+escape(t('bot.taskRunHint'))+'">'+escape(o.busy?t('common.saving'):t('bot.taskSubmit'))+'</button></footer></form>'
 }
 function botEvidenceHtml(r,o){
  const id=String(r.id),open=o.evidenceOpen?.has(id),cache=o.evidence?.get(id)
@@ -1440,7 +1457,10 @@ export function botTaskCardHtml(r,o={}){
 export function botTasksHtml(bid,data,o={}){
  const runs=data?.runs
  const body=runs==null?(data?.error?'<small class="danger" role="alert">'+escape(t('bot.tasksLoadFailed',{reason:data.error}))+'</small>':'<small>'+escape(t('common.loading'))+'</small>'):
-  runs.length?sortBotRuns(runs).map(r=>botTaskCardHtml(r,{...o,bot:bid})).join(''):'<p class="bot-tasks-empty">'+escape(t('bot.tasksEmpty'))+'</p>'
+  runs.length?(()=>{
+   const all=sortBotRuns(runs),live=all.filter(r=>['running','awaiting_human'].includes(r?.status)),past=all.filter(r=>!live.includes(r)),card=r=>botTaskCardHtml(r,{...o,bot:bid}),unread=past.filter(botRunUnread).length
+   return live.map(card).join('')+(past.length?'<details class="bot-past" data-bot-details="runs-'+escape(bid)+'"'+(o.noteOpen?.size||o.evidenceOpen?.size?' open':'')+'><summary>'+escape(t('bot.pastRuns',{count:past.length}))+(unread?' <b class="bot-count">'+escape(t('bot.unreadCount',{count:unread}))+'</b>':'')+'</summary><div class="bot-task-list">'+past.map(card).join('')+'</div></details>':'')
+  })():'<p class="bot-tasks-empty">'+escape(t('bot.tasksEmpty'))+'</p>'
  return '<div class="bot-task-list" data-bot-tasks="'+escape(bid)+'">'+body+(runs!=null&&data?.error?'<small class="danger" role="alert">'+escape(t('bot.tasksLoadFailed',{reason:data.error}))+'</small>':'')+'</div>'
 }
 // 值班回执条：列出所有启用了变化门控的规则（含仅有 workdir_changed 的既有规则），只读展示 + 立即检查。
@@ -1925,7 +1945,7 @@ function botCrewHtml(item,bid,o={}){
   (c.budget?'<p>'+escape(t('bot.crew.budget',{used:c.budget.used,limit:c.budget.limit}))+'</p>':'')+
   (['planning','reporting'].includes(c.state)?'<p role="status">'+escape(t('bot.crew.hint.'+c.state))+'</p>':'')+
   (c.state==='proposed'?'<small>'+escape(t(tasks.some(w=>w?.scene==='edit')?'bot.crew.approvalHintEdit':'bot.crew.approvalHint'))+'</small>':'')+
-  (rows?'<ol class="bot-crew-workers">'+rows+'</ol>':'')+
+  (rows?'<details class="bot-crew-list" data-bot-details="crew-'+escape(id)+'-'+escape(c.state)+'"'+(c.state==='reported'&&tasks.every(w=>w?.state==='done')?'':' open')+'><summary>'+escape(t('bot.crew.tasks',{count:tasks.length}))+'</summary><ol class="bot-crew-workers">'+rows+'</ol></details>':'')+
   (c.state==='reported'&&c.summary?'<p class="bot-crew-summary">'+escape(c.summary)+'</p>':'')+
   botCrewChangesHtml(item,bid,c,o)+
   (actions?'<div class="bot-crew-actions">'+actions+'</div>':'')+'</section>'
@@ -1965,7 +1985,7 @@ function botWorkItemCardHtml(item,bid,o={}){
   ).join('')+'</ul>':''
   const acceptBtn=q.kind==='accept'&&!botCrewUnmerged(crew)?botBtn('itemAccept',t(crew?.state==='reported'&&!checks.length?'bot.crew.acceptUnverified':'bot.itemAccept'),bid,'primary small',{busy:busy.has('itemAccept:'+id),attrs}):''
   const optBtns=opts.map(opt=>botBtn('itemOption',opt,bid,'small bot-item-opt',{busy:busy.has('itemAnswer:'+id),attrs:attrs+' data-answer="'+escape(opt)+'"'})).join('')
-  const answerForm=st==='needs_you'&&!dp?'<form class="bot-item-answer-form" data-bot-form="itemAnswer" data-bid="'+escape(bid)+'" data-item="'+escape(id)+'" data-key="item-answer-'+escape(id)+'" novalidate>'+
+  const answerForm=st==='needs_you'&&!dp&&!(crew&&q.kind==='accept')?'<form class="bot-item-answer-form" data-bot-form="itemAnswer" data-bid="'+escape(bid)+'" data-item="'+escape(id)+'" data-key="item-answer-'+escape(id)+'" novalidate>'+
    '<textarea name="answer" rows="2" maxlength="2000" placeholder="'+escape(t('bot.itemAnswerPlaceholder'))+'"></textarea>'+
    '<footer><small class="danger" role="alert" hidden></small><button type="submit" class="primary small"'+(busy.has('itemAnswer:'+id)?' disabled':'')+'>'+escape(busy.has('itemAnswer:'+id)?t('common.saving'):t('bot.itemAnswerSubmit'))+'</button></footer></form>':''
   qHtml='<div class="bot-item-question">'+(qText?'<p class="bot-item-question-text">'+escape(localize(qText))+'</p>':'')+checkList+
@@ -1982,10 +2002,11 @@ function botWorkItemCardHtml(item,bid,o={}){
    [crewActive||st==='working'||dp&&(dPending||dEnded||dState==='verified')?'':dp?
      botBtn('dispatchRun',t(dState==='needs_you'?'bot.dispatch.again':'bot.dispatch.submit'),bid,'small',{busy:busy.has('dispatchRun:'+id),disabled:paused,attrs}):
      botBtn('itemRun',t('bot.itemRun'),bid,'small',{busy:busy.has('itemRun:'+id),disabled:paused,attrs}),
-    dp&&paused&&!dEnded?botBtn('dispatchResume',t('bot.dispatch.resume'),bid,'small',{busy:busy.has('dispatchResume:'+id),disabled:!!o.botPaused,title:o.botPaused?t('bot.dispatch.resumeBotFirst'):'',attrs}):
-    botBtn('itemPause',t(paused?'bot.toggleEnable':'bot.togglePause'),bid,'small',{busy:busy.has('itemPause:'+id),attrs:attrs+' data-paused="'+(paused?1:0)+'"'}),
+    dp&&paused&&!dEnded?botBtn('dispatchResume',t('bot.dispatch.resume'),bid,'small',{busy:busy.has('dispatchResume:'+id),disabled:!!o.botPaused,title:o.botPaused?t('bot.dispatch.resumeBotFirst'):'',attrs}):paused?botBtn('itemPause',t('bot.toggleEnable'),bid,'small',{busy:busy.has('itemPause:'+id),attrs:attrs+' data-paused="1"'}):'',
+    !dp&&!crew&&!paused&&st!=='working'&&!item?.running&&!running?botBtn('crewPlan',t('bot.crew.plan'),bid,'small',{busy:busy.has('crewPlan:'+id),disabled:!!o.botPaused,attrs}):'',notifyBtn].join('')
+ const extra=closed?'':[paused?'':botBtn('itemPause',t(paused?'bot.toggleEnable':'bot.togglePause'),bid,'small',{busy:busy.has('itemPause:'+id),attrs:attrs+' data-paused="'+(paused?1:0)+'"'}),
     botBtn('itemClose',t('bot.itemClose'),bid,'small danger',{busy:busy.has('itemClose:'+id),attrs}),
-    editBtn,notifyBtn,!dp&&!crew&&!paused&&st!=='working'&&!item?.running&&!running?botBtn('crewPlan',t('bot.crew.plan'),bid,'small',{busy:busy.has('crewPlan:'+id),disabled:!!o.botPaused,attrs}):''].join('')
+    editBtn].join('')
   const evState=o.itemEvents?.get?.(String(id))||null
   const whyText=dp&&hasPendingQ&&typeof q.reason==='string'&&q.reason&&(!dEnded||q.reason==='dispatch_denied')?botDispatchReason(q.reason):''
   const dLine=dp?'<p class="bot-dispatch-line"><b class="bot-dispatch-tag">'+escape(t('bot.dispatch.line'))+'</b><span>'+
@@ -2005,13 +2026,15 @@ function botWorkItemCardHtml(item,bid,o={}){
    (paused?'<b class="bot-badge paused">'+escape(t('bot.paused'))+'</b>':'')+
    (item?.kind==='goal'?'<b class="bot-item-tag">'+escape(t('bot.itemKind.goal'))+'</b>':'')+
    '<strong>'+escape(item?.title)+'</strong>'+links+checksBadge+(st==='done'&&crew&&!checks.length?'<b class="bot-item-checks warn">'+escape(t('bot.crew.unverified'))+'</b>':'')+'</header>'+
-   (st==='working'?botPhaseHtml(o.phase,o.phase?.item!=null&&o.phase.item===id):'')+dLine+botCrewHtml(item,bid,o)+qHtml+'<div class="bot-item-actions">'+actions+'</div>'+dForm+notifyResult+runningNote+editor+details+'</article>'
+   (st==='working'?botPhaseHtml(o.phase,o.phase?.item!=null&&o.phase.item===id):'')+dLine+botCrewHtml(item,bid,o)+qHtml+(actions?'<div class="bot-item-actions">'+actions+'</div>':'')+notifyResult+runningNote+editor+
+   (extra||dForm?'<details class="bot-item-more" data-bot-details="itemmore-'+escape(id)+'"><summary>'+escape(t('bot.itemMore'))+'</summary><div class="bot-item-actions">'+extra+'</div>'+dForm+'</details>':'')+details+'</article>'
 }
 export function botWorkItemsHtml(bid,data,o={}){
  const busy=o.busy||new Set()
- const header='<header><h4>'+escape(t('bot.itemsHeading'))+'</h4><div class="bot-items-bulk">'+
+ const some=Array.isArray(data?.items)&&data.items.some(x=>!['done','canceled'].includes(x?.status))
+ const header='<header><h4>'+escape(t('bot.itemsHeading'))+'</h4>'+(!some?'':'<div class="bot-items-bulk">'+
   botBtn('itemPauseAll',t('bot.itemsPauseAll'),bid,'small',{busy:busy.has('itemPauseAll:'+bid),attrs:' data-paused="1"'})+
-  botBtn('itemPauseAll',t('bot.itemsResumeAll'),bid,'small',{busy:busy.has('itemPauseAll:'+bid),attrs:' data-paused="0"'})+'</div></header>'
+  botBtn('itemPauseAll',t('bot.itemsResumeAll'),bid,'small',{busy:busy.has('itemPauseAll:'+bid),attrs:' data-paused="0"'})+'</div>')+'</header>'
  const list=data?.items
  let body=''
  if(list===null){
@@ -2102,7 +2125,7 @@ export function botAccessHtml(st,bid){
  const s=botAccessState(st),th=st?.thread||{},ac=th.access||{},dir=ac.dir||th.workdir||''
  const label='<b class="bot-access-state '+(BOT_ACCESS_TONE[s]||'')+'">'+escape(t('bot.access.'+s))+'</b>'
  return '<div class="bot-access" data-bot-access="'+escape(bid)+'"><h4>'+escape(t('bot.accessHeading'))+'</h4>'+
-  '<p class="bot-access-row">'+label+(dir?'<code>'+escape(dir)+'</code>':'')+'</p>'+
+  (dir&&ac.dir?'':'<p class="bot-access-row">'+label+(dir?'<code>'+escape(dir)+'</code>':'')+'</p>')+
   (dir&&ac.dir?accessDetail(ac):'')+
   '<div class="bot-actions">'+btn('folder',dir?t('bot.changeFolder'):t('bot.chooseFolder'),'folder','small')+(dir?btn('clearWorkdir',t('workdir.clear'),'','small danger'):'')+'</div>'+
   '<small>'+escape(t('bot.accessHint'))+'</small></div>'
@@ -2160,20 +2183,21 @@ export function botSettingsPaneHtml(st,b,o={}){
  const paused=!!(info.bot!=null?info.paused:b?.paused)
  const hasDir=!!(st?.thread?.workdir||b?.workdir)
  const scheds={...(b||{}),id,workdir:hasDir?(st?.thread?.workdir||b?.workdir):''}
+ const fold=(key,title,html,count=0)=>'<details class="bot-fold" data-bot-details="set-'+key+'-'+escape(id)+'"><summary>'+escape(t(title))+(count?' <b class="bot-count">'+count+'</b>':'')+'</summary>'+html+'</details>'
  return '<div class="bot-settings-pane">'+
   '<form class="bot-role" data-bot-form="role" data-bid="'+escape(id)+'" data-key="role-'+escape(id)+'" novalidate><label><span class="bot-field-label">'+escape(t('bot.roleField'))+'</span>'+
   '<input name="role" maxlength="200" autocomplete="off" value="'+escape(role)+'" placeholder="'+escape(t('bot.rolePlaceholder'))+'"></label><small>'+escape(t('bot.roleHint'))+'</small>'+
   '<footer><small class="danger" role="alert" hidden></small><button type="submit" class="small">'+escape(t('bot.roleSave'))+'</button></footer></form>'+
-  '<form class="bot-memo" data-bot-form="memory" data-bid="'+escape(id)+'" data-key="memory-'+escape(id)+'" novalidate><label><span class="bot-field-label">'+escape(t('bot.memoryField'))+'</span>'+
+  botAccessHtml(st,id)+
+  fold('memo','bot.memoryField','<form class="bot-memo" data-bot-form="memory" data-bid="'+escape(id)+'" data-key="memory-'+escape(id)+'" novalidate><label><span class="bot-field-label">'+escape(t('bot.memoryField'))+'</span>'+
   '<textarea name="memory" maxlength="4000" rows="8">'+escape(memory)+'</textarea></label>'+
   '<small class="bot-memo-count" data-bot-count>'+escape(t('bot.memoryCount',{count:memory.length}))+'</small><small>'+escape(t('bot.memoryHint'))+'</small>'+
   '<footer><small class="danger" role="alert" hidden></small><button type="submit" class="small">'+escape(t('bot.memorySave'))+'</button></footer></form>'+
-  botMemoryHistoryHtml(id,o.history,{busy})+
-  botSeatsHtml(o.seats,{busy,now:o.now})+
-  botAccessHtml(st,id)+
-  botRulesFormHtml(id,b,{busy})+
-  botNotifyFormHtml(id,b,{busy,testMsg:o.notifyTest?.msg,testErr:o.notifyTest?.err})+
-  '<div class="bot-schedules"><h4>'+escape(t('bot.schedules'))+'</h4>'+botPageSchedulesHtml(scheds,busy)+botPageScheduleFormHtml(id,hasDir,busy)+'</div>'+
+  botMemoryHistoryHtml(id,o.history,{busy}))+
+  fold('sched','bot.schedules','<div class="bot-schedules"><h4>'+escape(t('bot.schedules'))+'</h4>'+botPageSchedulesHtml(scheds,busy)+botPageScheduleFormHtml(id,hasDir,busy)+'</div>',(b?.schedules||[]).length)+
+  fold('rules','bot.setRules',botRulesFormHtml(id,b,{busy}))+
+  fold('seats','bot.seats.heading',botSeatsHtml(o.seats,{busy,now:o.now}))+
+  fold('notify','bot.notifyHeading',botNotifyFormHtml(id,b,{busy,testMsg:o.notifyTest?.msg,testErr:o.notifyTest?.err}))+
   '<div class="bot-actions bot-page-actions">'+botBtn('edit',t('bot.editFull'),id)+
   botBtn('delete',t('common.delete'),id,'danger',{busy:busy.has('delete:'+id)})+'</div></div>'
 }
@@ -2187,16 +2211,16 @@ export function botPageHtml(st=state,tab='tasks',data={},o={}){
  const b={...(cached||{}),id:bid,workdir:th.workdir||cached?.workdir||''}
  const cur=BOT_TABS.includes(tab)?tab:'tasks'
  const actions=th.archived?'':btn('pin',th.pin?t('chat.unpin'):t('chat.pin'))+btn('rename',t('chat.rename'))+btn('archive',t('chat.archive'))+btn('export',t('common.export'))+btn('delete',t('common.delete'),'','danger')
- const head='<header class="bot-page-head">'+botHeaderHtml(st,bots,busy)+actions+'</header>'
+ const head='<header class="bot-page-head">'+botHeaderHtml(st,bots,busy,actions)+'</header>'
  const panel=cur==='chat'?thread(st,true):
   cur==='settings'?'<section class="bot-panel bot-panel-settings">'+botSettingsPaneHtml(st,b,{busy,history:o.history,notifyTest:o.notifyTest,seats:o.seats,now:o.now})+'</section>':
-  '<section class="bot-panel bot-panel-tasks">'+botDutyBarHtml(b,{busy})+botDispatchCardsHtml(o.dispatch,{bid,busy,errors:o.dispatchErrors})+botProposalCardsHtml(b,{busy})+
+  '<section class="bot-panel bot-panel-tasks">'+botTaskFormHtml(bid,{busy:busy.has('task:'+bid)})+botDispatchCardsHtml(o.dispatch,{bid,busy,errors:o.dispatchErrors})+botProposalCardsHtml(b,{busy})+
    botLessonsHtml(b,{busy})+
    botWorkItemsHtml(bid,{...(o.items||{}),templates:o.templates},{busy,itemEvents:o.itemEvents,editor:o.editor,running:o.itemEditor?.running,templates:o.templates,notifyRule:b.rules?.['notify.im'],notifyConfigured:!!b.notify?.configured,notifyMessages:o.notifyMessages,seats:o.seats,now:o.now,phase:b.phase,botPaused:!!b.paused,crewDiffs:o.crewDiffs})+
-   botWatchHtml(bid,o.watch||null,{busy})+
-   botReportHtml(bid,o.report??null,{days:o.report?.days,open:o.report?.open})+
-   botTaskFormHtml(bid,{busy:busy.has('task:'+bid)})+
-   botTasksHtml(bid,data||{},{bot:bid,busy,evidence:o.evidence,evidenceOpen:o.evidenceOpen,noteOpen:o.noteOpen,phase:b.phase})+'</section>'
+   botTasksHtml(bid,data||{},{bot:bid,busy,evidence:o.evidence,evidenceOpen:o.evidenceOpen,noteOpen:o.noteOpen,phase:b.phase})+
+   // 不常用的巡检、值班与周报合并收起；有规则因连续失败被停用时才自动展开。
+   '<details class="bot-more" data-bot-details="more-'+escape(bid)+'"'+((b.schedules||[]).some(botBreaker)?' open':'')+'><summary>'+escape(t('bot.moreHeading'))+'</summary>'+
+   botDutyBarHtml(b,{busy})+botWatchHtml(bid,o.watch||null,{busy})+botReportHtml(bid,o.report??null,{days:o.report?.days,open:o.report?.open})+'</details></section>'
  return '<div class="bot-page" data-bot-page="'+escape(bid)+'" data-bot-tab="'+cur+'">'+head+'<div class="bot-tabbar">'+botTabsHtml(cur,b)+'</div>'+panel+'</div>'
 }
 // 重绘时保留表单里已输入的内容、提示与焦点（轮询刷新不能吞掉用户输入）。
@@ -2278,7 +2302,7 @@ function botKeepForms(root,paint){
 // Bot 单页（v0.17）：pageBot() 返回当前可见的 Bot 单页编号（任务/对话页可见时）；locate(bid,run) 切到对话页并定位消息；
 // followUp(bid,text) 切到对话页并预填输入框；access(bid) 返回该 Bot 会话当前的目录权限（含 dir）。
 export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=async()=>{},openSettings=()=>{},render=()=>{},active=()=>false,
- pageBot=()=>null,locate=async()=>{},followUp=()=>{},access=()=>null,onTab=async()=>{},
+ pickDir=async()=>'',pageBot=()=>null,locate=async()=>{},followUp=()=>{},access=()=>null,onTab=async()=>{},
  timer={set:(fn,ms)=>setTimeout(fn,ms),clear:id=>clearTimeout(id)},now=()=>Date.now()}){
  const message=e=>localize(e?.message||String(e))
  // 预设命名走页内 <dialog>（bot-prompt），不使用原生 prompt；无 DOM 时 askPrompt 立即返回 null。
@@ -2475,6 +2499,7 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
   const b=find(id),bid=b?.id??botIdOf(id)
   if(b?.running)return Promise.resolve(false)
   return op('run:'+bid,async()=>{
+   await allowOwn(bid)
    await rpc({op:'botRunNow',bot:bid})
    tell(t('bot.runStarted',{name:b?.name||name||''}))
    await reload()
@@ -2548,7 +2573,9 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
   d.onclick=ev=>{
    const av=ev.target?.closest?.('[data-bf-avatar]')
    if(av&&Object.hasOwn(av.dataset||{},'bfAvatar')){selectAvatar(av.dataset.bfAvatar||'');return}
-   if(!saving&&ev.target?.closest?.('[data-bf]')?.dataset?.bf==='cancel')d.close()
+   const bf=ev.target?.closest?.('[data-bf]')?.dataset?.bf
+   if(bf==='pick'){pickDir(field('workdir')?.value).then(p=>{if(p&&field('workdir'))field('workdir').value=p}).catch(e=>showError(message(e)));return}
+   if(!saving&&bf==='cancel')d.close()
   }
   d.oncancel=ev=>{if(saving)ev.preventDefault?.()}
   d.onsubmit=async ev=>{
@@ -2565,7 +2592,7 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
    showError('')
    const release=holdButton(d.querySelector('[type=submit]'),t('common.saving'))
    try{
-    await rpc(base?{op:'botUpdate',id:base.id,...payload}:{op:'botCreate',...payload})
+    await rpc(base?{op:'botUpdate',id:base.id,...payload,...(v.workdir?{allow:true}:{})}:{op:'botCreate',...payload,...(v.workdir?{allow:true}:{})})
    }catch(e){
     saving=false;release()
     const msg=message(e)
@@ -2757,10 +2784,14 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
    await reload()
   })
  }
+ // Bot 的目录只能由用户自己选定：还没有决定时，点“运行”就等于允许；明确拒绝过的不改。
+ async function allowOwn(bid,force=false){
+  const ac=access(botIdOf(bid))
+  if(ac?.dir&&ac.mode==='ask'&&(force?ac.decision!=='allow':ac.decision==='none'))await rpc({op:'decideDir',project:null,chat:botIdOf(bid),allow:true,path:ac.dir})
+ }
  function allowRetry(bid,id){
   return op('retry:'+id,async()=>{
-   const ac=access(botIdOf(bid))
-   if(ac?.dir&&ac.mode==='ask'&&ac.decision!=='allow')await rpc({op:'decideDir',project:null,chat:botIdOf(bid),allow:true,path:ac.dir})
+   await allowOwn(bid,true)
    await rpc({op:'botRetry',run:botIdOf(id)})
    tell(t('bot.retried'))
    await reload()
@@ -2783,10 +2814,27 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
   if(brief.length>4000){showFormError(form,t('bot.taskTooLong'));return Promise.resolve(false)}
   if(Number(find(bid)?.awaiting)>0){showFormError(form,t('bot.awaitingFirst'));return Promise.resolve(false)}
   return formOp('task:'+bid,form,async()=>{
+   await allowOwn(bid)
    await rpc({op:'botTask',bot:bid,brief})
    // 成功后先清空再重绘，保留逻辑不会把旧草稿带回来。
    if(field)field.value=''
    tell(t('bot.taskAssigned'))
+   await reload()
+   await refresh(bid)
+  })
+ }
+ // 同一个输入框的另一种做法：建一个目标，让 Bot 拆给 worker。
+ function taskCrew(form){
+  const bid=botIdOf(form?.dataset?.bid),field=form?.querySelector('[name=brief]'),brief=String(field?.value??'').trim()
+  if(!brief){showFormError(form,t('bot.taskEmpty'));return Promise.resolve(false)}
+  if(brief.length>4000){showFormError(form,t('bot.taskTooLong'));return Promise.resolve(false)}
+  return formOp('task:'+bid,form,async()=>{
+   await allowOwn(bid)
+   const title=[...brief.split('\n').map(x=>x.trim()).find(Boolean)].slice(0,120).join('')
+   const {item}=await rpc({op:'botItemCreate',bot:bid,kind:'goal',title,note:brief===title?'':brief})
+   if(field)field.value=''
+   const r=await rpc({op:'crewPlan',item:item.id})
+   tell(r?.reason?botCrewOutcome(r):t('bot.taskCrewStarted'))
    await reload()
    await refresh(bid)
   })
@@ -2911,6 +2959,7 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
  }
  // 发起/重派与恢复都不直接宣称成功：按后端返回的 started/reason 提示。
  async function dispatchSend(ref,iid,msg){
+  await allowOwn(ref)
   const r=await rpc(msg)
   tell(botDispatchOutcome(r,t('bot.dispatch.waiting')))
   await reload()
@@ -2948,6 +2997,7 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
   })
  }
  async function crewSend(bid,msg,received){
+  if(['crewPlan','crewApprove','crewRetry','crewAccept','crewAnswer'].includes(msg.op))await allowOwn(bid)
   const r=await rpc(msg)
   received?.(r)
   tell(botCrewOutcome(r))
@@ -2988,6 +3038,7 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
  function itemRun(bid,itemId){
   const iid=botIdOf(itemId),ref=botIdOf(bid)
   return op('itemRun:'+iid,async()=>{
+   await allowOwn(bid)
    await rpc({op:'botItemRun',id:iid})
    tell(t('bot.itemRunStarted'))
    await reload()
@@ -3394,6 +3445,7 @@ function reportToggle(bid,opened=true){
   case 'create':return editor(null)
   case 'edit':{const b=find(id);return b?editor(b):Promise.resolve(null)}
   case 'open':return open(id)
+  case 'taskCrew':return taskCrew(form)
   case 'workerOpen':return open(id).then(()=>setTab(id,'tasks'))
   case 'crewPlan':return crewAction(act,id,el.dataset.item)
   case 'crewApprove':return crewAction(act,id,el.dataset.item,{hash:String(el.dataset.hash??'')})
@@ -3588,6 +3640,7 @@ function botFollowText(run){
 }
 let botFocusId
 const botUi=botActions({
+ pickDir:pickFolder,
  rpc,tell,ask:askConfirm,dialog:botDialog,render:renderBotViews,
  pageBot:()=>state.thread?.kind==='bot'?state.thread.id:null,
  locate:async(bid,run)=>{await refresh(undefined,false,bid);botScrollToRun(run)},
@@ -4253,10 +4306,9 @@ export function moveFolders(st=state){
 }
 // 文件夹弹窗正文：已有文件夹用一个下拉框（默认不选），其下是任意路径输入与浏览按钮；提交时路径优先，其次已选文件夹。
 export function moveFolderHtml(folders=[],value=''){
- const options=folders.map(x=>'<option value="'+escape(x.path)+'" title="'+escape(x.path)+'">'+escape(x.name+(x.isProject?' · '+t('nav.project'):'')+' — '+x.path)+'</option>').join('')
- return (options?'<label>'+escape(t('move.existing'))+'<select name="existing"><option value="">'+escape(t('move.existingNone'))+'</option>'+options+'</select></label>':'')+
-  '<div class="move-path"><label>'+escape(t('move.pathField'))+'<input name="path" maxlength="4096" autocomplete="off" value="'+escape(value)+'"></label>'+btn('pick',t('common.browseFolder'),'folder')+'</div>'+
-  '<small>'+escape(t('move.note'))+'</small>'
+ return btn('pickHere',t(value?'folder.pickOther':'folder.pick'),'folder','primary folder-pick')+
+  (folders.length?'<div class="folder-recent"><small>'+escape(t('move.existing'))+'</small>'+folders.slice(0,8).map((x,i)=>'<button type="button" class="folder-row" data-go="useFolder" data-id="'+i+'" title="'+escape(x.path)+'">'+icon('folder')+'<span><b>'+escape(x.name+(x.isProject?' · '+t('nav.project'):''))+'</b><small>'+escape(x.path)+'</small></span></button>').join('')+'</div>':'')+
+  '<details class="folder-paste"><summary>'+escape(t('folder.paste'))+'</summary><label>'+escape(t('move.pathField'))+'<input name="path" maxlength="4096" autocomplete="off" value="'+escape(value)+'"></label></details>'
 }
 // ===== 全页对话搜索：标题与正文，结果按最近更新排序（后端 searchChats） =====
 // 命中词高亮：先在原文上定位（不区分大小写），再分别转义每一段，<mark> 之外不拼接任何未转义文本。
@@ -4559,6 +4611,30 @@ async function applyScope(scope,project,page){
  section=page;view=scope;mode=page==='projects'?'board':'chat';q='';composing=false
  await refresh(project)
 }
+// 把当前对话或 Bot 的目录设为用户刚选的那个。亲手选定即视为允许，不再要求二次确认。
+async function applyFolder(path){
+ const th=state.thread;path=String(path||'').trim()
+ if(!th||th.archived||!path)return
+ if(th.kind==='bot'){
+  await rpc({op:'botUpdate',id:th.id,workdir:path,allow:true})
+  await refresh(undefined,false,th.id);await botUi.reload()
+  tell(t('folder.done',{name:folderName(path)}));return
+ }
+ const target=(state.projects||[]).find(p=>folderKey(p.path)===folderKey(path))
+ if(target){
+  dropQueue()
+  const r=await rpc({op:'chatToProject',chat:th.id,project:target.id})
+  await switchScope('project',r.project,'projects')
+  section='projects';mode='chat';q='';composing=false
+  await refresh(r.project,false,r.chat)
+  const ac=state.thread?.access
+  if(ac?.dir&&ac.mode==='ask'&&ac.decision==='none'){await rpc(payload('decideDir',{allow:true,path:ac.dir}));await refresh()}
+  tell(t('move.done'));return
+ }
+ await rpc({op:'setWorkdir',chat:th.id,path,allow:true})
+ await refresh();tell(t('folder.done',{name:folderName(path)}))
+}
+const folderChoices=()=>moveFolders(state).filter(x=>folderKey(x.path)!==folderKey(folderState(state).dir))
 async function perform(action,id){
  const urgent=['desktopStop','desktopResume','desktopConfirmAllow','desktopConfirmDeny','desktopConfirmClose'].includes(action)
  if(!urgent){
@@ -4613,7 +4689,11 @@ async function perform(action,id){
    modal(action==='add'?t('project.addTitle'):t('project.relinkTitle'),field(t('project.pathField'),'path',action==='add'?'':state.current.path)+btn('pick',t('common.browseFolder'),'folder')+'<small>'+escape(t('project.pathNote'))+'</small>',async v=>{
     const p=await rpc(payload(action,{path:v.path}));section='projects';view='project';q='';mode='board';await refresh(p||state.current?.id)
    });break}
- case 'pick':{const p=await rpc({op:'pick'});if(p){const d=$('dialog');d.querySelector('[name=path]').value=p;const ex=d.querySelector('[name=existing]');if(ex)ex.value=''}break}
+ // 项目弹窗里选完就直接提交，不用再点一次保存。
+ case 'pick':{const field=$('dialog').querySelector('[name=path]'),p=await pickFolder(field?.value);if(p&&field?.isConnected){field.value=p;field.form?.requestSubmit?.()}break}
+ case 'pickHere':{const p=await pickFolder(folderState(state).dir);if(p){if($('dialog').open)$('dialog').close();await applyFolder(p)}break}
+ case 'useFolder':{const x=folderChoices()[id];if(x){if($('dialog').open)$('dialog').close();await applyFolder(x.path)}break}
+ case 'toBottom':{const log=$('log');if(log)log.scrollTo({top:log.scrollHeight,behavior:'smooth'});break}
  case 'select':selected='';await switchScope('project',id,'projects');break
  case 'grid':case 'list':list=action==='list';render();break
  case 'task':case 'createTask':{
@@ -4645,7 +4725,12 @@ async function perform(action,id){
    if((selected||bot)&&text.length>16000)return tell(t('chat.tooLong'))
    // 与服务器端校验一致：需要授权且未决定时不能发送，先允许或拒绝。
    const ac=th.access||{},local=agent&&agent!=='api-auto'&&agent!=='pi-direct'
-   if(local&&ac.dir&&ac.mode==='ask'&&ac.decision==='none')return tell(t('chat.needDirAuth'))
+   if(local&&ac.dir&&ac.mode==='ask'&&ac.decision==='none'){
+    // 独立对话和 Bot 的目录只能由用户自己选，发送即视为允许；项目若专门设成“每次询问”，仍就地问一次。
+    if(!solo()&&!bot&&!await askConfirm(t('perm.askTitle'),t('perm.askBody',{dir:ac.dir}),t('perm.allow')))return
+    await rpc(payload('decideDir',{allow:true,path:ac.dir}))
+    ac.decision='allow'
+   }
    const dirNote=local&&ac.decision==='allow'?t('chat.sendConfirmDirNote',{dir:ac.dir}):''
    const confirmBody=agent==='api-auto'?t('chat.sendConfirmAuto'):t('chat.sendConfirmLocal',{agent:assistantLabel(agent),dirNote})
    if(!bot&&selected){
@@ -4684,43 +4769,15 @@ async function perform(action,id){
    break}
  case 'folder':{
    if(!th||th.archived)break
-   const chatId=th.id,sa=solo(),workdir=th.workdir||''
-   if(th.kind==='bot'){
-    const leave=workdir?btn('clearWorkdir',t('workdir.clear'),'','danger'):''
-    modal(t('folder.title'),folderDialogHtml(state),async v=>{
-     const path=String(v.path||'').trim()||String(v.existing||'').trim()
-     if(!path)throw Error(t('move.empty'))
-     if(folderKey(path)!==folderKey(workdir)){
-      await rpc({op:'botUpdate',id:chatId,workdir:path})
-      await refresh(undefined,false,chatId)
-      await botUi.reload()
-     }
-    },t('common.save'),leave)
-    $('dialog').classList.add('move-dialog')
-    break
-   }
-   const leave=sa?(workdir?btn('clearWorkdir',t('workdir.clear'),'','danger'):''):btn('chatToStandalone',t('move.toStandalone'),'folder')
-   if(!sa){
-    modal(t('folder.title'),folderDialogHtml(state),async()=>{},t('common.close'),leave,true)
-    break
-   }
+   const sa=solo(),bot=th.kind==='bot',workdir=th.workdir||''
+   // 还没有目录：直接打开系统窗口，不先弹一层自己的对话框。
+   if((bot||sa)&&!folderState(state).dir){const p=await pickFolder();if(p)await applyFolder(p);break}
+   const leave=bot||sa?(workdir?btn('clearWorkdir',t('workdir.clear'),'','danger'):''):btn('chatToStandalone',t('move.toStandalone'),'folder')
+   if(!bot&&!sa){modal(t('folder.title'),folderDialogHtml(state),async()=>{},t('common.close'),leave,true);break}
    modal(t('folder.title'),folderDialogHtml(state),async v=>{
-    const path=String(v.path||'').trim()||String(v.existing||'').trim()
+    const path=String(v.path||'').trim()
     if(!path)throw Error(t('move.empty'))
-    const target=(state.projects||[]).find(p=>folderKey(p.path)===folderKey(path))
-    if(target){
-     dropQueue()
-     const r=await rpc({op:'chatToProject',chat:chatId,project:target.id})
-     await switchScope('project',r.project,'projects')
-     section='projects';mode='chat';q='';composing=false
-     await refresh(r.project,false,r.chat)
-     tell(t('move.done'))
-     return
-    }
-    if(folderKey(path)!==folderKey(workdir)){
-     await rpc({op:'setWorkdir',chat:chatId,path})
-     await refresh()
-    }
+    if(folderKey(path)!==folderKey(workdir))await applyFolder(path)
    },t('common.save'),leave)
    $('dialog').classList.add('move-dialog')
    break}
@@ -5149,7 +5206,9 @@ document.addEventListener('contextmenu',e=>{
 })
 // 点别处、按 Esc、滚动或窗口变化都关闭消息菜单；点菜单项时先由 data-go 分发再关闭。
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('msg-menu')){e.preventDefault();closeMsgMenu()}})
-document.addEventListener('scroll',()=>closeMsgMenu(),true)
+document.addEventListener('scroll',e=>{closeMsgMenu();if(e.target?.id==='log')syncToBottom()},true)
+// 点到菜单外面就收起 Bot 头部菜单。
+document.addEventListener('click',e=>{for(const m of document.querySelectorAll('details.bot-menu[open]'))if(!m.querySelector('summary').contains(e.target))m.open=false})
 window.addEventListener('resize',()=>closeMsgMenu())
 window.addEventListener('blur',()=>closeMsgMenu())
 document.addEventListener('click',e=>{

@@ -693,8 +693,7 @@ test('queue removal, validation, failed dispatch and shared busy lock prevent re
   await h.input('   ')
   await h.input('x'.repeat(16001), 'codex')
   h.ui.state.thread.access = {dir: 'D:/work', mode: 'ask', decision: 'none'}
-  await h.input('no permission', 'codex')
-  assert.equal(h.ui.queue.length, 0)
+  h.ui.state.thread.access.decision = 'deny'
   assert.equal(h.confirms.length, 0)
   await h.input('fails')
   await h.input('succeeds')
@@ -1180,10 +1179,10 @@ test('composer folder chip opens the folder dialog; project folders attach the c
     // 独立对话：已有项目文件夹作为候选，当前文件夹填在路径框里，权限行可允许/拒绝。
     const d = folderDialogHtml(solo)
     assert.match(d, /class="permission ask".*data-go="allowDir".*data-go="denyDir"/)
-    assert.match(d, /<select name="existing">.*D:\\demo.*<\/select>/)
-    assert.doesNotMatch(d, /<option value="D:\\work"/, 'the current folder is not repeated in the list')
+    assert.match(d, /data-go="useFolder" data-id="0" title="D:\\demo"/)
+    assert.doesNotMatch(d, /data-go="useFolder"[^>]*title="D:\\work"/, 'the current folder is not repeated in the list')
+    assert.ok(d.includes('data-go="pickHere"'))
     assert.match(d, /<input name="path"[^>]*value="D:\\work"/)
-    assert.ok(d.includes(htmlEscape(t('move.note'))))
     // 还没有文件夹：不显示权限行，直接选择。
     const nd = folderDialogHtml(noFolder)
     assert.doesNotMatch(nd, /class="permission/)
@@ -1192,7 +1191,7 @@ test('composer folder chip opens the folder dialog; project folders attach the c
     const pd = folderDialogHtml(inProject)
     assert.match(pd, /class="permission allow"/)
     assert.ok(pd.includes(htmlEscape(t('folder.projectNote'))))
-    assert.doesNotMatch(pd, /name="existing"|name="path"/)
+    assert.doesNotMatch(pd, /data-go="useFolder"|name="path"/)
     // 待授权状态的颜色提示在按钮上，完整权限控件只出现在弹窗。
     assert.doesNotMatch(a, /class="permission/)
   }
@@ -1210,20 +1209,13 @@ test('composer folder chip opens the folder dialog; project folders attach the c
   for (const {id} of LANGS) {
     setLangValue(id)
     const html = moveFolderHtml(folders)
-    assert.doesNotMatch(html, /<fieldset|type="radio"|move-option/, 'no tall radio list')
-    assert.match(html, /^<label>[^<]+<select name="existing"><option value="">/)
-    assert.deepEqual([...html.matchAll(/<option value="([^"]*)"/g)].map(m => m[1]), ['', 'D:\\demo', 'D:\\work\\', 'E:\\x &quot;y&quot;'])
-    assert.ok(html.includes('<option value="">' + htmlEscape(t('move.existingNone')) + '</option>'), 'nothing is preselected')
-    assert.doesNotMatch(html, / selected| checked/)
+    assert.deepEqual([...html.matchAll(/data-go="useFolder" data-id="(\d)" title="([^"]*)"/g)].map(m => [m[1], m[2]]), [['0', 'D:\\demo'], ['1', 'D:\\work\\'], ['2', 'E:\\x &quot;y&quot;']], 'one click per known folder')
     assert.ok(html.includes('Demo &lt;p&gt; · ' + htmlEscape(t('nav.project'))) && !html.includes('<p>'))
-    assert.ok(html.includes(htmlEscape(t('move.existing'))) && html.includes(htmlEscape(t('move.note'))))
-    assert.match(html, /<input name="path" maxlength="4096"/)
-    assert.doesNotMatch(html, /name="path"[^>]*required/, 'any folder is optional when an existing one is chosen')
-    assert.match(html, /data-go="pick"[^>]*>.*<\/button>/)
-    assert.ok(html.indexOf('name="existing"') < html.indexOf('name="path"'))
+    assert.ok(html.indexOf('data-go="pickHere"') < html.indexOf('data-go="useFolder"'), 'the system folder window comes first')
+    assert.match(html, /<details class="folder-paste">.*<input name="path" maxlength="4096"/)
   }
   assert.ok(moveFolderHtml(folders, 'D:\\work').includes('value="D:\\work"'))
-  assert.doesNotMatch(moveFolderHtml([]), /<select|name="existing"/)
+  assert.doesNotMatch(moveFolderHtml([]), /useFolder/)
   const app = stripJsComments(readFileSync(join(here, 'public/app.js'), 'utf8'))
   assert.equal(app.includes('scopeSwitchHtml'), false, 'the segmented switch is gone')
   assert.equal(app.includes('accessBar'), false, 'the global permission bar is gone')
@@ -1234,13 +1226,12 @@ test('composer folder chip opens the folder dialog; project folders attach the c
   assert.equal(Object.hasOwn(DICT.en, 'move.toProject'), false)
   assert.equal(Object.hasOwn(DICT.en, 'perm.barNone'), false)
   assert.equal(Object.hasOwn(DICT.en, 'nav.currentChat'), false)
-  assert.ok(app.includes("const path=String(v.path||'').trim()||String(v.existing||'').trim()"), 'path first, then the selected folder')
   assert.ok(app.includes('const target=(state.projects||[]).find(p=>folderKey(p.path)===folderKey(path))'))
-  assert.ok(app.includes("rpc({op:'chatToProject',chat:chatId,project:target.id})"))
+  assert.ok(app.includes("rpc({op:'chatToProject',chat:th.id,project:target.id})"))
   assert.ok(app.includes("await switchScope('project',r.project,'projects')"))
   assert.ok(app.includes("await refresh(r.project,false,r.chat)"))
   assert.ok(app.includes("if(!path)throw Error(t('move.empty'))"))
-  assert.ok(app.includes("rpc({op:'setWorkdir',chat:chatId,path})"))
+  assert.ok(app.includes("rpc({op:'setWorkdir',chat:th.id,path,allow:true})"))
   assert.ok(app.includes("if(folderKey(path)!==folderKey(workdir))"))
   assert.ok(app.includes("rpc({op:'chatToStandalone',project:state.current.id,chat:chatId})"))
   assert.ok(app.includes("section='conversations';view='standalone';mode='chat';q=''"))
@@ -1335,7 +1326,7 @@ test('messages read like a chat: user right, model left, no per-message buttons,
   assert.ok(app.includes("e.target.closest?.('#log article.msg[data-msg]')"))
   assert.ok(app.includes("a.classList.contains('waiting')||!state.thread||state.thread.archived"), 'no menu on pending messages or archived chats')
   assert.ok(app.includes("if(e.key==='Escape'&&$('msg-menu'))"), 'Esc closes the menu')
-  assert.ok(app.includes("document.addEventListener('scroll',()=>closeMsgMenu(),true)"), 'scrolling closes the menu')
+  assert.ok(/addEventListener\('scroll',e=>\{closeMsgMenu\(\);if\(e\.target\?\.id==='log'\)syncToBottom\(\)\},true\)/.test(app), 'scrolling closes the menu')
   assert.doesNotMatch(app, /__TAURI__\.menu|plugin:menu|new Menu\(/, 'no native menu API')
   const css = readFileSync(join(here, 'public/style.css'), 'utf8')
   assert.match(css, /#log\{[^}]*display:flex;flex-direction:column;gap:/)
@@ -2900,7 +2891,7 @@ test('Bot create and edit use an in-app dialog, validate input and call botCreat
   d.fields['[name=model]'].value = 'codex'
   d.fields['[name=workdir]'].value = ' D:\\w '
   await d.submit()
-  assert.deepEqual(h.calls.find(c => c.op === 'botCreate'), {op: 'botCreate', name: 'New <bot>', instructions: 'Check mail', model: 'codex', workdir: 'D:\\w'})
+  assert.deepEqual(h.calls.find(c => c.op === 'botCreate'), {op: 'botCreate', name: 'New <bot>', instructions: 'Check mail', model: 'codex', workdir: 'D:\\w', allow: true})
   assert.equal(d.open, false)
   assert.ok(h.told.includes(t('bot.created')))
   // v0.22 M3：load() 在 botState 之后追加一次只读 seats 取数（契约：seats 只读、随每次全量刷新）。
@@ -4298,8 +4289,8 @@ test('v0.21 M2b tail window: <=200 renders exactly messages(), 201/1000 render o
     if (!html.startsWith(tag) && a < tag.length) return ''
     const compose = html.indexOf('<div class="compose">', a)
     // 未归档对话：log 内容到 compose 之前最后一个 </div>；归档对话无 compose，到 thread 末尾。
-    if (compose >= 0) return html.slice(a, html.lastIndexOf('</div>', compose))
-    return html.slice(a, html.lastIndexOf('</div></div>'))
+    if (compose >= 0) return html.slice(a, html.indexOf('</div><div class="to-bottom">', a))
+    return html.slice(a, html.indexOf('</div><div class="to-bottom">', a))
   }
   assert.equal(logOf(thread(th)), messages(th), 'short thread() #log is byte-identical to messages()')
   // 嵌入式（没有头部）或独立对话：长对话只放尾部 200 条 + 分页栏。
@@ -4756,7 +4747,7 @@ test('v0.22 M3 dispatch approvals: pending cards pin to top of tasks with full p
     const dutyBot = {...botFixtures()[0], schedules: [{...botFixtures()[0].schedules[0], gate: 'workdir_changed', paths: ['src/**']}]}
     const paged = botPageHtml(chat, 'tasks', {runs: []}, {bots: [dutyBot], busy: new Set(), dispatch})
     const d1 = paged.indexOf('data-bot-duty='), d2 = paged.indexOf('data-bot-dispatch')
-    assert.ok(d1 >= 0 && d2 > d1, 'dispatch approvals follow the duty bar when present')
+    assert.ok(d2 >= 0 && d1 > d2 && paged.indexOf('class="bot-more"') < d1, 'routine duty sits in the collapsed section below decisions')
     assert.equal(page.includes('<dirty>') || page.includes('<b>x</b>'), false, 'package text escaped')
     assert.equal(/<dialog|window\.(alert|confirm|prompt)/.test(page), false, 'no new dialog')
     assert.doesNotMatch(page, /bot\.dispatch\.\w+/, 'no raw i18n keys')
