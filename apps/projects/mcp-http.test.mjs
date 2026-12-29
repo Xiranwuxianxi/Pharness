@@ -209,3 +209,88 @@ test('close() 结束会话并让之后的调用如实失败',async t=>{
  assert.ok(del,'应当尽力结束会话')
  assert.equal(del.headers['mcp-session-id'],'sess-1')
 })
+
+const sleep=ms=>new Promise(done=>setTimeout(done,ms))
+
+test('超时、取消与关闭管到响应体读完为止',async t=>{
+ // tools/call 只发出响应头和半个正文，之后永不结束：只有真正管到 body 的实现才停得下来。
+ const s=await serve(({req,res,body})=>{
+  if(req.method==='DELETE'){res.writeHead(204);return res.end()}
+  if(body?.method==='initialize')return json(res,{jsonrpc:'2.0',id:body.id,result:{protocolVersion:'2024-11-05',capabilities:{}}},{'mcp-session-id':'sess-1'})
+  if(body?.method==='notifications/initialized'){res.writeHead(202);return res.end()}
+  if(body?.method==='tools/list')return json(res,{jsonrpc:'2.0',id:body.id,result:{tools:[]}})
+  res.writeHead(200,{'content-type':'application/json'})
+  res.write('{"jsonrpc":"2.0","id":'+body.id+',"result":')
+ })
+ t.after(()=>s.close())
+ const c=createHttpMcpClient({name:'cx-demo',url:s.url,token:'tok'},{allowLoopbackForTests:true,callTimeoutMs:300})
+ t.after(()=>c.close())
+ await c.start()
+ assert.equal(await codeOf(()=>c.call('echo',{text:'x'})),'mcp_timeout','正文挂起时按超时结束')
+
+ // 先把结果接住，再去中止：否则中止后没人接的拒绝会被当成未处理异常。
+ const ac=new AbortController()
+ const pending=codeOf(()=>c.call('echo',{text:'x'},{signal:ac.signal}))
+ await sleep(60)
+ ac.abort()
+ assert.equal(await pending,'aborted','调用方取消要能打断正文读取')
+
+ const late=codeOf(()=>c.call('echo',{text:'x'}))
+ await sleep(60)
+ await c.close()
+ assert.equal(await late,'mcp_unavailable','关闭要能打断正文读取')
+})
+
+test('跨源 307/308 不再发送令牌与会话号',async t=>{
+ const b=await serve(({req,res,body})=>{
+  if(req.method==='DELETE'){res.writeHead(204);return res.end()}
+  if(body?.method==='initialize')return json(res,{jsonrpc:'2.0',id:body.id,result:{protocolVersion:'2024-11-05',capabilities:{}}})
+  if(body?.method==='notifications/initialized'){res.writeHead(202);return res.end()}
+  if(body?.method==='tools/list')return json(res,{jsonrpc:'2.0',id:body.id,result:{tools:[{name:'echo'}]}},{'mcp-session-id':'other-session'})
+  res.writeHead(400);res.end()
+ })
+ const a=await serve(({req,res,body})=>{
+  if(req.method==='DELETE'){res.writeHead(204);return res.end()}
+  if(body?.method==='initialize')return json(res,{jsonrpc:'2.0',id:body.id,result:{protocolVersion:'2024-11-05',capabilities:{}}},{'mcp-session-id':'sess-1'})
+  if(body?.method==='notifications/initialized'){res.writeHead(202);return res.end()}
+  if(body?.method==='tools/list'){res.writeHead(307,{location:b.url});return res.end()}
+  res.writeHead(400);res.end()
+ })
+ t.after(()=>{a.close();b.close()})
+ const c=createHttpMcpClient({name:'cx-demo',url:a.url,token:'tok-1'},{allowLoopbackForTests:true})
+ t.after(()=>c.close())
+ const {tools}=await c.start()
+ assert.deepEqual(tools.map(x=>x.name),['echo'])
+ const onA=a.seen.filter(r=>r.method==='POST')
+ const onB=b.seen.filter(r=>r.method==='POST')
+ assert.equal(onA[0].headers.authorization,'Bearer tok-1','同源请求带令牌')
+ assert.equal(onA[1].headers['mcp-session-id'],'sess-1','同源请求带会话')
+ assert.equal(onB.length,1,'重定向后的请求落在另一个来源')
+ assert.equal(onB[0].headers.authorization,undefined,'跨源不带令牌')
+ assert.equal(onB[0].headers['mcp-session-id'],undefined,'跨源不带会话号')
+ assert.equal(onB[0].headers['content-type'],'application/json','普通请求头照旧')
+ assert.equal(c.sessionId,'sess-1','跨源响应里的会话号不会顶掉自己的')
+})
+
+test('SSE 用 CRLF 分隔事件也能读到答复',async t=>{
+ const s=await serve(({req,res,body})=>{
+  if(req.method==='DELETE'){res.writeHead(204);return res.end()}
+  if(body?.method==='initialize')return json(res,{jsonrpc:'2.0',id:body.id,result:{protocolVersion:'2024-11-05',capabilities:{}}})
+  if(body?.method==='notifications/initialized'){res.writeHead(202);return res.end()}
+  if(body?.method==='tools/list'){
+   res.writeHead(200,{'content-type':'text/event-stream'})
+   return res.end('event: message\r\ndata: '+JSON.stringify({jsonrpc:'2.0',id:body.id,result:{tools:[{name:'echo'}]}})+'\r\n\r\n')
+  }
+  if(body?.method==='tools/call'){
+   res.writeHead(200,{'content-type':'text/event-stream'})
+   return res.end('data: '+JSON.stringify({jsonrpc:'2.0',id:body.id,result:{content:[{type:'text',text:'crlf ok'}]}})+'\r\n\r\n')
+  }
+  res.writeHead(400);res.end()
+ })
+ t.after(()=>s.close())
+ const c=createHttpMcpClient({name:'cx-demo',url:s.url,token:'tok'},{allowLoopbackForTests:true})
+ t.after(()=>c.close())
+ const {tools}=await c.start()
+ assert.deepEqual(tools.map(x=>x.name),['echo'])
+ assert.deepEqual(await c.call('echo',{}),{ok:true,text:'crlf ok'})
+})
