@@ -92,6 +92,34 @@ test('progress uses canonical arguments, consecutive identical failures and thre
  assert.equal(guard.note('read',{},true,''),'no_progress')
  assert.equal(createProgressGuard({maxSame:1}).note('x',{},false,'bad'),'no_progress')
 })
+test('a tripped signature is blocked at its evidence version, pivots once when allowed, then stops',()=>{
+ // 默认不换路：返回值与从前一致，但触发的调用同样被封锁。
+ const plain=createProgressGuard()
+ assert.equal(plain.note('read',{a:1},false,'missing',{version:'v1'}),'')
+ assert.equal(plain.isBlocked('read',{a:1}),false)
+ assert.equal(plain.note('read',{a:1},false,'missing',{version:'v1'}),'no_progress')
+ assert.equal(plain.isBlocked('read',{a:1}),true);assert.equal(plain.pivotsLeft,1)
+ // 允许换路：第一次触发换路，换路次数用完后再触发才收尾。
+ const g=createProgressGuard({allowPivot:true})
+ assert.equal(g.note('read',{a:1,b:2},false,'missing',{version:'v1'}),'')
+ assert.equal(g.note('read',{b:2,a:1},false,'missing',{version:'v1'}),'pivot')
+ assert.deepEqual([g.isBlocked('read',{b:2,a:1}),g.isBlocked('read',{a:1}),g.isBlocked('other',{a:1,b:2}),g.pivotsLeft],[true,false,false,0])
+ assert.equal(g.isBlocked('read',{a:1,b:2},'v2'),false,'another evidence version is not blocked')
+ assert.equal(g.note('list',{},true,'',{digest:'d',version:'v1'}),'')
+ assert.equal(g.note('list',{},true,'',{digest:'d',version:'v1'}),'')
+ assert.equal(g.note('list',{},true,'',{digest:'d',version:'v1'}),'no_progress')
+ // 证据版本变了：自动解封。
+ assert.equal(g.note('edit',{path:'x'},true,'',{digest:'e',version:'v2'}),'')
+ assert.equal(g.isBlocked('read',{a:1,b:2}),false);assert.equal(g.isBlocked('list',{}),false)
+ // 逐次开关与换路次数上限。
+ const h=createProgressGuard({maxPivots:2})
+ assert.equal(h.note('x',{},false,'bad',{},{allowPivot:true}),'');assert.equal(h.note('x',{},false,'bad',{},{allowPivot:true}),'pivot')
+ assert.equal(h.note('y',{},false,'bad',{},{allowPivot:false}),'');assert.equal(h.note('y',{},false,'bad',{},{allowPivot:false}),'no_progress')
+ assert.equal(h.note('z',{},false,'bad',{},{allowPivot:true}),'');assert.equal(h.note('z',{},false,'bad',{},{allowPivot:true}),'pivot')
+ assert.equal(h.pivotsLeft,0)
+ assert.equal(createProgressGuard({allowPivot:true,maxPivots:0}).note('x',{},false,'bad'),'')
+ assert.equal(createProgressGuard({allowPivot:true,maxPivots:0,maxSame:1}).note('x',{},false,'bad'),'no_progress')
+})
 test('error classification emits only safe categories with deterministic precedence',()=>{
  for(const [e,want] of [[{name:'AbortError'},'canceled'],[{code:'ETIMEDOUT'},'timeout'],[{httpStatus:401},'auth'],
   [{httpStatus:429,code:'insufficient_quota'},'quota'],[{httpStatus:429},'rate_limit'],[{code:'ECONNRESET'},'network'],

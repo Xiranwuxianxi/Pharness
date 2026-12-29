@@ -110,7 +110,7 @@ test('turning web search off stops the next query at every point, and never clai
  // 模型已请求、尚未执行；以及同一轮里排队的第二个查询
  let f,hits=0;f=await app(t,async(b,n)=>{if(n===1){await f.c('setWebSearch',{on:false});return {message:{content:null,tool_calls:[webCall('1'),webCall('2')]}}}return {message:{content:'done'}}},{webSearch:async()=>{hits++;return {results:[]}}})
  let chat=await f.c('newStandalone');await f.c('setWebSearch',{on:true});await f.c('ask',{project:null,chat,agent:'api-auto',text:'x'});await f.done(chat)
- assert.equal(hits,0);assert.deepEqual(await toolRows(f,chat),[['revoked_before_send','none'],['revoked_before_send','none']]);assert.equal(f.bodies[1].tools,undefined,'the tool is no longer offered')
+ assert.equal(hits,0);assert.deepEqual(await toolRows(f,chat),[['revoked_before_send','none'],['revoked_before_send','none']]);assert.equal((f.bodies[1].tools??[]).some(x=>x.function.name==='web_search'),false,'the tool is no longer offered')
  // 正在请求：立即放弃等待并丢弃结果；排队的那个不再发出
  let g,sent=0,aborted=false;g=await app(t,(b,n)=>({message:n===1?{content:null,tool_calls:[webCall('1'),webCall('2')]}:{content:'done'}}),{webSearch:(q,{signal})=>{sent++;signal.addEventListener('abort',()=>{aborted=true});setTimeout(()=>g.c('setWebSearch',{on:false}),5);return new Promise(()=>{})}})
  chat=await g.c('newStandalone');await g.c('setWebSearch',{on:true});await g.c('ask',{project:null,chat,agent:'api-auto',text:'x'});await g.done(chat)
@@ -188,6 +188,48 @@ test('the progress guard still stops repeated failures, and lets a new version t
  assert.equal(h.note('run_command',{command:['node','--test']},false,'command_failed',{digest:'f1',version:'v2'}),'no_progress')
 })
 
+// 局部打转：封锁这条调用、要求换路；换路后有进展照常完成，没有进展才收尾。
+const LOOP_BLOCKED='Tool failed: loop_blocked\n[Loop guard: this exact tool call already repeated without progress. Stop retrying it—pivot to a different approach, work on remaining tasks, or state the blocker plainly.]'
+const missing=async(n,a)=>a.path==='q'?{ok:false,code:'not_found',text:''}:{ok:true,code:'',text:'found '+a.path,source:[a.path]}
+test('a repeated dead end is blocked and the agent is told to pivot; the run then completes on another path',async()=>{
+ const r=rig([wants(call('1','read_file',{path:'q'})),wants(call('2','read_file',{path:'q'})),wants(call('3','read_file',{path:'q'})),wants(call('4','read_file',{path:'other'})),says('done')],missing),out=await r.go()
+ assert.deepEqual([out.status,out.reason,out.text,out.steps,out.sources],['completed','','done',4,['other']])
+ assert.deepEqual(r.ran,[['read_file',{path:'q'}],['read_file',{path:'q'}],['read_file',{path:'other'}]],'the blocked retry never reaches the tool')
+ assert.deepEqual(r.events.filter(e=>e[0]==='loop_pivot').map(e=>e[1]),[{name:'read_file',steps:2}])
+ assert.deepEqual(r.events.filter(e=>e[0]==='tool_rejected').map(e=>[e[1].id,e[1].code]),[['3','loop_blocked']])
+ assert.match(r.seen[2].messages.at(-1).content,/^Tool failed: not_found\n\[Loop guard: repeated call detected without new progress\. Do not retry this same action/)
+ assert.equal(r.seen[3].messages.at(-1).content,LOOP_BLOCKED)
+ assert.ok(r.seen.every(s=>s.tools===1),'tools stay offered after the pivot')
+ // 同样的成功结果连续三次也是原地打转：换路，然后照常完成。
+ const same=rig([wants(call('1','read_file',{path:'a'})),wants(call('2','read_file',{path:'a'})),wants(call('3','read_file',{path:'a'})),wants(call('4','read_file',{path:'a'})),wants(call('5','read_file',{path:'b'})),says('ok')],async(n,a)=>({ok:true,code:'',text:'same '+a.path,source:[a.path]})),done=await same.go()
+ assert.deepEqual([done.reason,done.text,same.ran.length],['','ok',4]);assert.equal(same.events.filter(e=>e[0]==='loop_pivot').length,1)
+})
+test('an agent that ignores the pivot still ends boundedly with no_progress',async()=>{
+ const loop=rig([wants(call('1','read_file',{path:'q'})),wants(call('2','read_file',{path:'q'})),wants(call('3','read_file',{path:'q'})),wants(call('4','read_file',{path:'q'})),says('stuck')],missing),out=await loop.go()
+ assert.deepEqual([out.status,out.reason,out.text,out.steps,loop.ran.length],['completed','no_progress','stuck',4,2])
+ assert.equal(loop.seen.at(-1).tools,0,'the closing request offers no tools');assert.match(loop.seen.at(-1).messages.at(-1).content,/repeated without progress/)
+ assert.deepEqual(loop.events.filter(e=>e[0]==='tool_rejected').map(e=>e[1].code),['loop_blocked','loop_blocked'])
+ // 换路后在另一条路上又原地打转：不再换路，直接收尾。
+ const again=rig([wants(call('1','read_file',{path:'q'})),wants(call('2','read_file',{path:'q'})),wants(call('3','read_file',{path:'z'})),wants(call('4','read_file',{path:'z'})),says('end')],async()=>({ok:false,code:'not_found',text:''})),end=await again.go()
+ assert.deepEqual([end.reason,end.text,again.ran.length,again.seen.length],['no_progress','end',4,5]);assert.equal(again.events.filter(e=>e[0]==='loop_pivot').length,1)
+ // 一直原地打转的模型（从不作答）也有界结束。
+ const forever=rig([wants(call('1','read_file',{path:'q'}))],missing),stop=await forever.go()
+ assert.deepEqual([stop.status,stop.reason,forever.ran.length],['failed','invalid_response',2]);assert.ok(forever.seen.length<=6)
+ // 剩余步数不够换路：照旧直接收尾。
+ const tight=rig([wants(call('1','read_file',{path:'q'})),wants(call('2','read_file',{path:'q'})),says('short')],missing),cut=await tight.go({limits:{maxSteps:3}})
+ assert.deepEqual([cut.reason,tight.seen.at(-1).tools],['no_progress',0]);assert.equal(tight.events.some(e=>e[0]==='loop_pivot'),false)
+})
+test('a blocked check is allowed again once another tool changes the workspace',async()=>{
+ let version=0;const ran=[],events=[],seen=[]
+ const replies=[wants(call('1','run_check',{})),wants(call('2','run_check',{})),wants(call('3','run_check',{})),wants(call('4','edit_file',{path:'a'})),wants(call('5','run_check',{})),says('fixed')]
+ const out=await runLoop({turn:async(m,t)=>{seen.push(t.length);return replies[seen.length-1]},
+  tools:{specs:['run_check','edit_file'].map(name=>({name,description:'d',parameters:{type:'object'}})),evidenceVersion:()=>'v'+version,
+   run:async n=>{ran.push(n);if(n==='edit_file'){version++;return {ok:true,code:'',text:'edited',source:['a']}}return version?{ok:true,code:'',text:'pass'}:{ok:false,code:'check_failed',text:'1 failing'}}},
+  messages:[{role:'user',content:'q'}],emit:(type,data)=>events.push([type,data])})
+ assert.deepEqual([out.status,out.reason,out.text],['completed','','fixed'])
+ assert.deepEqual(ran,['run_check','run_check','edit_file','run_check'])
+ assert.deepEqual(events.filter(e=>e[0]==='tool_rejected').map(e=>[e[1].id,e[1].code]),[['3','loop_blocked']])
+})
 test('search candidates are not sources; only opened pages and read files count',async()=>{
  const replies=[wants(call('a','web_search',{query:'q'}),call('b','open_page',{url:'https://x.test/a'})),says('done')]
  const out=await runLoop({turn:async()=>replies.length?replies.shift():says('done'),
