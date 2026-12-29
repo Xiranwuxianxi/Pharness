@@ -93,7 +93,10 @@ async function sendMessage(item,queued=false){
  $('saving').textContent=agent?t('chat.dispatching'):t('chat.savingDraft')
  try{
   await draftSave
-  await rpc({...payload(agent?'ask':'message',{text,agent}),scope,project,chat})
+  const dropped=agent&&refUi.excluded.size?[...refUi.excluded]:null
+  await rpc({...payload(agent?'ask':'message',{text,agent,...(dropped?{excludeRefs:dropped}:{})}),scope,project,chat})
+  // 剔除只对这一次发送生效：发出去就清掉，不会留给下一条。
+  if(dropped&&sameChat(item,chatContext())){refUi.excluded.clear();paintRefs()}
   // Sending clears the server draft; retain anything typed after enqueueing.
   if(queued&&draft!=null)await rpc({op:'draft',scope,project,chat,text:draft})
   if(sameChat(item,chatContext()))q=''
@@ -240,6 +243,53 @@ function board(){
 // 消息上不放常驻按钮；「从此处分叉」走右键菜单（msgMenuHtml）。
 // ===== v0.28 运行卡：普通对话、项目对话与 Bot 共用。只显示宿主记录的真实步骤，不推测进度。 =====
 const runInfo={chat:null,byMsg:new Map(),events:new Map(),active:null,key:'',ask:new Map(),todo:new Map(),reviews:new Map()}
+// ===== 输入框旁的参考提示：只读显示这一轮实际带进上下文的摘要与索引条目，可当次剔除 =====
+// 数据来自运行事件 context_refs（只有标题、条数与时间，不含正文）；剔除只影响下一次发送，不弹任何确认框。
+export const refUi={chat:null,runId:0,refs:[],excluded:new Set(),open:false}
+export function collectRefs(events){
+ const out=[],seen=new Set()
+ for(const e of Array.isArray(events)?events:[]){
+  if(e?.type!=='context_refs')continue
+  const d=e?.data??{}
+  if(Number.isSafeInteger(d.summaryChars)&&!seen.has('summary')){
+   seen.add('summary')
+   out.push({key:'summary',kind:'summary',title:String(d.summaryTitle??''),covered:Number.isSafeInteger(d.summaryCovered)?d.summaryCovered:0,chars:d.summaryChars})
+  }
+  for(const r of Array.isArray(d.recall)?d.recall:[]){
+   const key='index:'+r?.id
+   if(!Number.isSafeInteger(r?.id)||seen.has(key))continue
+   seen.add(key)
+   out.push({key,kind:String(r.kind??''),title:String(r.title??''),at:String(r.at??'')})
+  }
+ }
+ return out
+}
+export function refsPanelHtml(){
+ const rows=refUi.refs.map(r=>{
+  const off=refUi.excluded.has(r.key)
+  const kind=r.kind==='summary'?t('refs.summary'):t('refs.index',{kind:r.kind})
+  const meta=r.kind==='summary'?t('refs.covered',{n:r.covered}):String(r.at).slice(0,16).replace('T',' ')
+  return '<li class="refs-item'+(off?' refs-off':'')+'"><span class="refs-kind">'+escape(kind)+'</span>'+
+   '<span class="refs-title">'+escape(r.title||t('refs.untitled'))+'</span>'+
+   '<span class="refs-meta">'+escape(meta)+'</span>'+
+   '<button type="button" class="refs-drop" data-go="'+(off?'refsKeep':'refsDrop')+'" data-id="'+escape(r.key)+'">'+escape(t(off?'refs.keep':'refs.drop'))+'</button></li>'
+ })
+ return '<ul class="refs-panel" id="refs-panel">'+rows.join('')+'<li class="refs-hint">'+escape(t('refs.hint'))+'</li></ul>'
+}
+export function refsPillHtml(){
+ const refs=refUi.refs
+ if(!refs.length)return ''
+ const used=refs.filter(r=>!refUi.excluded.has(r.key)).length
+ return '<button type="button" class="refs-toggle" data-go="refsToggle" aria-expanded="'+(refUi.open?'true':'false')+'" aria-controls="refs-panel">'+escape(t('refs.label',{n:used}))+'</button>'+(refUi.open?refsPanelHtml():'')
+}
+function paintRefs(){
+ const slot=$('refs-pill-slot')
+ if(!slot)return
+ const html=refsPillHtml()
+ if(slot.dataset.sig===html)return
+ slot.dataset.sig=html
+ slot.innerHTML=html
+}
 let runTimer
 export function runStepText(e){
  if(e?.type==='tool_started'&&['write_file','edit_file','move_file','delete_file'].includes(e.data?.name))return t('run.'+e.data.name,{what:oneLine(String(e.data.args?.path??e.data.args?.from??''),80)})
@@ -360,7 +410,7 @@ export function signInHtml(events=[]){
 }
 function loadLastEvents(run){
  if(!run?.steps||runInfo.events.has(run.id))return
- runInfo.events.set(run.id,[]);rpc({op:'chatRuns',chat:state.thread?.id,run:run.id}).then(x=>{runInfo.events.set(run.id,x?.events||[]);runInfo.todo.set(run.id,Array.isArray(x?.todo)?x.todo:[]);decorateRuns()}).catch(()=>{})
+ runInfo.events.set(run.id,[]);rpc({op:'chatRuns',chat:state.thread?.id,run:run.id}).then(x=>{runInfo.events.set(run.id,x?.events||[]);runInfo.todo.set(run.id,Array.isArray(x?.todo)?x.todo:[]);if(runInfo.chat===state.thread?.id&&run.id>=refUi.runId){refUi.runId=run.id;refUi.refs=collectRefs(x?.events);paintRefs()}decorateRuns()}).catch(()=>{})
 }
 function decorateRuns(){
  const log=$('log');if(!log?.querySelectorAll||runInfo.chat!==state.thread?.id)return
@@ -379,7 +429,7 @@ function decorateRuns(){
 }
 async function loadRuns(){
  const chat=state.thread?.id;if(chat==null)return
- if(runInfo.chat!==chat){runInfo.chat=chat;runInfo.byMsg.clear();runInfo.events.clear();runInfo.todo.clear();runInfo.active=null}
+ if(runInfo.chat!==chat){runInfo.chat=chat;runInfo.byMsg.clear();runInfo.events.clear();runInfo.todo.clear();runInfo.active=null;refUi.chat=chat;refUi.runId=0;refUi.refs=[];refUi.excluded.clear();refUi.open=false}
  const r=await rpc({op:'chatRuns',chat}).catch(()=>null)
  if(!r||state.thread?.id!==chat)return
  for(const x of r.runs||[])if(x.message!=null)runInfo.byMsg.set(String(x.message),x)
@@ -883,6 +933,7 @@ function updateComposer(){
  $('saving').textContent=waiting?t('chat.waitingNote'):''
  const queue=$('message-queue')
  if(queue)queue.innerHTML=queueListHtml(currentQueue())
+ paintRefs()
 }
 // 对话的次要操作，普通对话与 Bot 共用同一份。
 function chatActionsHtml(th){
@@ -928,7 +979,7 @@ export function thread(st=state,embedded=false,dock=''){
  // v0.21 M2b：短对话（<= 上限）输出与旧 messages(st) 逐字一致；长对话只渲染尾部窗口并在顶部带「加载更早」。
  const logHtml=(st.messages||[]).length<=CHAT_RENDER_LIMIT?messages(st):windowedLogHtml(st)
  return '<div class="thread'+(bot?' bot-thread':cmp?' companion-thread':'')+'">'+(embedded?'':head)+overview+'<div id="log" role="log">'+logHtml+'</div><div class="to-bottom"><button type="button" id="to-bottom" data-go="toBottom" hidden title="'+escape(t('chat.toBottom'))+'" aria-label="'+escape(t('chat.toBottom'))+'">'+icon('down')+'</button></div>'+
- dock+'<div id="group-panels">'+groupPanelsHtml()+'</div>'+(th.archived?'':('<div class="compose"><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="message-queue" aria-live="polite"></div><header>'+chip+picker+(modelId==='api-auto'?webChipHtml(st):'')+btn('optimize','','wand','icon-only','',t('chat.optimizeHint'))+'<small id="saving"></small>'+(ctxOpen||st.summary||st.context?.status?.shouldWarn||st.context?.status?.overBudget?contextPanelHtml(st,ctxOpen):'')+btn('save',t('chat.ask'),'send','primary')+'</header></div>'))+'</div>'
+ dock+'<div id="group-panels">'+groupPanelsHtml()+'</div>'+(th.archived?'':('<div class="compose"><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="refs-pill-slot" class="refs-pill"></div><div id="message-queue" aria-live="polite"></div><header>'+chip+picker+(modelId==='api-auto'?webChipHtml(st):'')+btn('optimize','','wand','icon-only','',t('chat.optimizeHint'))+'<small id="saving"></small>'+(ctxOpen||st.summary||st.context?.status?.shouldWarn||st.context?.status?.overBudget?contextPanelHtml(st,ctxOpen):'')+btn('save',t('chat.ask'),'send','primary')+'</header></div>'))+'</div>'
 }
 // ===== 连接器面板：侧栏一个小入口，点开才展开；目录来自服务层，安装只写本机配置 =====
 export const connUi={catalog:null,installed:{},q:'',probes:{},filter:'all'}
@@ -5387,6 +5438,12 @@ async function applyFolder(path){
 }
 const folderChoices=()=>moveFolders(state).filter(x=>folderKey(x.path)!==folderKey(folderState(state).dir))
 async function perform(action,id){
+ if(action==='refsToggle'){refUi.open=!refUi.open;return paintRefs()}
+ if(action==='refsDrop'||action==='refsKeep'){
+  const key=String(id??'')
+  if(action==='refsDrop')refUi.excluded.add(key);else refUi.excluded.delete(key)
+  return paintRefs()
+ }
  if(action.startsWith('group'))return groupAction(action,id)
  const urgent=['desktopStop','desktopResume','desktopConfirmAllow','desktopConfirmDeny','desktopConfirmClose'].includes(action)
  if(!urgent){
@@ -6094,7 +6151,7 @@ window.addEventListener('resize',()=>closeMsgMenu())
 window.addEventListener('blur',()=>closeMsgMenu())
 document.addEventListener('click',e=>{
  const b=e.target.closest('[data-go]');if(!b)return
- const raw=b.dataset.id,keepRaw=['webSignIn','pickAgent','archivedRestore','archivedDelete','openSearchResult','permissionRevoke','permissionClear','todoToggle'].includes(b.dataset.go)
+ const raw=b.dataset.id,keepRaw=['webSignIn','pickAgent','archivedRestore','archivedDelete','openSearchResult','permissionRevoke','permissionClear','todoToggle','refsDrop','refsKeep'].includes(b.dataset.go)
  perform(b.dataset.go,raw?(keepRaw?raw:Number(raw)):undefined).catch(fail)
 })
 document.addEventListener('click',()=>closeMsgMenu())

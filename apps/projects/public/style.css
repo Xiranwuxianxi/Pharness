@@ -838,3 +838,19 @@ form.bot-memo{background:#fafbfd}
 .todo-item button:focus-visible{outline:2px solid var(--line)}
 .todo-done{color:var(--muted);text-decoration:line-through}
 .todo-active{font-weight:600}
+
+/* 输入框旁的参考提示：只读、小字、默认收起；展开才列出实际带进上下文的条目。 */
+.refs-pill{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:2px 2px 0}
+.refs-toggle{all:unset;cursor:pointer;font-size:12px;color:var(--muted);padding:2px 6px;border-radius:999px}
+.refs-toggle:hover{background:var(--panel);color:var(--text)}
+.refs-toggle:focus-visible{outline:2px solid var(--line)}
+.refs-panel{list-style:none;margin:0;padding:6px 8px;width:min(100%,560px);box-sizing:border-box;border:1px solid var(--line);border-radius:10px;background:var(--panel);display:grid;gap:4px}
+.refs-item{display:grid;grid-template-columns:auto 1fr auto auto;gap:8px;align-items:baseline;font-size:12px;line-height:1.5}
+.refs-kind{color:var(--muted);white-space:nowrap}
+.refs-title{overflow-wrap:anywhere}
+.refs-meta{color:var(--muted);white-space:nowrap}
+.refs-off .refs-title,.refs-off .refs-meta{text-decoration:line-through;color:var(--muted)}
+.refs-drop{all:unset;cursor:pointer;color:var(--muted);white-space:nowrap}
+.refs-drop:hover{color:var(--text)}
+.refs-drop:focus-visible{outline:2px solid var(--line)}
+.refs-hint{font-size:12px;color:var(--muted)}
