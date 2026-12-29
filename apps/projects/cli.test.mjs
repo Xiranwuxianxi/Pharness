@@ -8,7 +8,7 @@ import {promisify} from 'node:util'
 import {fileURLToPath} from 'node:url'
 import {existsSync} from 'node:fs'
 import {service} from './service.mjs'
-import {memoryBox} from './store.mjs'
+import {memoryBox,openStore} from './store.mjs'
 import {runCli,makeAsker} from './cli.mjs'
 import {permits,readPermissions} from './permissions.mjs'
 
@@ -173,6 +173,28 @@ test('status 统计废弃连接：废弃信息挂在连接对象上',async()=>{
   const view=JSON.parse(out)
   assert.equal(view.modelConnections,3)
   assert.equal(view.retiredConnections,2)
+})
+
+test('真实入口：退役连接按生产网关形状统计（真实 service、真实存储、真实 CLI 进程）',async t=>{
+  const root=mkdtempSync(join(realpathSync.native(tmpdir()),'pharness-cli-retired-')),db=join(root,'retired.sqlite')
+  t.after(()=>{try{rmSync(root,{recursive:true,force:true})}catch{}})
+  // 真实服务层写入一条连接；密钥用默认机器密钥，与随后启动的 CLI 进程一致。
+  const api=service(undefined,db,{botAuto:false,permanentAuto:false,modelProbe:false,noFetch:true,searchProvider:null,members:()=>({}),
+    fetch:async url=>url.endsWith('/models')?{ok:true,status:200,json:async()=>({data:[{id:'gpt-test'}]})}:{ok:false,status:500,json:async()=>({})}})
+  await api.handle({op:'modelConnect',endpoint:'https://x.test/v1',key:'k'})
+  const info=await api.handle({op:'modelInfo'})
+  assert.equal(info.connections.length,1)
+  assert.equal(info.connections[0].retired,null,'a fresh connection is not retired')
+  const id=info.connections[0].id
+  await api.close()
+  // 生产退役路径：网关自己调用的 catalog.expire，不是手写 SQL。
+  const store=openStore(db)
+  try{store.models.expire(id,{reason:'key'})}finally{store.close()}
+  const cli=fileURLToPath(new URL('./cli.mjs',import.meta.url))
+  const {stdout}=await promisify(execFile)(process.execPath,[cli,'status','--json','--db',db],{cwd:root})
+  const view=JSON.parse(stdout)
+  assert.equal(view.modelConnections,1)
+  assert.equal(view.retiredConnections,1,'an expired connection is counted from the production shape')
 })
 
 test('输入在等待批准时结束：这次批准按拒绝处理，不会一直挂着',async()=>{
