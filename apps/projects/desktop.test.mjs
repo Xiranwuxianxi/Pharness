@@ -49,6 +49,7 @@ function fake(patch={}){
    listWindows:()=>({windows:state.windows}),
    getTree(args){calls.push(['getTree',args]);if(state.treeError)throw state.treeError;return {nodes:state.nodes,truncated:state.truncated}},
    screenshot(args){calls.push(['screenshot',args]);return {png:state.png,width:80,height:60}},
+   ocr(args){calls.push(['ocr',args]);if(state.ocrError)throw state.ocrError;return {words:state.ocr??[]}},
    focus:act('focus'),click:act('click'),type:act('type'),key:act('key'),scroll:act('scroll'),stop(){state.stops=(state.stops||0)+1}}
  state.did=name=>calls.filter(c=>c[0]===name).map(c=>c[1])
  state.last=name=>state.did(name).at(-1)
@@ -1121,4 +1122,23 @@ test('桌面请求把非 ASCII 全部转义，结果解析容忍 BOM 与杂音',
  assert.deepEqual(lastJson('\uFEFF{"id":1,"ok":true}\n'),{id:1,ok:true})
  assert.deepEqual(lastJson('警告\n{"id":2}\n'),{id:2})
  assert.equal(lastJson('没有 JSON'),undefined)
+})
+
+test('截图涂黑：文字识别出的敏感词并入涂黑，普通词不动',async t=>{
+ // 画布上的卡号：界面树里没有对应节点，只有文字识别能看到。
+ const s=setup(t,{level:'read',redactPad:0,fake:{ocr:[{text:CARD,x:65,y:5,w:12,h:6},{text:'普通文字',x:2,y:55,w:8,h:4}]}})
+ await s.rpc('desktopProfileSet',{name:'address',value:'幸福路 9 号'})
+ const shot=await s.run('screenshot',{windowId:7})
+ assert.deepEqual([shot.sent,shot.redacted,shot.redactions],[true,true,5],'四类界面敏感区域加一处画布卡号')
+ const image=decodePng(Buffer.from(shot.image.data,'base64')),original=decodePng(s.f.png)
+ for(let y=5;y<11;y++)for(let x=65;x<77;x++)assert.equal(image.data.readUInt32BE((y*80+x)*4),0x000000ff,'卡号位置涂黑')
+ for(let y=55;y<59;y++)for(let x=2;x<10;x++)assert.equal(image.data.readUInt32BE((y*80+x)*4),original.data.readUInt32BE((y*80+x)*4),'普通文字保持原样')
+ assert.equal(s.f.did('ocr').length,1)
+})
+
+test('截图涂黑：文字识别不可用时照旧按界面树结果发图，不因此拒绝',async t=>{
+ const s=setup(t,{level:'read',redactPad:0,fake:{ocrError:Object.assign(new Error('系统没有可用的文字识别语言包'),{code:'ocr_unavailable'})}})
+ await s.rpc('desktopProfileSet',{name:'address',value:'幸福路 9 号'})
+ const shot=await s.run('screenshot',{windowId:7})
+ assert.deepEqual([shot.sent,shot.redacted,shot.redactions],[true,true,4])
 })

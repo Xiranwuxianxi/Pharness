@@ -323,6 +323,22 @@ export function desktop(store,options={}){
    for(const old of others.slice(Math.max(0,maxCaptures-1)))await rm(join(capturesDir,old.name),{force:true}).catch(()=>{})
    return captureId
  }
+ // 文字识别只是补充来源：界面树看不到的画布文字（图片里的卡号、手机号）同样要涂黑。
+ // 只做并集：没有语言包、识别失败或没有敏感词时照旧按界面树结果处理，不因此拒绝发图，也不减少涂黑。
+ async function ocrWords(png,values){
+  let recognized
+  try{recognized=await (await adapter()).ocr?.({png})}catch{return []}
+  if(!Array.isArray(recognized?.words))return []
+  const out=[]
+  for(const word of recognized.words){
+   const text=String(word?.text??'')
+   if(!text.trim())continue
+   if(![word.x,word.y,word.w,word.h].every(Number.isFinite)||!(word.w>0&&word.h>0))continue
+   // 同一套判定：掩码后发生变化（资料夹值或内置敏感格式），或命中敏感词。
+   if(sanitizeText(text,values)!==text||sensitiveText(text))out.push(word)
+  }
+  return out
+ }
  // 找不到敏感区域的位置就返回说明文字，由调用方决定不发图；绝不退回原图。
  async function redact(windowId,shot,values){
    const lost={note:'无法定位敏感区域，截图未发送给助手'}
@@ -340,6 +356,8 @@ export function desktop(store,options={}){
      const size=pngSize(shot.png),sx=size.width/win.w,sy=size.height/win.h
      const rects=found.filter(n=>n.w>0&&n.h>0).map(n=>({x:Math.floor((n.x-win.x)*sx)-pad,y:Math.floor((n.y-win.y)*sy)-pad,
        w:Math.ceil(n.w*sx)+pad*2,h:Math.ceil(n.h*sy)+pad*2}))
+     // 识别出的词已经在图像坐标上，直接并入。
+     for(const word of await ocrWords(shot.png,values))rects.push({x:Math.floor(word.x)-pad,y:Math.floor(word.y)-pad,w:Math.ceil(word.w)+pad*2,h:Math.ceil(word.h)+pad*2})
      return redactRects(shot.png,rects)
    }catch{return {note:'截图格式无法脱敏，未发送给助手'}}
  }

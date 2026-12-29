@@ -1,6 +1,6 @@
 import {execFile,spawn} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
-import {readFile,rm} from 'node:fs/promises'
+import {readFile,rm,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
@@ -129,6 +129,15 @@ export function createAdapter(){
        const {width,height,title}=await run('screenshot',{windowId,out},20000)
        return {png:await readFile(out),width,height,title}
      }finally{await rm(out,{force:true}).catch(()=>{})}
+   },
+   // 截图文字识别：只读，返回图像坐标上的词与位置；识别不了就如实报错，由调用方决定要不要继续。
+   async ocr({png}){
+     const file=join(tmpdir(),'pharness-ocr-'+randomUUID()+'.png')
+     try{
+       await writeFile(file,png)
+       const reply=await run('ocr',{in:file},20000)
+       return {words:Array.isArray(reply?.words)?reply.words:[],width:reply?.width,height:reply?.height}
+     }finally{await rm(file,{force:true}).catch(()=>{})}
    },
    // 虚拟目标由 desktop.mjs 记录，这里不需要也不允许激活窗口。
    focus:()=>({ok:true}),

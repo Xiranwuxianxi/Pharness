@@ -605,6 +605,26 @@ function Import-Desk([bool]$withTree) {
     [Desk]::DpiAware()
     [Desk]::CheckDesktop()
 }
+# WinRT 文字识别：只读截图里的文字，给出每个词在图像上的位置，涂不涂黑由调用方决定。
+$script:ocrReady = $false
+function Import-Ocr {
+    if ($script:ocrReady) { return }
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
+    $null = [Windows.Storage.FileAccessMode, Windows.Storage, ContentType = WindowsRuntime]
+    $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType = WindowsRuntime]
+    $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
+    $script:ocrReady = $true
+}
+function Await($operation, $resultType) {
+    $method = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+        $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+    })[0]
+    if ($null -eq $method) { throw [DeskError]::new('ocr_unavailable', '系统不支持 WinRT 异步等待') }
+    $task = $method.MakeGenericMethod($resultType).Invoke($null, @($operation))
+    $task.Wait(-1) | Out-Null
+    $task.Result
+}
 function Limit($value, [int]$max) { if ($null -eq $value) { $max } else { [Math]::Max(1, [Math]::Min([int]$value, $max)) } }
 
 # -Daemon：常驻模式，标准输入每来一行就处理一个请求，直到输入关闭或收到 quit；
@@ -665,6 +685,30 @@ try {
             Import-Desk $false
             $at = $null -ne $request.x -and $null -ne $request.y
             [Desk]::Scroll($id, [string]$request.direction, (Limit $request.amount 100), $at, [int]$request.x, [int]$request.y)
+        }
+        'ocr' {
+            Import-Desk $false
+            Import-Ocr
+            $path = [string]$request.in
+            if (-not $path -or -not (Test-Path -LiteralPath $path)) { throw [DeskError]::new('bad_args', '缺少要识别的截图文件') }
+            $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+            if ($null -eq $engine) { throw [DeskError]::new('ocr_unavailable', '系统没有可用的文字识别语言包') }
+            $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($path)) ([Windows.Storage.StorageFile])
+            $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+            try {
+                $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+                $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+                $result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+                $words = New-Object System.Collections.ArrayList
+                foreach ($line in $result.Lines) {
+                    foreach ($word in $line.Words) {
+                        $rect = $word.BoundingRect
+                        $null = $words.Add(@{ text = [string]$word.Text; x = [int][Math]::Floor($rect.X); y = [int][Math]::Floor($rect.Y); w = [int][Math]::Ceiling($rect.Width); h = [int][Math]::Ceiling($rect.Height) })
+                    }
+                }
+                $reply = @{ words = $words.ToArray(); width = [int]$bitmap.PixelWidth; height = [int]$bitmap.PixelHeight }
+            }
+            finally { $stream.Dispose() }
         }
         'quit' { exit 0 }
         default { throw '未知桌面操作' }
