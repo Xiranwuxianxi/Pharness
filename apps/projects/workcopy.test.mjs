@@ -30,6 +30,21 @@ test('a copy leaves out secrets, .git, dependencies and ignored files, and the p
   assert.deepEqual((await f.copies.changes(f.id)).files,[])
  }
 })
+test('a project inside an ignored path of a parent repository is still copied in full',async t=>{
+ const root=mkdtempSync(join(realpathSync.native(tmpdir()),'pharness-ignored-'))
+ t.after(()=>rmSync(root,{recursive:true,force:true}))
+ const repo=join(root,'repo'),project=join(repo,'ignored/project'),store=join(root,'copies')
+ mkdirSync(join(project,'tools'),{recursive:true})
+ execFileSync('git',['init','-q',repo])
+ writeFileSync(join(repo,'.gitignore'),'ignored/\n')
+ writeFileSync(join(project,'src-a.txt'),'a\n');writeFileSync(join(project,'tools/b.mjs'),'b\n')
+ // ls-files 在这里什么都不返回，副本不能因此变成空的。
+ assert.deepEqual(execFileSync('git',['-C',project,'ls-files','-co','--exclude-standard'],{encoding:'utf8'}).trim(),'')
+ const copies=workCopies(store),id=randomUUID(),work=join(store,id,'work')
+ await copies.create(id,project)
+ assert.equal(existsSync(join(work,'src-a.txt')),true,'a plain file is copied')
+ assert.equal(existsSync(join(work,'tools/b.mjs')),true,'a script the verification needs is copied')
+})
 test('merge applies exactly the reviewed changes and undo restores the originals',async t=>{
  const f=setup(t),hash=await changed(f)
  assert.deepEqual((await f.copies.changes(f.id)).files,[{path:'gone.txt',kind:'deleted'},{path:'new/n.txt',kind:'added'},{path:'src/a.txt',kind:'modified'}])

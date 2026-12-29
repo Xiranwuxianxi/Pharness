@@ -16,11 +16,15 @@ const AUTO=/(^|\/)(package\.json|makefile|dockerfile|build\.rs|conftest\.py|setu
 const at=(root,path)=>join(root,...path.split('/'))
 const same=(a,b)=>a===undefined?b===undefined:b!==undefined&&a.sha256===b.sha256&&a.size===b.size
 
-/** Git 仓库只复制已跟踪和未忽略的文件；不是仓库时返回 null，由 copykit 的规则筛选。不运行钩子和过滤器。 */
+/**
+ * Git 仓库只复制已跟踪和未忽略的文件；不是仓库时返回 null，由 copykit 的规则筛选。不运行钩子和过滤器。
+ * 目录本身被上级仓库忽略时 ls-files 什么都不返回：那不代表项目是空的，同样交给 copykit 复制。
+ */
 async function gitScope(root){
  try{
   const {stdout}=await promisify(execFile)('git',['--no-optional-locks','-C',root,'ls-files','-co','--exclude-standard','-z'],{encoding:'utf8',windowsHide:true,timeout:15000,maxBuffer:32*1024*1024})
-  return stdout.split('\0').filter(Boolean)
+  const files=stdout.split('\0').filter(Boolean)
+  return files.length?files:null
  }catch{return null}
 }
 // 单个文件的当前内容；链接、硬链接与特殊文件一律视为异常，不跟随。
