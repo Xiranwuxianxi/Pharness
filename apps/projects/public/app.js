@@ -994,7 +994,7 @@ export function thread(st=state,embedded=false,dock=''){
  dock+'<div id="group-panels">'+groupPanelsHtml()+'</div>'+(th.archived?'':('<div class="compose"><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="refs-pill-slot" class="refs-pill"></div><div id="message-queue" aria-live="polite"></div><header>'+chip+picker+(modelId==='api-auto'?webChipHtml(st):'')+btn('optimize','','wand','icon-only','',t('chat.optimizeHint'))+'<small id="saving"></small>'+(ctxOpen||st.summary||st.context?.status?.shouldWarn||st.context?.status?.overBudget?contextPanelHtml(st,ctxOpen):'')+btn('save',t('chat.ask'),'send','primary')+'</header></div>'))+'</div>'
 }
 // ===== 连接器面板：侧栏一个小入口，点开才展开；目录来自服务层，安装只写本机配置 =====
-export const connUi={catalog:null,installed:{},q:'',probes:{},filter:'all'}
+export const connUi={catalog:null,installed:{},q:'',probes:{},filter:'all',remote:{}}
 function connText(entry,suffix){
  const k='conn.'+entry.slug+'.'+suffix
  const v=t(k)
@@ -1004,8 +1004,10 @@ function connState(entry){
  if(entry.transport==='builtin')return 'builtin'
  const inst=connUi.installed[entry.slug]
  if(inst)return inst.enabled?'installed':'off'
+ // 远程连接器：填过地址就算配置好了，不再是“待接入”。
+ if(entry.transport==='remote')return connUi.remote[entry.slug]?'configured':'remote'
  if(entry.transport==='stdio')return 'available'
- return entry.transport==='remote'?'remote':'none'
+ return 'none'
 }
 // 商场筛选：每组对应一种真实状态，不把"缺远程传输层"和"没有官方接口"混在一起。
 export const CONN_FILTERS=['all','installed','available','builtin','remote','none']
@@ -1013,7 +1015,7 @@ function connInFilter(entry,filter=connUi.filter){
  if(filter==='all')return true
  const state=connState(entry)
  // 已安装包含"已停用"：装过就算装了。
- if(filter==='installed')return state==='installed'||state==='off'
+ if(filter==='installed')return state==='installed'||state==='off'||state==='configured'
  return state===filter
 }
 export function connFilterHtml(){
@@ -1037,11 +1039,22 @@ function connProbeHtml(entry){
  const text=p.ready?t('conn.probe.ready'):t('conn.probe.missing',{reason:missing})
  return '<small class="cn-probe'+(p.ready?' ok':' warn')+'" role="status">'+escape(text)+'</small>'
 }
+// 远程连接器的真实状态：连通就报工具数，失败就把服务器给的错误码原样带出来；令牌从不显示。
+export function connRemoteHtml(entry){
+ const r=connUi.remote[entry.slug]
+ if(!r)return ''
+ const text=r.state==='ok'?t('conn.remote.ok',{count:r.tools.length})
+  :r.state==='failed'?t('conn.remote.failed',{code:r.code||'mcp_failed'})
+  :t('conn.remote.untested')
+ const tools=r.state==='ok'&&r.tools.length?'<span class="cn-tools">'+escape(r.tools.slice(0,4).join(', '))+(r.tools.length>4?'…':'')+'</span>':''
+ return '<small class="cn-remote'+(r.state==='ok'?' ok':r.state==='failed'?' warn':'')+'" role="status">'+escape(text)+'</small>'+tools
+}
 export function connCardHtml(entry){
  const state=connState(entry)
  const name=connText(entry,'name')
  let actions=''
  if(entry.local)actions=connBtn('probe',entry.slug,t('conn.btn.probe'))
+ else if(entry.transport==='remote')actions=connBtn('remote',entry.slug,t(connUi.remote[entry.slug]?'conn.btn.remoteEdit':'conn.btn.remote'),'primary')
  else if(entry.transport==='stdio'){
   const inst=connUi.installed[entry.slug]
   if(!inst)actions=connBtn('install',entry.slug,t('conn.btn.install'),'primary')
@@ -1050,7 +1063,7 @@ export function connCardHtml(entry){
  const warn=entry.transport==='stdio'&&!entry.verified?'<small class="cn-warn">'+escape(t('conn.unverified'))+'</small>':''
  return '<article class="cn-card" data-state="'+state+'"><header><span class="cn-avatar">'+escape(name.slice(0,1))+'</span>'+
   '<div class="cn-head"><h4>'+escape(name)+'</h4><span class="cn-badge cn-'+entry.vendor+'">'+escape(t('conn.vendor.'+entry.vendor))+'</span></div></header>'+
-  '<p>'+escape(connText(entry,'summary'))+'</p>'+warn+connProbeHtml(entry)+
+  '<p>'+escape(connText(entry,'summary'))+'</p>'+warn+connProbeHtml(entry)+connRemoteHtml(entry)+
   '<footer><span class="cn-state">'+escape(t('conn.state.'+state))+'</span><span class="cn-actions">'+actions+'</span></footer></article>'
 }
 export function connPanelHtml(){
@@ -1081,6 +1094,16 @@ async function connLoad(){
  const [catalog,list]=await Promise.all([rpc({op:'connectorCatalog'}),rpc({op:'connectorList'})])
  connUi.catalog=catalog
  connUi.installed=list.installed||{}
+ // 已配置过的远程连接器从后端读回；连通结论只在本次会话里保留，刷新后如实回到“未测试”。
+ const servers=await rpc({op:'mcpServers'}).catch(()=>[])
+ const remote={}
+ for(const s of servers||[]){
+  if(s.transport!=='http')continue
+  const slug=String(s.name).startsWith('cx-')?String(s.name).slice(3):String(s.name)
+  const prev=connUi.remote[slug]
+  remote[slug]={name:s.name,url:s.url,state:prev?.state==='ok'||prev?.state==='failed'?prev.state:'untested',tools:prev?.tools||[],code:prev?.code||'',message:prev?.message||''}
+ }
+ connUi.remote=remote
 }
 async function openConnectors(){
  const d=$('connector-dialog')
@@ -1110,6 +1133,25 @@ async function openConnectors(){
     return
    }
    if(action==='probe'){connUi.probes[slug]=await rpc({op:'connectorProbe',slug});connPaint();return}
+   if(action==='remote'){
+    const entry=(connUi.catalog?.connectors||[]).find(c=>c.slug===slug)
+    const cur=connUi.remote[slug]||{}
+    modal(t('conn.remote.title'),
+     '<label>'+escape(t('conn.remote.name'))+'<input name="name" maxlength="29" autocomplete="off" value="'+escape(cur.name||('cx-'+slug))+'"></label>'+
+     '<label>'+escape(t('conn.remote.url'))+'<input name="url" type="url" maxlength="500" autocomplete="off" placeholder="https://" value="'+escape(cur.url||'')+'"></label>'+
+     '<label>'+escape(t('conn.remote.token'))+'<input name="token" type="password" maxlength="4000" autocomplete="off"></label>'+
+     '<small>'+escape(t('conn.remote.note'))+'</small>'+
+     (entry?'<small>'+escape(connText(entry,'name'))+'</small>':''),
+     async v=>{
+      const name=String(v.name||'').trim(),url=String(v.url||'').trim(),token=String(v.token||'')
+      await rpc({op:'mcpSave',transport:'http',name,url,...(token?{token}:{}),enabled:true})
+      const res=await rpc({op:'mcpTest',name})
+      connUi.remote[slug]={name,url,state:res?.ok?'ok':'failed',tools:Array.isArray(res?.tools)?res.tools:[],code:String(res?.code||''),message:String(res?.message||'')}
+      await connLoad();connPaint()
+     },
+     t('conn.remote.save'))
+    return
+   }
    if(action==='enable'||action==='disable')await rpc({op:'connectorToggle',slug,enabled:action==='enable'})
    else if(action==='remove')await rpc({op:'connectorRemove',slug})
    await connLoad();connPaint()

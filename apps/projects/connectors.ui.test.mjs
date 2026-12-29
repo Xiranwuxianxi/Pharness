@@ -130,3 +130,46 @@ test('npx -y 的下载行为在面板说明和安装弹窗里都说清楚',()=>{
  assert.match(t('conn.secret.npx'),/下载/)
  setLangValue('en')
 })
+
+const remoteEntry={slug:'notion',name:'Notion',vendor:'global',category:'docs',transport:'remote',verified:false}
+const countOf=(html,f)=>Number(html.match(new RegExp('data-conn-filter="'+f+'"[^>]*>.*?<span class="cn-filter-n">(\\d+)'))[1])
+
+test('远程连接器给出接入入口，状态如实显示且永远不显示令牌',()=>{
+  setLangValue('en')
+  connUi.installed={};connUi.probes={};connUi.remote={}
+  const idle=connCardHtml(remoteEntry)
+  assert.match(idle,/data-conn="remote"/)
+  assert.match(idle,/Connect by address/)
+  assert.doesNotMatch(idle,/cn-remote/,'没配置过就不显示任何结论')
+
+  connUi.remote={notion:{name:'cx-notion',url:'https://example.com/mcp',state:'ok',tools:['search','<img src=x onerror=1>'],code:'',message:''}}
+  const ok=connCardHtml(remoteEntry)
+  assert.match(ok,/Connected · 2 tools/)
+  assert.match(ok,/Change address/)
+  assert.match(ok,/data-state="configured"/)
+  assert.doesNotMatch(ok,/<img/,'工具名是外部文本，必须转义')
+  assert.match(ok,/&lt;img/)
+
+  connUi.remote={notion:{name:'cx-notion',url:'https://example.com/mcp',state:'failed',tools:[],code:'mcp_timeout',message:'x'}}
+  assert.match(connCardHtml(remoteEntry),/Not connected · mcp_timeout/)
+
+  connUi.remote={notion:{name:'cx-notion',url:'https://example.com/mcp',state:'untested',tools:[],code:'',message:''}}
+  const saved=connCardHtml(remoteEntry)
+  assert.match(saved,/Saved · not tested yet/)
+  assert.doesNotMatch(saved,/tok-|token/i,'卡片上不出现任何令牌字样')
+  connUi.remote={}
+})
+
+test('配置过地址的远程连接器归入“已安装”，未配置的仍在“待接入远程”',()=>{
+  setLangValue('en')
+  connUi.installed={};connUi.probes={};connUi.remote={}
+  connUi.catalog={connectors:[remoteEntry],categories:['docs']}
+  const before=connFilterHtml()
+  assert.equal(countOf(before,'installed'),0)
+  assert.equal(countOf(before,'remote'),1)
+  connUi.remote={notion:{name:'cx-notion',url:'https://example.com/mcp',state:'untested',tools:[],code:'',message:''}}
+  const after=connFilterHtml()
+  assert.equal(countOf(after,'installed'),1)
+  assert.equal(countOf(after,'remote'),0)
+  connUi.remote={};connUi.catalog=null
+})
