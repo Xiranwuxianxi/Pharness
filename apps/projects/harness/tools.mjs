@@ -43,13 +43,13 @@ const WEB=new Set(['web_search','open_page']),PART=6500
 const MEMORY_TOOLS=new Set(['memory_list','memory_read','memory_write','memory_search'])
 const WRITES=new Set(['write_file','edit_file','move_file','delete_file'])
 const NO_RESULTS='No usable results for this query. Do not guess or make up an address, and do not give figures, dates or citations you cannot back with a page you opened or a search result in this conversation. If the question can be asked in English, search again with an English query before you give up. If that also finds nothing, tell the user plainly that the search found nothing, and that they can pass the search engine\'s human check with the button under your reply, or set up a search service key.'
-const WEB_HELP={needs_person:'This site wants a person to sign in or pass a check. Do not try to get around it and do not guess addresses. Try another source, and tell the user they can press the button under your reply to sign in or pass the check themselves, then try again.',bad_url:'Only public web addresses can be opened.',unreachable:'The page could not be reached from this computer\'s network. Try another source.',refused:'This site refused an automated visit. Do not try to get around it. Try another source, and tell the user they can press the button under your reply to open it themselves.',search_failed:'The search service rejected the request. Try again later or use different words.',search_unreachable:'The search service could not be reached. Try again later.',not_page:'That address is a file, not a readable page.',no_browser:'Chrome or Edge is not installed, so pages cannot be opened.'}
+const WEB_HELP={copy_unavailable:'The command was not run because a working copy with the staged edits could not be built. Say plainly that the check did not happen; do not report it as passed.',needs_person:'This site wants a person to sign in or pass a check. Do not try to get around it and do not guess addresses. Try another source, and tell the user they can press the button under your reply to sign in or pass the check themselves, then try again.',bad_url:'Only public web addresses can be opened.',unreachable:'The page could not be reached from this computer\'s network. Try another source.',refused:'This site refused an automated visit. Do not try to get around it. Try another source, and tell the user they can press the button under your reply to open it themselves.',search_failed:'The search service rejected the request. Try again later or use different words.',search_unreachable:'The search service could not be reached. Try again later.',not_page:'That address is a file, not a readable page.',no_browser:'Chrome or Edge is not installed, so pages cannot be opened.'}
 const obj=(properties,required=[])=>({type:'object',properties,required,additionalProperties:false})
 const list=(items,minItems=1,maxItems=8)=>({type:'array',items,minItems,maxItems})
 const str=(maxLength=1024)=>({type:'string',minLength:1,maxLength})
 const integer=(minimum,maximum)=>({type:'integer',minimum,maximum})
 
-export function createReadTools({root='',search=null,notes=null,limits={},authorized=()=>true,webAllowed=()=>true,approveWeb=null,onMaterial=()=>{},edits=null,openPage=null,onLinks=()=>{},shell=null,todo=null,memory=null,skills=null,mcp=null,compact=null,group=null}={}){
+export function createReadTools({root='',search=null,notes=null,limits={},authorized=()=>true,webAllowed=()=>true,approveWeb=null,onMaterial=()=>{},edits=null,openPage=null,onLinks=()=>{},evidenceVersion=null,shell=null,todo=null,memory=null,skills=null,mcp=null,compact=null,group=null}={}){
  const defaults={maxOutput:12000,maxFileBytes:256*1024,maxFiles:500,maxEntries:10000,maxDepth:8,maxLineLength:1000,maxResults:100,timeoutMs:5000,webTimeoutMs:60000,shellTimeoutMs:120000,mcpTimeoutMs:60000}
  const ceiling={...defaults,maxOutput:12000,maxFileBytes:4*1024*1024,maxEntries:20000,timeoutMs:30000,webTimeoutMs:120000,shellTimeoutMs:600000,mcpTimeoutMs:600000}
  const cap=Object.fromEntries(Object.entries(defaults).map(([k,v])=>[k,Number.isSafeInteger(limits[k])&&limits[k]>=0?Math.min(limits[k],ceiling[k]):v]))
@@ -443,7 +443,7 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
    return result
   }catch(e){
    if(signal?.aborted||e?.name==='AbortError')throw abort()
-   const code=['outside_root','bad_args','sensitive','not_text','too_large','timeout','exists','not_found','revoked_before_send','revoked_after_send','needs_person','refused','bad_url','unreachable','not_page','no_browser','unreadable','search_failed','search_unreachable','not_authorized','command_denied','command_failed','mcp_unavailable','mcp_timeout','mcp_failed','mcp_not_found','mcp_bad_args','memory_unavailable','memory_denied','skill_not_found'].includes(e?.code)?e.code:
+   const code=['outside_root','bad_args','sensitive','not_text','too_large','timeout','exists','not_found','revoked_before_send','revoked_after_send','copy_unavailable','needs_person','refused','bad_url','unreachable','not_page','no_browser','unreadable','search_failed','search_unreachable','not_authorized','command_denied','command_failed','mcp_unavailable','mcp_timeout','mcp_failed','mcp_not_found','mcp_bad_args','memory_unavailable','memory_denied','skill_not_found'].includes(e?.code)?e.code:
     ['ENOENT','ENOTDIR'].includes(e?.code)?'not_found':e?.code==='ELOOP'?'outside_root':'failed'
    return output(false,code,WEB_HELP[code]??'')
   }finally{
@@ -451,5 +451,5 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
    controller.signal.removeEventListener('abort',onAbort)
   }
  }
- return {specs,run,available,revokeWeb}
+ return {specs,run,available,revokeWeb,evidenceVersion:()=>{try{return String(evidenceVersion?.()??'')}catch{return ''}}}
 }

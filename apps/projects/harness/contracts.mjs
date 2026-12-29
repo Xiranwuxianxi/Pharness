@@ -124,19 +124,30 @@ export function createBudget({maxSteps=12,maxMs=300000,maxTokens=0,now=Date.now}
  */
 export function createProgressGuard({maxSame=2,narrowAt=3,stopAt=5}={}){
  maxSame=Math.max(1,limit(maxSame,2))
- let last='',count=0
+ let last='',count=0,lastTag=''
  const successes=new Map(),results=new Set()
  let dry=0
  return {fresh(digest){
   if(!results.has(digest)){results.add(digest);dry=0;return ''}
   dry++
   return dry>=stopAt?'no_progress':dry===narrowAt?'narrow':'stale'
- },note(name,args,ok,code){
+  // evidence：{digest, version}。同样的调用在结果内容或证据版本变了之后是一次新的尝试，不沿用旧计数；
+  // 内容与版本都没变时照旧有界停止，防止原地打转。
+ },note(name,args,ok,code,evidence){
   let key
   try{key=stable([name,args])}catch{return 'no_progress'}
-  if(ok){last='';count=0;const n=(successes.get(key)||0)+1;successes.set(key,n);return n>=3?'no_progress':''}
-  key=stable([key,code??''])
-  count=key===last?count+1:1;last=key
+  const tag=(evidence?.version??'')+'\n'+(evidence?.digest??'')
+  if(ok){
+   last='';count=0
+   const prev=successes.get(key)
+   const n=prev&&prev.tag===tag?prev.n+1:1
+   successes.set(key,{n,tag})
+   return n>=3?'no_progress':''
+  }
+  const failKey=stable([key,code??''])
+  if(failKey!==last){last=failKey;count=0;lastTag=''}
+  if(tag!==lastTag){lastTag=tag;count=0}
+  count++
   return count>=maxSame?'no_progress':''
  }}
 }

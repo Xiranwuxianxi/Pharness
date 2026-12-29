@@ -163,7 +163,8 @@ export function workCopies(store){
   let names=[];try{names=await readdir(store)}catch{return}
   for(const name of names)if(ID.test(name)&&!keep.has(name))try{if(Date.now()-(await stat(join(store,name))).mtimeMs>3600000)await remove(name)}catch{}
  }
- return {create,open,stage,peek,changes,diff,merge,undo,remove,sweep}
+ const workDir=id=>paths(id).work
+ return {create,open,stage,peek,changes,diff,merge,undo,remove,sweep,workDir}
 }
 // 从项目根往下逐级确认都是真实目录；遇到尚不存在的一级就停。写入、建目录和删除之前都要先过这一关。
 async function guardDirs(root,dir){

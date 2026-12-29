@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {setTimeout as wait} from 'node:timers/promises'
 import {runLoop} from './run.mjs'
+import {createProgressGuard} from './contracts.mjs'
 import {createReadTools} from './tools.mjs'
 import {service} from '../service.mjs'
 import {memoryBox} from '../store.mjs'
@@ -148,4 +149,40 @@ test('an automatic continuation of an API Bot is unattended: no web search is of
  const f=await app(t,(b,n)=>({message:{content:'x\n```pharness-review\n'+JSON.stringify({verdict:n===1?'progress':'done',evidence:['x'],next:{title:'N',brief:'go'}})+'\n```'}})),bot=(await f.c('botCreate',{name:'B',model:'api-auto',workdir:f.dir,allow:true})).id
  await f.c('setWebSearch',{on:true});await f.c('botRulesUpdate',{bot,rules:{'run.continue':'allow'}});const {item}=await f.c('botItemCreate',{bot,title:'G',done_means:'x',checks:[{type:'path_exists',path:'a.txt'}]});await f.c('botItemRun',{id:item.id})
  for(let i=0;i<300&&f.bodies.length<2;i++)await wait(5);assert.deepEqual(f.bodies.map(b=>b.tools.some(x=>x.function.name==='web_search')),[true,false])
+})
+
+
+// 进展判定：内容或证据版本变了就是新的尝试；内容与版本都没变照旧有界停止。
+test('the progress guard counts a repeated call only while nothing new came back',()=>{
+ const g=createProgressGuard()
+ // 同一路径读三次，每次内容都不同：不是原地打转。
+ assert.equal(g.note('read_file',{path:'a.txt'},true,'',{digest:'d1',version:'v1'}),'')
+ assert.equal(g.note('read_file',{path:'a.txt'},true,'',{digest:'d2',version:'v1'}),'')
+ assert.equal(g.note('read_file',{path:'a.txt'},true,'',{digest:'d3',version:'v1'}),'')
+ // 同样的内容再来第三次：停。
+ const h=createProgressGuard()
+ assert.equal(h.note('read_file',{path:'a.txt'},true,'',{digest:'d1',version:'v1'}),'')
+ assert.equal(h.note('read_file',{path:'a.txt'},true,'',{digest:'d1',version:'v1'}),'')
+ assert.equal(h.note('read_file',{path:'a.txt'},true,'',{digest:'d1',version:'v1'}),'no_progress')
+ // 改动版本变了（修完再测）：重新计数。
+ const k=createProgressGuard()
+ assert.equal(k.note('run_command',{command:['node','--test']},true,'',{digest:'ok',version:'v1'}),'')
+ assert.equal(k.note('run_command',{command:['node','--test']},true,'',{digest:'ok',version:'v1'}),'')
+ assert.equal(k.note('run_command',{command:['node','--test']},true,'',{digest:'ok',version:'v2'}),'')
+ // 不传证据时行为与从前一致：第三次同样成功即停。
+ const old=createProgressGuard()
+ assert.equal(old.note('read_file',{path:'a.txt'},true,''),'')
+ assert.equal(old.note('read_file',{path:'a.txt'},true,''),'')
+ assert.equal(old.note('read_file',{path:'a.txt'},true,''),'no_progress')
+})
+
+test('the progress guard still stops repeated failures, and lets a new version try again',()=>{
+ const g=createProgressGuard()
+ assert.equal(g.note('run_command',{command:['node','--test']},false,'command_failed',{digest:'f1',version:'v1'}),'')
+ assert.equal(g.note('run_command',{command:['node','--test']},false,'command_failed',{digest:'f1',version:'v1'}),'no_progress')
+ // 改过之后同样的失败是新的一次尝试。
+ const h=createProgressGuard()
+ assert.equal(h.note('run_command',{command:['node','--test']},false,'command_failed',{digest:'f1',version:'v1'}),'')
+ assert.equal(h.note('run_command',{command:['node','--test']},false,'command_failed',{digest:'f1',version:'v2'}),'')
+ assert.equal(h.note('run_command',{command:['node','--test']},false,'command_failed',{digest:'f1',version:'v2'}),'no_progress')
 })

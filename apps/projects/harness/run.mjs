@@ -116,11 +116,12 @@ export async function runLoop({turn,tools,messages,plain,signal,emit=()=>{},limi
      }
      for(const s of result.source??[])if(!sources.includes(s)&&sources.length<100)sources.push(s)
      // 按结果内容判断有没有新证据：换路径、换说法但拿到同样的内容不算推进。
-     const novelty=guard.fresh(createHash('sha256').update(result.ok?'ok\n'+(result.text??''):'fail\n'+call.name+'\n'+(result.code??'')).digest('hex'))
+     const digest=createHash('sha256').update(result.ok?'ok\n'+(result.text??''):'fail\n'+call.name+'\n'+(result.code??'')).digest('hex')
+     const novelty=guard.fresh(digest)
      if(novelty==='no_progress'&&!closing)closing='no_progress'
      if(novelty==='narrow')trace.note=NARROW
      if(!code)emit('tool_result',{fresh:!novelty,id:call.id,name:call.name,ok:!!result.ok,code:result.code??'',source:(result.source??[]).slice(0,20),truncated:!!result.truncated,chars:(result.text??'').length,egress:trace.egress,cancel:trace.cancel,url:trace.url,via:trace.via})
-     if(!closing&&guard.note(call.name,call.args??{},!!result.ok,result.code))closing='no_progress'
+     if(!closing&&guard.note(call.name,call.args??{},!!result.ok,result.code,{digest,version:tools.evidenceVersion?.()??''}))closing='no_progress'
     }
     thread.push({role:'tool',tool_call_id:call.id,content:(result.ok?result.text||'(empty result)':'Tool failed: '+(result.code||'failed')+(result.text?'\n'+result.text:''))+(trace?.note??'')})
    }

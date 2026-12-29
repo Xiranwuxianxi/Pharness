@@ -10,7 +10,7 @@ import {AVATARS,memberKey,moderatorPrompt,speakerPrompt,parseModerator,nextByRou
 import {CONNECTORS,CONNECTOR_CATEGORIES,CONNECTOR_NAME_PREFIX,connectorBySlug,connectorName,installPlan,normalizeSlug} from './connectors.mjs'
 import {ask,discover,memberFacts,seatMembers,quotaPeers,withQuota,taskPackagePrompt,WRITE_TIMEOUT_MS} from './cast.mjs'
 import {desktop} from './desktop.mjs'
-import {checkChanges,takeSnapshot,evidenceHead,normalizePaths} from './evidence.mjs'
+import {checkChanges,takeSnapshot,evidenceHead,normalizePaths,IGNORED_DIRS} from './evidence.mjs'
 import {createUpdater} from './updater.mjs'
 import {validateChecks,validateRules,parseReview,evaluateChecks,decide,isHardDenied,watchSuggestions,createDefaultIo,DEFAULT_RULES} from './items.mjs'
 import {buildHookRequest} from './notify.mjs'
@@ -591,7 +591,7 @@ export function service(initial,file=storagePath(),options={}){
        return {ok:true,text:'Models:\n'+(r.models.map(line).join('\n')||'(none)')+'\nLocal assistants:\n'+(r.seats.map(line).join('\n')||'(none)')}
      }
    }:null
-   const tools=usable?createReadTools({root,authorized,edits,webAllowed,approveWeb,onMaterial,onLinks,search:web?findOnWeb:null,openPage:web?openPage:null,compact,shell,todo,skills,memory,mcp,group,limits:{timeoutMs:45000,webTimeoutMs:90000}}):{specs:[],run:async()=>({ok:false,code:'unknown_tool',text:''}),revokeWeb(){}}
+   const tools=usable?createReadTools({root,authorized,edits,webAllowed,approveWeb,onMaterial,onLinks,search:web?findOnWeb:null,openPage:web?openPage:null,compact,shell,todo,skills,memory,mcp,group,evidenceVersion:()=>evidenceVersions.get(chat)??'',limits:{timeoutMs:45000,webTimeoutMs:90000}}):{specs:[],run:async()=>({ok:false,code:'unknown_tool',text:''}),revokeWeb(){}}
     let out
    // 提示词里的能力必须和真实注册的工具一致：工具建好之后再回填。
    // 提示词里的能力必须和真实注册的工具一致。session 会同步组装请求，所以带着真实工具名重建一次：
@@ -614,15 +614,17 @@ export function service(initial,file=storagePath(),options={}){
  }
  // ===== 对话里的文件改动：先放进只装改动的小副本，用户看过差异点一次才写进文件夹 =====
  const editBusy=new Set()
+ // 证据版本：暂存改动的哈希。同一个调用在改动变了之后重跑是新的尝试，不该被当成原地打转。
+ const evidenceVersions=new Map()
  async function openEdits({chat,run,root}){
    // 上一次备好还没保存的改动接着用，这样“再改一下”改的是同一份。
    const last=store.runs.pendingEdits(chat)
    let copy=randomUUID(),state=new Map(),opened=false
    if(last&&last.edits.root===root&&!editBusy.has(last.id))try{
-     state=new Map((await copies.changes(last.edits.copy)).files.map(f=>[f.path,f.kind]));copy=last.edits.copy;opened=true
+     const prev=await copies.changes(last.edits.copy);state=new Map(prev.files.map(f=>[f.path,f.kind]));evidenceVersions.set(chat,'edits:'+last.edits.copy+':'+prev.hash);copy=last.edits.copy;opened=true
      store.runs.edits(last.id,{...last.edits,state:'continued'});store.runs.edits(run,{...last.edits,state:'pending'})
    }catch{}
-   const refresh=async()=>{state=new Map((await copies.changes(copy)).files.map(f=>[f.path,f.kind]))}
+   const refresh=async()=>{const {files,hash}=await copies.changes(copy);state=new Map(files.map(f=>[f.path,f.kind]));evidenceVersions.set(chat,'edits:'+copy+':'+hash)}
    return {
      files:async()=>state,
      peek:path=>opened?copies.peek(copy,path):undefined,
@@ -759,16 +761,48 @@ export function service(initial,file=storagePath(),options={}){
      const verdict=classify(argv)
      if(verdict.decision==='deny')return {ok:false,code:'command_denied',text:'This command is not allowed by the host policy.'}
      const verify=isVerifyCommand(argv)
-     emit('command_started',{program:verdict.program,verify})
-     let result
-     try{result=await runCommand(argv,{cwd:root,timeoutMs,signal})}
-     catch(e){
-      emit('command_finished',{program:verdict.program,ok:false,code:'spawn_failed',ms:0,timedOut:false,verify})
-      return {ok:false,code:e?.code==='no_cwd'?'not_authorized':'command_failed',text:'The program could not be started in the selected folder.'}
+     // 还有没保存的改动时，命令不跑在原文件夹上：先建一份快照并把改动放进去，跑完就删。
+     // 副本建不出来就停下——宁可这次不验证，也不让结果变成“跑在旧文件上的绿灯”。
+     let cwd=root,note='',cleanup='',copy=false,hash=''
+     const staged=()=>{try{const last=store.runs.pendingEdits(chat);return last?.edits?.root===root&&['pending','continued'].includes(last.edits.state)?last:null}catch{return null}}
+     const last=staged()
+     if(last){
+      const id=randomUUID()
+      try{
+       await copies.create(id,root)
+       const {files,hash:stagedHash}=await copies.changes(last.edits.copy)
+       hash=stagedHash
+       for(const f of files){
+        const data=await copies.peek(last.edits.copy,f.path)
+        if(data!==undefined)await copies.stage(id,f.path,data)
+       }
+       cwd=copies.workDir(id);cleanup=id;copy=true;evidenceVersions.set(chat,'edits:'+last.edits.copy+':'+hash)
+       // 依赖与构建产物从不进副本：如实写出来，别把缺依赖的失败说成通过。
+       const missing=[...IGNORED_DIRS].filter(name=>existsSync(join(root,name))&&!existsSync(join(cwd,name)))
+       note='\n[ran in a temporary working copy of the selected folder with the staged edits applied; the folder itself is unchanged until you apply them]'
+       if(missing.length)note+='\n[this copy does not include: '+missing.join(', ')+' — dependencies and build output are never copied, so results may differ from the folder]'
+      }catch(x){
+       await copies.remove(id).catch(()=>{})
+       const why=String(x?.code??x?.message??'failed')
+       emit('command_started',{program:verdict.program,verify,copy:false,hash:''})
+       emit('command_finished',{program:verdict.program,ok:false,code:'copy_unavailable',ms:0,timedOut:false,verify,copy:false,hash:''})
+       return {ok:false,code:'copy_unavailable',text:'There are staged edits, but a working copy containing them could not be built ('+why+'). This command was not run and the selected folder was not touched. Tell the user the check did not happen.'}
+      }
      }
-     const ok=result.code===0&&!result.timedOut
-     emit('command_finished',{program:verdict.program,ok,code:result.code==null?'signal':String(result.code),ms:Math.round(result.ms),timedOut:!!result.timedOut,verify})
-     return {ok,code:result.timedOut?'command_timeout':ok?'':'command_failed',text:formatResult(argv,result),truncated:result.truncated}
+     try{
+      emit('command_started',{program:verdict.program,verify,copy,hash})
+      let result
+      try{result=await runCommand(argv,{cwd,timeoutMs,signal})}
+      catch(e){
+       emit('command_finished',{program:verdict.program,ok:false,code:'spawn_failed',ms:0,timedOut:false,verify,copy,hash})
+       return {ok:false,code:e?.code==='no_cwd'?'not_authorized':'command_failed',text:'The program could not be started in the selected folder.'+note}
+      }
+      const ok=result.code===0&&!result.timedOut
+      emit('command_finished',{program:verdict.program,ok,code:result.code==null?'signal':String(result.code),ms:Math.round(result.ms),timedOut:!!result.timedOut,verify,copy,hash})
+      return {ok,code:result.timedOut?'command_timeout':ok?'':'command_failed',text:formatResult(argv,result)+note,truncated:result.truncated}
+     }finally{
+      if(cleanup)await copies.remove(cleanup).catch(()=>{})
+     }
     }
    }
  }
