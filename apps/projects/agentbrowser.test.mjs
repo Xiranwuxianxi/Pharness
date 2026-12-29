@@ -143,7 +143,12 @@ test('agent-browser：自检通过才启用，读网页只做导航和读取',as
     const flags=calls[0].args.join(' ')
     assert.match(flags,/--proxy http:\/\/pharness:[0-9a-f]{36}@127\.0\.0\.1:\d+/)
     assert.match(flags,/--proxy-bypass-list=<-loopback>/)
-    assert.match(flags,/--executable-path \S+chrome\.exe/)
+    const index=calls[0].args.indexOf('--executable-path')
+    assert.ok(index>=0)
+    const executable=calls[0].args[index+1]
+    if(process.platform==='win32')assert.equal(executable,join(dir,'Google','Chrome','Application','chrome.exe'))
+    else if(process.platform==='darwin')assert.match(executable,/^\/(?:.*\/)?Applications\/Google Chrome\.app\/Contents\/MacOS\/Google Chrome$/)
+    else assert.match(executable,/^\/usr\/bin\/(?:google-chrome(?:-stable)?|chromium(?:-browser)?)$/)
     // 用到的命令只有 open 和 eval，没有点击、输入或下载。
     assert.deepEqual([...new Set(calls.map(c=>c.command))].sort(),['eval','open'])
     await ab.close()

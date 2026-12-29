@@ -92,7 +92,7 @@ test('win32 taskkill async ENOENT error does not crash and reports terminationCo
   return child
  }
  const ac=new AbortController()
- const done=runCommand(['node','app.mjs'],{cwd:process.cwd(),platform:'win32',signal:ac.signal,spawn:spawnStub})
+ const done=runCommand([process.execPath,'app.mjs'],{cwd:process.cwd(),platform:'win32',signal:ac.signal,spawn:spawnStub})
  ac.abort()
  const result=await done
  assert.equal(result.canceled,true)
@@ -118,7 +118,7 @@ test('win32 waits for taskkill exit before calling child.kill',{timeout:10000},a
   return child
  }
  const ac=new AbortController()
- const done=runCommand(['node','app.mjs'],{cwd:process.cwd(),platform:'win32',signal:ac.signal,spawn:spawnStub})
+ const done=runCommand([process.execPath,'app.mjs'],{cwd:process.cwd(),platform:'win32',signal:ac.signal,spawn:spawnStub})
  ac.abort()
  await wait(30)
  assert.deepEqual(events,['taskkill:spawn'],'child.kill must wait until taskkill exits')
@@ -145,7 +145,7 @@ test('win32 waits for taskkill exit before calling child.kill',{timeout:10000},a
   child2.kill=()=>true
   return child2
  }
- const done2=runCommand(['node','app.mjs'],{cwd:process.cwd(),platform:'win32',signal:ac2.signal,spawn:spawnFail})
+ const done2=runCommand([process.execPath,'app.mjs'],{cwd:process.cwd(),platform:'win32',signal:ac2.signal,spawn:spawnFail})
  ac2.abort()
  child2.emit('close',1,null)
  await wait(10)

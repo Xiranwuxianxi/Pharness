@@ -44,10 +44,9 @@ test('PATH 查找只找文件、不运行它，并遵守平台扩展名与可执
   }
   assert.equal(findOnPath('missing',{env:{PATH:root},platform:'linux'}),null)
   // Windows 侧按 PATHEXT 找 .cmd，命令名已带扩展名时不再追加。
-  // Windows 文件名不区分大小写：PATHEXT 给出什么扩展名，就按什么大小写拼出来。
-  const ci=(a,b)=>String(a).toLowerCase()===String(b).toLowerCase()
-  assert.ok(ci(findOnPath('av',{env:{PATH:root,PATHEXT:'.CMD'},platform:'win32'}),join(root,'av.cmd')))
-  assert.ok(ci(findOnPath('av.cmd',{env:{PATH:root,PATHEXT:'.CMD'},platform:'win32'}),join(root,'av.cmd')))
+  // 模拟 win32 不会改变宿主文件系统的大小写规则；已有扩展名仍应忽略大小写识别。
+  assert.equal(findOnPath('av',{env:{PATH:root,PATHEXT:'.cmd'},platform:'win32'}),join(root,'av.cmd'))
+  assert.equal(findOnPath('av.cmd',{env:{PATH:root,PATHEXT:'.CMD'},platform:'win32'}),join(root,'av.cmd'))
   assert.equal(findOnPath('av',{env:{PATH:root,PATHEXT:'.EXE'},platform:'win32'}),null)
   assert.equal(findOnPath('av',{env:{},platform:'linux'}),null,'空 PATH 不报错')
 })

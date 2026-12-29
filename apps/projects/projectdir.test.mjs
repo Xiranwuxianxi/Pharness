@@ -3,7 +3,7 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {mkdtempSync,mkdirSync,readdirSync,readFileSync,realpathSync,rmSync,writeFileSync,existsSync} from 'node:fs'
 import {tmpdir,homedir} from 'node:os'
-import {join,dirname,resolve} from 'node:path'
+import {join,parse} from 'node:path'
 import {service} from './service.mjs'
 import {memoryBox} from './store.mjs'
 
@@ -81,8 +81,8 @@ test('名称首尾的空格会被去掉，不会变成文件夹名的一部分',
 
 test('默认项目目录不能是磁盘根目录或系统目录',async t=>{
   const {root,call}=rig(t)
-  const driveRoot=dirname(resolve(root))
-  await assert.rejects(()=>call('setProjectRoot',{path:resolve(root)[0]+':\\'}),/磁盘根目录|不能/)
+  const driveRoot=parse(root).root
+  await assert.rejects(()=>call('setProjectRoot',{path:driveRoot}),/磁盘根目录|不能/)
   const system=join(root,'Windows')
   mkdirSync(system,{recursive:true})
   await assert.rejects(()=>call('setProjectRoot',{path:system}),/不能用作默认项目目录/)
