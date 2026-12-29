@@ -235,7 +235,7 @@ function board(){
 // 常规聊天布局：用户消息靠右（me），模型与系统消息靠左（ai），两侧同底色，只靠位置区分角色。
 // 消息上不放常驻按钮；「从此处分叉」走右键菜单（msgMenuHtml）。
 // ===== v0.28 运行卡：普通对话、项目对话与 Bot 共用。只显示宿主记录的真实步骤，不推测进度。 =====
-const runInfo={chat:null,byMsg:new Map(),events:new Map(),active:null,key:''}
+const runInfo={chat:null,byMsg:new Map(),events:new Map(),active:null,key:'',ask:new Map()}
 let runTimer
 export function runStepText(e){
  if(e?.type==='tool_started'&&['write_file','edit_file','move_file','delete_file'].includes(e.data?.name))return t('run.'+e.data.name,{what:oneLine(String(e.data.args?.path??e.data.args?.from??''),80)})
@@ -251,12 +251,13 @@ export function runStepText(e){
  if(e?.type==='model_timeout')return t('run.model_timeout')
  return ''
 }
-export function runCardHtml(run,events=[],{live=false}={}){
+export function runCardHtml(run,events=[],{live=false,commandAsk=null}={}){
  const copy=['failed','interrupted'].includes(run?.status)?btn('runCase',t('run.copyCase'),'','small',run.id,t('run.copyCaseHint')):''
  const steps=events.map(runStepText).filter(Boolean),src=Array.isArray(run?.sources)?run.sources:[]
  const link=s=>/^https?:\/\//i.test(s)?'<a href="'+escape(s)+'" target="_blank" rel="noopener noreferrer">'+escape(s)+'</a>':'<code>'+escape(s)+'</code>'
- if(live){
-  const last=events.at(-1)?.type,ask=last==='egress_request'?events.at(-1).data:null
+  if(live){
+   if(commandAsk)return commandAskHtml(commandAsk,run)
+   const last=events.at(-1)?.type,ask=last==='egress_request'?events.at(-1).data:null
   // 要发出的原文、去向和为什么问，全部列出后才让用户决定。
   if(ask)return '<div class="run-ask" role="alertdialog" aria-label="'+escape(t(ask.destination==='page'?'egress.titlePage':'egress.title'))+'"><strong>'+escape(t(ask.destination==='page'?'egress.titlePage':'egress.title'))+'</strong><blockquote>'+escape(ask.query)+'</blockquote><small>'+escape(t('egress.why',{why:(ask.materials||[]).map(m=>botLabel('egress.material.',m)).join(t('egress.join'))}))+'</small><div>'+btn('webAllow',t('egress.allow'),'','primary small',run.id)+(events.at(-1).data.destination==='page'?'':btn('webAlways',t('egress.always'),'','small',run.id))+btn('webDeny',t('egress.deny'),'','small',run.id)+'</div></div>'
   return '<div class="run-live" aria-live="polite">'+(steps.length?'<ol>'+steps.slice(-4).map(s=>'<li>'+escape(s)+'</li>').join('')+'</ol>':'')+'<small>'+escape(t(last==='tool_started'?'run.working':'run.thinking'))+'</small></div>'
@@ -273,6 +274,22 @@ export function runCardHtml(run,events=[],{live=false}={}){
  return '<details class="run-card" data-run-card="'+escape(run.id)+'"><summary>'+escape(t('run.summary',{steps:run.steps,sources:src.length}))+'</summary>'+why+
   (steps.length?'<ol>'+steps.map(s=>'<li>'+escape(s)+'</li>').join('')+'</ol>':run.steps?'<small>'+escape(t('common.loading'))+'</small>':'')+
   (src.length?'<p>'+escape(t('run.sources'))+'</p><ul>'+src.map(s=>'<li>'+link(s)+'</li>').join('')+'</ul>':'')+'<small>'+escape(t('run.unverified'))+'</small>'+copy+'</details>'
+}
+// 待批准的命令：程序和参数原样列出，由用户决定只允许一次还是永久允许。
+export function commandAskHtml(ask,run){
+ const line=[ask?.program,...(Array.isArray(ask?.args)?ask.args:[])].filter(x=>x!=null&&x!=='').join(' ')
+ return '<div class="run-ask" role="alertdialog" aria-label="'+escape(t('cmd.ask.title'))+'"><strong>'+escape(t('cmd.ask.title'))+'</strong><blockquote><code>'+escape(line)+'</code></blockquote><small>'+escape(t('cmd.ask.why'))+'</small><div>'+btn('commandAllow',t('cmd.ask.allow'),'','primary small',run?.id)+btn('commandAlways',t('cmd.ask.always'),'','small',run?.id)+btn('commandDeny',t('cmd.ask.deny'),'','small',run?.id)+'</div></div>'
+}
+// 选定文件夹里保存的永久授权：可查看、可逐条撤销、可整类清除。
+export function projectPermissionsHtml(info){
+ if(!info)return '<p>'+escape(t('projPerm.noFolder'))+'</p>'
+ const head='<p><small>'+escape(t('projPerm.path'))+': <code>'+escape(String(info.path??''))+'</code></small></p>'
+ const err=info.error?'<p class="danger">'+escape(t('projPerm.error'))+' '+escape(String(info.error))+'</p>':''
+ const allow=info.allow??{},caps=Array.isArray(info.caps)?info.caps:[]
+ const groups=caps.filter(c=>Array.isArray(allow[c])&&allow[c].length).map(cap=>
+  '<h4>'+escape(t('projPerm.cap.'+cap))+'</h4><ul>'+allow[cap].map(k=>'<li><code>'+escape(String(k))+'</code> <button type="button" data-go="permissionRevoke" data-id="'+escape(cap+'|'+k)+'" class="small">'+escape(t('projPerm.revoke'))+'</button></li>').join('')+'</ul>'+
+  '<button type="button" data-go="permissionClear" data-id="'+escape(cap)+'" class="small">'+escape(t('projPerm.clear'))+'</button>').join('')
+ return head+err+(groups||'<p>'+escape(t('projPerm.none'))+'</p>')
 }
 // 联网开关：只对 API 模型有意义，默认关闭；查询词会发给必应。
 export function webChipHtml(st=state){
@@ -318,7 +335,7 @@ function decorateRuns(){
   const waiting=el.classList.contains('waiting'),run=runInfo.byMsg.get(String(el.dataset.msg)),old=el.querySelector(':scope>.run-slot')
   // 额度用完时直接给出能用的下一步。
   const spent=el.classList.contains('failed')&&el===log.querySelector('article.msg:last-of-type')&&needsOtherAssistant(state.messages.find(m=>String(m.id)===el.dataset.msg)?.body)
-  const html=spent?(state.thread?.kind==='bot'?botBtn('edit',t('run.switchBot'),state.thread.id,'primary small'):btn('switchAgent',t('run.switch'),'team','primary small')):waiting?(run?runCardHtml(run,runInfo.events.get(run.id)||[],{live:true}):'')+(desktop?btn('stopTurn',t('run.stop'),'','small run-stop'):''):run?(loadEdits(run),el===log.querySelector('article.msg:last-of-type')&&loadLastEvents(run),editsCardHtml(run,runInfo.diffs?.get(run.id)))+(el===log.querySelector('article.msg:last-of-type')?signInHtml(runInfo.events.get(run.id)):'')+runCardHtml(run,runInfo.events.get(run.id)||[]):''
+  const html=spent?(state.thread?.kind==='bot'?botBtn('edit',t('run.switchBot'),state.thread.id,'primary small'):btn('switchAgent',t('run.switch'),'team','primary small')):waiting?(run?runCardHtml(run,runInfo.events.get(run.id)||[],{live:true,commandAsk:runInfo.ask.get(run.id)||null}):'')+(desktop?btn('stopTurn',t('run.stop'),'','small run-stop'):''):run?(loadEdits(run),el===log.querySelector('article.msg:last-of-type')&&loadLastEvents(run),editsCardHtml(run,runInfo.diffs?.get(run.id)))+(el===log.querySelector('article.msg:last-of-type')?signInHtml(runInfo.events.get(run.id)):'')+runCardHtml(run,runInfo.events.get(run.id)||[]):''
   if(!html){old?.remove();continue}
   if(old?._html===html)continue
   const open=!!old?.querySelector('.run-card')?.open,slot=document.createElement('div')
@@ -334,6 +351,8 @@ async function loadRuns(){
  if(!r||state.thread?.id!==chat)return
  for(const x of r.runs||[])if(x.message!=null)runInfo.byMsg.set(String(x.message),x)
  runInfo.active=r.active??null
+ // 待批准的命令不进事件，只在这里交给界面；批准后立刻清掉，免得旧卡片一直显示。
+ if(r.active){if(r.commandAsk)runInfo.ask.set(r.active,r.commandAsk);else runInfo.ask.delete(r.active)}
  if(r.active&&r.events?.length)runInfo.events.set(r.active,r.events)
  decorateRuns();pollRun()
 }
@@ -345,6 +364,7 @@ function pollRun(){
   if(!id)return loadRuns()
   const have=runInfo.events.get(id)||[],r=await rpc({op:'chatRuns',chat,run:id,after:have.at(-1)?.seq||0}).catch(()=>null)
   if(state.thread?.id!==chat)return
+  if(r){if(r.commandAsk)runInfo.ask.set(id,r.commandAsk);else runInfo.ask.delete(id)}
   if(r?.events?.length){
    const log=$('log'),follow=log&&log.scrollHeight-log.clientHeight-log.scrollTop<40
    runInfo.events.set(id,[...have,...r.events]);decorateRuns()
@@ -4783,7 +4803,7 @@ function settingsBody(tab,isDesktop,st){
   const permIndex=LEVEL_KEYS.indexOf(state.settings?.permission||'ask')
   return '<form id="permission-form">'+choice(t('settings.globalPerm'),'permission',LEVEL_KEYS.map(levelLabel),permIndex)+
    '<details class="bot-fold"><summary>'+escape(t('settings.whatItMeans'))+'</summary><small>'+escape(t('settings.globalPermNote'))+'<br>'+escape(t('settings.globalPermDetail'))+'<br>'+escape(t('perm.boundary'))+'</small></details>'+
-   submitRow(t('common.save'))+'</form><h3>'+escape(t('desktop.panelTitle'))+'</h3><div id="desktop-settings">'+escape(t('common.loading'))+'</div>'
+   submitRow(t('common.save'))+'</form><h3>'+escape(t('projPerm.title'))+'</h3><div id="project-permissions">'+escape(t('common.loading'))+'</div><h3>'+escape(t('desktop.panelTitle'))+'</h3><div id="desktop-settings">'+escape(t('common.loading'))+'</div>'
  }
  const langOpts=LANGS.map(l=>'<option value="'+l.id+'"'+(getLang()===l.id?' selected':'')+'>'+escape(l.label)+'</option>').join('')
  return '<label>'+escape(t('settings.language'))+'<select id="lang-select">'+langOpts+'</select></label>'+
@@ -4874,12 +4894,25 @@ function openSettings(tab='general',focusGrant=false){
    await rpc({op:'setPermission',permission:LEVEL_KEYS[v.permission]})
    await refresh()
   })
+  loadProjectPermissions($('project-permissions')).catch(fail)
   loadDesktopPanel($('desktop-settings'),focusGrant).catch(fail)
  }else if(tab==='models'){
   loadAgents($('agent-settings'))
   if(desktop)loadModels($('model-settings'))
  }else if(tab==='bot'){
   loadBotSettings().catch(fail)
+ }
+}
+async function loadProjectPermissions(slot){
+ if(!slot)return
+ const chat=state.thread?.id
+ if(chat==null){slot.innerHTML=projectPermissionsHtml(null);return}
+ try{
+  const info=await rpc({op:'permissionGet',chat})
+  if(slot.isConnected)slot.innerHTML=projectPermissionsHtml(info)
+ }catch{
+  // 没有选定文件夹就读不到授权文件：如实说没有，而不是假装没有授权。
+  if(slot.isConnected)slot.innerHTML=projectPermissionsHtml(null)
  }
 }
 async function loadAgents(slot){
@@ -5128,6 +5161,13 @@ async function perform(action,id){
   break}
  case 'runCase':{const r=await rpc({op:'runCase',chat:th?.id,run:id});await navigator.clipboard.writeText(r.text);tell(t('run.caseCopied'));break}
  case 'webAllow':case 'webDeny':case 'webAlways':await rpc({op:'webDecision',chat:th?.id,run:id,allow:action!=='webDeny',...(action==='webAlways'?{always:true}:{})});pollRun();break
+ case 'commandAllow':case 'commandAlways':case 'commandDeny':await rpc({op:'commandDecision',chat:th?.id,run:id,allow:action!=='commandDeny',...(action==='commandAlways'?{always:true}:{})});runInfo.ask.delete(id);pollRun();break
+ case 'permissionRevoke':case 'permissionClear':{
+  const [cap,...rest]=String(id??'').split('|'),key=rest.join('|')
+  if(!cap)break
+  await rpc({op:action,chat:th?.id,cap,...(action==='permissionRevoke'?{key}:{})})
+  await loadProjectPermissions($('project-permissions'))
+  break}
  case 'webSignIn':{
   const go=async url=>{const r=await rpc({op:'webSignIn',url});tell(t('signin.opened',{host:r.host}))}
   if(id)await go(String(id));else modal(t('signin.title'),field(t('signin.address'),'url','')+'<small>'+escape(t('signin.note'))+'</small>',v=>go(v.url),t('signin.open'))
@@ -5698,7 +5738,7 @@ window.addEventListener('resize',()=>closeMsgMenu())
 window.addEventListener('blur',()=>closeMsgMenu())
 document.addEventListener('click',e=>{
  const b=e.target.closest('[data-go]');if(!b)return
- const raw=b.dataset.id,keepRaw=['webSignIn','pickAgent','archivedRestore','archivedDelete','openSearchResult'].includes(b.dataset.go)
+ const raw=b.dataset.id,keepRaw=['webSignIn','pickAgent','archivedRestore','archivedDelete','openSearchResult','permissionRevoke','permissionClear'].includes(b.dataset.go)
  perform(b.dataset.go,raw?(keepRaw?raw:Number(raw)):undefined).catch(fail)
 })
 document.addEventListener('click',()=>closeMsgMenu())
