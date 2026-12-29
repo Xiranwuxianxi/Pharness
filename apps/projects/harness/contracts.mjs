@@ -122,34 +122,51 @@ export function createBudget({maxSteps=12,maxMs=300000,maxTokens=0,now=Date.now}
  * 重复检测：同样的参数，或换了参数却得到已经见过的结果，都不算新证据。
  * fresh(digest) 返回 ''（有新内容）| 'stale'（没有）| 'narrow'（连续 3 步没有，提醒收窄）| 'no_progress'（连续 5 步，停止查找）。
  */
-export function createProgressGuard({maxSame=2,narrowAt=3,stopAt=5}={}){
- maxSame=Math.max(1,limit(maxSame,2))
- let last='',count=0,lastTag=''
- const successes=new Map(),results=new Set()
+/**
+ * note(name,args,ok,code,evidence,{allowPivot}) 返回 ''（继续）| 'pivot'（这条调用原地打转：已封锁，换条路走）| 'no_progress'（收尾）。
+ * 触发重复阈值时，该 (name,args) 在当时的证据版本下被封锁：isBlocked(name,args[,version]) 为 true，
+ * 证据版本一变（别的工具改了文件）自动解封。默认不换路，行为与从前一致；allowPivot 打开且还有换路次数（maxPivots）时
+ * 先返回 'pivot'，换路次数用完后再触发才返回 'no_progress'。
+ */
+export function createProgressGuard({maxSame=2,narrowAt=3,stopAt=5,maxPivots=1,allowPivot=false}={}){
+ maxSame=Math.max(1,limit(maxSame,2));maxPivots=limit(maxPivots,1)
+ let last='',count=0,lastTag='',pivots=0,version=''
+ const successes=new Map(),results=new Set(),blocked=new Map()
  let dry=0
+ const keyOf=(name,args)=>{try{return stable([name,args])}catch{return null}}
+ // 触发阈值：封锁这条调用；能换路就换路，否则收尾。
+ const trip=(key,options)=>{
+  blocked.set(key,version)
+  if((options?.allowPivot??allowPivot)&&pivots<maxPivots){pivots++;return 'pivot'}
+  return 'no_progress'
+ }
  return {fresh(digest){
   if(!results.has(digest)){results.add(digest);dry=0;return ''}
   dry++
   return dry>=stopAt?'no_progress':dry===narrowAt?'narrow':'stale'
   // evidence：{digest, version}。同样的调用在结果内容或证据版本变了之后是一次新的尝试，不沿用旧计数；
   // 内容与版本都没变时照旧有界停止，防止原地打转。
- },note(name,args,ok,code,evidence){
-  let key
-  try{key=stable([name,args])}catch{return 'no_progress'}
-  const tag=(evidence?.version??'')+'\n'+(evidence?.digest??'')
+ },note(name,args,ok,code,evidence,options){
+  const key=keyOf(name,args)
+  if(key===null)return 'no_progress'
+  version=String(evidence?.version??'')
+  const tag=version+'\n'+(evidence?.digest??'')
   if(ok){
    last='';count=0
    const prev=successes.get(key)
    const n=prev&&prev.tag===tag?prev.n+1:1
    successes.set(key,{n,tag})
-   return n>=3?'no_progress':''
+   return n>=3?trip(key,options):''
   }
   const failKey=stable([key,code??''])
   if(failKey!==last){last=failKey;count=0;lastTag=''}
   if(tag!==lastTag){lastTag=tag;count=0}
   count++
-  return count>=maxSame?'no_progress':''
- }}
+  return count>=maxSame?trip(key,options):''
+ },isBlocked(name,args,at=version){
+  const key=keyOf(name,args)
+  return key!==null&&blocked.has(key)&&blocked.get(key)===String(at??'')
+ },get pivotsLeft(){return maxPivots-pivots}}
 }
 export function classifyRunError(e){
  try{

@@ -6,6 +6,9 @@ import {classifyRunError,createBudget,createProgressGuard,parseToolCalls} from '
 const CLOSING='The tool budget for this run is used up. Answer now with what you have. Say plainly what is still missing or unverified.'
 const STUCK='The last tool calls repeated without progress. Do not repeat them. Answer with what you have and say what is missing.'
 const NARROW='\n[Host note: the last few steps returned nothing new. Narrow the question, or answer with what you have and name the missing material. The remaining budget does not change.]'
+// 局部打转：先封锁这条调用并要求换路，换路后仍无进展才收尾。
+const PIVOT='\n[Loop guard: repeated call detected without new progress. Do not retry this same action; switch to an alternative method or proceed to other remaining work.]'
+const BLOCKED='[Loop guard: this exact tool call already repeated without progress. Stop retrying it—pivot to a different approach, work on remaining tasks, or state the blocker plainly.]'
 const canceled=()=>Object.assign(Error('Canceled'),{name:'AbortError'})
 const late=()=>Object.assign(Error('Deadline'),{deadline:true})
 // 查得越多，前面的长结果越占位置：超过额度就把较早的缩短，最近几条保持完整。
@@ -51,7 +54,8 @@ export async function runLoop({turn,tools,messages,plain,signal,emit=()=>{},limi
  const L={...RUN_LIMITS,maxTokens:0,...limits},closeMs=Math.min(L.closeMs,Math.floor(L.maxMs/3)),begun=now(),end=begun+L.maxMs,workEnd=end-closeMs
  const budget=createBudget({maxSteps:L.maxSteps,maxMs:L.maxMs-closeMs,maxTokens:L.maxTokens,now}),guard=createProgressGuard()
  const thread=[...messages],sources=[],offered=()=>(tools.available?.()??tools.specs).map(({name,description,parameters})=>({type:'function',function:{name,description,parameters}}))
- let input=0,output=0,estimated=false,interrupted=0,closing='',empty=false,textOnly=false
+ // pivoting：已要求换路、之后还没拿到新证据；此时直接作答仍按 no_progress 记原因。
+ let input=0,output=0,estimated=false,interrupted=0,closing='',empty=false,textOnly=false,pivoting=false
  const whole=v=>Number.isSafeInteger(v)&&v>=0
  const add=(i,o)=>{input+=i;output+=o;budget.tokens(i+o)}
  const usage=()=>({input,output,...(estimated?{estimated:true}:{}),...(interrupted?{interrupted}:{})}),done=(status,text,reason='')=>({status,text,reason,steps:budget.snapshot().steps,sources,usage:usage()})
@@ -87,7 +91,7 @@ export async function runLoop({turn,tools,messages,plain,signal,emit=()=>{},limi
    else{estimated=true;add(need.input,Math.min(need.output,cost([reply?.message??{}],[]).input))}
    const message=reply?.message??{},text=typeof message.content==='string'?message.content.trim():'',{calls}=closing||textOnly?{calls:[]}:parseToolCalls(message,{maxArgs:L.maxArgs})
    if(!calls.length){
-    if(text)return done('completed',text,closing||(textOnly?'tools_unsupported':''))
+    if(text)return done('completed',text,closing||(pivoting?'no_progress':'')||(textOnly?'tools_unsupported':''))
     // 空回复只重试一次。
     if(empty||closing)return done('failed','','invalid_response')
     empty=true;continue
@@ -104,12 +108,14 @@ export async function runLoop({turn,tools,messages,plain,signal,emit=()=>{},limi
     else{
      budget.step()
      // 无法执行的调用只记“被拒绝”，不先声称已开始。
-     const code=call.error||(specs.some(s=>s.function.name===call.name)?'':'unknown_tool')
+     const version=tools.evidenceVersion?.()??''
+     // 已被封锁的调用（同一证据版本下原地打转过）不再执行；证据版本变了才放行。
+     const code=call.error||(specs.some(s=>s.function.name===call.name)?'':'unknown_tool')||(guard.isBlocked(call.name,call.args??{},version)?'loop_blocked':'')
      if(code)emit('tool_rejected',{id:call.id,name:call.name,code,nameLength:call.nameLength})
      else emit('tool_started',{id:call.id,name:call.name,args:call.args})
      if(onTool)try{onTool({phase:'call',id:call.id,name:call.name,args:call.args})}catch{}
      // 被拒绝的调用也要给出可恢复的反馈：缺的是哪项能力，而不是一个光秃秃的 unknown_tool。
-     const rejected=code==='bad_json'||code==='args_too_long'?'The arguments were cut off or invalid. Send less at once; write long files in parts with append.':code==='unknown_tool'?(tools.explainUnavailable?.(call.name)??''):''
+     const rejected=code==='bad_json'||code==='args_too_long'?'The arguments were cut off or invalid. Send less at once; write long files in parts with append.':code==='unknown_tool'?(tools.explainUnavailable?.(call.name)??''):code==='loop_blocked'?BLOCKED:''
      try{result=code?{ok:false,code,text:rejected}:await within(s=>tools.run(call.name,call.args,{signal:s,trace}),{signal,until:workEnd,now})}
      catch(e){
       if(e?.deadline){result={ok:false,code:'timeout',text:''};closing='time'}
@@ -128,7 +134,16 @@ export async function runLoop({turn,tools,messages,plain,signal,emit=()=>{},limi
      if(novelty==='narrow')trace.note=NARROW
      if(!code)emit('tool_result',{fresh:!novelty,id:call.id,name:call.name,ok:!!result.ok,code:result.code??'',source:(result.source??[]).slice(0,20),truncated:!!result.truncated,chars:(result.text??'').length,egress:trace.egress,cancel:trace.cancel,url:trace.url,via:trace.via})
      if(onTool)try{onTool({phase:'result',id:call.id,name:call.name,ok:!!result.ok,code:result.code??'',text:result.text??''})}catch{}
-     if(!closing&&guard.note(call.name,call.args??{},!!result.ok,result.code,{digest,version:tools.evidenceVersion?.()??''}))closing='no_progress'
+     if(!novelty&&code!=='loop_blocked')pivoting=false
+     if(!closing){
+      // 还剩至少两步时才换路：一步执行新方向，一步留作余量；被封锁的调用本身不再换路。
+      const verdict=guard.note(call.name,call.args??{},!!result.ok,result.code,{digest,version:tools.evidenceVersion?.()??version},
+       {allowPivot:code!=='loop_blocked'&&budget.snapshot().steps<L.maxSteps-1})
+      if(verdict==='pivot'){
+       pivoting=true;trace.note=(trace.note??'')+PIVOT
+       emit('loop_pivot',{name:call.name,steps:budget.snapshot().steps})
+      }else if(verdict)closing='no_progress'
+     }
     }
     thread.push({role:'tool',tool_call_id:call.id,content:(result.ok?result.text||'(empty result)':'Tool failed: '+(result.code||'failed')+(result.text?'\n'+result.text:''))+(trace?.note??'')})
    }
