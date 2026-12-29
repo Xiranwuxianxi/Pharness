@@ -517,7 +517,7 @@ GitHub Actions 的 [.github/workflows/desktop-smoke.yml](.github/workflows/deskt
 
 ## 与市面产品对比
 
-Pharness 与 OpenClaw、Claude Code、Codex、Cursor、GitHub Copilot、Google Antigravity、Devin、Manus、WorkBuddy、豆包工作、千问办公、AnythingLLM、Open WebUI、Cherry Studio、Jan、Dify、n8n 等产品的定位、能力与边界对比，见 [docs/compare.md](docs/compare.md)。
+各产品的中性特点对照见[产品特点对照文档](docs/harness-comparison.md)；更广泛的历史分类资料保留在 [docs/compare.md](docs/compare.md)。
 
 对比文档也讨论了后续规划，当前已实现的能力见[功能一览](#功能一览)。
 

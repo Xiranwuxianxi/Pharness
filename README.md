@@ -517,7 +517,7 @@ GitHub Actions runs [.github/workflows/desktop-smoke.yml](.github/workflows/desk
 
 ## How It Compares
 
-See [docs/compare.md](docs/compare.md) (in Chinese) for a comparison with OpenClaw, Claude Code, Codex, Cursor, GitHub Copilot, Google Antigravity, Devin, Manus, WorkBuddy, Doubao Work, Qwen Work, AnythingLLM, Open WebUI, Cherry Studio, Jan, Dify, n8n, and others.
+See the [product characteristics comparison](docs/harness-comparison.md) (in Chinese). The broader historical overview is kept in [docs/compare.md](docs/compare.md).
 
 The comparison also discusses planned work. The [feature overview](#features-overview) describes what is available today.
 
