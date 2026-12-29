@@ -143,7 +143,7 @@ v0.8 实测数据（Windows 11、Node 24.19、调试构建、独立数据目录�
 ### 4. 轻量运行环境
 
 - **不打包浏览器内核**：Tauri 2 复用操作系统 WebView，不把一整套 Chromium 塞进安装包。
-- **直接复用 CLI**：`apps/projects/cast.mjs` 与 `assistants-*.mjs` 通过 Node.js 直接调用本机已安装的助手 CLI，不额外部署调度服务。`vendor/agent-cast` 作为保留 MIT 授权的上游来源继续随包提供，运行时调度不调用其中的 Python 脚本。
+- **直接复用 CLI**：`apps/projects/cast.mjs` 与 `assistants-*.mjs` 通过 Node.js 直接调用本机已安装的助手 CLI，不额外部署调度服务，也不再依赖 Python 脚本。`vendor/agent-cast` 仅保留上游 `LICENSE` 与 `NOTICE` 以履行 MIT 署名义务。
 - **依赖克制、数据简单**：打包只通过 `scripts/prepare.mjs` 暂存一个 Node 24 运行时，双语界面与自动更新均未新增任何 npm 或 Rust 第三方依赖；工作记录保存在 SQLite，核验后的笔记和附件保存在本地笔记目录。
 
 ### 5. 本地存储与外发边界
@@ -510,7 +510,7 @@ GitHub Actions 的 [.github/workflows/desktop-smoke.yml](.github/workflows/deskt
 │   └── public/               #   前端界面（含 i18n.js、backend-en.js）与自动化测试
 ├── src-tauri/                # Rust + Tauri 2 原生桌面壳与打包配置
 ├── scripts/                  # 运行时与图标暂存、助手发现、桌面自检与冒烟脚本
-├── vendor/agent-cast/        # 保留的上游来源及 MIT 授权；运行时调度不调用
+├── vendor/agent-cast/        # 仅保留 MIT LICENSE 与 NOTICE 署名；运行时调度不调用
 ├── docs/                     # 打包说明（packaging.md）、设计记录（design/）与 README 插图（assets/）
 └── .github/workflows/        # 三平台测试（test.yml）、桌面冒烟（desktop-smoke.yml）、打包（desktop.yml）
 ```
@@ -523,7 +523,7 @@ GitHub Actions 的 [.github/workflows/desktop-smoke.yml](.github/workflows/deskt
 
 ## 致谢与授权
 
-- 本机助手调度改编自 [agent-cast](https://github.com/KKKKhazix/khazix-skills/tree/main/agent-cast)，现已由 Node.js 执行。`vendor/agent-cast` 继续保留上游来源及原始 [MIT 授权](vendor/agent-cast/LICENSE)。
+- 本机助手调度改编自 [agent-cast](https://github.com/KKKKhazix/khazix-skills/tree/main/agent-cast)，现已由 Node.js 执行。仅保留其原始 [MIT 授权](vendor/agent-cast/LICENSE)与 [NOTICE](vendor/agent-cast/NOTICE)，不再随包分发原 Python 脚本。
 - 桌面打包时暂存的 Node.js 运行时附带对应版本的 `NODE-LICENSE.txt`（位于 `src-tauri/runtime/NODE-LICENSE.txt`）。
 
 ---

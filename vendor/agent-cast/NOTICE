@@ -1,0 +1,12 @@
+Third-Party Notice: agent-cast
+
+The local assistant dispatcher in apps/projects/cast.mjs (and its companion
+Node.js modules apps/projects/assistants-*.mjs) was adapted from agent-cast:
+  https://github.com/KKKKhazix/khazix-skills/tree/main/agent-cast
+
+Copyright (c) 2026 数字生命卡兹克
+
+The original Python script (cast.py) and auxiliary upstream files are no
+longer required at runtime or bundled in Pharness installers. Only this
+notice and the original MIT License (see LICENSE in this directory) are
+retained to satisfy attribution and license obligations.

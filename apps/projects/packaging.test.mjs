@@ -89,10 +89,15 @@ test('Node assistant modules are required by both launchers and never served as 
   assert.doesNotMatch(cast, /cast\.py|vendor\/agent-cast|\bpython\b/i)
 })
 
-test('vendor/agent-cast/cast.py 存在且随 vendor 目录打包', () => {
+test('vendor/agent-cast 仅保留 LICENSE 与 NOTICE 并随包分发', () => {
+  for (const name of ['LICENSE', 'NOTICE']) {
+    const file = join(root, 'vendor', 'agent-cast', name)
+    assert.ok(existsSync(file), '缺少 vendor/agent-cast/' + name)
+    assert.ok(covered(file), 'bundle.resources 未覆盖 vendor/agent-cast/' + name)
+  }
   const castPy = join(root, 'vendor', 'agent-cast', 'cast.py')
-  assert.ok(existsSync(castPy), '缺少 vendor/agent-cast/cast.py')
-  assert.ok(covered(castPy), 'bundle.resources 未覆盖 vendor/agent-cast/cast.py')
+  assert.ok(!existsSync(castPy), '不应再保留未使用的 vendor/agent-cast/cast.py')
+  assert.ok(!covered(castPy), 'bundle.resources 不应再覆盖 vendor/agent-cast/cast.py')
 })
 
 test('bundle.resources 的每条映射都指向真实文件，目标路径不越界', () => {

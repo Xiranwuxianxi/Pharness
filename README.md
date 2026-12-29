@@ -143,7 +143,7 @@ Measured v0.8 benchmarks (Windows 11, Node 24.19, debug build, isolated data dir
 ### 4. A small runtime footprint
 
 - **No bundled browser engine**: Tauri 2 reuses the OS WebView instead of shipping a full Chromium runtime.
-- **No redundant runtime layers**: `apps/projects/cast.mjs` and `assistants-*.mjs` invoke your already-installed CLI assistants from Node.js without an extra orchestration daemon. `vendor/agent-cast` remains bundled as upstream source with its MIT license; the runtime dispatcher does not call its Python script.
+- **No redundant runtime layers**: `apps/projects/cast.mjs` and `assistants-*.mjs` invoke your already-installed CLI assistants from Node.js without an extra orchestration daemon or Python script. `vendor/agent-cast` retains only the upstream `LICENSE` and `NOTICE` for MIT attribution.
 - **Restrained dependencies and simple storage**: Packaging stages only a Node 24 runtime via `scripts/prepare.mjs` alongside lightweight repository modules—bilingual support and auto-updating add zero external npm or Rust dependencies. SQLite holds workspace records. Verified notes and attachments live in the local notes folder.
 
 ### 5. Local storage and explicit network access
@@ -510,7 +510,7 @@ GitHub Actions runs [.github/workflows/desktop-smoke.yml](.github/workflows/desk
 │   └── public/               #   frontend UI (including i18n.js & backend-en.js), and tests
 ├── src-tauri/                # Rust + Tauri 2 native desktop shell and bundle config
 ├── scripts/                  # Runtime/icon staging, assistant discovery, desktop check/smoke scripts
-├── vendor/agent-cast/        # Retained upstream source and MIT license; not used by runtime dispatch
+├── vendor/agent-cast/        # Retained MIT LICENSE and NOTICE attribution only; not used by runtime dispatch
 ├── docs/                     # Packaging (packaging.md), design history (design/) and README artwork (assets/)
 └── .github/workflows/        # CI test suite (test.yml), desktop smoke (desktop-smoke.yml), packaging (desktop.yml)
 ```
@@ -523,7 +523,7 @@ The comparison also discusses planned work. The [feature overview](#features-ove
 
 ## Acknowledgements and Licensing
 
-- Local assistant dispatch was adapted from [agent-cast](https://github.com/KKKKhazix/khazix-skills/tree/main/agent-cast) and now runs in Node.js. The upstream source remains in `vendor/agent-cast`, retaining its original [MIT License](vendor/agent-cast/LICENSE).
+- Local assistant dispatch was adapted from [agent-cast](https://github.com/KKKKhazix/khazix-skills/tree/main/agent-cast) and now runs in Node.js. Only its [MIT License](vendor/agent-cast/LICENSE) and [NOTICE](vendor/agent-cast/NOTICE) are retained; the original Python script is no longer bundled.
 - Desktop builds stage the corresponding Node.js runtime license at `src-tauri/runtime/NODE-LICENSE.txt`.
 
 ---

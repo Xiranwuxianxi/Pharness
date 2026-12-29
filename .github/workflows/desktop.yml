@@ -83,7 +83,7 @@ jobs:
           import assert from 'node:assert/strict'
           const runtime = 'src-tauri/runtime/' + (process.platform === 'win32' ? 'node.exe' : 'node')
           for (const path of ['apps/projects/public/index.html', 'apps/projects/public/app.js',
-              'apps/projects/public/style.css', 'vendor/agent-cast/cast.py', 'vendor/agent-cast/LICENSE']) {
+              'apps/projects/public/style.css', 'vendor/agent-cast/LICENSE', 'vendor/agent-cast/NOTICE']) {
             assert.ok(existsSync(path), 'Missing file: ' + path)
           }
           const nodeLicense = await fetch('https://raw.githubusercontent.com/nodejs/node/' + process.version + '/LICENSE')

@@ -18,7 +18,7 @@
 1. 将工作流纳入仓库默认分支后，打开 **Actions → Desktop packages → Run workflow**，选择待验证分支。不要在未审查的代码上运行。
 2. 四个任务独立安装工具，执行测试，生成应用图标与运行时，检查 SQLite、界面和第三方组件，随后调用 Tauri CLI 构建。某个平台失败时，其余任务继续。
 3. 在该次运行的 **Artifacts** 下载对应平台的压缩包。产物名格式为 `Pharness-<目标>-<运行编号>-<尝试次数>`（目标对应 `windows-x64`、`macos-arm64`、`macos-x64`、`linux-x64`），压缩包中含安装文件及 `SHA256SUMS`。Windows 使用 `Get-FileHash -Algorithm SHA256` 核对安装程序。macOS 使用 `shasum -a 256 -c SHA256SUMS`，Linux 使用 `sha256sum -c SHA256SUMS`。校验和用于核对传输完整性。
-4. 当前没有配置正式的代码签名证书和公证凭据。向用户正式分发前，需要完成 Windows 签名、macOS 嵌套可执行文件和应用的签名、公证及安装验证。保留 Node 的授权文本和 agent-cast 的 LICENSE。
+4. 当前没有配置正式的代码签名证书和公证凭据。向用户正式分发前，需要完成 Windows 签名、macOS 嵌套可执行文件和应用的签名、公证及安装验证。保留 Node 的授权文本和 agent-cast 的 LICENSE 与 NOTICE。
 
 ## 本机构建
 
@@ -35,7 +35,7 @@ npm exec --yes --package=@tauri-apps/cli@2.13.1 -- tauri build --ci --bundles ns
 ## 安装验收
 
 - 在没有开发环境、没有预装 Node 的干净系统上安装。确认应用可启动、离线打开本地项目、关闭后子进程退出。首次启动时允许项目列表为空。
-- 检查安装资源中的 `runtime/node`（Windows 为 `node.exe`）有执行权限，`apps/projects/` 下服务模块齐全，且 `vendor/agent-cast/` 内包含脚本、场景与授权文本。验证全新安装和从旧版升级都能运行。
+- 检查安装资源中的 `runtime/node`（Windows 为 `node.exe`）有执行权限，`apps/projects/` 下服务模块齐全，且 `vendor/agent-cast/` 仅包含 `LICENSE` 与 `NOTICE`（不再随包携带 `cast.py` 等未使用的上游文件）。验证全新安装和从旧版升级都能运行。
 - 使用包含中文和空格的两个同名目录。验证任务、对话、草稿互相隔离，重启后可恢复。模拟目录失联和权限拒绝，检查不会改写原项目。迁移前备份应用数据并测试还原。
 - 本地协作需要已经安装、登录的助手 CLI；助手调度由随包 Node 执行，不需要 Python 3（Linux 桌面操控另有 Python/AT-SPI 依赖）。桌面环境的 PATH 可能不同于交互式终端。缺少依赖时，应能继续管理本地数据。Linux 系统文件夹选择器依赖 Zenity，缺失时可粘贴绝对路径。
 - Linux 应在目标发行版实测 WebKitGTK、FUSE 与文件执行权限。GitHub 下载的压缩包可能丢失 AppImage 的执行权限，运行前检查并按需执行 `chmod +x 文件名.AppImage`。
