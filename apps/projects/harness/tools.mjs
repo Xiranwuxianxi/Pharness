@@ -49,7 +49,7 @@ const list=(items,minItems=1,maxItems=8)=>({type:'array',items,minItems,maxItems
 const str=(maxLength=1024)=>({type:'string',minLength:1,maxLength})
 const integer=(minimum,maximum)=>({type:'integer',minimum,maximum})
 
-export function createReadTools({root='',search=null,notes=null,limits={},authorized=()=>true,webAllowed=()=>true,approveWeb=null,onMaterial=()=>{},edits=null,openPage=null,onLinks=()=>{},evidenceVersion=null,shell=null,todo=null,memory=null,skills=null,mcp=null,compact=null,group=null}={}){
+export function createReadTools({root='',search=null,notes=null,limits={},authorized=()=>true,webAllowed=()=>true,approveWeb=null,onMaterial=()=>{},edits=null,openPage=null,onLinks=()=>{},evidenceVersion=null,shell=null,todo=null,memory=null,skills=null,mcp=null,compact=null,group=null,recall=null}={}){
  const defaults={maxOutput:12000,maxFileBytes:256*1024,maxFiles:500,maxEntries:10000,maxDepth:8,maxLineLength:1000,maxResults:100,timeoutMs:5000,webTimeoutMs:60000,shellTimeoutMs:120000,mcpTimeoutMs:60000}
  const ceiling={...defaults,maxOutput:12000,maxFileBytes:4*1024*1024,maxEntries:20000,timeoutMs:30000,webTimeoutMs:120000,shellTimeoutMs:600000,mcpTimeoutMs:600000}
  const cap=Object.fromEntries(Object.entries(defaults).map(([k,v])=>[k,Number.isSafeInteger(limits[k])&&limits[k]>=0?Math.min(limits[k],ceiling[k]):v]))
@@ -85,6 +85,9 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
  }
  if(todo){
   add('todo_write','Write the whole task list for the current request: one line per step, with its status. Send the complete list every time; the host keeps it and shows the progress. Mark an item in progress before you start it and completed only after you have done it and checked the result.',obj({items:{type:'array',maxItems:40,items:{type:'object',properties:{title:{type:'string',minLength:1,maxLength:200},status:{type:'string',enum:[...TODO_STATES]}},required:['title'],additionalProperties:false}}},['items']),{sideEffect:'plan'})
+ }
+ if(recall){
+  add('companion_recall','Search the host index of earlier runs, tasks and notes in this workspace. It returns short entries, not whole transcripts. Use it before answering questions about what happened before.',obj({query:str(200),limit:integer(1,50)}))
  }
  if(memory){
   add('memory_list','List the files in the shared memory folder (user notes and active tasks).',obj({}))
@@ -307,7 +310,13 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
    if(todo)await todo(items,{signal:ctx.signal})
    return output(true,'','Task list updated: '+todoProgressText(items)+'. Keep sending the whole list as you work, and mark an item completed only after you checked the result.')
   }
-  if(MEMORY_TOOLS.has(name)){
+  if(name==='companion_recall'){
+  if(!recall)fail('not_authorized')
+  const result=await recall({query:String(args.query??''),limit:Number(args.limit)||10},{signal:ctx.signal})
+  // 索引条目不是打开的页面，也不是读过的文件：不进来源。
+  return output(true,'',String(result?.text??''),[],false,false)
+ }
+ if(MEMORY_TOOLS.has(name)){
    if(!memory)fail('not_authorized')
    const op=name.slice(7)
    const result=await memory(op,op==='list'?{}:args,{signal:ctx.signal})

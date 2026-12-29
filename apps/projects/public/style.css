@@ -743,3 +743,17 @@ form.bot-memo{background:#fafbfd}
 .cn-btn.danger{color:#b42318}
 .cn-empty{padding:24px;text-align:center;color:#6b7280}
 .cn-note{display:block;padding:10px 18px;border-top:1px solid #e6e8f0;color:#6b7280;font-size:12px}
+
+/* 长期伙伴：入口与报告列表 */
+#companion-slot{display:inline-flex}
+.settings-gear{position:relative}
+.cmp-badge{position:absolute;top:2px;right:2px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:#434ac6;color:#fff;font-size:10px;line-height:16px;text-align:center;font-weight:600}
+.companion-dialog{width:min(520px,94vw)}
+.companion-dialog header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}
+.companion-dialog h2{font-size:15px;margin:0}
+.companion-dialog footer{display:flex;justify-content:flex-end;margin-top:14px}
+.cmp-list{display:grid;gap:10px}
+.cmp-list article{padding:10px 12px;border:1px solid #e3e6f0;border-radius:10px}
+.cmp-list h3{font-size:13px;margin:0 0 4px}
+.cmp-list p{margin:0 0 6px;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}
+.cmp-list small{color:#6b7280;font-size:11px}

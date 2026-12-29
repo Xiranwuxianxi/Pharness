@@ -2,6 +2,10 @@
 // Exact matches are checked before pattern rules.
 
 export const BACKEND_EN = {
+  'INSERT INTO chats(project,title,updated) VALUES(NULL,\'长期伙伴\',?)': "INSERT INTO chats(project,title,updated) VALUES(NULL,'Long-term companion',?)",
+  '索引条目需要标题和引用': 'An index entry needs a title and a reference.',
+  '报告需要标题': 'A report needs a title.',
+  '运行失败': 'Run failed',
   '模型专项须为 coding、research、writing、analysis 的数组': 'Model specialties must be an array containing coding, research, writing or analysis.',
   '未知的连接器': 'Unknown connector.',
   '不能把磁盘根目录设为默认项目目录': 'A drive root cannot be the default project folder.',

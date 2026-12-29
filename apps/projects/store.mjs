@@ -331,7 +331,15 @@ export function openStore(file,initial,options={}){
      kind TEXT NOT NULL,ref TEXT NOT NULL,name TEXT NOT NULL,avatar TEXT NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(grp,seat));
     CREATE TABLE IF NOT EXISTS group_messages(id INTEGER PRIMARY KEY AUTOINCREMENT,grp INTEGER NOT NULL REFERENCES group_chats ON DELETE CASCADE,
      speaker TEXT NOT NULL,name TEXT NOT NULL DEFAULT '',avatar TEXT NOT NULL DEFAULT '',body TEXT NOT NULL,created INTEGER NOT NULL);
-    CREATE INDEX IF NOT EXISTS group_messages_group ON group_messages(grp,id);`)
+    CREATE INDEX IF NOT EXISTS group_messages_group ON group_messages(grp,id);
+    -- v0.41 companion: persistent entry, host index and reports.
+    CREATE TABLE IF NOT EXISTS companion_state(id INTEGER PRIMARY KEY CHECK(id=1),chat INTEGER REFERENCES chats ON DELETE SET NULL,
+      created INTEGER NOT NULL,updated INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS companion_index(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL CHECK(kind IN ('run','task','note')),
+      ref TEXT NOT NULL,title TEXT NOT NULL,summary TEXT NOT NULL,at INTEGER NOT NULL,UNIQUE(kind,ref));
+    CREATE INDEX IF NOT EXISTS companion_index_at ON companion_index(at DESC);
+    CREATE TABLE IF NOT EXISTS companion_reports(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT NOT NULL,body TEXT NOT NULL,
+      ref TEXT NOT NULL DEFAULT '',at INTEGER NOT NULL,seen INTEGER NOT NULL DEFAULT 0);`)
    for(const [name,type] of [['shell_mode',"TEXT CHECK(shell_mode IS NULL OR shell_mode IN ('off','ask','auto'))"],
     ['browser_profile',"TEXT CHECK(browser_profile IS NULL OR browser_profile IN ('isolated','shared'))"],
     ['auto_compact','INTEGER'],['skills_on','INTEGER'],['memory_on','INTEGER']])
@@ -700,6 +708,11 @@ export function openStore(file,initial,options={}){
      for(const row of rows('mcp_servers'))insert('mcp_servers',{...row,env:''},'INSERT OR REPLACE')
      for(const row of rows('kb_items'))insert('kb_items',row)
      count('skipped','kb_vault',rows('kb_vault').length)
+     // 长期伙伴：入口是本机单例，非空库不覆盖；索引按引用合并；报告不带原编号，也不当作新提醒。
+     if(empty){for(const row of rows('companion_state'))insert('companion_state',{...row,chat:mapped(maps.chats,row.chat)},'INSERT OR REPLACE')}
+     else count('skipped','companion_state',rows('companion_state').length)
+     for(const row of rows('companion_index'))insert('companion_index',row,'INSERT OR IGNORE')
+     for(const row of rows('companion_reports')){const {id:_drop,...rest}=row;insert('companion_reports',{...rest,seen:1})}
      return result
    })
  }
@@ -1539,7 +1552,53 @@ export function openStore(file,initial,options={}){
      prefsSet({context_budget:budget,context_budget_unit:'tokens',context_max_messages:maxMessages})
      return {settings:{context:{budget,maxMessages}}}
    }
-   if(a.op==='newStandalone'){
+   if(a.op==='companionState'){
+    const chat=one('SELECT chat FROM companion_state WHERE id=1')?.chat??null
+    const alive=chat!=null&&!!one('SELECT id FROM chats WHERE id=?',chat)
+    return {chat:alive?chat:null,indexed:Number(one('SELECT count(*) AS n FROM companion_index')?.n??0),
+      unseen:Number(one('SELECT count(*) AS n FROM companion_reports WHERE seen=0')?.n??0)}
+  }
+  if(a.op==='companionOpen'){
+    // 入口是持久的：已有专用对话就直接回去，不新建、不抢占当前视图。
+    const cur=one('SELECT chat FROM companion_state WHERE id=1')?.chat??null
+    if(cur!=null&&one('SELECT id FROM chats WHERE id=?',cur))return {chat:cur,created:false}
+    const id=Number(run("INSERT INTO chats(project,title,updated) VALUES(NULL,'长期伙伴',?)",now).lastInsertRowid)
+    run('INSERT INTO companion_state(id,chat,created,updated) VALUES(1,?,?,?) ON CONFLICT(id) DO UPDATE SET chat=excluded.chat,updated=excluded.updated',id,now,now)
+    return {chat:id,created:true}
+  }
+  if(a.op==='companionIndexAdd'){
+    const kind=['run','task','note'].includes(a.kind)?a.kind:'note'
+    const ref=String(a.ref??'').slice(0,120),title=String(a.title??'').replace(/\s+/g,' ').trim().slice(0,200),summary=String(a.summary??'').trim().slice(0,600)
+    if(!ref||!title)throw Error('索引条目需要标题和引用')
+    run(`INSERT INTO companion_index(kind,ref,title,summary,at) VALUES(?,?,?,?,?)
+      ON CONFLICT(kind,ref) DO UPDATE SET title=excluded.title,summary=excluded.summary,at=excluded.at`,kind,ref,title,summary,now)
+    return {ok:true}
+  }
+  if(a.op==='companionIndex'){
+    const q=String(a.query??'').trim().slice(0,200),limit=Math.min(50,Math.max(1,Number(a.limit)||20))
+    const kind=['run','task','note'].includes(a.kind)?a.kind:null
+    const items=q
+      ?all('SELECT kind,ref,title,summary,at FROM companion_index WHERE (kind=? OR ? IS NULL) AND (title LIKE ? OR summary LIKE ?) ORDER BY at DESC LIMIT ?',kind,kind,'%'+q+'%','%'+q+'%',limit)
+      :all('SELECT kind,ref,title,summary,at FROM companion_index WHERE (kind=? OR ? IS NULL) ORDER BY at DESC LIMIT ?',kind,kind,limit)
+    return {items}
+  }
+  if(a.op==='companionReport'){
+    const title=String(a.title??'').replace(/\s+/g,' ').trim().slice(0,200),body=String(a.body??'').trim().slice(0,2000)
+    if(!title)throw Error('报告需要标题')
+    const id=Number(run('INSERT INTO companion_reports(title,body,ref,at,seen) VALUES(?,?,?,?,0)',title,body,String(a.ref??'').slice(0,120),now).lastInsertRowid)
+    return {id}
+  }
+  if(a.op==='companionReports'){
+    const rows=a.unseen?all('SELECT id,title,body,ref,at FROM companion_reports WHERE seen=0 ORDER BY id DESC LIMIT 50')
+      :all('SELECT id,title,body,ref,at,seen FROM companion_reports ORDER BY id DESC LIMIT 50')
+    return {reports:rows}
+  }
+  if(a.op==='companionSeen'){
+    if(a.id!=null)run('UPDATE companion_reports SET seen=1 WHERE id=?',Number(a.id))
+    else run('UPDATE companion_reports SET seen=1 WHERE seen=0')
+    return {ok:true}
+  }
+  if(a.op==='newStandalone'){
      const id=run("INSERT INTO chats(project,title,updated) VALUES(NULL,'新对话',?)",now).lastInsertRowid
      prefsSet({view:'standalone',standalone:id});return id
    }

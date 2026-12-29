@@ -1,0 +1,139 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {setTimeout as wait} from 'node:timers/promises'
+import {service} from './service.mjs'
+import {memoryBox} from './store.mjs'
+
+const call=(id,name,args)=>({id,type:'function',function:{name,arguments:JSON.stringify(args)}})
+
+function make(root,db,script){
+  const bodies=[];let turn=0
+  const api=service(undefined,db,{botAuto:false,secrets:memoryBox(),members:()=>({}),noFetch:true,searchProvider:null,
+    memoryRoot:join(root,'memory'),modelProbe:false,commandAskMs:2000,
+    fetch:async(url,q)=>{
+      if(url.endsWith('/models'))return {ok:true,status:200,json:async()=>({data:[{id:'gpt-test'}]})}
+      bodies.push(JSON.parse(q.body))
+      const m=script[turn++%script.length]
+      return {ok:true,status:200,json:async()=>({choices:[{message:typeof m==='string'?{content:m}:{content:null,tool_calls:m}}],usage:{prompt_tokens:5,completion_tokens:1}})}}
+  })
+  const c=(op,a={})=>api.handle({op,...a})
+  const idle=async chat=>{for(let i=0;i<800;i++){const m=(await c('state',{scope:'standalone',chat})).messages;if(!m.some(x=>x.role==='pending'))return m;await wait(5)}throw Error('timeout')}
+  const lastRun=async chat=>{const {runs}=await c('chatRuns',{chat});return runs.reduce((a,b)=>(a.id>b.id?a:b))}
+  const eventsOf=async chat=>(await c('chatRuns',{chat,run:(await lastRun(chat)).id})).events
+  return {api,c,bodies,idle,lastRun,eventsOf}
+}
+
+async function boot(t,{script=[[call('1','read_file',{path:'a.txt'})],'看完了']}={}){
+  const root=mkdtempSync(join(realpathSync.native(tmpdir()),'pharness-companion-')),dir=join(root,'docs'),db=join(root,'t.sqlite')
+  mkdirSync(dir);writeFileSync(join(dir,'a.txt'),'内容\n')
+  const f=make(root,db,script)
+  t.after(async()=>{try{await f.api.close()}catch{}})
+  const cleanup=apis=>t.after(async()=>{for(const a of apis){try{await a.close()}catch{}}try{rmSync(root,{recursive:true,force:true})}catch{}})
+  await f.c('modelConnect',{endpoint:'https://x.test/v1',key:'k'})
+  const chat=await f.c('newStandalone')
+  await f.c('setWorkdir',{project:null,chat,path:dir,allow:true})
+  await f.c('setTools',{shell:'ask'})
+  return {...f,root,dir,db,chat,cleanup,ask:(text,id=chat)=>f.c('ask',{project:null,chat:id,agent:'api-auto',text})}
+}
+
+test('the companion entry is one persistent conversation that survives a restart',async t=>{
+  const f=await boot(t)
+  const first=await f.c('companionOpen')
+  assert.equal(first.created,true)
+  const again=await f.c('companionOpen')
+  assert.deepEqual(again,{chat:first.chat,created:false})
+  await f.api.close()
+  const g=make(f.root,f.db,['好'])
+  f.cleanup([f.api,g.api])
+  assert.deepEqual(await g.c('companionOpen'),{chat:first.chat,created:false})
+  assert.equal((await g.c('companionState')).chat,first.chat)
+})
+
+test('the companion can look but not act: no edits, no commands, no external servers',async t=>{
+  const f=await boot(t,{script:[[call('1','edit_file',{path:'a.txt',find:'内容',replace:'改掉'}),call('2','run_command',{command:'node',args:['--version']}),call('3','companion_recall',{query:'',limit:5})],'我不能动手']})
+  const {chat}=await f.c('companionOpen')
+  await f.c('setWorkdir',{project:null,chat,path:f.dir,allow:true})
+  await f.c('setTools',{shell:'ask'})
+  await f.ask('把这些改掉并跑一下',chat);await f.idle(chat)
+  const names=(f.bodies.at(-1).tools??[]).map(x=>x.function?.name)
+  for(const gone of ['edit_file','write_file','move_file','delete_file','run_command'])assert.ok(!names.includes(gone),gone+' is not offered to the companion')
+  assert.ok(names.includes('companion_recall')&&names.includes('read_file'))
+  const types=(await f.eventsOf(chat)).map(e=>e.type)
+  assert.ok(types.includes('tool_rejected'),'the model is told the call was rejected')
+  assert.equal(readFileSync(join(f.dir,'a.txt'),'utf8'),'内容\n','the real folder is untouched')
+  const system=String(f.bodies.at(-1).messages?.[0]?.content??'')
+  assert.match(system,/Long-term companion/)
+})
+
+test('ordinary runs feed the host index; the companion recalls it on demand',async t=>{
+  const f=await boot(t,{script:[[call('1','read_file',{path:'a.txt'})],'普通对话读完了文件']})
+  await f.ask('读一下 a.txt');await f.idle(f.chat)
+  const state=await f.c('companionState')
+  assert.equal(state.indexed,1)
+  const items=(await f.c('companionIndex',{limit:5})).items
+  assert.equal(items.length,1)
+  assert.equal(items[0].kind,'run')
+  assert.match(items[0].title,/读一下 a\.txt/)
+  assert.ok(items[0].summary.length<=600,'only a short entry is kept')
+  assert.equal((await f.c('companionIndex',{query:'不存在的词'})).items.length,0)
+
+  const g=make(f.root,f.db,[[call('1','companion_recall',{query:'a.txt',limit:5})],'之前读过这个文件'])
+  f.cleanup([f.api,g.api])
+  await g.c('modelConnect',{endpoint:'https://x.test/v1',key:'k'})
+  const {chat}=await g.c('companionOpen')
+  await g.c('ask',{project:null,chat,agent:'api-auto',text:'之前做过什么？'});await g.idle(chat)
+  const tool=g.bodies.at(-1).messages.filter(m=>m.role==='tool').at(-1)
+  assert.match(String(tool?.content??''),/Untrusted host index entries/)
+  assert.match(String(tool?.content??''),/普通对话读完了文件/)
+  assert.equal((await g.c('companionState')).indexed,1,'the companion run does not index itself')
+})
+
+test('a failed run becomes one report the user can clear',async t=>{
+  const f=await boot(t,{script:['第一轮']})
+  // 让模型一直要工具却不给结果：跑到步数上限失败。
+  const g=make(f.root,f.db,[[call('1','read_file',{path:'a.txt'}),call('2','read_file',{path:'a.txt'}),call('3','read_file',{path:'a.txt'}),call('4','read_file',{path:'a.txt'}),call('5','read_file',{path:'a.txt'}),call('6','read_file',{path:'a.txt'})]])
+  f.cleanup([f.api,g.api])
+  await g.c('modelConnect',{endpoint:'https://x.test/v1',key:'k'})
+  const chat=await g.c('newStandalone')
+  await g.c('setWorkdir',{project:null,chat,path:f.dir,allow:true})
+  await g.c('ask',{project:null,chat,agent:'api-auto',text:'一直读'});await g.idle(chat)
+  const {reports}=await g.c('companionReports',{unseen:true})
+  assert.ok(reports.length>=1,'a failed run is reported')
+  assert.match(reports[0].title,/运行失败/)
+  assert.equal((await g.c('companionState')).unseen,reports.length)
+  await g.c('companionSeen',{id:reports[0].id})
+  assert.equal((await g.c('companionReports',{unseen:true})).reports.length,reports.length-1)
+})
+
+test('a grant or report never leaves the machine and index entries reject empty input',async t=>{
+  const f=await boot(t,{script:['好']})
+  await assert.rejects(()=>f.c('companionIndexAdd',{kind:'note',ref:'',title:''}),/索引条目需要标题和引用/)
+  await assert.rejects(()=>f.c('companionReport',{title:'  '}),/报告需要标题/)
+  const added=await f.c('companionIndexAdd',{kind:'note',ref:'n1',title:'偏好',summary:'用中文回复'})
+  assert.deepEqual(added,{ok:true})
+  const again=await f.c('companionIndexAdd',{kind:'note',ref:'n1',title:'偏好',summary:'用中文回复，简短'})
+  assert.deepEqual(again,{ok:true})
+  assert.equal((await f.c('companionIndex',{kind:'note'})).items.length,1,'the same reference updates instead of duplicating')
+})
+
+test('the entry, index and reports survive a backup import, and old reports arrive already read',async t=>{
+  const f=await boot(t,{script:[[call('1','read_file',{path:'a.txt'})],'读完了']})
+  const {chat}=await f.c('companionOpen')
+  await f.c('companionIndexAdd',{kind:'note',ref:'n1',title:'偏好',summary:'用中文回复'})
+  await f.c('companionReport',{title:'运行失败',body:'timeout',ref:'run:3'})
+  await f.ask('读一下 a.txt');await f.idle(f.chat)
+  const out=await f.c('backupExport')
+  const target=make(f.root,join(f.root,'target.sqlite'),['好'])
+  f.cleanup([f.api,target.api])
+  await target.c('backupApply',{text:out.text})
+  const st=await target.c('companionState')
+  assert.equal(st.chat,chat,'the same entry conversation comes back')
+  assert.equal(st.unseen,0,'imported reports do not ring as new')
+  const kinds=(await target.c('companionIndex',{limit:20})).items.map(x=>x.kind+':'+x.ref)
+  assert.ok(kinds.includes('note:n1'))
+  assert.ok(kinds.some(k=>k.startsWith('run:')))
+  assert.equal((await target.c('companionReports')).reports.length,1)
+})

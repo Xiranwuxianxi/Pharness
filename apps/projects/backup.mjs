@@ -9,6 +9,8 @@ export const BACKUP_TABLES = Object.freeze([
   'desktop_audit', 'desktop_profile', 'chat_summaries', 'bot_config', 'bot_schedules',
   'bot_channels', 'bot_runs', 'model_connections', 'model_entries', 'kb_items', 'kb_vault',
   'bot_items', 'bot_events', 'mcp_servers',
+  // 长期伙伴：入口、索引、报告。放在末尾，导入时对话映射已经建好。
+  'companion_state', 'companion_index', 'companion_reports',
 ])
 export const BACKUP_FILE_ROOTS = Object.freeze(['notes', 'memory'])
 
@@ -232,6 +234,8 @@ export function remapBackup(backup, maps = {}) {
   rewrite('bot_runs', 'channel', channels, 'setNull')
   rewrite('tasks', 'chat', chats, 'setNull')
   rewrite('desktop_audit', 'chat', chats, 'setNull')
+  // 伙伴入口指向的对话在目标库里可能不存在：置空后由本机重新建立，不阻断导入。
+  rewrite('companion_state', 'chat', chats, 'setNull')
   // v0.18 工作项与事件：bot 必须映射；项目/任务按现有先例；父项、运行、通道可因已删除而置空。
   rewrite('bot_items', 'bot', chats)
   rewrite('bot_items', 'project', projects, 'nullable')

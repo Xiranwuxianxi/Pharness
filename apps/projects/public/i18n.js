@@ -8,6 +8,12 @@ export const LANGS = [
 export const DICT = {
   en: {
     'conn.title': 'Connectors',
+    'companion.title': 'Long-term companion',
+    'companion.reports': 'Companion reports',
+    'companion.markRead': 'Mark all as read',
+    'companion.none': 'Nothing needs reporting right now.',
+    'companion.close': 'Close',
+    'companion.readonly': 'Read-only advisor: it can look and recall, but cannot change files, run commands or call other services.',
     'conn.search': 'Search connectors',
     'conn.note': 'Installing only writes a local configuration. Enabling it starts a program that is already on this computer; Pharness never downloads or installs packages on its own.',
     'conn.close': 'Close',
@@ -1709,6 +1715,12 @@ export const DICT = {
 
   zh: {
     'conn.title': '连接器',
+    'companion.title': '长期伙伴',
+    'companion.reports': '伙伴报告',
+    'companion.markRead': '全部标为已读',
+    'companion.none': '现在没有需要报告的变化。',
+    'companion.close': '关闭',
+    'companion.readonly': '只读顾问：可以查看和回忆，不能改文件、跑命令或调用其他服务。',
     'conn.search': '搜索连接器',
     'conn.note': '安装只写本机配置；启用后才会启动本机已有的程序，Pharness 不会自己下载或安装任何包。',
     'conn.close': '关闭',

@@ -194,6 +194,7 @@ async function refresh(p=state.current?.id,keep=false,chat){
  if(!activeKb)render(keep)
  // 全量渲染后把上次消息快照交给 #log：后续轮询据此判定是否仅追加。
  syncRenderWindow()
+ loadCompanion()
  renderedMessages(state.messages,typeof document!=='undefined'?document:null,
   (state.messages||[]).length<=CHAT_RENDER_LIMIT?0:renderFrom())
  renderGlobalBars()
@@ -4385,6 +4386,33 @@ export function settingsButtonHtml(){
  return '<button type="button" data-go="settings" class="settings-gear" aria-haspopup="dialog" title="'+label+'" aria-label="'+label+'">'+icon('gear')+'</button>'
 }
 // 连接器入口：侧栏底部一个图标按钮，点开才展开面板，平时不占地方。
+// ===== 长期伙伴：侧栏一个图标入口，打开专用只读对话；有未读报告时才亮一个小数字 =====
+const companionUi={info:{chat:null,unseen:0,indexed:0}}
+export function companionReportsHtml(reports=[]){
+ const items=reports.length?reports.map(r=>'<article><h3>'+escape(r.title)+'</h3><p>'+escape(r.body)+'</p><small>'+escape(fmt(r.at))+'</small></article>').join('')
+  :'<p class="cn-empty">'+escape(t('companion.none'))+'</p>'
+ return '<div class="cmp-list">'+items+'</div><small class="cn-note">'+escape(t('companion.readonly'))+'</small>'
+}
+export function companionButtonHtml(info=companionUi.info){
+ const label=escape(t('companion.title')),n=Number(info?.unseen||0)
+ return '<button type="button" data-go="companion" class="settings-gear" aria-haspopup="dialog" title="'+label+'" aria-label="'+label+'">'+icon('chat')+
+  (n?'<span class="cmp-badge">'+n+'</span>':'')+'</button>'
+}
+async function loadCompanion(){
+ try{companionUi.info=await rpc({op:'companionState'})}catch{companionUi.info={chat:null,unseen:0,indexed:0}}
+ const slot=typeof document!=='undefined'?$('companion-slot'):null
+ if(slot)slot.innerHTML=companionButtonHtml()
+}
+async function openCompanionReports(){
+ const {reports}=await rpc({op:'companionReports',unseen:true})
+ let d=$('companion-dialog')
+ if(!d){d=document.createElement('dialog');d.id='companion-dialog';d.className='companion-dialog';document.body.appendChild(d)}
+ d.innerHTML='<header><h2>'+escape(t('companion.reports'))+'</h2><button type="button" id="cmp-close" title="'+escape(t('companion.close'))+'" aria-label="'+escape(t('companion.close'))+'">'+icon('close')+'</button></header>'+
+  companionReportsHtml(reports)+'<footer><button type="button" id="cmp-read">'+escape(t('companion.markRead'))+'</button></footer>'
+ d.showModal()
+ $('cmp-close').onclick=()=>d.close()
+ $('cmp-read').onclick=async()=>{try{await rpc({op:'companionSeen'})}catch(e){tell(String(e?.message??e))}d.close();await loadCompanion()}
+}
 function connectorsButtonHtml(){
  const label=escape(t('conn.title'))
  return '<button type="button" data-go="connectors" class="settings-gear" aria-haspopup="dialog" title="'+label+'" aria-label="'+label+'">'+icon('team')+'</button>'
@@ -4422,7 +4450,7 @@ export function sidebarHtml(st=state,sec=section,md=mode,bots=botUi.bots){
 }
 // 整个侧栏：导航与列表 + 左下角设置齿轮与本地工作区标识（知识库视图也保留齿轮）。
 function asideHtml(){
- return sidebarHtml()+'<div class="bottom">'+connectorsButtonHtml()+settingsButtonHtml()+'</div>'
+ return sidebarHtml()+'<div class="bottom"><span id="companion-slot">'+companionButtonHtml()+'</span>'+connectorsButtonHtml()+settingsButtonHtml()+'</div>'
 }
 function render(keepSearch=false){
  closeMsgMenu()
@@ -5116,6 +5144,15 @@ async function perform(action,id){
    await switchScope('standalone',undefined,'conversations');break
  case 'projects':await switchScope('project',state.current?.id,'projects');break
  case 'connectors':await openConnectors();break
+  case 'companion':{
+   // 入口是持久的：打开已有的专用对话，没有才新建；只有真有未读报告时才弹报告。
+   try{
+    const {chat}=await rpc({op:'companionOpen'})
+    await botUi.openChat(chat)
+    await loadCompanion()
+    if(companionUi.info.unseen)await openCompanionReports()
+   }catch(e){tell(String(e?.message??e))}
+   break}
  case 'settings':openSettings();break
  case 'agents':openSettings('models');break
  case 'pickAgent':selected=String(id);try{localStorage.setItem('assistant',selected)}catch{}refreshPicker();$('draft')?.focus();break
