@@ -311,6 +311,9 @@ export async function probeVoiceServer({
     if (data.ok === false || data.healthy === false || UNHEALTHY_STATUSES.has(statusText)) {
       return probeFailure('unhealthy', resStatus, version, features)
     }
+    if (data.ready === false) {
+      return probeFailure('not_ready', resStatus, version, features)
+    }
 
     return {available: true, status: resStatus, version, features, reason: 'ok'}
   } catch (err) {

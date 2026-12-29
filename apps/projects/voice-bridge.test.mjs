@@ -127,6 +127,28 @@ test('probeVoiceServer treats explicit unhealthy payload as unavailable', async 
   })
 })
 
+test('probeVoiceServer treats explicit ready:false payload as unavailable (not_ready)', async t => {
+  let payload = {ok: true, status: 'ok', ready: false, version: '1.0.0', features: ['asr']}
+  const {baseUrl} = await startMockServer(t, (_req, res) => {
+    res.writeHead(200, {'Content-Type': 'application/json'})
+    res.end(JSON.stringify(payload))
+  })
+  assert.deepEqual(await probeVoiceServer({baseUrl, timeoutMs: 1000}), {
+    available: false,
+    status: 200,
+    version: '1.0.0',
+    features: ['asr'],
+    reason: 'not_ready',
+  })
+  // Only an explicit boolean false counts; true, missing, or non-boolean values stay available.
+  for (const ready of [true, undefined, 0, 'false', null]) {
+    payload = {ok: true, ready, version: '1.0.0'}
+    const result = await probeVoiceServer({baseUrl, timeoutMs: 1000})
+    assert.equal(result.available, true, `ready=${String(ready)} should stay available`)
+    assert.equal(result.reason, 'ok')
+  }
+})
+
 test('probeVoiceServer handles 404, 500, and invalid JSON cleanly without throwing', async t => {
   let mode = '404'
   const {baseUrl} = await startMockServer(t, (_req, res) => {
