@@ -25,7 +25,7 @@ const SHAPES={
  command_request:{program:text(60),level:text(10)},
  command_decision:{decision:text(20)},
  command_started:{program:text(60),verify:flag,copy:flag,hash:text(64)},
- command_finished:{program:text(60),ok:flag,code:text(40),ms:count,timedOut:flag,verify:flag,copy:flag,hash:text(64)},
+ command_finished:{program:text(60),ok:flag,code:text(40),ms:count,timedOut:flag,canceled:flag,verify:flag,copy:flag,hash:text(64)},
  todo_updated:{total:count,done:count,active:count},
  edits_ready:{files:count},
  executor_started:{executor:text(120)},

@@ -155,36 +155,64 @@ export function runCommand(argv,{cwd,timeoutMs=SHELL_LIMITS.timeoutMs,signal,env
  const limit=Math.min(SHELL_LIMITS.maxTimeoutMs,Math.max(SHELL_LIMITS.minTimeoutMs,Number.isFinite(timeoutMs)?Math.round(timeoutMs):SHELL_LIMITS.timeoutMs))
  const started=Date.now()
  return new Promise((resolve,reject)=>{
-  let child,timer,killTimer,done=false
-  const finish=fn=>{if(done)return;done=true;clearTimeout(timer);clearTimeout(killTimer);signal?.removeEventListener('abort',onAbort);fn()}
-  const hardKill=()=>{
-   if(platform==='win32'){try{spawn('taskkill',['/pid',String(child.pid),'/t','/f'],{windowsHide:true,stdio:'ignore'})}catch{}}
-   try{child.kill('SIGKILL')}catch{}
-  }
-  const onAbort=()=>{try{child.kill('SIGTERM')}catch{};killTimer=setTimeout(hardKill,2000);killTimer.unref?.()}
-  try{child=spawnArgv(argv,{cwd,env,platform,spawn})}catch(e){return finish(()=>reject(Object.assign(Error('spawn_failed'),{code:'spawn_failed',cause:e})))}
+  let child,timer,killTimer,done=false,aborted=false,treeKilled=false
   let stdout='',stderr='',timedOut=false
+  const finish=fn=>{if(done)return;done=true;clearTimeout(timer);clearTimeout(killTimer);signal?.removeEventListener('abort',onAbort);fn()}
+  const snapshot=(code,signalled)=>{
+   const out=clipOutput(stdout,maxOutput),err=clipOutput(stderr,Math.floor(maxOutput/2))
+   return {code:code??null,signal:signalled??null,timedOut,canceled:aborted&&!timedOut,stdout:out.text,stderr:err.text,ms:Date.now()-started,truncated:out.truncated||err.truncated}
+  }
+  // 取消或超时要终止整棵进程树：Windows 上 child 往往只是 comspec，真正的进程是它的子进程。
+  const killTree=()=>{
+   if(treeKilled||!child?.pid)return Promise.resolve()
+   treeKilled=true
+   if(platform!=='win32'){try{child.kill('SIGKILL')}catch{};return Promise.resolve()}
+   // 先让 taskkill 枚举并终止整棵树，等它结束再兜底杀直接子进程；顺序反了，父 cmd 先死，子树就漏掉了。
+   // 用绝对路径：按名字找会先搜当前目录，可能被执行到别的程序。
+   const taskkill=(process.env.SystemRoot||'C:\\Windows')+'\\System32\\taskkill.exe'
+   return new Promise(res=>{
+    let k
+    try{k=spawn(taskkill,['/pid',String(child.pid),'/t','/f'],{windowsHide:true,stdio:'ignore'})}catch{res();return}
+    k.on('error',()=>res());k.on('close',()=>res())
+    const guard=setTimeout(res,5000);guard.unref?.()
+   }).then(()=>{try{child.kill('SIGKILL')}catch{}})
+  }
+  const onAbort=()=>{
+   if(aborted)return
+   aborted=true
+   // 已经取消过就不再被后来的超时改写原因。
+   clearTimeout(timer)
+   // 不等 close：孤儿进程可能还占着 stdio 管道，close 会一直不来。树终止后如实结束。
+   const settle=()=>{
+    try{child?.stdout?.removeAllListeners('data');child?.stdout?.destroy();child?.stderr?.removeAllListeners('data');child?.stderr?.destroy()}catch{}
+    finish(()=>resolve(snapshot(null,'SIGKILL')))
+   }
+   if(platform==='win32'){killTree().then(settle);return}
+   try{child.kill('SIGTERM')}catch{}
+   killTimer=setTimeout(()=>{killTree().then(settle)},2000);killTimer.unref?.()
+  }
+  // 启动前就已经取消：不启动子进程，直接如实报告取消。
+  if(signal?.aborted)return finish(()=>resolve({code:null,signal:null,timedOut:false,canceled:true,stdout:'',stderr:'',ms:0,truncated:false}))
+  try{child=spawnArgv(argv,{cwd,env,platform,spawn})}catch(e){return finish(()=>reject(Object.assign(Error('spawn_failed'),{code:'spawn_failed',cause:e})))}
   const take=(which,chunk)=>{const text=String(chunk);if(which==='out'){if(stdout.length<maxOutput*4)stdout+=text}else if(stderr.length<maxOutput*4)stderr+=text}
   child.stdout?.setEncoding('utf8');child.stderr?.setEncoding('utf8')
   child.stdout?.on('data',c=>take('out',c));child.stderr?.on('data',c=>take('err',c))
   child.on('error',e=>finish(()=>reject(Object.assign(Error('spawn_failed'),{code:'spawn_failed',cause:e}))))
-  child.on('close',(code,signalled)=>finish(()=>{
-   const out=clipOutput(stdout,maxOutput),err=clipOutput(stderr,Math.floor(maxOutput/2))
-   resolve({code:code??null,signal:signalled??null,timedOut,stdout:out.text,stderr:err.text,ms:Date.now()-started,truncated:out.truncated||err.truncated})
-  }))
-  timer=setTimeout(()=>{timedOut=true;onAbort()},limit)
+  child.on('close',(code,signalled)=>{
+   // 直接子进程退出不代表整棵树退出：取消或超时后把残留进程也清掉（即使已经结算过）。
+   if(aborted)killTree()
+   finish(()=>resolve(snapshot(code,signalled)))
+  })
+  timer=setTimeout(()=>{if(aborted)return;timedOut=true;onAbort()},limit)
   timer.unref?.()
-  if(signal){
-   if(signal.aborted){onAbort()}
-   else signal.addEventListener('abort',onAbort,{once:true})
-  }
+  if(signal)signal.addEventListener('abort',onAbort,{once:true})
  })
 }
 
 /** 把运行结果整理成给模型看的文本（未经信任标记，由调用方加）。 */
 export function formatResult(argv,result){
  const head='$ '+argv.join(' ')+'\n'
- const status=result.timedOut?'timed out':result.signal?'killed by '+result.signal:'exit code '+String(result.code)
+ const status=result.canceled?'canceled':result.timedOut?'timed out':result.signal?'killed by '+result.signal:'exit code '+String(result.code)
  const body=[result.stdout&&'--- stdout ---\n'+result.stdout,result.stderr&&'--- stderr ---\n'+result.stderr].filter(Boolean).join('\n')
  return head+'['+status+', '+Math.round(result.ms/100)/10+'s'+(result.truncated?', output shortened':'')+']\n'+(body||'(no output)')
 }

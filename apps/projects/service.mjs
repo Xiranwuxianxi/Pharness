@@ -789,9 +789,9 @@ export function service(initial,file=storagePath(),options={}){
        emit('command_finished',{program:verdict.program,ok:false,code:'spawn_failed',ms:0,timedOut:false,verify,copy,hash})
        return {ok:false,code:e?.code==='no_cwd'?'not_authorized':'command_failed',text:'The program could not be started in the selected folder.'+note}
       }
-      const ok=result.code===0&&!result.timedOut
-      emit('command_finished',{program:verdict.program,ok,code:result.code==null?'signal':String(result.code),ms:Math.round(result.ms),timedOut:!!result.timedOut,verify,copy,hash})
-      return {ok,code:result.timedOut?'command_timeout':ok?'':'command_failed',text:formatResult(argv,result)+note,truncated:result.truncated}
+      const ok=result.code===0&&!result.timedOut&&!result.canceled
+      emit('command_finished',{program:verdict.program,ok,code:result.canceled?'canceled':result.code==null?'signal':String(result.code),ms:Math.round(result.ms),timedOut:!!result.timedOut,canceled:!!result.canceled,verify,copy,hash})
+      return {ok,code:result.canceled?'canceled':result.timedOut?'command_timeout':ok?'':'command_failed',text:formatResult(argv,result)+note,truncated:result.truncated}
      }finally{
       if(cleanup)await copies.remove(cleanup).catch(()=>{})
      }

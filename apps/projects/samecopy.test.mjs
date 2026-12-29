@@ -188,6 +188,9 @@ test('cancelling a running command cleans the copy and never reports a pass',asy
  assert.equal(finished.copy,true)
  assert.equal(finished.ok,false)
  assert.notEqual(finished.hash,'')
+ // 取消要如实记成取消，不能只留一个退出码。
+ assert.equal(finished.canceled,true)
+ assert.equal(finished.code,'canceled')
  // 原文件夹没动，改动仍然待用户确认；临时副本已经删掉。
  assert.equal(readFileSync(join(f.dir,'value.txt'),'utf8'),'1\n')
  const list=(await f.runs()).runs
