@@ -1642,7 +1642,6 @@ const ALLOW = new Map([
   ['立即停止全部桌面操控。停止后只能由用户在 Pharness 中恢复。', 'desktop-mcp.mjs: MCP tool description'],
 
   // gateway.mjs: internal LLM prompt & routing prefix (prefix also localized by localizeRouteReason)
-  ['仅回答文本。不要声称已执行任何未执行的操作。', 'gateway.mjs: internal LLM system prompt suffix'],
   ['提示词优化：深入分析这段提示词的目标、要求与缺口，权衡歧义并做最小改写，需要推理。', 'gateway.mjs: internal fixed routing probe text'],
   ['提示词优化；', 'gateway.mjs: route reason prefix translated by localizeRouteReason'],
 
@@ -1690,11 +1689,9 @@ const ALLOW = new Map([
   ['简短友好地回应，一两句即可。', 'router.mjs: internal LLM level system prompt'],
   ['直接给出准确答案，简洁明了。', 'router.mjs: internal LLM level system prompt'],
   ['条理清晰，必要时分点，控制篇幅。', 'router.mjs: internal LLM level system prompt'],
-  ['先理清思路再作答；涉及代码时给出可运行片段并简要说明。', 'router.mjs: internal LLM level system prompt'],
-  ['先分析需求与约束，分步推理；给出完整健壮的方案或代码，注明边界情况、风险与测试要点。', 'router.mjs: internal LLM level system prompt'],
-  ['你是问答助手，仅输出文本回答，不调用任何工具或函数；回应语言跟随用户。', 'router.mjs: internal LLM system prompt'],
-  ['请先逐步推理，再给出结论。', 'router.mjs: internal LLM system prompt'],
-  ['不要输出工具调用格式。', 'router.mjs: internal LLM system prompt'],
+  ['核对关键约束后给出结论和必要依据；涉及代码时说明适用条件与验证结果。', 'router.mjs: internal LLM level system prompt'],
+  ['围绕需求与约束完成任务；交付可验证的结果，说明关键取舍、边界与尚未验证的部分。不要用冗长思考过程代替交付。', 'router.mjs: internal LLM level system prompt'],
+  ['你是协助用户完成任务的个人助手。回应语言跟随用户。', 'router.mjs: internal LLM system prompt'],
   ['不确定处请明确说明，勿编造。', 'router.mjs: internal LLM system prompt'],
   ['代码用 Markdown 代码块并标注语言。', 'router.mjs: internal LLM system prompt'],
   ['质量优先(≥', 'router.mjs: route reason fragment translated by localizeRouteReason'],

@@ -37,7 +37,7 @@ async function app(t,script,{pages={},...options}={}){
 }
 test('it searches, opens a result, follows a link and cites the pages, without asking and without a switch',async t=>{
  const f=await app(t,[[call('1','web_search',{query:'新闻'})],[call('2','open_page',{url:'https://news.com/one'})],[call('3','open_page',{url:'https://news.com/two'})],'查到了']);await f.ask();await f.idle()
- assert.deepEqual([f.queries,f.opened],[['新闻'],['https://news.com/one','https://news.com/two']]);assert.match(f.bodies[0].messages[0].content,/Today is \d{4}-\d\d-\d\d\. You do have internet access/);assert.match(f.tools(2).at(-1),/下一页 -> https:\/\/news\.com\/two/)
+ assert.deepEqual([f.queries,f.opened],[['新闻'],['https://news.com/one','https://news.com/two']]);assert.match(f.bodies[0].messages[0].content,/Today is \d{4}-\d\d-\d\d\./);assert.match(f.bodies[0].messages[0].content,/public-web tools/);assert.doesNotMatch(f.bodies[0].messages[0].content,/不调用任何工具|不要输出工具调用/);assert.match(f.tools(2).at(-1),/下一页 -> https:\/\/news\.com\/two/)
  const {runs}=await f.c('chatRuns',{chat:f.chat});assert.deepEqual(runs[0].sources,['https://news.com/one','https://news.com/two']);assert.equal((await f.events()).some(e=>e.type==='egress_request'),false)
 })
 test('long pages are read in parts from one visit',async t=>{

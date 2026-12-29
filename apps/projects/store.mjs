@@ -13,6 +13,7 @@ import {crewColumn,importCrew} from './crew.mjs'
 import {eventJson} from './harness/events.mjs'
 import {toggleTodo} from './harness/todo.mjs'
 import {normalizeRoster,normalizeGroupText,normalizeModerator,normalizeBody} from './group.mjs'
+import {normalizeSpecialties} from './prompts.mjs'
 
 const dispatchStates=new Set(['planned','approved','dispatched','collecting','verified','needs_you','done','canceled'])
 function canonicalDispatch(value){
@@ -1837,12 +1838,19 @@ export function modelCatalog(db,statements=createStatementCache(db)){
  // 旧库补列：pick_all=0 表示用户只导入了所选模型，刷新时不再自动加回其他模型。
  if(!all('PRAGMA table_info(model_connections)').some(r=>r.name==='pick_all'))
   db.exec('ALTER TABLE model_connections ADD COLUMN pick_all INTEGER NOT NULL DEFAULT 1')
+ if(!all('PRAGMA table_info(model_entries)').some(r=>r.name==='specialties'))
+  db.exec("ALTER TABLE model_entries ADD COLUMN specialties TEXT NOT NULL DEFAULT '[]'")
  function transact(fn){
    if(db.isTransaction)return fn()
    db.exec('BEGIN IMMEDIATE')
    try{const result=fn();db.exec('COMMIT');return result}catch(e){db.exec('ROLLBACK');throw e}
  }
- const flags=m=>[unit(m.quality,'质量'),unit(m.cost,'成本'),+!!m.reasoning,+!!m.vision,+!!m.tools]
+ const flags=m=>[unit(m.quality,'质量'),unit(m.cost,'成本'),+!!m.reasoning,+!!m.vision,+!!m.tools,JSON.stringify(normalizeSpecialties(m.specialties,{strict:true}))]
+ const modelView=m=>{
+   if(!m)return m
+   let specialties=[];try{specialties=JSON.parse(m.specialties??'[]')}catch{}
+   return {...m,specialties:normalizeSpecialties(specialties)}
+ }
  function connection(id){
    const c=one('SELECT * FROM model_connections WHERE id=?',Number(id)||0)
    if(!c)throw Error('模型连接不存在')
@@ -1851,7 +1859,7 @@ export function modelCatalog(db,statements=createStatementCache(db)){
  function model(id){
    const m=one('SELECT * FROM model_entries WHERE id=?',Number(id)||0)
    if(!m)throw Error('模型不存在')
-   return m
+   return modelView(m)
  }
  // 请求发起时的连接快照：写入前比对。等待期间连接被删除、被恢复或被改过都算过时，
  // 迟到的结果一律作废，不能写库、更不能把已删除的连接重建出来。
@@ -1869,7 +1877,7 @@ export function modelCatalog(db,statements=createStatementCache(db)){
      COALESCE(r.retry_at,0) AS retired_retry_at,COALESCE(r.dismissed,0) AS retired_dismissed,COALESCE(r.ready_at,0) AS retired_ready_at
      FROM model_connections c LEFT JOIN model_retired r ON r.connection=c.id ORDER BY c.id`),
    byBase:base=>one('SELECT * FROM model_connections WHERE base=?',base),
-   models:()=>all(`SELECT e.*,c.label,c.base,c.status FROM model_entries e JOIN model_connections c ON c.id=e.connection ORDER BY c.id,e.name,e.id`),
+   models:()=>all(`SELECT e.*,c.label,c.base,c.status FROM model_entries e JOIN model_connections c ON c.id=e.connection ORDER BY c.id,e.name,e.id`).map(modelView),
    // 同类模型均衡轮换用的使用记录：只保存次数与最近使用时间，不上传、不导出。
    usage:()=>all('SELECT id,uses,last FROM model_usage ORDER BY id'),
    recordUse(id){
@@ -1894,10 +1902,10 @@ export function modelCatalog(db,statements=createStatementCache(db)){
          const next=seen.get(row.name)
          seen.delete(row.name)
          if(!next){if(row.source==='discovered'){run('DELETE FROM model_entries WHERE id=?',row.id);removed++}continue}
-         if(row.source==='discovered'&&!row.edited){run('UPDATE model_entries SET quality=?,cost=?,reasoning=?,vision=?,tools=?,updated=? WHERE id=?',...flags(next),now,row.id);updated++}
+         if(row.source==='discovered'&&!row.edited){run('UPDATE model_entries SET quality=?,cost=?,reasoning=?,vision=?,tools=?,specialties=?,updated=? WHERE id=?',...flags(next),now,row.id);updated++}
        }
        for(const m of seen.values()){
-         run("INSERT INTO model_entries(connection,name,quality,cost,reasoning,vision,tools,source,created,updated) VALUES(?,?,?,?,?,?,?,'discovered',?,?)",id,m.id,...flags(m),now,now)
+         run("INSERT INTO model_entries(connection,name,quality,cost,reasoning,vision,tools,specialties,source,created,updated) VALUES(?,?,?,?,?,?,?,?,'discovered',?,?)",id,m.id,...flags(m),now,now)
          added++
        }
        return {id:Number(id),added,removed,updated}
@@ -1944,7 +1952,7 @@ export function modelCatalog(db,statements=createStatementCache(db)){
        const name=modelName(m.name)
        if(one('SELECT 1 FROM model_entries WHERE connection=? AND name=?',conn,name))throw Error('该连接已有同名模型')
        const now=Date.now()
-       return Number(run("INSERT INTO model_entries(connection,name,quality,cost,reasoning,vision,tools,source,edited,created,updated) VALUES(?,?,?,?,?,?,?,'manual',1,?,?)",conn,name,...flags(m),now,now).lastInsertRowid)
+       return Number(run("INSERT INTO model_entries(connection,name,quality,cost,reasoning,vision,tools,specialties,source,edited,created,updated) VALUES(?,?,?,?,?,?,?,?,'manual',1,?,?)",conn,name,...flags(m),now,now).lastInsertRowid)
      })
    },
    update(id,patch){
@@ -1952,8 +1960,8 @@ export function modelCatalog(db,statements=createStatementCache(db)){
        const m=model(id),now=Date.now()
        patch=Object.fromEntries(Object.entries(patch).filter(([,v])=>v!==undefined))
        if(patch.enabled!==undefined)run('UPDATE model_entries SET enabled=?,updated=? WHERE id=?',+!!patch.enabled,now,m.id)
-       if(['quality','cost','reasoning','vision','tools'].some(k=>patch[k]!==undefined))
-         run('UPDATE model_entries SET quality=?,cost=?,reasoning=?,vision=?,tools=?,edited=1,updated=? WHERE id=?',...flags({...m,...patch}),now,m.id)
+       if(['quality','cost','reasoning','vision','tools','specialties'].some(k=>patch[k]!==undefined))
+         run('UPDATE model_entries SET quality=?,cost=?,reasoning=?,vision=?,tools=?,specialties=?,edited=1,updated=? WHERE id=?',...flags({...m,...patch}),now,m.id)
      })
    },
    remove(id){

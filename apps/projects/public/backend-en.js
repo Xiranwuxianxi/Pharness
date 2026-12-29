@@ -2,6 +2,7 @@
 // Exact matches are checked before pattern rules.
 
 export const BACKEND_EN = {
+  '模型专项须为 coding、research、writing、analysis 的数组': 'Model specialties must be an array containing coding, research, writing or analysis.',
   '未知的连接器': 'Unknown connector.',
   '不能把磁盘根目录设为默认项目目录': 'A drive root cannot be the default project folder.',
   '这个目录不能用作默认项目目录': 'That folder cannot be the default project folder.',

@@ -72,10 +72,12 @@ test('contextWindow caps history after system/output/input reservations; current
  assert.deepEqual(body.messages.at(-1),{role:'user',content:input})
  assert.equal(body.messages[1].content,context.messages[0].body)
  assert.ok(body.messages.reduce((n,m)=>n+estimateTokens(m.content),0)+body.max_tokens<=2200)
- // User budgets still take priority; even a zero history capacity must reach the API.
+ // User history budgets still take priority. A current input that cannot fit
+ // must fail explicitly rather than being cropped or sent with an invalid limit.
  assert.equal(api.context('hi',history,{budget:100}).meta.budget,100)
- await api.answer('!'.repeat(10000),history,{budget:1})
- assert.deepEqual(s.calls.at(-1).body.messages.slice(1),[{role:'user',content:'!'.repeat(10000)}])
+ const before=s.calls.length
+ await assert.rejects(api.answer('!'.repeat(10000),history,{budget:1}),e=>e.safe&&e.contextLength&&e.message===CONTEXT_TOO_LONG)
+ assert.equal(s.calls.length,before,'an over-window request is rejected without spending a model call')
 })
 
 test('context length errors are safe, actionable and translated; unrelated errors keep HTTP semantics',async()=>{
@@ -373,7 +375,7 @@ test('complete sends a custom system prompt and multi-turn messages with clamped
  // answer 的既有行为不受影响：仍走自己的系统提示词与上下文
  await api.answer('你好')
  const answerBody=s.calls.at(-1).body
- assert.match(answerBody.messages[0].content,/问答助手/)
+ assert.match(answerBody.messages[0].content,/个人助手/)
  assert.match(answerBody.messages[0].content,/回应语言跟随用户/)
  assert.match(answerBody.messages[0].content,/Partner style/)
  assert.equal(answerBody.messages.at(-1).content,'你好')

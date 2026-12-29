@@ -77,19 +77,20 @@ test('maxTokens 随等级单调不减', () => {
   for (let i = 1; i < toks.length; i++) assert.ok(toks[i].maxTokens >= toks[i - 1].maxTokens);
 });
 
-test('无推理模型时回退到最高质量并提示逐步推理', () => {
+test('无推理模型时回退到最高质量并要求可检查的小步骤', () => {
   const ms = MODELS.filter((m) => !m.reasoning);
   const r = route('实现一个 LRU 缓存的代码', ms);
   assert.equal(r.model, 'mid');
   assert.match(r.reason, /回退/);
-  assert.match(r.system, /逐步推理/);
+  assert.match(r.system, /small checkable steps/);
+  assert.doesNotMatch(r.system, /请先逐步推理/);
 });
 
-test('带工具模型的提示要求不输出工具调用', () => {
+test('路由基础提示不禁止工具，执行能力交给实际宿主', () => {
   const r = route('用 JavaScript 实现快速排序', MODELS);
   assert.equal(r.model, 'top');
-  assert.match(r.system, /不调用任何工具/);
-  assert.match(r.system, /不要输出工具调用/);
+  assert.doesNotMatch(r.system, /不调用任何工具|不要输出工具调用/);
+  assert.doesNotMatch(r.system, /you (?:can|cannot) run commands/i);
 });
 
 test('空模型表/非法输入不抛错', () => {

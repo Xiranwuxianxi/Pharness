@@ -76,6 +76,7 @@
       "../apps/projects/policy.mjs": "apps/projects/policy.mjs",
       "../apps/projects/progress.mjs": "apps/projects/progress.mjs",
       "../apps/projects/prompt-optimizer.mjs": "apps/projects/prompt-optimizer.mjs",
+      "../apps/projects/prompts.mjs": "apps/projects/prompts.mjs",
       "../apps/projects/quota.mjs": "apps/projects/quota.mjs",
       "../apps/projects/route.mjs": "apps/projects/route.mjs",
       "../apps/projects/router.mjs": "apps/projects/router.mjs",
