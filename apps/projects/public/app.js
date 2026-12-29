@@ -238,7 +238,7 @@ function board(){
 // 常规聊天布局：用户消息靠右（me），模型与系统消息靠左（ai），两侧同底色，只靠位置区分角色。
 // 消息上不放常驻按钮；「从此处分叉」走右键菜单（msgMenuHtml）。
 // ===== v0.28 运行卡：普通对话、项目对话与 Bot 共用。只显示宿主记录的真实步骤，不推测进度。 =====
-const runInfo={chat:null,byMsg:new Map(),events:new Map(),active:null,key:'',ask:new Map()}
+const runInfo={chat:null,byMsg:new Map(),events:new Map(),active:null,key:'',ask:new Map(),todo:new Map()}
 let runTimer
 export function runStepText(e){
  if(e?.type==='tool_started'&&['write_file','edit_file','move_file','delete_file'].includes(e.data?.name))return t('run.'+e.data.name,{what:oneLine(String(e.data.args?.path??e.data.args?.from??''),80)})
@@ -254,7 +254,21 @@ export function runStepText(e){
  if(e?.type==='model_timeout')return t('run.model_timeout')
  return ''
 }
-export function runCardHtml(run,events=[],{live=false,commandAsk=null}={}){
+// 任务清单是宿主事实：模型整份重写，界面只显示宿主保存的那一份。
+// 进行中的 run 允许用户勾选（走真实的 todoToggle）；已结束的 run 只读展示，不提供动作。
+export function todoListHtml(items,{run=null,live=false}={}){
+ const list=Array.isArray(items)?items.filter(x=>x&&typeof x.title==='string'&&x.title.trim()!==''):[]
+ if(!list.length)return ''
+ const done=list.filter(x=>x.status==='completed').length
+ const rows=list.map((x,i)=>{
+  const cls='todo-item todo-'+(x.status==='completed'?'done':x.status==='in_progress'?'active':'pending')
+  const mark=x.status==='completed'?'☑':x.status==='in_progress'?'▸':'☐'
+  const text=mark+' '+escape(x.title)
+  return live?'<li class="'+cls+'"><button type="button" data-go="todoToggle" data-id="'+escape(String(run)+':'+i)+'" aria-pressed="'+(x.status==='completed'?'true':'false')+'">'+text+'</button></li>':'<li class="'+cls+'">'+text+'</li>'
+ }).join('')
+ return '<div class="run-todo" data-role="todo"><small>'+escape(t('todo.progress',{done,total:list.length}))+'</small><ul>'+rows+'</ul></div>'
+}
+export function runCardHtml(run,events=[],{live=false,commandAsk=null,todo=[]}={}){
  const copy=['failed','interrupted'].includes(run?.status)?btn('runCase',t('run.copyCase'),'','small',run.id,t('run.copyCaseHint')):''
  const steps=events.map(runStepText).filter(Boolean),src=Array.isArray(run?.sources)?run.sources:[]
  const link=s=>/^https?:\/\//i.test(s)?'<a href="'+escape(s)+'" target="_blank" rel="noopener noreferrer">'+escape(s)+'</a>':'<code>'+escape(s)+'</code>'
@@ -263,7 +277,7 @@ export function runCardHtml(run,events=[],{live=false,commandAsk=null}={}){
    const last=events.at(-1)?.type,ask=last==='egress_request'?events.at(-1).data:null
   // 要发出的原文、去向和为什么问，全部列出后才让用户决定。
   if(ask)return '<div class="run-ask" role="alertdialog" aria-label="'+escape(t(ask.destination==='page'?'egress.titlePage':'egress.title'))+'"><strong>'+escape(t(ask.destination==='page'?'egress.titlePage':'egress.title'))+'</strong><blockquote>'+escape(ask.query)+'</blockquote><small>'+escape(t('egress.why',{why:(ask.materials||[]).map(m=>botLabel('egress.material.',m)).join(t('egress.join'))}))+'</small><div>'+btn('webAllow',t('egress.allow'),'','primary small',run.id)+(events.at(-1).data.destination==='page'?'':btn('webAlways',t('egress.always'),'','small',run.id))+btn('webDeny',t('egress.deny'),'','small',run.id)+'</div></div>'
-  return '<div class="run-live" aria-live="polite">'+(steps.length?'<ol>'+steps.slice(-4).map(s=>'<li>'+escape(s)+'</li>').join('')+'</ol>':'')+'<small>'+escape(t(last==='tool_started'?'run.working':'run.thinking'))+'</small></div>'
+  return '<div class="run-live" aria-live="polite">'+(steps.length?'<ol>'+steps.slice(-4).map(s=>'<li>'+escape(s)+'</li>').join('')+'</ol>':'')+todoListHtml(todo,{run:run?.id,live:true})+'<small>'+escape(t(last==='tool_started'?'run.working':'run.thinking'))+'</small></div>'
  }
  const why=['steps','time','tokens','no_progress','tools_unsupported','interrupted','canceled'].includes(run?.reason)?'<p>'+escape(t('run.why.'+run.reason+(run.status==='failed'&&['time','tokens'].includes(run.reason)?'_failed':'')))+'</p>':''
  // 本机助手只看得到启动与结束：照实写明，不列它内部的步骤。
@@ -276,6 +290,7 @@ export function runCardHtml(run,events=[],{live=false,commandAsk=null}={}){
  if(!run?.steps&&!why)return ''
  return '<details class="run-card" data-run-card="'+escape(run.id)+'"><summary>'+escape(t('run.summary',{steps:run.steps,sources:src.length}))+'</summary>'+why+
   (steps.length?'<ol>'+steps.map(s=>'<li>'+escape(s)+'</li>').join('')+'</ol>':run.steps?'<small>'+escape(t('common.loading'))+'</small>':'')+
+  todoListHtml(todo,{run:run?.id,live:false})+
   (src.length?'<p>'+escape(t('run.sources'))+'</p><ul>'+src.map(s=>'<li>'+link(s)+'</li>').join('')+'</ul>':'')+'<small>'+escape(t('run.unverified'))+'</small>'+copy+'</details>'
 }
 // 待批准的命令：程序和参数原样列出，由用户决定只允许一次还是永久允许。
@@ -330,7 +345,7 @@ export function signInHtml(events=[]){
 }
 function loadLastEvents(run){
  if(!run?.steps||runInfo.events.has(run.id))return
- runInfo.events.set(run.id,[]);rpc({op:'chatRuns',chat:state.thread?.id,run:run.id}).then(x=>{runInfo.events.set(run.id,x?.events||[]);decorateRuns()}).catch(()=>{})
+ runInfo.events.set(run.id,[]);rpc({op:'chatRuns',chat:state.thread?.id,run:run.id}).then(x=>{runInfo.events.set(run.id,x?.events||[]);runInfo.todo.set(run.id,Array.isArray(x?.todo)?x.todo:[]);decorateRuns()}).catch(()=>{})
 }
 function decorateRuns(){
  const log=$('log');if(!log?.querySelectorAll||runInfo.chat!==state.thread?.id)return
@@ -338,7 +353,7 @@ function decorateRuns(){
   const waiting=el.classList.contains('waiting'),run=runInfo.byMsg.get(String(el.dataset.msg)),old=el.querySelector(':scope>.run-slot')
   // 额度用完时直接给出能用的下一步。
   const spent=el.classList.contains('failed')&&el===log.querySelector('article.msg:last-of-type')&&needsOtherAssistant(state.messages.find(m=>String(m.id)===el.dataset.msg)?.body)
-  const html=spent?(state.thread?.kind==='bot'?botBtn('edit',t('run.switchBot'),state.thread.id,'primary small'):btn('switchAgent',t('run.switch'),'team','primary small')):waiting?(run?runCardHtml(run,runInfo.events.get(run.id)||[],{live:true,commandAsk:runInfo.ask.get(run.id)||null}):'')+(desktop?btn('stopTurn',t('run.stop'),'','small run-stop'):''):run?(loadEdits(run),el===log.querySelector('article.msg:last-of-type')&&loadLastEvents(run),editsCardHtml(run,runInfo.diffs?.get(run.id)))+(el===log.querySelector('article.msg:last-of-type')?signInHtml(runInfo.events.get(run.id)):'')+runCardHtml(run,runInfo.events.get(run.id)||[]):''
+  const html=spent?(state.thread?.kind==='bot'?botBtn('edit',t('run.switchBot'),state.thread.id,'primary small'):btn('switchAgent',t('run.switch'),'team','primary small')):waiting?(run?runCardHtml(run,runInfo.events.get(run.id)||[],{live:true,commandAsk:runInfo.ask.get(run.id)||null,todo:runInfo.todo.get(run.id)||[]}):'')+(desktop?btn('stopTurn',t('run.stop'),'','small run-stop'):''):run?(loadEdits(run),el===log.querySelector('article.msg:last-of-type')&&loadLastEvents(run),editsCardHtml(run,runInfo.diffs?.get(run.id)))+(el===log.querySelector('article.msg:last-of-type')?signInHtml(runInfo.events.get(run.id)):'')+runCardHtml(run,runInfo.events.get(run.id)||[],{todo:runInfo.todo.get(run.id)||[]}):''
   if(!html){old?.remove();continue}
   if(old?._html===html)continue
   const open=!!old?.querySelector('.run-card')?.open,slot=document.createElement('div')
@@ -349,7 +364,7 @@ function decorateRuns(){
 }
 async function loadRuns(){
  const chat=state.thread?.id;if(chat==null)return
- if(runInfo.chat!==chat){runInfo.chat=chat;runInfo.byMsg.clear();runInfo.events.clear();runInfo.active=null}
+ if(runInfo.chat!==chat){runInfo.chat=chat;runInfo.byMsg.clear();runInfo.events.clear();runInfo.todo.clear();runInfo.active=null}
  const r=await rpc({op:'chatRuns',chat}).catch(()=>null)
  if(!r||state.thread?.id!==chat)return
  for(const x of r.runs||[])if(x.message!=null)runInfo.byMsg.set(String(x.message),x)
@@ -357,6 +372,8 @@ async function loadRuns(){
  // 待批准的命令不进事件，只在这里交给界面；批准后立刻清掉，免得旧卡片一直显示。
  if(r.active){if(r.commandAsk)runInfo.ask.set(r.active,r.commandAsk);else runInfo.ask.delete(r.active)}
  if(r.active&&r.events?.length)runInfo.events.set(r.active,r.events)
+ // 任务清单跟 active run 一起回来；历史 run 的清单在展开卡片时再取。
+ if(r.active&&Array.isArray(r.todo))runInfo.todo.set(r.active,r.todo)
  decorateRuns();pollRun()
 }
 function pollRun(){
@@ -368,6 +385,7 @@ function pollRun(){
   const have=runInfo.events.get(id)||[],r=await rpc({op:'chatRuns',chat,run:id,after:have.at(-1)?.seq||0}).catch(()=>null)
   if(state.thread?.id!==chat)return
   if(r){if(r.commandAsk)runInfo.ask.set(id,r.commandAsk);else runInfo.ask.delete(id)}
+  if(r&&Array.isArray(r.todo))runInfo.todo.set(id,r.todo)
   if(r?.events?.length){
    const log=$('log'),follow=log&&log.scrollHeight-log.clientHeight-log.scrollTop<40
    runInfo.events.set(id,[...have,...r.events]);decorateRuns()
@@ -5297,6 +5315,14 @@ async function perform(action,id){
  case 'runCase':{const r=await rpc({op:'runCase',chat:th?.id,run:id});await navigator.clipboard.writeText(r.text);tell(t('run.caseCopied'));break}
  case 'webAllow':case 'webDeny':case 'webAlways':await rpc({op:'webDecision',chat:th?.id,run:id,allow:action!=='webDeny',...(action==='webAlways'?{always:true}:{})});pollRun();break
  case 'commandAllow':case 'commandAlways':case 'commandDeny':await rpc({op:'commandDecision',chat:th?.id,run:id,allow:action!=='commandDeny',...(action==='commandAlways'?{always:true}:{})});runInfo.ask.delete(id);pollRun();break
+ // 用户勾选任务清单：只改宿主保存的那一份，界面按返回的清单重绘。
+ case 'todoToggle':{
+  const [rid,idx]=String(id??'').split(':'),run=Number(rid),index=Number(idx)
+  if(!Number.isSafeInteger(run)||!Number.isSafeInteger(index))break
+  const r=await rpc({op:'todoToggle',chat:th?.id,run,index})
+  runInfo.todo.set(run,Array.isArray(r?.items)?r.items:[])
+  decorateRuns()
+  break}
  case 'permissionRevoke':case 'permissionClear':{
   const [cap,...rest]=String(id??'').split('|'),key=rest.join('|')
   if(!cap)break
@@ -5873,7 +5899,7 @@ window.addEventListener('resize',()=>closeMsgMenu())
 window.addEventListener('blur',()=>closeMsgMenu())
 document.addEventListener('click',e=>{
  const b=e.target.closest('[data-go]');if(!b)return
- const raw=b.dataset.id,keepRaw=['webSignIn','pickAgent','archivedRestore','archivedDelete','openSearchResult','permissionRevoke','permissionClear'].includes(b.dataset.go)
+ const raw=b.dataset.id,keepRaw=['webSignIn','pickAgent','archivedRestore','archivedDelete','openSearchResult','permissionRevoke','permissionClear','todoToggle'].includes(b.dataset.go)
  perform(b.dataset.go,raw?(keepRaw?raw:Number(raw)):undefined).catch(fail)
 })
 document.addEventListener('click',()=>closeMsgMenu())
@@ -5892,7 +5918,7 @@ document.addEventListener('submit',e=>{
 // Bot 周报 <details> 展开时按需取数（toggle 不冒泡，用捕获阶段）。
 document.addEventListener('toggle',e=>{
  const r=e.target
- if(r?.dataset?.runCard!=null&&r.open){const id=Number(r.dataset.runCard);if(!runInfo.events.has(id))rpc({op:'chatRuns',chat:state.thread?.id,run:id}).then(x=>{runInfo.events.set(id,x?.events||[]);decorateRuns()}).catch(fail);return}
+ if(r?.dataset?.runCard!=null&&r.open){const id=Number(r.dataset.runCard);if(!runInfo.events.has(id))rpc({op:'chatRuns',chat:state.thread?.id,run:id}).then(x=>{runInfo.events.set(id,x?.events||[]);runInfo.todo.set(id,Array.isArray(x?.todo)?x.todo:[]);decorateRuns()}).catch(fail);return}
  if(r?.dataset?.crewItem!=null&&r.open)botUi.crewDetails(r.dataset.crewItem).catch(fail)
  if(r?.dataset?.botReport==null)return
  botUi.reportToggle?.(r.dataset.botReport,r.open)

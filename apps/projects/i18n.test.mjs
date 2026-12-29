@@ -1293,7 +1293,7 @@ test('chat history search opens a full-page dialog that searches titles and mess
   assert.ok(app.includes('if(ticket!==chatSearchTicket||!now)return'), 'stale responses are dropped')
   assert.ok(app.includes("e.target.id==='chat-search-input'&&!e.isComposing"), 'IME composition is respected')
   assert.ok(app.includes('d.showModal()'))
-  assert.ok(app.includes("['webSignIn','pickAgent','archivedRestore','archivedDelete','openSearchResult','permissionRevoke','permissionClear'].includes(b.dataset.go)"), 'result ids stay raw strings')
+  assert.ok(app.includes("['webSignIn','pickAgent','archivedRestore','archivedDelete','openSearchResult','permissionRevoke','permissionClear','todoToggle'].includes(b.dataset.go)"), 'result ids stay raw strings')
   assert.ok(app.includes("await rpc({op:'open',project:proj,chat})") && app.includes("section='projects';view='project';mode='chat';q='';composing=false;activeKb=null") && app.includes('await refresh(proj,false,chat)'))
   assert.ok(app.includes("await rpc({op:'open',chat})") && app.includes("section='conversations';view='standalone';mode='chat';q='';composing=false;activeKb=null") && app.includes('await refresh(undefined,false,chat)'))
   // 项目对话模式也没有「对话 + 搜索框」那条栏；看板模式保留任务搜索。

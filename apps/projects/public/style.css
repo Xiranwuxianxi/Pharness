@@ -775,3 +775,14 @@ form.bot-memo{background:#fafbfd}
 .usage-list li{display:flex;justify-content:space-between;gap:12px;font-size:13px}
 .usage-list em{margin-left:6px;font-style:normal;color:var(--muted)}
 .usage-none{margin:0;font-size:13px;color:var(--muted)}
+
+/* run card 里的任务清单：宿主保存的那一份，进行中的 run 可勾选。 */
+.run-todo{margin:8px 0 4px}
+.run-todo small{display:block;margin-bottom:4px;color:var(--muted)}
+.run-todo ul{list-style:none;margin:0;padding:0;display:grid;gap:2px}
+.todo-item{font-size:13px;line-height:1.5}
+.todo-item button{all:unset;cursor:pointer;display:block;width:100%;padding:2px 4px;border-radius:6px}
+.todo-item button:hover{background:var(--panel)}
+.todo-item button:focus-visible{outline:2px solid var(--line)}
+.todo-done{color:var(--muted);text-decoration:line-through}
+.todo-active{font-weight:600}
