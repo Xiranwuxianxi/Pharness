@@ -1652,8 +1652,8 @@ export function openStore(file,initial,options={}){
     const q=String(a.query??'').trim().slice(0,200),limit=Math.min(50,Math.max(1,Number(a.limit)||20))
     const kind=['run','task','note'].includes(a.kind)?a.kind:null
     const items=q
-      ?all('SELECT kind,ref,title,summary,at FROM companion_index WHERE (kind=? OR ? IS NULL) AND (title LIKE ? OR summary LIKE ?) ORDER BY at DESC LIMIT ?',kind,kind,'%'+q+'%','%'+q+'%',limit)
-      :all('SELECT kind,ref,title,summary,at FROM companion_index WHERE (kind=? OR ? IS NULL) ORDER BY at DESC LIMIT ?',kind,kind,limit)
+      ?all('SELECT id,kind,ref,title,summary,at FROM companion_index WHERE (kind=? OR ? IS NULL) AND (title LIKE ? OR summary LIKE ?) ORDER BY at DESC LIMIT ?',kind,kind,'%'+q+'%','%'+q+'%',limit)
+      :all('SELECT id,kind,ref,title,summary,at FROM companion_index WHERE (kind=? OR ? IS NULL) ORDER BY at DESC LIMIT ?',kind,kind,limit)
     return {items}
   }
   if(a.op==='companionReport'){

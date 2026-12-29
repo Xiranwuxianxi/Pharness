@@ -56,7 +56,7 @@ test('an ordinary chat and a Bot use the same loop, read the chosen folder and r
  await f.c('ask',{project:null,chat,agent:'api-auto',text:'a.txt 里返回多少？'});const s=await f.done(chat);assert.match(s.messages.at(-1).body,/42/)
  assert.match(f.bodies[1].messages.at(-1).content,/\/api\/users 返回 42/,'slash-prefixed code is not mistaken for a private path');assert.equal(JSON.stringify(f.bodies).includes(f.root.replaceAll('\\','\\\\')),false,'the absolute folder is never sent')
  const {runs}=await f.c('chatRuns',{chat});assert.deepEqual([runs[0].status,runs[0].steps,runs[0].sources,runs[0].message],['completed',1,['a.txt'],s.messages.at(-1).id])
- const {events}=await f.c('chatRuns',{chat,run:runs[0].id});assert.deepEqual(events.map(e=>e.type),['accepted','model_waiting','tool_started','tool_result','model_waiting']);assert.equal(JSON.stringify(events).includes('第一行'),false,'file content is not copied into the log')
+ const {events}=await f.c('chatRuns',{chat,run:runs[0].id});assert.deepEqual(events.map(e=>e.type),['accepted','context_refs','model_waiting','tool_started','tool_result','model_waiting']);assert.equal(JSON.stringify(events).includes('第一行'),false,'file content is not copied into the log')
  const bot=(await f.c('botCreate',{name:'B',model:'api-auto',workdir:f.dir,allow:true})).id;await f.c('botTask',{bot,brief:'看 a.txt'});await f.done(bot)
  for(let i=0;i<100&&!(await f.c('chatRuns',{chat:bot})).runs[0]?.ended;i++)await wait(5)
  assert.deepEqual((await f.c('chatRuns',{chat:bot})).runs.map(r=>[r.origin,r.status,r.sources]),[['bot','completed',['a.txt']]])

@@ -7,6 +7,8 @@ const text=n=>v=>typeof v==='string'?{v,max:n}:null
 const flag=v=>typeof v==='boolean'?{v}:null
 const count=v=>Number.isSafeInteger(v)&&v>=0?{v}:null
 const list=(items,n)=>v=>Array.isArray(v)?{list:v.filter(x=>typeof x==='string').slice(0,items),max:n,total:v.length}:null
+// 结构化短条目：每项按 shape 逐字段裁剪，只留界面要显示的那几项。
+const entries=(items,shape)=>v=>Array.isArray(v)?{items:v.filter(x=>x&&typeof x==='object'&&!Array.isArray(x)).slice(0,items),shape,total:v.length}:null
 // 工具参数只留界面要显示的几项；内容类参数一律不记。
 const ARGS={path:text(300),from:text(300),to:text(300),url:text(300),part:count,query:text(200),start:count,lines:count,depth:count,max:count}
 const args=v=>v&&typeof v==='object'&&!Array.isArray(v)?{fields:v,shape:ARGS}:null
@@ -28,6 +30,9 @@ const SHAPES={
  command_finished:{program:text(60),ok:flag,code:text(40),ms:count,timedOut:flag,canceled:flag,verify:flag,copy:flag,hash:text(64)},
  todo_updated:{total:count,done:count,active:count},
  edits_ready:{files:count,risky:list(20,150)},
+ // 本轮实际带进上下文的参考：摘要与伙伴索引条目。只记标题与时间，不记正文。
+ context_refs:{summaryTitle:text(120),summaryCovered:count,summaryChars:count,excluded:count,
+  recall:entries(10,{id:count,kind:text(20),title:text(120),at:text(40)})},
  executor_started:{executor:text(120)},
  executor_ended:{ok:flag,code:text(40),phase:text(20),chars:count,ms:count}
 }
@@ -49,6 +54,11 @@ export function eventJson(type,data={}){
    const name=prefix+key
    if(hit.fields)out[key]=pick(hit.shape,hit.fields,name+'.')
    else if(hit.list){out[key]=hit.list.map(x=>clip(x,hit.max,name));if(hit.total>hit.list.length)cut[name]=hit.total}
+   else if(hit.items){
+    const rows=hit.items.map(x=>pick(hit.shape,x,name+'.')).filter(o=>Object.keys(o).length)
+    if(rows.length)out[key]=rows
+    if(hit.total>hit.items.length)cut[name]=hit.total
+   }
    else out[key]=hit.max?clip(hit.v,hit.max,name):hit.v
   }
   return out

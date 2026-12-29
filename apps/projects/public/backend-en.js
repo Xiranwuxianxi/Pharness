@@ -251,6 +251,9 @@ export const BACKEND_EN = {
   '助手执行超时，进程已被终止': 'Assistant timed out and the process was terminated.',
   '未知错误': 'Unknown error.',
 
+  // service.mjs
+  '参考剔除参数无效': 'The reference exclusion is not valid.',
+
   // cast.mjs
   'agent-cast 需要 Python 3，请安装后重新扫描': 'agent-cast requires Python 3. Please install it and scan again.',
   '未发现 Python，agent-cast 暂不可用': 'Python was not found; agent-cast is currently unavailable.',
