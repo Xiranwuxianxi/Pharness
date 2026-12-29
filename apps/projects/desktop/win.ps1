@@ -582,7 +582,17 @@ public static class Tree {
 }
 '@
 
+# 常驻模式下同一个进程里同名类型只能编译一次：编译过的组合直接复用，不再重复 Add-Type。
+$script:deskReady = $false
+$script:treeReady = $false
 function Import-Desk([bool]$withTree) {
+    if (($withTree -and $script:treeReady) -or (-not $withTree -and $script:deskReady)) {
+        [Desk]::DpiAware()
+        [Desk]::CheckDesktop()
+        return
+    }
+    # 只编译过基础类型又要用界面树：同名类型无法追加，如实报错，不假装可用。
+    if ($withTree -and $script:deskReady) { throw [DeskError]::new('tree_unavailable', '界面树类型没有在本进程编译，请重启桌面会话后再试') }
     $references = @('System.Drawing')
     $source = $header + "`n" + $native
     if ($withTree) {
@@ -590,13 +600,23 @@ function Import-Desk([bool]$withTree) {
         $source = $source.Replace("using System.Threading;", "using System.Threading;`nusing System.Windows.Automation;") + "`n" + $tree
     }
     Add-Type -TypeDefinition $source -ReferencedAssemblies $references
+    $script:deskReady = $true
+    if ($withTree) { $script:treeReady = $true }
     [Desk]::DpiAware()
     [Desk]::CheckDesktop()
 }
 function Limit($value, [int]$max) { if ($null -eq $value) { $max } else { [Math]::Max(1, [Math]::Min([int]$value, $max)) } }
 
+# -Daemon：常驻模式，标准输入每来一行就处理一个请求，直到输入关闭或收到 quit；
+# 不带参数时保持原来的一次一进程行为。
+$daemon = $args -contains '-Daemon'
+# 常驻模式先把类型编译好（编译只发生一次），失败不致命：之后按需再试，并如实报错。
+if ($daemon) { try { Import-Desk $true } catch { } }
+do {
+$line = [Console]::In.ReadLine()
+if ($null -eq $line) { break }
 try {
-    $request = [Console]::In.ReadLine() | ConvertFrom-Json
+    $request = $line | ConvertFrom-Json
     $id = if ($null -eq $request.windowId) { [long]0 } else { [long]$request.windowId }
     # C# 的 string 参数收到 $null 会变成空串，这里用 NullString 保留“未提供”。
     $none = [System.Management.Automation.Language.NullString]::Value
@@ -646,9 +666,12 @@ try {
             $at = $null -ne $request.x -and $null -ne $request.y
             [Desk]::Scroll($id, [string]$request.direction, (Limit $request.amount 100), $at, [int]$request.x, [int]$request.y)
         }
+        'quit' { exit 0 }
         default { throw '未知桌面操作' }
     }
     if ('Desk' -as [type]) { [Desk]::Release() }
+    # 调用方按 id 认领结果；没有带 id 的旧请求照旧只回一条。
+    if ($null -ne $request.id) { $reply.id = $request.id }
     Write-Reply $reply
 }
 catch {
@@ -661,3 +684,4 @@ catch {
         Write-Reply @{ error = @{ code = 'failed'; message = '桌面操作失败' } }
     }
 }
+} while ($daemon)

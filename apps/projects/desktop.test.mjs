@@ -6,6 +6,8 @@ import {existsSync,mkdtempSync,readFileSync,readdirSync,realpathSync,rmSync,stat
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
+import {createSession,encodeRequest,lastJson} from './desktop/win.mjs'
+import {EventEmitter} from 'node:events'
 import {crc32,deflateSync} from 'node:zlib'
 import {DatabaseSync} from 'node:sqlite'
 import {setTimeout as wait} from 'node:timers/promises'
@@ -1071,4 +1073,52 @@ test('只读/停止/恢复与删对话清理：停止后读写全拒、恢复后
  assert.ok(s.audits().some(x=>x.chat===chat2))
  assert.ok((await s.rpc('desktopAuditClear')).cleared>0)
  assert.deepEqual((await s.rpc('desktopAudit')).items,[])
+})
+
+test('常驻桌面会话按 id 认领结果，超时或崩溃后重启，停止时清理',async t=>{
+ const children=[]
+ const spawnChild=()=>{
+  const child=new EventEmitter()
+  child.stdin={write:s=>{child.written=(child.written||'')+s;return true},on(){}}
+  child.stdout=new EventEmitter();child.stdout.setEncoding=()=>{}
+  child.kill=()=>{child.killed=true}
+  children.push(child)
+  return child
+ }
+ const session=createSession({spawnChild})
+ // 一次会话处理多个请求；结果可以乱序回来，也可能被拆成半行。
+ const a=session.ask('status',{},1000),b=session.ask('listWindows',{},1000)
+ const reqs=children[0].written.trim().split('\n').map(l=>JSON.parse(l))
+ assert.equal(reqs.length,2);assert.equal(reqs[0].op,'status');assert.equal(reqs[1].op,'listWindows')
+ assert.match(reqs[0].id+'',/^\d+$/)
+ children[0].stdout.emit('data','{"id":'+reqs[1].id+',"ok":true,"wind')
+ children[0].stdout.emit('data','ows":[]}\n')
+ assert.deepEqual(await b,{id:reqs[1].id,ok:true,windows:[]})
+ children[0].stdout.emit('data','{"id":'+reqs[0].id+',"read":true}\n')
+ assert.equal((await a).read,true)
+ assert.equal(session.starts,1,'同一个会话处理多个请求')
+ // 超时：整个会话作废并杀掉进程，下一次请求重新启动。
+ await assert.rejects(session.ask('getTree',{},20),e=>e.code==='timeout')
+ assert.equal(children[0].killed,true)
+ session.ask('status',{},1000).catch(()=>{})
+ assert.equal(session.starts,2,'超时后重新启动')
+ // 崩溃：挂起的请求如实失败，不假装成功。
+ const pending=session.ask('status',{},1000)
+ children[1].emit('close',1)
+ await assert.rejects(pending,e=>e.code==='stopped')
+ // 停止：清掉自己启动的会话进程。
+ session.ask('status',{},1000).catch(()=>{})
+ session.stop()
+ assert.equal(children[2].killed,true)
+ assert.equal(session.alive,false)
+})
+
+test('桌面请求把非 ASCII 全部转义，结果解析容忍 BOM 与杂音',()=>{
+ const line=encodeRequest({op:'type',text:'你好 A'})
+ assert.equal(line.endsWith('\n'),true)
+ assert.equal(/[\u007f-\uffff]/.test(line),false,'没有裸的非 ASCII 字符')
+ assert.deepEqual(JSON.parse(line),{op:'type',text:'你好 A'})
+ assert.deepEqual(lastJson('\uFEFF{"id":1,"ok":true}\n'),{id:1,ok:true})
+ assert.deepEqual(lastJson('警告\n{"id":2}\n'),{id:2})
+ assert.equal(lastJson('没有 JSON'),undefined)
 })

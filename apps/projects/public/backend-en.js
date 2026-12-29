@@ -682,6 +682,8 @@ export const BACKEND_EN = {
   '桌面操作已中断': 'Desktop operation was interrupted.',
   '桌面操作超时，请重试': 'Desktop operation timed out. Please try again.',
   '未找到 Windows PowerShell': 'Windows PowerShell was not found.',
+  '桌面会话已退出': 'The desktop session has exited.',
+  '界面树类型没有在本进程编译，请重启桌面会话后再试': 'The interface tree types were not compiled in this process. Restart the desktop session and try again.',
   '桌面操作没有返回结果': 'Desktop operation returned no result.',
   '当前无法操作系统安全桌面': 'Cannot operate on the secure system desktop.',
   '窗口已关闭，请重新列出窗口': 'Window is closed. Please list windows again.',
