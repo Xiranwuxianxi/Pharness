@@ -26,15 +26,25 @@ export function encodeRequest(payload){
 }
 
 // 常驻会话：按 id 认领结果，所以可以同时挂着多个请求；进程只有一个，PowerShell 那边按到达顺序处理。
-export function createSession({spawnChild=spawn,shell=SHELL,args=BASE}={}){
- let current=null,seq=0,starts=0
+export function createSession({spawnChild=spawn,shell=SHELL,args=BASE,idleMs=300_000}={}){
+ let current=null,seq=0,starts=0,idleTimer=null
  const children=new Set()
+ const clearIdle=()=>{if(idleTimer){clearTimeout(idleTimer);idleTimer=null}}
+ const armIdle=()=>{
+  clearIdle()
+  if(!Number.isFinite(idleMs)||idleMs<=0||!current||current.dead||current.pending.size>0)return
+  idleTimer=setTimeout(()=>{
+   idleTimer=null
+   if(current&&!current.dead&&current.pending.size===0)kill(current,fail('桌面会话已退出','idle'))
+  },idleMs)
+  idleTimer.unref?.()
+ }
  const kill=(d,why)=>{
   if(d.dead)return
   d.dead=true
   for(const p of d.pending.values())p.fail(why)
   d.pending.clear()
-  if(current===d)current=null
+  if(current===d){current=null;clearIdle()}
   try{d.child.kill()}catch{}
  }
  const start=()=>{
@@ -62,6 +72,7 @@ export function createSession({spawnChild=spawn,shell=SHELL,args=BASE}={}){
  }
  return {
   ask(op,args2={},timeout=15000){
+   clearIdle()
    if(!current||current.dead)current=start()
    const d=current,id=++seq
    return new Promise((resolve,reject)=>{
@@ -72,8 +83,8 @@ export function createSession({spawnChild=spawn,shell=SHELL,args=BASE}={}){
      reject(why)
     },timeout)
     d.pending.set(id,{
-     settle:reply=>{clearTimeout(timer);reply.error?reject(fail(String(reply.error.message||'桌面操作失败'),String(reply.error.code||'failed'))):resolve(reply)},
-     fail:e=>{clearTimeout(timer);reject(e)},
+     settle:reply=>{clearTimeout(timer);if(current===d&&d.pending.size===0)armIdle();reply.error?reject(fail(String(reply.error.message||'桌面操作失败'),String(reply.error.code||'failed'))):resolve(reply)},
+     fail:e=>{clearTimeout(timer);if(current===d&&d.pending.size===0)armIdle();reject(e)},
     })
     try{d.child.stdin.write(encodeRequest({...args2,op,id}))}
     catch{
@@ -85,6 +96,7 @@ export function createSession({spawnChild=spawn,shell=SHELL,args=BASE}={}){
   },
   // 停止时中断仍在执行的动作，并清掉自己启动的会话进程。
   stop(){
+   clearIdle()
    for(const child of children){child.stopped=true;try{child.kill()}catch{}}
    children.clear()
    if(current)kill(current,fail('桌面操作已中断','stopped'))

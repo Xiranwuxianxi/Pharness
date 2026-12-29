@@ -440,7 +440,7 @@ function decorateRuns(){
 }
 async function loadRuns(){
  const chat=state.thread?.id;if(chat==null)return
- if(runInfo.chat!==chat){runInfo.chat=chat;runInfo.byMsg.clear();runInfo.events.clear();runInfo.todo.clear();runInfo.active=null;refUi.chat=chat;refUi.runId=0;refUi.refs=[];refUi.excluded.clear();refUi.open=false}
+ if(runInfo.chat!==chat){runInfo.chat=chat;runInfo.byMsg.clear();runInfo.events.clear();runInfo.todo.clear();runInfo.ask.clear();runInfo.reviews?.clear?.();runInfo.diffs?.clear?.();runInfo.active=null;refUi.chat=chat;refUi.runId=0;refUi.refs=[];refUi.excluded.clear();refUi.open=false}
  const r=await rpc({op:'chatRuns',chat}).catch(()=>null)
  if(!r||state.thread?.id!==chat)return
  for(const x of r.runs||[])if(x.message!=null)runInfo.byMsg.set(String(x.message),x)
@@ -1351,7 +1351,20 @@ async function groupLoad(){
  for(const g of groupUi.list)views.set(g.id,await rpc(payload('groupGet',{group:g.id})).catch(()=>null))
  groupUi.views=views
 }
-function groupPaint(){const host=document.querySelector('#group-panels');if(host)host.innerHTML=groupPanelsHtml()}
+function syncGroupTimer(){
+ const hasOpen=groupUi.list.some(g=>g?.status==='open')
+ if(!hasOpen&&groupUi.timer){clearInterval(groupUi.timer);groupUi.timer=null}
+ else if(hasOpen&&!groupUi.timer){
+  groupUi.timer=setInterval(()=>{if(!document.hidden&&state.thread?.id!=null)groupLoad().then(groupPaint).catch(()=>{})},GROUP_POLL_MS)
+ }
+}
+function groupPaint(){
+ syncGroupTimer()
+ const host=document.querySelector('#group-panels')
+ if(!host)return
+ const html=groupPanelsHtml()
+ if(host._html!==html){host._html=html;host.innerHTML=html}
+}
 function groupAvatarHtml(avatar,name){
  const a=groupUi.avatars.find(x=>x.id===avatar)
  if(!a)return '<span class="gav">'+escape(String(name||'?').slice(0,1))+'</span>'
@@ -1372,9 +1385,9 @@ function groupPanelHtml(g,view){
 }
 function groupPanelsHtml(){
  const chat=state.thread?.id
- if(chat==null)return ''
- if(groupUi.chat!==chat){groupUi.chat=chat;groupUi.list=[];groupUi.views=new Map();groupLoad().then(groupPaint).catch(()=>{})}
- if(!groupUi.timer)groupUi.timer=setInterval(()=>{if(!document.hidden&&state.thread?.id!=null)groupLoad().then(groupPaint).catch(()=>{})},GROUP_POLL_MS)
+ if(chat==null){if(groupUi.timer){clearInterval(groupUi.timer);groupUi.timer=null}return ''}
+ if(groupUi.chat!==chat){groupUi.chat=chat;groupUi.list=[];groupUi.views=new Map();syncGroupTimer();groupLoad().then(groupPaint).catch(()=>{})}
+ syncGroupTimer()
  return groupUi.list.map(g=>groupPanelHtml(g,groupUi.views.get(g.id))).join('')
 }
 async function groupAction(action,id){
@@ -5258,7 +5271,8 @@ function stopUpdatePolling(){clearTimeout(updatePollTimer);updatePollTimer=null}
 function syncUpdatePolling(){
  stopUpdatePolling()
  if(!desktop||updateStopped||document.visibilityState!=='visible')return
- updatePollTimer=setTimeout(pollUpdateStatus,UPDATE_POLL_MS)
+ const active=updateChecking||['checking','downloading'].includes(updateState?.status)
+ updatePollTimer=setTimeout(pollUpdateStatus,active?UPDATE_POLL_MS:300_000)
 }
 async function pollUpdateStatus(){
  updatePollTimer=null
