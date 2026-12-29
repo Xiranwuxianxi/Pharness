@@ -1114,6 +1114,8 @@ export const CAPS_TABS=['connectors','skills','mcp']
 export const CAPS_SKILL_COLS=['active','staged','discarded']
 export const capsUi={tab:'connectors',skills:null,mcp:[]}
 let capsDrag=''
+// Skill 跟随当前项目；独立对话不带项目，回落到默认目录。
+const capsProject=()=>solo()?null:(state.current?.id??lastProject??null)
 export function capsTabsHtml(){
  return '<div class="caps-tabs" role="tablist" aria-label="'+escape(t('caps.tabs.label'))+'">'+
   CAPS_TABS.map(id=>'<button type="button" role="tab" id="caps-tab-'+id+'" class="caps-tab'+(capsUi.tab===id?' on':'')+'" data-caps-tab="'+id+'" aria-selected="'+(capsUi.tab===id?'true':'false')+'" tabindex="'+(capsUi.tab===id?'0':'-1')+'">'+escape(t('caps.tab.'+id))+'</button>').join('')+'</div>'
@@ -1157,7 +1159,7 @@ export function capsMcpHtml(){
    '<td>'+escape(t('caps.mcp.transport.'+r.transport))+'</td>'+
    '<td>'+escape(r.enabled?t('caps.mcp.on'):t('caps.mcp.off'))+'</td>'+
    '<td><span class="caps-status '+escape(String(r.status??''))+'" role="status">'+escape(t('caps.mcp.status.'+r.status))+'</span>'+
-    (r.hint?' <small class="caps-hint">'+escape(String(r.hint))+'</small>':'')+'</td>'+
+    (r.hint&&r.hint!==r.status&&(r.status==='error'||r.status==='auth_expired')?' <small class="caps-hint">'+escape(String(r.hint))+'</small>':'')+'</td>'+
    '<td>'+escape(t('caps.mcp.auth.'+r.authKind))+'</td>'+
    '<td>'+(r.toolCount==null?'—':escape(String(r.toolCount)))+'</td>'+
    '<td><span class="caps-actions">'+
@@ -1179,7 +1181,7 @@ function capsPaint(){
 }
 async function capsLoadTab(id){
  if(id==='connectors'){await connLoad();return}
- if(id==='skills'){capsUi.skills=await rpc({op:'skillsView'});return}
+ if(id==='skills'){capsUi.skills=await rpc({op:'skillsView',project:capsProject()});return}
  capsUi.mcp=await rpc({op:'mcpList'})
 }
 async function capsSelectTab(id){
@@ -1193,7 +1195,7 @@ async function capsSkillMove(name,to){
  if(!name||!CAPS_SKILL_COLS.includes(to))return
  const v=capsUi.skills
  const from=CAPS_SKILL_COLS.find(col=>(v?.[col]||[]).some(s=>s.name===name))||'active'
- capsUi.skills=await rpc({op:'skillMove',name,from,to})
+ capsUi.skills=await rpc({op:'skillMove',name,from,to,project:capsProject()})
  capsPaint()
 }
 async function openCaps(){
@@ -1255,10 +1257,10 @@ async function openCaps(){
    return
   }
   const sn=e.target.closest('[data-skill-snooze]')
-  if(sn){capsUi.skills=await rpc({op:'skillSnooze',name:sn.dataset.skillSnooze});capsPaint();return}
+  if(sn){capsUi.skills=await rpc({op:'skillSnooze',name:sn.dataset.skillSnooze,project:capsProject()});capsPaint();return}
   const sp=e.target.closest('[data-skill-preview]')
   if(sp){
-   const s=await rpc({op:'skillPreview',name:sp.dataset.skillPreview})
+   const s=await rpc({op:'skillPreview',name:sp.dataset.skillPreview,project:capsProject()})
    modal(String(s.name??''),'<pre class="caps-preview">'+escape(String(s.body??''))+'</pre>'+
     (s.truncated?'<small>'+escape(t('caps.skill.truncated'))+'</small>':'')+
     '<small class="caps-src">'+escape(String(s.source??''))+'</small>',async()=>{},t('caps.close'),'',true)

@@ -76,6 +76,9 @@ test('MCP 表只显示真实事实：状态、认证方式、工具数与操作'
   assert.match(html,/Remote \(https\)/)
   assert.match(html,/Disabled/)
   assert.match(html,/mcp_timeout/)
+  // 只有出错行才给出错误码；未测试行不重复显示状态名。
+  assert.equal(/untested<\/small>/.test(html),false)
+  assert.equal(/<small class="caps-hint">error<\/small>/.test(html),false,'状态名不重复成错误码')
   assert.match(html,/data-mcp-act="disconnect" data-mcp="cx-remote"/)
   assert.match(html,/data-mcp-act="toggle" data-mcp="cx-remote"/)
   // 从未连接过的服务器不给工具数结论。
