@@ -28,6 +28,8 @@
 
 ## 记录方式
 
+- [v0.54：内置 IDE 工作台（文件树 + 代码编辑器 + 终端面板）](v0.54-workbench-ide.md)：后端底座已实现未接线；路径只在授权目录内，拒绝链接/硬链接/敏感名；保存带 sha256 乐观并发、同目录原子改名；终端先分词判 allow/ask/deny，不经 shell；`service.mjs`/界面/`tauri.conf.json` 接入分步计划。
+
 - [v0.53：能力中心（连接器 / Skill / MCP）与 20 天闲置提醒](v0.53-capabilities-hub.md)：设计稿未实现；一页三视图各自呈现（目录式 / 三列生命周期看板 / 结构化表格）；Skill 暂存与移除只软隐藏、不删 `SKILL.md`、零执行；20 天未用只提醒、可一键暂存或推迟，绝不自动移动；`skill_state` 表与 `skillsView/skillMove/skillSnooze/mcpList` RPC，分四期落地。
 
 - [v0.52：IM 入站 webhook、出站凭据注入与传输层加固](v0.52-webhook-and-hardening.md)：as-built 记录 09fe327/bd9ea8f/04beeac/e7869c0；拒绝 openshell 重型沙箱，只采纳凭据注入模式（`secret-proxy.mjs`）；im-webhook/secret-proxy/voice-bridge 未接入 `service.mjs`/界面/`tauri.conf.json`，入站隧道与 macOS/Linux 桌面验证待做。
