@@ -28,6 +28,8 @@
 
 ## 记录方式
 
+- [v0.51：六个并行独立模块与 vendor/agent-cast 精简](v0.51-parallel-modules.md)：as-built 记录 OAuth PKCE、凭据库、本地 stdio 探测、AgentVoice 回环桥、POSIX 进程组终止、远程预设（全 `verified:false`）；均未接入 `service.mjs`/界面/`tauri.conf.json`；全量测试有间歇性失败；agent-cast 只留 LICENSE 与 NOTICE。
+
 - [v0.50：吸收 ECC 的四项原生优化](v0.50-ecc-distilled.md)：不搬大杂烩与 shell hook，围绕今日真坑原生落地 #1 Pre-Flight 契约闸、#2 diff 卡一键独立只读复核、#3 按项目动态微规则卡（≤3 条）、#4 轻量本地安全体检。
 
 - [v0.49：桌面操控 2.0（轻量化模块 + 显式接管 + AgentVoice 连接器）](v0.49-desktop-v2.md)：主包纯 JS 融入帧缓存、SoM 编号、语义填表、反射快指令，升级 `win.ps1` 常驻 Worker 与系统自带 WinRT OCR（兼顾画布敏感涂黑）；物理接管 `drive` 独立显式授权；重能力（Office COM/深度网页/Aevra 语音）走可选 `agentvoice` MCP 连接器。
