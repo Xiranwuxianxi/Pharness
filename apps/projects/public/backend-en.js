@@ -3,6 +3,10 @@
 
 export const BACKEND_EN = {
   '未知的连接器': 'Unknown connector.',
+  '不能把磁盘根目录设为默认项目目录': 'A drive root cannot be the default project folder.',
+  '这个目录不能用作默认项目目录': 'That folder cannot be the default project folder.',
+  '项目名称不能包含 \\ / : * ? " < > | ，不能以点或空格结尾，也不能用系统保留名': 'A project name cannot contain \\ / : * ? " < > |, cannot end with a dot or a space, and cannot be a reserved system name.',
+  '这个文件夹已经存在，没有覆盖或接管它：': 'That folder already exists; it was not overwritten or taken over: ',
   '这个连接器现在还不能安装：': 'This connector cannot be installed yet: ',
   '启动器不在允许的名单里': 'That launcher is not on the allowed list.',
   '启动参数不合法': 'The launch arguments are invalid.',

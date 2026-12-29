@@ -1,7 +1,7 @@
 // 新建项目目录：默认根、设置修改、按名称建独立文件夹，以及“不覆盖、不接管、不放模板”。
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtempSync,mkdirSync,readdirSync,realpathSync,rmSync,writeFileSync,existsSync} from 'node:fs'
+import {mkdtempSync,mkdirSync,readdirSync,readFileSync,realpathSync,rmSync,writeFileSync,existsSync} from 'node:fs'
 import {tmpdir,homedir} from 'node:os'
 import {join,dirname,resolve} from 'node:path'
 import {service} from './service.mjs'
@@ -100,3 +100,19 @@ test('改默认目录不会搬动已有项目',async t=>{
   assert.deepEqual(after.map(p=>p.path).slice(0,before.length),before)
   assert.ok(existsSync(join(old,'.')),'旧目录仍在原处')
 })
+
+test('界面接线：新建项目入口、默认目录设置和双语键都在',async()=>{
+  const app=readFileSync(new URL('./public/app.js',import.meta.url),'utf8')
+  const i18n=readFileSync(new URL('./public/i18n.js',import.meta.url),'utf8')
+  assert.ok(app.includes("op:'projectCreate'"),'新建项目要调用 projectCreate')
+  assert.ok(app.includes("plus('newProject'"),'侧栏要有新建项目入口')
+  assert.ok(app.includes("btn('newProject'"),'空态要有新建项目入口')
+  assert.ok(app.includes('id="project-root"'),'设置里要有默认项目目录')
+  assert.ok(app.includes("op:'setProjectRoot',path:null"),'要能恢复默认目录')
+  assert.ok(app.includes("op:'projectRoot'"),'要读取默认目录状态')
+  for(const key of ['project.newTitle','project.nameField','project.newBtn','project.newHint','project.rootTitle','project.rootField','project.rootChange','project.rootReset','project.rootDefault','project.rootHint']){
+    const hits=i18n.split("'"+key+"'").length-1
+    assert.equal(hits,2,key+' 需要英文和中文各一条')
+  }
+})
+

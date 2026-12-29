@@ -4386,7 +4386,7 @@ export function sidebarHtml(st=state,sec=section,md=mode,bots=botUi.bots){
  const nav='<div class="brand"><i>P</i> Pharness</div>'+navigationHtml(sec)
  if(sec==='knowledge')return nav
  const project=sec==='projects'
- const projects='<div class="section">'+escape(t('nav.projects'))+plus('add',t('nav.addFolder'))+'</div><div class="projects">'+
+ const projects='<div class="section">'+escape(t('nav.projects'))+plus('add',t('nav.addFolder'))+plus('newProject',t('project.newTitle'))+'</div><div class="projects">'+
   st.projects.map(x=>'<button class="project '+(x.id===p?.id?'active':'')+'" title="'+escape(x.path)+'" data-go="select" data-id="'+x.id+'">'+icon('folder')+'<span>'+escape(x.name)+'</span><b>'+x.pending+'</b></button>').join('')+'</div>'
  const toggle=btn('toggleList',project?(md==='board'?t('nav.projects'):t('nav.projectHistory')):t('nav.history'),'down','toggle-list')
  // Bot 入口下直接列出所有 Bot，点击即可打开对话；入口本身仍打开概览弹窗。
@@ -4416,7 +4416,7 @@ function render(keepSearch=false){
  const expanded=keepSearch&&!!document.querySelector('.context.expanded')
  const botSnap=state.thread?.kind==='bot'?botSaveForms($('app')):null
  $('app').innerHTML='<aside>'+asideHtml()+'</aside><main>'+
- (sa?standaloneMain():!p?'<div class="blank">'+icon('folder')+'<h1>'+escape(t('workspace.emptyTitle'))+'</h1><div class="group">'+btn('add',t('workspace.selectFolder'),'plus','primary')+btn('newStandalone',t('nav.newStandalone'),'chat')+'</div></div>':
+ (sa?standaloneMain():!p?'<div class="blank">'+icon('folder')+'<h1>'+escape(t('workspace.emptyTitle'))+'</h1><div class="group">'+btn('add',t('workspace.selectFolder'),'plus','primary')+btn('newProject',t('project.newTitle'),'plus')+btn('newStandalone',t('nav.newStandalone'),'chat')+'</div></div>':
  '<div class="crumb">'+icon('folder')+'<span>'+escape(p.name)+'</span>'+projectTabs+'</div><div class="workspace'+(chat?' chat-page':'')+'"><div class="top"><div><h1>'+escape(p.name)+'</h1><button class="path" title="'+escape(t('workspace.relinkTitle'))+'" data-go="relink">'+escape(p.path)+icon('edit')+'</button></div><div class="group top-actions">'+btn('projectPermission',t('workspace.dirPermission'),'lock')+btn(chat?'new':'createTask',chat?t('nav.newChat'):t('workspace.newTask'),'plus','primary')+'</div></div>'+
  // 对话模式不再有「对话 + 搜索框」那条栏（搜索走全页对话搜索）；看板模式保留网格/列表与任务搜索。
  (chat?thread():'<div class="bar">'+btn('grid',t('workspace.boardTab'),'board',!list?'tab chosen':'tab')+btn('list',t('workspace.listTab'),'list',list?'tab chosen':'tab')+
@@ -4787,9 +4787,20 @@ function settingsBody(tab,isDesktop,st){
  }
  const langOpts=LANGS.map(l=>'<option value="'+l.id+'"'+(getLang()===l.id?' selected':'')+'>'+escape(l.label)+'</option>').join('')
  return '<label>'+escape(t('settings.language'))+'<select id="lang-select">'+langOpts+'</select></label>'+
+  '<section id="project-root"><h3>'+escape(t('project.rootTitle'))+'</h3><p data-role="root">'+escape(t('common.loading'))+'</p>'+
+  '<small>'+escape(t('project.rootHint'))+'</small><div class="group">'+btn('rootChange',t('project.rootChange'),'folder')+btn('rootReset',t('project.rootReset'))+'</div></section>'+
   '<div id="update-section"></div>'+archivedSectionHtml()+backupSectionHtml()+'<details class="bot-fold"><summary>'+escape(t('bot.advanced'))+'</summary>'+contextLimitsHtml(st?.settings?.context)+'</details>'
 }
 // 上下文预算设置：与后端 setContextLimits 校验范围一致，先在前端拦下明显错误。
+// 默认项目目录：只显示状态，改动由后端校验。
+async function loadProjectRoot(box){
+  if(!box)return
+  const line=box.querySelector('[data-role=root]')
+  try{
+    const info=await rpc({op:'projectRoot'})
+    line.textContent=info.root+(info.custom?'':' · '+t('project.rootDefault'))
+  }catch(e){line.textContent=String(e?.message??e)}
+}
 function contextLimitsHtml(lim={}){
  const num=(name,label,min,max,v)=>'<label>'+escape(label)+'<input name="'+name+'" type="number" required min="'+min+'" max="'+max+'" step="1" inputmode="numeric" value="'+escape(v??'')+'"></label>'
  return '<form id="context-form" class="ctx-limits"><h3>'+escape(t('ctx.settingsHeading'))+'</h3><div class="group">'+
@@ -4854,6 +4865,7 @@ function openSettings(tab='general',focusGrant=false){
  d.querySelector('[aria-pressed=true]').focus()
  if(tab==='general'){
   bindContextForm($('context-form'))
+  loadProjectRoot($('project-root'))
   loadArchived()
   renderUpdateSection()
   if(desktop)loadUpdateStatus()
@@ -5066,6 +5078,24 @@ async function perform(action,id){
  case 'backupPick':$('backup-file')?.click();break
  case 'close':$('dialog').close();break
  case 'optimize':openOptimizer();break
+ case 'newProject':{
+   const info=await rpc({op:'projectRoot'}).catch(()=>null)
+   modal(t('project.newTitle'),field(t('project.nameField'),'name','')+'<small>'+escape(t('project.newHint',{root:info?.root??''}))+'</small>',async v=>{
+    const made=await rpc({op:'projectCreate',name:v.name})
+    section='projects';view='project';q='';mode='board';await refresh(made.id)
+   },t('project.newBtn'))
+   break}
+ case 'rootChange':{
+   const info=await rpc({op:'projectRoot'})
+   modal(t('project.rootTitle'),field(t('project.rootField'),'path',info.root)+btn('pick',t('common.browseFolder'),'folder')+'<small>'+escape(t('project.rootHint'))+'</small>',async v=>{
+    await rpc({op:'setProjectRoot',path:v.path})
+    await loadProjectRoot($('project-root'))
+   })
+   break}
+ case 'rootReset':{
+   await rpc({op:'setProjectRoot',path:null})
+   await loadProjectRoot($('project-root'))
+   break}
  case 'add':case 'relink':{
    modal(action==='add'?t('project.addTitle'):t('project.relinkTitle'),field(t('project.pathField'),'path',action==='add'?'':state.current.path)+btn('pick',t('common.browseFolder'),'folder')+'<small>'+escape(t('project.pathNote'))+'</small>',async v=>{
     const p=await rpc(payload(action,{path:v.path}));section='projects';view='project';q='';mode='board';await refresh(p||state.current?.id)
