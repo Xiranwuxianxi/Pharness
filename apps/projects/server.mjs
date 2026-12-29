@@ -20,10 +20,10 @@ const DESKTOP_ONLY=new Set(['ask','groupStart','groupTurn','permissionGet','perm
  'companionOpen','companionIndexAdd','companionReport','companionSeen',
  // 授权、备份、外部服务器与连接器：批准命令、导入导出本机数据、写 MCP 配置和保存密钥都只能在桌面版发生。
  'commandDecision','backupExport','backupApply','mcpSave','mcpRemove','mcpRefresh','mcpTest','connectorInstall','connectorSecret','connectorRemove',
- 'skillMove','skillSnooze','mcpDisconnect','wbWrite','wbExec','debateRun','wtCreate','wtRemove','imWebhookStart','imWebhookStop','imWebhookDrain',
+ 'skillMove','skillSnooze','mcpDisconnect','wbWrite','wbExec','debateRun','wtCreate','wtRemove','imWebhookStart','imWebhookStop','imWebhookDrain','voiceStart','voiceStop','outboundPrepare',
  'dispatchApprove','dispatchDeny','dispatchResume','dispatchRun','crewPlan','crewApprove','crewStop','stopTurn','webDecision','webSignIn','editsDiff','editsReview','editsApply','editsUndo','editsDiscard','crewRetry','crewDiff','crewMerge','crewUndo','crewDiscard','crewAccept','crewAnswer'])
 // The page set is fixed and small, so read it once. Restart to pick up edits.
-const pages=new Map([['/','index.html','text/html'],['/style.css','style.css','text/css'],['/app.js','app.js','text/javascript'],
+const pages=new Map([['/','index.html','text/html'],['/style.css','style.css','text/css'],['/workbench-ui.css','workbench-ui.css','text/css'],['/debate-ui.css','debate-ui.css','text/css'],['/ops-ui.css','ops-ui.css','text/css'],['/app.js','app.js','text/javascript'],['/workbench-ui.js','workbench-ui.js','text/javascript'],['/debate-ui.js','debate-ui.js','text/javascript'],['/ops-ui.js','ops-ui.js','text/javascript'],
  ['/knowledge.js','knowledge.js','text/javascript'],['/i18n.js','i18n.js','text/javascript'],['/backend-en.js','backend-en.js','text/javascript'],
  ...[1,2,3,4,5,6].map(n=>['/avatars/bot-'+n+'.svg','avatars/bot-'+n+'.svg','image/svg+xml'])].map(([url,name,type])=>[url,{type:type+'; charset=utf-8',body:readFileSync(new URL('./public/'+name,import.meta.url))}]))
 const server=createServer(async(req,res)=>{

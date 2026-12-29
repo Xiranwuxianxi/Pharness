@@ -1,5 +1,7 @@
 import {knowledgeView} from './knowledge.js'
 import {createWorkbenchController} from './workbench-ui.js'
+import {createDebateController} from './debate-ui.js'
+import {createOpsController,renderFailoverPillHtml} from './ops-ui.js'
 import {LANGS,getLang,setLangValue,t,localize,applyDocumentLang,isUnknownOp,needsOtherAssistant,internalRequest,localeTag,localizeRouteReason,localizeReplyNotice} from './i18n.js'
 // diffkit（stableHash/appendOnly）内联于本文件（与 apps/projects/diffkit.mjs 同算法，i18n.test 校验一致）。
 const $=id=>document.getElementById(id)
@@ -4525,7 +4527,7 @@ function dismissDesktopConfirm(){
  $('desktop-confirm').close()
  showDesktopConfirm()
 }
-export function anyDialogOpen(){return ['dialog','settings','caps-dialog','optimize-dialog','desktop-confirm','confirm-dialog','desktop-onboard','summary-dialog','backup-dialog','backup-result','bot-overview','bot-edit','bot-runs','chat-search','lang-choice'].some(id=>$(id)?.open)}
+export function anyDialogOpen(){return ['dialog','settings','caps-dialog','workbench-dialog','debate-dialog','ops-dialog','optimize-dialog','desktop-confirm','confirm-dialog','desktop-onboard','summary-dialog','backup-dialog','backup-result','bot-overview','bot-edit','bot-runs','chat-search','lang-choice'].some(id=>$(id)?.open)}
 let langPromptShown=false
 export function langChoiceHtml(selected){
  const lang=selected==='zh'?'zh':'en'
@@ -4911,6 +4913,64 @@ async function openWorkbench(){
  if(!d.open)d.showModal()
  await wbUi.openProject(p.id)
 }
+let debateUi=null,opsUi=null
+function insertIntoDraft(text){
+ const v=String(text||'').trim()
+ if(!v)return
+ const box=$('draft')
+ if(box){box.value=box.value?box.value+'\n\n'+v:v;updateComposer();box.focus()}
+}
+async function openDebate(initialTopic=''){
+ const d=$('debate-dialog')
+ if(!d)return
+ const seed=String(initialTopic||$('draft')?.value||'').trim()
+ d.innerHTML='<div class="dialog-head"><h2>'+escape(t('debate.title'))+'</h2><button type="button" class="small" data-debate-close aria-label="'+escape(t('common.close'))+'">'+icon('close')+'</button></div><div id="debate-mount"></div>'
+ debateUi=createDebateController({
+  rpc,t,escapeHtml:escape,lang:getLang(),
+  onStatus:msg=>tell(msg),
+  onInsert:md=>{insertIntoDraft(md);d.close()}
+ })
+ const mount=$('debate-mount')
+ if(mount)debateUi.mount(mount)
+ const closeBtn=d.querySelector('[data-debate-close]')
+ if(closeBtn)closeBtn.onclick=()=>d.close()
+ d.onclose=()=>{debateUi?.dispose?.();debateUi=null;void refreshFailoverPill()}
+ if(!d.open)d.showModal()
+ await debateUi.open({initialTopic:seed,project:state.current?.id??null,chat:state.thread?.id??null})
+}
+async function openOps(tab='failover'){
+ const d=$('ops-dialog')
+ if(!d)return
+ d.innerHTML='<div class="dialog-head"><h2>'+escape(t('ops.title'))+'</h2><button type="button" class="small" data-ops-close aria-label="'+escape(t('common.close'))+'">'+icon('close')+'</button></div><div id="ops-mount"></div>'
+ opsUi=createOpsController({
+  rpc,t,escapeHtml:escape,lang:getLang(),
+  onStatus:msg=>tell(msg),
+  onAdoptTask:ev=>{insertIntoDraft((ev?.sender?'['+ev.sender+'] ':'')+String(ev?.text||''));d.close()}
+ })
+ const mount=$('ops-mount')
+ if(mount)opsUi.mount(mount)
+ const closeBtn=d.querySelector('[data-ops-close]')
+ if(closeBtn)closeBtn.onclick=()=>d.close()
+ d.onclose=()=>{opsUi?.dispose?.();opsUi=null;void refreshFailoverPill()}
+ if(!d.open)d.showModal()
+ await opsUi.open({tab,repoDir:state.current?.path||''})
+}
+async function refreshFailoverPill(){
+ const slot=$('failover-slot')
+ if(!slot)return
+ try{
+  const hub=await rpc({op:'hubStatus'})
+  slot.innerHTML=renderFailoverPillHtml(hub?.failoverEvents||[],{t,escapeHtml:escape,lang:getLang()})
+ }catch{slot.innerHTML=''}
+}
+function debateButtonHtml(){
+ const label=escape(t('debate.title'))
+ return '<button type="button" data-go="debate" class="settings-gear" aria-haspopup="dialog" title="'+label+'" aria-label="'+label+'">'+icon('chat')+'</button>'
+}
+function opsButtonHtml(){
+ const label=escape(t('ops.title'))
+ return '<button type="button" data-go="ops" class="settings-gear" aria-haspopup="dialog" title="'+label+'" aria-label="'+label+'">'+icon('board')+'</button>'
+}
 function connectorsButtonHtml(){
  const label=escape(t('conn.title'))
  return '<button type="button" data-go="connectors" class="settings-gear" aria-haspopup="dialog" title="'+label+'" aria-label="'+label+'">'+icon('team')+'</button>'
@@ -4953,7 +5013,7 @@ export function sidebarHtml(st=state,sec=section,md=mode,bots=botUi.bots){
 }
 // 整个侧栏：导航与列表 + 左下角设置齿轮与本地工作区标识（知识库视图也保留齿轮）。
 function asideHtml(){
- return sidebarHtml()+'<div class="bottom">'+permanentButtonHtml()+connectorsButtonHtml()+settingsButtonHtml()+'</div>'
+ return sidebarHtml()+'<div class="bottom">'+permanentButtonHtml()+connectorsButtonHtml()+settingsButtonHtml()+debateButtonHtml()+opsButtonHtml()+'</div>'
 }
 function render(keepSearch=false){
  closeMsgMenu()
@@ -4968,7 +5028,7 @@ function render(keepSearch=false){
  const botSnap=state.thread?.kind==='bot'?botSaveForms($('app')):null
  $('app').innerHTML='<aside>'+asideHtml()+'</aside><main>'+
  (sa?standaloneMain():!p?'<div class="blank">'+icon('folder')+'<h1>'+escape(t('workspace.emptyTitle'))+'</h1><div class="group">'+btn('add',t('workspace.selectFolder'),'plus','primary')+btn('newProject',t('project.newTitle'),'plus')+btn('newStandalone',t('nav.newStandalone'),'chat')+'</div></div>':
- '<div class="crumb">'+icon('folder')+'<span>'+escape(p.name)+'</span>'+projectTabs+'</div><div class="workspace'+(chat?' chat-page':'')+'"><div class="top"><div><h1>'+escape(p.name)+'</h1><button class="path" title="'+escape(t('workspace.relinkTitle'))+'" data-go="relink">'+escape(p.path)+icon('edit')+'</button></div><div class="group top-actions">'+btn('workbench',t('wb.title'),'edit')+btn('projectPermission',t('workspace.dirPermission'),'lock')+btn(chat?'new':'createTask',chat?t('nav.newChat'):t('workspace.newTask'),'plus','primary')+'</div></div>'+
+ '<div class="crumb">'+icon('folder')+'<span>'+escape(p.name)+'</span>'+projectTabs+'</div><div class="workspace'+(chat?' chat-page':'')+'"><div class="top"><div><h1>'+escape(p.name)+'</h1><button class="path" title="'+escape(t('workspace.relinkTitle'))+'" data-go="relink">'+escape(p.path)+icon('edit')+'</button></div><div class="group top-actions">'+btn('debate',t('debate.title'),'chat')+btn('ops',t('ops.title'),'board')+btn('workbench',t('wb.title'),'edit')+btn('projectPermission',t('workspace.dirPermission'),'lock')+btn(chat?'new':'createTask',chat?t('nav.newChat'):t('workspace.newTask'),'plus','primary')+'</div></div>'+
  // 对话模式不再有「对话 + 搜索框」那条栏（搜索走全页对话搜索）；看板模式保留网格/列表与任务搜索。
  (chat?thread():'<div class="bar">'+btn('grid',t('workspace.boardTab'),'board',!list?'tab chosen':'tab')+btn('list',t('workspace.listTab'),'list',list?'tab chosen':'tab')+
  '<label class="search">'+icon('search')+'<input id="query" placeholder="'+escape(t('workspace.searchTasks'))+'" value="'+escape(q)+'"></label></div>'+board())+'</div>')+'</main>'
@@ -5740,6 +5800,8 @@ async function perform(action,id){
  case 'projects':await switchScope('project',state.current?.id,'projects');break
  case 'connectors':await openCaps();break
  case 'workbench':await openWorkbench();break
+ case 'debate':await openDebate();break
+ case 'ops':await openOps();break
  case 'permanent':await openPermanent();break
   case 'companion':{
    // 入口是持久的：打开已有的专用对话，没有才新建；只有真有未读报告时才弹报告。
@@ -6540,5 +6602,5 @@ document.addEventListener('drop',e=>{
  const task=state.tasks.find(x=>x.id===Number(e.dataTransfer.getData('text/plain')))
  if(task)mutate('task',{...task,chat:undefined,link:task.chat,status:+col.dataset.col}).catch(fail)
 })
-refresh().then(loadAssistants).catch(fail)
+refresh().then(()=>{loadAssistants();void refreshFailoverPill()}).catch(fail)
 }

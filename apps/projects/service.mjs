@@ -49,6 +49,7 @@ import {isGitRepo,createWorktree,listWorktrees,diffWorktree,removeWorktree} from
 import {createImWebhookHost} from './im-webhook-host.mjs'
 import {buildPresetsCatalog,filterPresetsCatalog} from './presets-catalog.mjs'
 import {createFailoverLog,buildHubStatus} from './hub-status.mjs'
+import {createRuntimeBridges} from './runtime-bridges.mjs'
 import {runLoop,RUN_LIMITS} from './harness/run.mjs'
 import {classifyRunError} from './harness/contracts.mjs'
 import {caseFromRun} from './harness/casefile.mjs'
@@ -215,6 +216,7 @@ export function service(initial,file=storagePath(),options={}){
  const failoverLog=createFailoverLog({maxEntries:30})
  const recordSwitch=ev=>{failoverLog.record(ev);try{options.onQuotaSwitch?.(ev)}catch{}}
  const imWebhookHost=createImWebhookHost({secrets:connectorSecrets,now:()=>Date.now()})
+ const runtimeBridges=createRuntimeBridges({secrets:connectorSecrets,fetchImpl:options.fetch||fetch,now:()=>Date.now()})
  const models=gateway(options.fetch,{catalog:store.models,secrets,onPlanSwitch:recordSwitch})
  // 废弃区试探：最多每 5 分钟一次，只记下“可以恢复”，从不自动恢复；不阻塞任何请求。
  const PROBE_EVERY_MS=5*60*1000
@@ -2645,7 +2647,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    clearInterval(botTimer);clearImmediate(botImmediate)
    updater.close()
    // 桌面模块在返回前已同步取消待确认、写完审计并清理 IPC 文件；返回的 Promise 只等端口释放。
-   const done=Promise.all([desktopApi.close(),browser?.close?.(),imWebhookHost.stopAll().catch(()=>{})])
+   const done=Promise.all([desktopApi.close(),browser?.close?.(),imWebhookHost.stopAll().catch(()=>{}),Promise.resolve(runtimeBridges.close()).catch(()=>{})])
    botCaches.clear()
    dispatchRoutes.clear()
    library.close();store.close()
@@ -3030,6 +3032,12 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      const presetsCatalog=buildPresetsCatalog({configuredIds:[]})
      return buildHubStatus({webhookHost:imWebhookHost,presetsCatalog,failoverLog})
    }
+   // 可选 AgentVoice 语音桥与出站密钥占位符代理。
+   if(a.op==='voiceStatus')return runtimeBridges.voiceStatus()
+   if(a.op==='voiceStart')return runtimeBridges.voiceStart()
+   if(a.op==='voiceStop')return runtimeBridges.voiceStop()
+   if(a.op==='outboundPrepare')return runtimeBridges.prepareOutbound({url:a.url,headers:a.headers,body:a.body,allowedSecrets:a.allowedSecrets})
+   if(a.op==='outboundScrub')return {text:runtimeBridges.scrubText(a.text)}
    // 项目目录里的永久授权：查看、单项撤销、整类清空、单项授予（等同于用户自己改那个文件）。
   if(['permissionGet','permissionGrant','permissionRevoke','permissionClear'].includes(a.op)){
     const chat=Number.isSafeInteger(a.chat)?a.chat:null
