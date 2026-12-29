@@ -5531,10 +5531,11 @@ async function perform(action,id){
     ac.decision='allow'
    }
    const dirNote=local&&ac.decision==='allow'?t('chat.sendConfirmDirNote',{dir:ac.dir}):''
-   const confirmBody=agent==='api-auto'?t('chat.sendConfirmAuto')+(ac.decision==='allow'&&ac.dir?' '+t('chat.sendConfirmFiles',{dir:ac.dir}):''):t('chat.sendConfirmLocal',{agent:assistantLabel(agent),dirNote})
+   // 已配置好的 API 对话直接发送；只有把内容交给本机外部助手时才说明一次。
+   const confirmBody=t('chat.sendConfirmLocal',{agent:assistantLabel(agent),dirNote})
    // 每个对话对同一助手只确认第一次；换助手或换目录会重新说明。
    const sendKey=[th.id,agent,ac.decision==='allow'?ac.dir:''].join('|')
-   if(!bot&&selected&&!confirmedSends.has(sendKey)){
+   if(!bot&&selected&&agent!=='api-auto'&&!confirmedSends.has(sendKey)){
     confirmingSend=true
     let confirmed
     try{confirmed=await askConfirm(t('chat.sendConfirmTitle'),confirmBody,t('chat.sendConfirmOk'))}

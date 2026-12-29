@@ -2209,9 +2209,11 @@ test('composer mode note is a tooltip on the assistant button, not a permanent #
   assert.ok(app.includes('old.outerHTML=agentsButtonHtml(selected)'), 'switching assistants keeps the tooltip')
   assert.equal((app.match(/btn\('agents'/g) || []).length, 2, 'only agentsButtonHtml builds the assistant button')
   // 文案短句，适合悬停提示。
-  assert.equal(DICT.zh['chat.autoRouteNote'], '自动路由：附带最近 8 条消息')
-  assert.equal(DICT.en['chat.autoRouteNote'], 'Auto routing · includes up to 8 recent messages')
-  for (const k of ['chat.autoRouteNote', 'chat.singleInputNote', 'chat.localSaveNote']) assert.ok(DICT.zh[k].length <= 16, k)
+  assert.equal(DICT.zh['chat.autoRouteNote'], '自动路由 · 按上下文预算附带历史与摘要')
+  assert.equal(DICT.en['chat.autoRouteNote'], 'Auto routing · sends history & summary within context budget')
+  for (const k of ['chat.autoRouteNote', 'chat.singleInputNote', 'chat.localSaveNote']) assert.ok(DICT.zh[k].length <= 24, k)
+  // 已配置好的 API 对话不再弹发送确认：相关文案与键都已清理。
+  assert.doesNotMatch(app, /chat\.sendConfirmAuto|chat\.sendConfirmFiles/)
 })
 
 test('prompt clarify questions render options plus a quiet "your own idea" input, escaped', ctx => {
