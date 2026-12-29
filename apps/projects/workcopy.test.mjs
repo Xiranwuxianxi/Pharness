@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
-import {existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,realpathSync,rmSync,symlinkSync,writeFileSync} from 'node:fs'
+import {chmodSync,existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,realpathSync,rmSync,symlinkSync,utimesSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {randomUUID} from 'node:crypto'
@@ -120,4 +120,166 @@ test('line diffs show context, insertions, deletions and newline-only edits',()=
  assert.match(lineDiff('a\r\n','a\n'),/line endings: CRLF -> LF/);assert.match(lineDiff('a\r\nb\r\n','a\nB\n'),/line endings: CRLF -> LF/);assert.match(lineDiff('a\n','a'),/no final newline/)
  assert.match(lineDiff('x\n'+'a\n'.repeat(200000),'y\n'+'a\n'.repeat(200000)),/-x\n\+y/)
  const long=Array.from({length:50},(_,i)=>'l'+i),b=[...long];b[5]='X';b[40]='Y';assert.equal(lineDiff(long.join('\n'),b.join('\n')).match(/^@@/gm).length,2)
+})
+
+function committed(t){
+ const f=setup(t,true)
+ const git=(...args)=>execFileSync('git',['-C',f.project,'-c','user.name=Test','-c','user.email=test@example.invalid',
+  '-c','commit.gpgSign=false',...args],{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim()
+ git('config','core.autocrlf','false')
+ f.write('.gitattributes','*.txt filter=custom\n')
+ f.write('binary.dat',Buffer.from([0,255,128,13,10]))
+ git('add','-f','.env','.gitignore','.gitattributes','src','gone.txt','node_modules','binary.dat')
+ git('commit','-qm','fixture')
+ const home=join(f.store,f.id)
+ return {...f,git,home,base:join(home,'base'),branch:'pharness-wt-'+f.id,meta:()=>JSON.parse(readFileSync(join(home,'meta.json'),'utf8'))}
+}
+function removed(f){
+ assert.equal(existsSync(f.home),false)
+ assert.equal(f.git('branch','--list',f.branch),'')
+ assert.equal(f.git('worktree','list','--porcelain').match(/^worktree /gm).length,1)
+}
+test('only a committed repository root selects a worktree',async t=>{
+ for(const f of [setup(t),setup(t,true),committed(t)]){
+  const project=f.git?join(f.project,'src'):f.project
+  await f.copies.create(f.id,project)
+  assert.equal(JSON.parse(readFileSync(join(f.store,f.id,'meta.json'),'utf8')).mode,'copy')
+  assert.equal(existsSync(join(f.work,'.git')),false)
+  assert.equal(existsSync(join(f.work,f.git?'a.txt':'src/a.txt')),true)
+ }
+})
+test('a clean worktree has an empty base and runs neither hooks nor custom smudge filters',async t=>{
+ const f=committed(t),marker=join(f.root,'ran').replaceAll('\\','/').replaceAll("'","'\\''")
+ f.git('config','core.hooksPath',join(f.project,'.git','hooks'))
+ for(const name of ['post-checkout','reference-transaction']){
+  const hook='.git/hooks/'+name
+  f.write(hook,"#!/bin/sh\necho ran >> '"+marker+"'\n")
+  chmodSync(join(f.project,hook),0o755)
+ }
+ f.git('config','filter.custom.smudge',"echo ran >> '"+marker+"'; cat")
+ assert.equal(await f.copies.create(f.id,f.project),f.work)
+ const meta=f.meta()
+ assert.equal(meta.mode,'worktree')
+ assert.equal(meta.head,f.git('rev-parse','HEAD'))
+ assert.equal(meta.branch,f.branch)
+ assert.equal(f.git('-C',f.work,'branch','--show-current'),f.branch)
+ assert.equal(f.git('-C',f.work,'write-tree'),f.git('rev-parse','HEAD^{tree}'))
+ assert.deepEqual(readdirSync(f.base),[])
+ assert.deepEqual(Object.keys(meta.baseSnapshot).sort(),['.gitattributes','.gitignore','binary.dat','gone.txt','src/a.txt','src/b.txt'])
+ for(const path of ['.env','node_modules','big'])assert.equal(existsSync(join(f.work,path)),false)
+ assert.deepEqual((await f.copies.changes(f.id)).files,[])
+ assert.equal(existsSync(join(f.root,'ran')),false)
+ await f.copies.remove(f.id)
+ removed(f)
+ assert.equal(existsSync(join(f.root,'ran')),false)
+})
+test('dirty and untracked originals survive review, conflicts, merge and undo alongside lazy Git blobs',async t=>{
+ const f=committed(t)
+ f.write('src/b.txt','my draft\r\n')
+ f.write('local.txt','untracked')
+ rmSync(join(f.project,'gone.txt'))
+ symlinkSync(join(f.project,'src'),join(f.project,'linked'),'junction')
+ await f.copies.create(f.id,f.project)
+ for(const side of [f.base,f.work]){
+  for(const name of ['src/b.txt','local.txt'])assert.equal(readFileSync(join(side,name),'utf8'),f.read(name))
+  for(const path of ['gone.txt','linked','.env','node_modules','big'])assert.equal(existsSync(join(side,path)),false)
+ }
+ assert.deepEqual(readdirSync(f.base).sort(),['local.txt','src'])
+ assert.deepEqual(readdirSync(join(f.base,'src')),['b.txt'])
+ assert.deepEqual((await f.copies.changes(f.id)).files,[])
+ f.edit('src/a.txt','new\n');f.edit('src/b.txt','revised\n');f.edit('new/n.txt','added')
+ rmSync(join(f.work,'binary.dat'))
+ const copies=workCopies(f.store),d=await copies.diff(f.id)
+ assert.deepEqual(d.files.map(x=>[x.path,x.kind]),[['binary.dat','deleted'],['new/n.txt','added'],['src/a.txt','modified'],['src/b.txt','modified']])
+ assert.equal(d.files[0].binary,true)
+ assert.match(d.files[2].text,/-one/)
+ assert.match(d.files[3].text,/-my draft/)
+ f.write('src/a.txt','concurrent edit')
+ await assert.rejects(copies.merge(f.id,f.project,d.hash),e=>e.code==='conflict'&&e.conflicts[0]==='src/a.txt')
+ assert.equal(existsSync(join(f.project,'binary.dat')),true)
+ f.write('src/a.txt','one\ntwo\nthree\n')
+ await copies.merge(f.id,f.project,d.hash)
+ assert.equal(f.read('src/a.txt'),'new\n');assert.equal(f.read('src/b.txt'),'revised\n')
+ assert.equal(f.read('new/n.txt'),'added');assert.equal(existsSync(join(f.project,'binary.dat')),false)
+ f.write('src/b.txt','after merge')
+ await assert.rejects(copies.undo(f.id,f.project),code('conflict'))
+ for(const path of ['binary.dat','src/a.txt'])assert.equal(existsSync(join(f.base,path)),false)
+ f.write('src/b.txt','revised\n')
+ assert.deepEqual(await copies.undo(f.id,f.project),{restored:4})
+ assert.equal(f.read('src/a.txt'),'one\ntwo\nthree\n');assert.equal(f.read('src/b.txt'),'my draft\r\n')
+ assert.deepEqual(readFileSync(join(f.project,'binary.dat')),Buffer.from([0,255,128,13,10]))
+ assert.equal(existsSync(join(f.project,'new')),false)
+ assert.deepEqual(readdirSync(f.base).sort(),['binary.dat','local.txt','src'])
+ assert.equal(f.read('.env'),'KEY=1')
+ await copies.remove(f.id)
+ removed(f)
+})
+test('worktree staging keeps deleted baselines and records late originals, sweep releases the branch',async t=>{
+ const f=committed(t)
+ await f.copies.create(f.id,f.project)
+ await f.copies.stage(f.id,'src/a.txt',null)
+ assert.equal(await f.copies.peek(f.id,'src/a.txt'),null)
+ await f.copies.stage(f.id,'src/a.txt',Buffer.from('replacement'))
+ assert.deepEqual(readdirSync(f.base),[])
+ f.write('later.txt','late original')
+ await f.copies.stage(f.id,'later.txt',Buffer.from('staged'))
+ const d=await f.copies.diff(f.id)
+ assert.match(d.files[0].text,/-late original/)
+ assert.match(d.files[1].text,/-one/)
+ writeFileSync(join(f.base,'later.txt'),'corrupt')
+ await assert.rejects(f.copies.diff(f.id),code('source_changed'))
+ utimesSync(f.home,1,1)
+ await f.copies.sweep(new Set([f.id]));assert.equal(existsSync(f.work),true)
+ await f.copies.sweep(new Set())
+ removed(f)
+})
+test('a failing merge rolls back a clean file from Git without writing through a junction',async t=>{
+ const f=committed(t),outside=join(f.root,'outside')
+ await f.copies.create(f.id,f.project)
+ f.edit('gone.txt','changed');f.edit('z/file.txt','new')
+ mkdirSync(outside);symlinkSync(outside,join(f.project,'z'),'junction')
+ const {hash}=await f.copies.diff(f.id)
+ await assert.rejects(f.copies.merge(f.id,f.project,hash),code('merge_failed'))
+ assert.equal(f.read('gone.txt'),'bye\n')
+ assert.deepEqual(readdirSync(f.base),['gone.txt'])
+ assert.deepEqual(readdirSync(outside),[])
+})
+test('source changes during creation remove the unfinished worktree and its branch',async t=>{
+ const f=committed(t)
+ const timer=setInterval(()=>{
+  if(existsSync(join(f.work,'.git'))){
+   clearInterval(timer)
+   f.write('new-during-creation.txt','late')
+  }
+ },1)
+ try{await assert.rejects(f.copies.create(f.id,f.project),code('source_changed'))}
+ finally{clearInterval(timer)}
+ removed(f)
+})
+test('an existing branch is never taken over or deleted on a failed add',async t=>{
+ const f=committed(t)
+ f.git('branch',f.branch)
+ await assert.rejects(f.copies.create(f.id,f.project))
+ assert.equal(f.git('rev-parse',f.branch),f.git('rev-parse','HEAD'))
+ assert.equal(existsSync(f.home),false)
+})
+test('diff and undo verify the pinned blob, even after HEAD moves',async t=>{
+ const f=committed(t)
+ await f.copies.create(f.id,f.project)
+ f.edit('src/a.txt','worker')
+ f.write('src/a.txt','another commit')
+ f.git('commit','-qam','move HEAD')
+ f.write('src/a.txt','one\ntwo\nthree\n')
+ const d=await f.copies.diff(f.id)
+ assert.match(d.files[0].text,/-one/)
+ await f.copies.merge(f.id,f.project,d.hash)
+ assert.deepEqual(readdirSync(f.base),[])
+ const meta=f.meta()
+ writeFileSync(join(f.home,'meta.json'),JSON.stringify({...meta,head:f.git('rev-parse','HEAD')}))
+ await assert.rejects(f.copies.diff(f.id),code('source_changed'))
+ await assert.rejects(f.copies.undo(f.id,f.project),code('source_changed'))
+ assert.equal(f.read('src/a.txt'),'worker')
+ writeFileSync(join(f.home,'meta.json'),JSON.stringify(meta))
+ await f.copies.undo(f.id,f.project)
+ assert.equal(f.read('src/a.txt'),'one\ntwo\nthree\n')
 })
