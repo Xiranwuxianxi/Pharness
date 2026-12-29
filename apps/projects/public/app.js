@@ -1002,10 +1002,10 @@ function connText(entry,suffix){
 }
 function connState(entry){
  if(entry.transport==='builtin')return 'builtin'
+ // 远程连接器没有“安装”这回事：填过地址就是配置好了，没填就还在待接入。
+ if(entry.transport==='remote')return connUi.remote[entry.slug]?'configured':'remote'
  const inst=connUi.installed[entry.slug]
  if(inst)return inst.enabled?'installed':'off'
- // 远程连接器：填过地址就算配置好了，不再是“待接入”。
- if(entry.transport==='remote')return connUi.remote[entry.slug]?'configured':'remote'
  if(entry.transport==='stdio')return 'available'
  return 'none'
 }
@@ -1054,7 +1054,10 @@ export function connCardHtml(entry){
  const name=connText(entry,'name')
  let actions=''
  if(entry.local)actions=connBtn('probe',entry.slug,t('conn.btn.probe'))
- else if(entry.transport==='remote')actions=connBtn('remote',entry.slug,t(connUi.remote[entry.slug]?'conn.btn.remoteEdit':'conn.btn.remote'),'primary')
+ else if(entry.transport==='remote'){
+  const r=connUi.remote[entry.slug]
+  actions=connBtn('remote',entry.slug,t(r?'conn.btn.remoteEdit':'conn.btn.remote'),'primary')+(r?connBtn('remoteRemove',entry.slug,t('conn.btn.remove')):'')
+ }
  else if(entry.transport==='stdio'){
   const inst=connUi.installed[entry.slug]
   if(!inst)actions=connBtn('install',entry.slug,t('conn.btn.install'),'primary')
@@ -1133,6 +1136,14 @@ async function openConnectors(){
     return
    }
    if(action==='probe'){connUi.probes[slug]=await rpc({op:'connectorProbe',slug});connPaint();return}
+   if(action==='remoteRemove'){
+    const cur=connUi.remote[slug]
+    if(!cur)return
+    await rpc({op:'mcpRemove',name:cur.name})
+    delete connUi.remote[slug]
+    await connLoad();connPaint()
+    return
+   }
    if(action==='remote'){
     const entry=(connUi.catalog?.connectors||[]).find(c=>c.slug===slug)
     const cur=connUi.remote[slug]||{}

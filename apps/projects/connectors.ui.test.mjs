@@ -173,3 +173,17 @@ test('配置过地址的远程连接器归入“已安装”，未配置的仍�
   assert.equal(countOf(after,'remote'),0)
   connUi.remote={};connUi.catalog=null
 })
+
+test('远程连接器已配置时显示“已配置远程地址”并可移除，即使后端把它算作已安装',()=>{
+  setLangValue('en')
+  connUi.installed={notion:{enabled:true}};connUi.probes={}
+  connUi.remote={notion:{name:'cx-notion',url:'https://example.com/mcp',state:'untested',tools:[],code:'',message:''}}
+  const card=connCardHtml(remoteEntry)
+  assert.match(card,/data-state="configured"/)
+  assert.match(card,/Remote address configured/)
+  assert.match(card,/data-conn="remoteRemove"/)
+  // 没配置过就没有移除入口。
+  connUi.remote={}
+  assert.doesNotMatch(connCardHtml(remoteEntry),/data-conn="remoteRemove"/)
+  connUi.installed={}
+})
