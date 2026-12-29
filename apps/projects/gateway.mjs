@@ -56,7 +56,21 @@ const optional=v=>v===''||v==null?undefined:v
 export const CONTEXT_TOO_LONG='本次内容超出模型上下文上限。请开启摘要压缩历史，或缩短本次输入后重试。'
 
 import {envRef,isEnvRef,readEnvKey} from './envkey.mjs'
-export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memory:')),secrets=memoryBox()}={}){
+import {pickNextApiPlan} from './quota-failover.mjs'
+// 自动换连接：每次请求最多切换几次；一时太频繁的连接在本次请求里冷却多久。
+const MAX_PLAN_SWITCHES=4
+const RATE_COOLDOWN_MS=60000
+// 只给主机名（含端口），不给路径、查询串或凭据。
+const hostOf=base=>{try{return new URL(base).host}catch{return ''}}
+const originOf=base=>{try{return new URL(base).origin}catch{return String(base??'')}}
+// 只有额度用完和请求过频才换连接；鉴权、400、上下文超长、取消一律原样抛出。
+function failoverKind(e){
+ if(!e||e.name==='AbortError'||e.contextLength||e.expired)return null
+ if(e.quota===true)return 'quota'
+ if(e.status===429)return 'rate_limit'
+ return null
+}
+export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memory:')),secrets=memoryBox(),onPlanSwitch}={}){
  let last,generation=0
  const keys=new Map()
  const calibration=new Map(),windows=new Map()
@@ -346,9 +360,9 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    useLog.set(entry.id,{uses:prev.uses+1,last:Date.now()})
  }
  // 共享选模：answer 与 complete 都走同一套路由键、回退与错误规则。
- function select(text,{tools=false,vision=false,modelId}={}){
+ function select(text,{tools=false,vision=false,modelId,connection}={}){
    const connections=new Map(catalog.connections().map(c=>[c.id,c]))
-   let rows=catalog.models().filter(m=>m.enabled&&m.status==='active')
+   let rows=catalog.models().filter(m=>m.enabled&&m.status==='active'&&(connection===undefined||m.connection===connection))
    const usable=rows.filter(m=>!(spent.get(m.connection)>Date.now()))
    if(usable.length)rows=usable
    // 有图片时只选支持视觉的模型：把图片发给纯文本模型只会得到一句看不懂。
@@ -416,6 +430,51 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
     input:u.prompt_tokens??null,output:u.completion_tokens??null,cached:u.prompt_tokens_details?.cached_tokens??u.prompt_cache_hit_tokens??null,ms:Date.now()-start}
    return raw?{model:entry.name,message:response?.choices?.[0]?.message??{},usage:response.usage??null}:{model:entry.name,text:value}
  }
+ // 换连接只给安全标识：连接编号与主机名，不含 Key、完整地址或原始响应。
+ const planRef=c=>Object.freeze({connection:c.id,host:hostOf(c.base)})
+ function notifySwitch(event){
+   if(typeof onPlanSwitch!=='function')return
+   try{
+     const r=onPlanSwitch(event)
+     if(r&&typeof r.then==='function')r.then(undefined,()=>{})
+   }catch{/* 通知失败不影响换连接 */}
+ }
+ // 用 pickNextApiPlan 挑下一个连接：先绕开同一服务商域名下的别名；没有别的可选时，才退到同域名下未试过的连接。
+ function nextConnection(current,failed,skip,vision){
+   const now=Date.now()
+   const eligible=new Set(catalog.models().filter(m=>m.enabled&&m.status==='active'&&(!vision||m.vision)).map(m=>m.connection))
+   const list=catalog.connections().filter(c=>failed.has(c.id)||(c.status==='active'&&eligible.has(c.id)))
+   const statusById={}
+   for(const c of list){
+     const s=failed.get(c.id),until=spent.get(c.id)
+     if(s)statusById[c.id]=s
+     else if(until>now)statusById[c.id]={exhausted:true,resetAt:until,kind:'quota'}
+   }
+   const excludeIds=[...failed.keys(),...skip].map(String)
+   const ask=domain=>pickNextApiPlan({plans:list.map(c=>({id:String(c.id),...domain(c)})),statusById,currentId:String(current),excludeIds,now})
+   const pick=ask(c=>({provider:hostOf(c.base),baseUrl:originOf(c.base)}))??ask(c=>({provider:'connection',baseUrl:c.base}))
+   return pick?Number(pick.id):null
+ }
+ // 额度用完或请求过频时自动换到另一个有额度的连接；点名的模型（pinned）绝不静默换。
+ async function withFailover(selected,attempt,reselect,{signal,vision=false,pinned=false}={}){
+   const failed=new Map(),skip=new Set()
+   for(let switches=0;;switches++){
+     try{return await attempt(selected)}
+     catch(e){
+       const kind=pinned?null:failoverKind(e)
+       if(!kind||signal?.aborted||switches>=MAX_PLAN_SWITCHES)throw e
+       const from=selected.c,at=Date.now()
+       failed.set(from.id,kind==='quota'?{available:false,exhausted:true,resetAt:e.until||undefined,kind}:{kind,cooldownUntil:at+RATE_COOLDOWN_MS})
+       let target=null
+       for(let id;!target&&(id=nextConnection(from.id,failed,skip,vision))!=null;){
+         try{target=reselect(id)}catch{skip.add(id)}
+       }
+       if(!target||signal?.aborted)throw e
+       notifySwitch(Object.freeze({from:planRef(from),to:planRef(target.c),reason:kind,kind,exhausted:kind==='quota',at}))
+       selected=target
+     }
+   }
+ }
  function requestInput(entry,c,messages,tools=[]){
    return Math.ceil((messages.reduce((n,m)=>n+messageTokens(m)+(m.tool_calls?estimateTokens(JSON.stringify(m.tool_calls)):0),0)+estimateTokens(tools.length?JSON.stringify(tools):''))*(calibration.get(modelKey(entry,c))??1))+4*messages.length
  }
@@ -465,12 +524,17 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
  }
  function context(text,history=[],options={}){return prepare(text,history,options).assembled}
  async function answer(text,history=[],options={},signal){
-   const {entry,c,choice,parts,assembled,system}=prepare(text,history,options)
-   const context=assembled.messages.map(m=>({role:m.role==='user'?'user':'assistant',content:m.body}))
-   const user=parts.length?{role:'user',content:[{type:'text',text},...parts]}:{role:'user',content:text}
-   const messages=[{role:'system',content:system},...context,user]
-   const body={model:entry.name,messages,max_tokens:outputLimit(entry,c,messages,[],choice.maxTokens)}
-   return chat(entry,c,body,choice,'',{signal})
+   const vision=imageParts(options.images).length>0,tools=!!options.preferTools
+   const first=select(text,{tools,vision,modelId:options.modelId})
+   const attempt=selected=>{
+     const {entry,c,choice,parts,assembled,system}=prepare(text,history,options,selected)
+     const context=assembled.messages.map(m=>({role:m.role==='user'?'user':'assistant',content:m.body}))
+     const user=parts.length?{role:'user',content:[{type:'text',text},...parts]}:{role:'user',content:text}
+     const messages=[{role:'system',content:system},...context,user]
+     const body={model:entry.name,messages,max_tokens:outputLimit(entry,c,messages,[],choice.maxTokens)}
+     return chat(entry,c,body,choice,'',{signal})
+   }
+   return withFailover(first,attempt,connection=>select(text,{tools,vision,connection}),{signal,vision,pinned:Number.isSafeInteger(options.modelId)})
  }
  // 供共享执行循环使用：选定一个模型后，同一次运行始终用它。supportsTools 为假时调用方应走 answer。
  function session(text,history=[],options={}){
@@ -520,10 +584,12 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    if(total>120000)throw Error('消息总长度超过 120000 字，请缩短后再试')
    const asked=Number(maxTokens)
    const tokens=Number.isFinite(asked)?Math.min(8192,Math.max(256,Math.round(asked))):4096
-   const {entry,c,choice}=select(OPTIMIZE_ROUTE)
    const sent=[{role:'system',content:system},...messages.map(m=>({role:m.role,content:m.content}))]
-   const body={model:entry.name,messages:sent,max_tokens:outputLimit(entry,c,sent,[],tokens)}
-   return chat(entry,c,body,choice,'提示词优化；')
+   const attempt=({entry,c,choice})=>{
+     const body={model:entry.name,messages:sent,max_tokens:outputLimit(entry,c,sent,[],tokens)}
+     return chat(entry,c,body,choice,'提示词优化；')
+   }
+   return withFailover(select(OPTIMIZE_ROUTE),attempt,connection=>select(OPTIMIZE_ROUTE,{connection}))
  }
  return {hasOther:()=>new Set(catalog.models().filter(m=>m.enabled&&m.status==='active'&&!(spent.get(m.connection)>Date.now())).map(m=>m.connection)).size>0,connect,test,refresh,restore,dismiss,snooze,probeRetired,add,update,remove,disconnect,answer,session,complete,context,info}
 }
