@@ -137,7 +137,7 @@ export function spawnArgv(argv,{cwd,env,platform=process.platform,spawn=spawnChi
   const comspec=env.ComSpec||env.COMSPEC||'cmd.exe'
   return spawn(comspec,['/d','/s','/c','"'+line+'"'],{cwd,env,windowsHide:true,windowsVerbatimArguments:true,stdio})
  }
- return spawn(argv[0],argv.slice(1),{cwd,env,windowsHide:true,shell:false,stdio})
+ return spawn(argv[0],argv.slice(1),{cwd,env,windowsHide:true,shell:false,detached:true,stdio})
 }
 function clipOutput(text,max){
  if(text.length<=max)return {text,truncated:false}
@@ -148,34 +148,60 @@ function clipOutput(text,max){
 /**
  * 运行一条已通过 parseCommand 的命令。不经过 shell 解释：POSIX 直接 execFile 语义，
  * Windows 交给 cmd.exe /d /s /c 转发（参数已在 classify 里排除元字符）。
- * 返回 {code,signal,timedOut,stdout,stderr,ms,truncated}；启动失败抛 code。
+ * 返回 {code,signal,timedOut,canceled,terminationConfirmed,stdout,stderr,ms,truncated}；启动失败抛 code。
  */
-export function runCommand(argv,{cwd,timeoutMs=SHELL_LIMITS.timeoutMs,signal,env=commandEnv(),platform=process.platform,spawn=spawnChild,maxOutput=SHELL_LIMITS.maxOutput}={}){
+export function runCommand(argv,{cwd,timeoutMs=SHELL_LIMITS.timeoutMs,signal,env=commandEnv(),platform=process.platform,spawn=spawnChild,kill=(pid,sig)=>process.kill(pid,sig),graceMs=2000,maxOutput=SHELL_LIMITS.maxOutput}={}){
  if(typeof cwd!=='string'||!cwd)return Promise.reject(Object.assign(Error('no_cwd'),{code:'no_cwd'}))
  const limit=Math.min(SHELL_LIMITS.maxTimeoutMs,Math.max(SHELL_LIMITS.minTimeoutMs,Number.isFinite(timeoutMs)?Math.round(timeoutMs):SHELL_LIMITS.timeoutMs))
+ const grace=Number.isFinite(graceMs)&&graceMs>=0?Math.round(graceMs):2000
  const started=Date.now()
  return new Promise((resolve,reject)=>{
-  let child,timer,killTimer,done=false,aborted=false,treeKilled=false
+  let child,timer,killTimer,done=false,aborted=false,killPromise=null
   let stdout='',stderr='',timedOut=false
-  const finish=fn=>{if(done)return;done=true;clearTimeout(timer);clearTimeout(killTimer);signal?.removeEventListener('abort',onAbort);fn()}
-  const snapshot=(code,signalled)=>{
+  // finish 不清理 killTimer：POSIX 上即使直接子进程提前退出，进程组里的孤儿仍可能活着，必须保留 SIGKILL 升级。
+  const finish=fn=>{if(done)return;done=true;clearTimeout(timer);signal?.removeEventListener('abort',onAbort);fn()}
+  const snapshot=(code,signalled,terminationConfirmed)=>{
    const out=clipOutput(stdout,maxOutput),err=clipOutput(stderr,Math.floor(maxOutput/2))
-   return {code:code??null,signal:signalled??null,timedOut,canceled:aborted&&!timedOut,stdout:out.text,stderr:err.text,ms:Date.now()-started,truncated:out.truncated||err.truncated}
+   return {code:code??null,signal:signalled??null,timedOut,canceled:aborted&&!timedOut,terminationConfirmed,stdout:out.text,stderr:err.text,ms:Date.now()-started,truncated:out.truncated||err.truncated}
   }
-  // 取消或超时要终止整棵进程树：Windows 上 child 往往只是 comspec，真正的进程是它的子进程。
+  const signalGroup=(pid,sig)=>{
+   if(!Number.isInteger(pid)||pid<=0)return 'failed'
+   try{kill(-pid,sig);return 'sent'}catch(e){return e?.code==='ESRCH'?'gone':'failed'}
+  }
+  // 取消或超时要终止整棵进程树：Windows 上 child 往往只是 comspec，POSIX 上用独立进程组。
   const killTree=()=>{
-   if(treeKilled||!child?.pid)return Promise.resolve()
-   treeKilled=true
-   if(platform!=='win32'){try{child.kill('SIGKILL')}catch{};return Promise.resolve()}
+   if(killPromise)return killPromise
+   const pid=child?.pid
+   if(!Number.isInteger(pid)||pid<=0){killPromise=Promise.resolve(false);return killPromise}
+   if(platform!=='win32'){
+    const term=signalGroup(pid,'SIGTERM')
+    if(term==='gone'){killPromise=Promise.resolve(true);return killPromise}
+    killPromise=new Promise(res=>{
+     killTimer=setTimeout(()=>{
+      const status=signalGroup(pid,'SIGKILL')
+      res(status==='sent'||status==='gone')
+     },grace)
+     killTimer.unref?.()
+    })
+    return killPromise
+   }
    // 先让 taskkill 枚举并终止整棵树，等它结束再兜底杀直接子进程；顺序反了，父 cmd 先死，子树就漏掉了。
    // 用绝对路径：按名字找会先搜当前目录，可能被执行到别的程序。
    const taskkill=(process.env.SystemRoot||'C:\\Windows')+'\\System32\\taskkill.exe'
-   return new Promise(res=>{
-    let k
-    try{k=spawn(taskkill,['/pid',String(child.pid),'/t','/f'],{windowsHide:true,stdio:'ignore'})}catch{res();return}
-    k.on('error',()=>res());k.on('close',()=>res())
-    const guard=setTimeout(res,5000);guard.unref?.()
-   }).then(()=>{try{child.kill('SIGKILL')}catch{}})
+   killPromise=new Promise(res=>{
+    let k,settled=false
+    const doneKill=ok=>{if(settled)return;settled=true;clearTimeout(guard);res(ok)}
+    const guard=setTimeout(()=>doneKill(false),5000)
+    guard.unref?.()
+    try{k=spawn(taskkill,['/pid',String(pid),'/t','/f'],{windowsHide:true,stdio:'ignore'})}catch{doneKill(false);return}
+    k.once('error',()=>doneKill(false))
+    k.once('exit',code=>doneKill(code===0))
+    k.once('close',code=>doneKill(code===0))
+   }).then(ok=>{
+    try{child.kill('SIGKILL')}catch{}
+    return ok
+   })
+   return killPromise
   }
   const onAbort=()=>{
    if(aborted)return
@@ -183,25 +209,23 @@ export function runCommand(argv,{cwd,timeoutMs=SHELL_LIMITS.timeoutMs,signal,env
    // 已经取消过就不再被后来的超时改写原因。
    clearTimeout(timer)
    // 不等 close：孤儿进程可能还占着 stdio 管道，close 会一直不来。树终止后如实结束。
-   const settle=()=>{
+   const settle=confirmed=>{
     try{child?.stdout?.removeAllListeners('data');child?.stdout?.destroy();child?.stderr?.removeAllListeners('data');child?.stderr?.destroy()}catch{}
-    finish(()=>resolve(snapshot(null,'SIGKILL')))
+    finish(()=>resolve(snapshot(null,'SIGKILL',confirmed)))
    }
-   if(platform==='win32'){killTree().then(settle);return}
-   try{child.kill('SIGTERM')}catch{}
-   killTimer=setTimeout(()=>{killTree().then(settle)},2000);killTimer.unref?.()
+   killTree().then(settle)
   }
   // 启动前就已经取消：不启动子进程，直接如实报告取消。
-  if(signal?.aborted)return finish(()=>resolve({code:null,signal:null,timedOut:false,canceled:true,stdout:'',stderr:'',ms:0,truncated:false}))
+  if(signal?.aborted)return finish(()=>resolve({code:null,signal:null,timedOut:false,canceled:true,terminationConfirmed:true,stdout:'',stderr:'',ms:0,truncated:false}))
   try{child=spawnArgv(argv,{cwd,env,platform,spawn})}catch(e){return finish(()=>reject(Object.assign(Error('spawn_failed'),{code:'spawn_failed',cause:e})))}
   const take=(which,chunk)=>{const text=String(chunk);if(which==='out'){if(stdout.length<maxOutput*4)stdout+=text}else if(stderr.length<maxOutput*4)stderr+=text}
   child.stdout?.setEncoding('utf8');child.stderr?.setEncoding('utf8')
   child.stdout?.on('data',c=>take('out',c));child.stderr?.on('data',c=>take('err',c))
   child.on('error',e=>finish(()=>reject(Object.assign(Error('spawn_failed'),{code:'spawn_failed',cause:e}))))
   child.on('close',(code,signalled)=>{
-   // 直接子进程退出不代表整棵树退出：取消或超时后把残留进程也清掉（即使已经结算过）。
-   if(aborted)killTree()
-   finish(()=>resolve(snapshot(code,signalled)))
+   // 取消或超时后由 killTree 负责收尾并报告 terminationConfirmed，避免在树终止/SIGKILL 升级完成前提前结算。
+   if(aborted)return
+   finish(()=>resolve(snapshot(code,signalled,true)))
   })
   timer=setTimeout(()=>{if(aborted)return;timedOut=true;onAbort()},limit)
   timer.unref?.()
@@ -212,7 +236,8 @@ export function runCommand(argv,{cwd,timeoutMs=SHELL_LIMITS.timeoutMs,signal,env
 /** 把运行结果整理成给模型看的文本（未经信任标记，由调用方加）。 */
 export function formatResult(argv,result){
  const head='$ '+argv.join(' ')+'\n'
- const status=result.canceled?'canceled':result.timedOut?'timed out':result.signal?'killed by '+result.signal:'exit code '+String(result.code)
+ const unconfirmed=(result.canceled||result.timedOut)&&result.terminationConfirmed===false
+ const status=result.canceled?(unconfirmed?'canceled (termination not confirmed)':'canceled'):result.timedOut?(unconfirmed?'timed out (termination not confirmed)':'timed out'):result.signal?'killed by '+result.signal:'exit code '+String(result.code)
  const body=[result.stdout&&'--- stdout ---\n'+result.stdout,result.stderr&&'--- stderr ---\n'+result.stderr].filter(Boolean).join('\n')
  return head+'['+status+', '+Math.round(result.ms/100)/10+'s'+(result.truncated?', output shortened':'')+']\n'+(body||'(no output)')
 }
