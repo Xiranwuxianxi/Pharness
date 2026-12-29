@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {setTimeout as wait} from 'node:timers/promises'
 import {runLoop} from './run.mjs'
+import {eventJson} from './events.mjs'
 import {createProgressGuard} from './contracts.mjs'
 import {createReadTools} from './tools.mjs'
 import {service} from '../service.mjs'
@@ -197,4 +198,22 @@ test('search candidates are not sources; only opened pages and read files count'
   messages:[{role:'system',content:'s'},{role:'user',content:'q'}]})
  assert.equal(out.status,'completed')
  assert.deepEqual(out.sources,['https://x.test/a'])
+})
+
+test('the diagnostic callback sees full tool arguments and failure text, while the stored event never keeps them',async()=>{
+ const r=rig([wants(call('e1','read_file',{path:'a.txt',old:'private old text',new:'private new text'})),says('done')],async()=>({ok:false,code:'no_match',text:'That text is not in the file. Read it again.'}))
+ const seen=[]
+ const out=await r.go({onTool:e=>seen.push(e)})
+ assert.equal(out.status,'completed')
+ const asked=seen.find(e=>e.phase==='call'),answered=seen.find(e=>e.phase==='result')
+ assert.equal(asked.name,'read_file');assert.deepEqual(asked.args,{path:'a.txt',old:'private old text',new:'private new text'})
+ assert.equal(answered.ok,false);assert.equal(answered.code,'no_match');assert.match(answered.text,/not in the file/)
+ // 同一个调用进事件时，内容类参数与失败文本都不入库。
+ const stored=r.events.map(([type,data])=>eventJson(type,data)).join('\n')
+ assert.doesNotMatch(stored,/private old text|private new text|not in the file/)
+ assert.ok(stored.includes('read_file'))
+ // 观察者出错不影响运行；不传观察者时行为不变。
+ const boom=rig([wants(call('e2','read_file',{path:'b.txt'})),says('still done')])
+ assert.equal((await boom.go({onTool:()=>{throw Error('observer failed')}})).text,'still done')
+ assert.equal((await rig([says('plain')]).go()).text,'plain')
 })

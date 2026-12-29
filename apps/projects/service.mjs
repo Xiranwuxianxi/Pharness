@@ -588,7 +588,7 @@ export function service(initial,file=storagePath(),options={}){
    // Configure the pinned session before reading its messages or budget.
    if(usable)session.configureTools?.(tools.specs)
    webTools.add(tools)
-   try{out=await runLoop({turn:session.turn,tools,messages:session.messages,plain:()=>{session.noTools();return session.plain()},signal,emit,limits:{...runLimits,...(web&&!options.runLimits?{maxSteps:30,maxMs:600000,maxTokens:600000,maxThread:45000}:{}),...(edits?{maxSteps:Math.max(runLimits.maxSteps,30),maxArgs:260000}:{}),...(Number.isSafeInteger(opts?.maxTokens)&&opts.maxTokens>0?{maxTokens:Math.min(opts.maxTokens,runLimits.maxTokens||opts.maxTokens)}:{})},cost:session.cost})}finally{webTools.delete(tools)}
+   try{out=await runLoop({turn:session.turn,tools,messages:session.messages,plain:()=>{session.noTools();return session.plain()},signal,emit,limits:{...runLimits,...(web&&!options.runLimits?{maxSteps:30,maxMs:600000,maxTokens:600000,maxThread:45000}:{}),...(edits?{maxSteps:Math.max(runLimits.maxSteps,30),maxArgs:260000}:{}),...(Number.isSafeInteger(opts?.maxTokens)&&opts.maxTokens>0?{maxTokens:Math.min(opts.maxTokens,runLimits.maxTokens||opts.maxTokens)}:{})},cost:session.cost,onTool:typeof options.toolTrace==='function'?options.toolTrace:undefined})}finally{webTools.delete(tools)}
    // 失败或中途停止时留下的部分改动也照样列出，由用户决定。
    if(edits&&!closed)await edits.settle().catch(()=>{})
    if(closed)throw Object.assign(Error('Canceled'),{name:'AbortError'})

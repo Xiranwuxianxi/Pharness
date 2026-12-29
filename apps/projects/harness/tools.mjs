@@ -43,6 +43,11 @@ const WEB=new Set(['web_search','open_page']),PART=6500
 const MEMORY_TOOLS=new Set(['memory_list','memory_read','memory_write','memory_search'])
 const WRITES=new Set(['write_file','edit_file','move_file','delete_file'])
 const NO_RESULTS='No usable results for this query. Do not guess or make up an address, and do not give figures, dates or citations you cannot back with a page you opened or a search result in this conversation. If the question can be asked in English, search again with an English query before you give up. If that also finds nothing, tell the user plainly that the search found nothing, and that they can pass the search engine\'s human check with the button under your reply, or set up a search service key.'
+// 参数或路径不对时给模型一句能照着改的话：不给可恢复信息，模型只会原样重试。
+const HELP={
+ bad_args:'The arguments did not fit this tool. Read its description again: path is a relative path inside the selected folder and may name a file or a directory; search_files also needs query.',
+ not_found:'That path does not exist in the selected folder. Use list_files to see the eligible paths, then try again.'
+}
 const WEB_HELP={copy_unavailable:'The command was not run because a working copy with the staged edits could not be built. Say plainly that the check did not happen; do not report it as passed.',needs_person:'This site wants a person to sign in or pass a check. Do not try to get around it and do not guess addresses. Try another source, and tell the user they can press the button under your reply to sign in or pass the check themselves, then try again.',bad_url:'Only public web addresses can be opened.',unreachable:'The page could not be reached from this computer\'s network. Try another source.',refused:'This site refused an automated visit. Do not try to get around it. Try another source, and tell the user they can press the button under your reply to open it themselves.',search_failed:'The search service rejected the request. Try again later or use different words.',search_unreachable:'The search service could not be reached. Try again later.',not_page:'That address is a file, not a readable page.',no_browser:'Chrome or Edge is not installed, so pages cannot be opened.'}
 const obj=(properties,required=[])=>({type:'object',properties,required,additionalProperties:false})
 const list=(items,minItems=1,maxItems=8)=>({type:'array',items,minItems,maxItems})
@@ -64,8 +69,8 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
   specs.push(spec);registry.set(name,spec)
  }
  if(root){
-  add('list_files','List eligible relative paths in deterministic order (at most 500 entries).',obj({path:str(),depth:integer(1,8)}))
-  add('search_files','Find literal, case-insensitive text by line in eligible UTF-8 files. Reports scan completeness.',obj({query:str(200),path:str(),max:integer(1,100)},['query']))
+  add('list_files','List eligible relative paths in deterministic order (at most 500 entries). path may be omitted for the folder root, or name one directory or one file.',obj({path:str(),depth:integer(1,8)}))
+  add('search_files','Find literal, case-insensitive text by line in eligible UTF-8 files. path may be omitted for the whole folder, or name one directory or one file. Reports scan completeness.',obj({query:str(200),path:str(),max:integer(1,100)},['query']))
   add('read_file','Read numbered UTF-8 lines from one eligible relative file (200 lines by default, at most 400).',obj({path:str(),start:integer(1,1000000),lines:integer(1,400)},['path']))
  }
  // 写类工具只改暂存副本；真正写进文件夹要用户看过差异后点确认。
@@ -184,7 +189,12 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
   }
   async function walk(rel,depth,visit){
    const record=await checked(rel)
-   if(!record.st.isDirectory())fail('bad_args')
+   // path 指向单个文件时只访问这一项：目录遍历的语义不适用，但这不是参数错误。
+   if(!record.st.isDirectory()){
+    if(!record.st.isFile())fail('bad_args')
+    await recheck(record)
+    return (await visit(rel,{isDirectory:()=>false,isFile:()=>true}))===false?false:true
+   }
    const names=[],dir=await opendir(record.target)
    for await(const entry of dir){
     guard()
@@ -272,7 +282,9 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
      if(!sources.includes(p))sources.push(p)
     }
    }
-   await walk(rel,depth,visit)
+   // 只在暂存里新建的文件磁盘上还没有，不能按磁盘路径去找。
+   if(rel&&state.get(rel)==='added')await visit(rel,{isDirectory:()=>false,isFile:()=>true})
+   else await walk(rel,depth,visit)
    // 暂存里新建的文件也算在内，模型看到的是改动后的样子。
    for(const [p,kind] of state)if(kind==='added'&&!visited.has(p)&&(!rel||p.startsWith(rel+'/'))&&(rel?p.slice(rel.length+1):p).split('/').length<=depth)if(await visit(p,{isDirectory:()=>false})===false)break
    if(!ctx.searching)rows.sort(order)
@@ -389,7 +401,7 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
   if(signal?.aborted)throw abort()
   const spec=registry.get(name)
   if(!spec)return output(false,'unknown_tool')
-  if(!checkArgs(spec.parameters,args).ok||Object.hasOwn(args,'query')&&!args.query.trim())return output(false,'bad_args')
+  if(!checkArgs(spec.parameters,args).ok||Object.hasOwn(args,'query')&&!args.query.trim())return output(false,'bad_args',HELP.bad_args)
  // 每一步前后都重新核对授权：运行中撤销后，不再读取，也不交出刚读到的内容。
   const files=['list_files','search_files','read_file'].includes(name)||WRITES.has(name)
   // 命令在用户选定的文件夹里运行，所以和读文件一样要核对该文件夹的授权。
@@ -457,7 +469,7 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
    if(signal?.aborted||e?.name==='AbortError')throw abort()
    const code=['outside_root','bad_args','sensitive','not_text','too_large','timeout','exists','not_found','revoked_before_send','revoked_after_send','copy_unavailable','needs_person','refused','bad_url','unreachable','not_page','no_browser','unreadable','search_failed','search_unreachable','not_authorized','command_denied','command_failed','mcp_unavailable','mcp_timeout','mcp_failed','mcp_not_found','mcp_bad_args','memory_unavailable','memory_denied','skill_not_found'].includes(e?.code)?e.code:
     ['ENOENT','ENOTDIR'].includes(e?.code)?'not_found':e?.code==='ELOOP'?'outside_root':'failed'
-   return output(false,code,WEB_HELP[code]??'')
+   return output(false,code,HELP[code]??WEB_HELP[code]??'')
   }finally{
    flights.delete(dropWeb);clearTimeout(timer);signal?.removeEventListener('abort',cancel)
    controller.signal.removeEventListener('abort',onAbort)

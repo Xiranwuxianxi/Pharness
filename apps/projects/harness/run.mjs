@@ -43,9 +43,11 @@ export const RUN_LIMITS=Object.freeze({maxSteps:12,maxMs:300000,closeMs:60000,ma
  * 服务商没给有效用量时按估算计入，并标记 usage.estimated。
  * 已发出却被中断、或结果不明的请求，服务商可能照样计费：按“估算输入＋最大输出”计入，并记 usage.interrupted 次数。
  * plain()：服务商不接受工具参数时改用的消息；仍在同一次运行的时限与用量内完成。
+ * onTool({phase:'call'|'result',id,name,args?,ok?,code?,text?})：只给调用方内存的诊断回调。
+ * 事件与数据库仍然只存白名单字段；模型原文、工具反馈原文只交给回调，回调抛错不影响运行。
  * 返回 {status,text,reason,steps,sources,usage}；status 为 completed|failed|canceled。
  */
-export async function runLoop({turn,tools,messages,plain,signal,emit=()=>{},limits={},cost=()=>({input:0,output:0}),now=Date.now}){
+export async function runLoop({turn,tools,messages,plain,signal,emit=()=>{},limits={},cost=()=>({input:0,output:0}),now=Date.now,onTool=null}){
  const L={...RUN_LIMITS,maxTokens:0,...limits},closeMs=Math.min(L.closeMs,Math.floor(L.maxMs/3)),begun=now(),end=begun+L.maxMs,workEnd=end-closeMs
  const budget=createBudget({maxSteps:L.maxSteps,maxMs:L.maxMs-closeMs,maxTokens:L.maxTokens,now}),guard=createProgressGuard()
  const thread=[...messages],sources=[],offered=()=>(tools.available?.()??tools.specs).map(({name,description,parameters})=>({type:'function',function:{name,description,parameters}}))
@@ -105,6 +107,7 @@ export async function runLoop({turn,tools,messages,plain,signal,emit=()=>{},limi
      const code=call.error||(specs.some(s=>s.function.name===call.name)?'':'unknown_tool')
      if(code)emit('tool_rejected',{id:call.id,name:call.name,code,nameLength:call.nameLength})
      else emit('tool_started',{id:call.id,name:call.name,args:call.args})
+     if(onTool)try{onTool({phase:'call',id:call.id,name:call.name,args:call.args})}catch{}
      try{result=code?{ok:false,code,text:code==='bad_json'||code==='args_too_long'?'The arguments were cut off or invalid. Send less at once; write long files in parts with append.':''}:await within(s=>tools.run(call.name,call.args,{signal:s,trace}),{signal,until:workEnd,now})}
      catch(e){
       if(e?.deadline){result={ok:false,code:'timeout',text:''};closing='time'}
@@ -122,6 +125,7 @@ export async function runLoop({turn,tools,messages,plain,signal,emit=()=>{},limi
      if(novelty==='no_progress'&&!closing)closing='no_progress'
      if(novelty==='narrow')trace.note=NARROW
      if(!code)emit('tool_result',{fresh:!novelty,id:call.id,name:call.name,ok:!!result.ok,code:result.code??'',source:(result.source??[]).slice(0,20),truncated:!!result.truncated,chars:(result.text??'').length,egress:trace.egress,cancel:trace.cancel,url:trace.url,via:trace.via})
+     if(onTool)try{onTool({phase:'result',id:call.id,name:call.name,ok:!!result.ok,code:result.code??'',text:result.text??''})}catch{}
      if(!closing&&guard.note(call.name,call.args??{},!!result.ok,result.code,{digest,version:tools.evidenceVersion?.()??''}))closing='no_progress'
     }
     thread.push({role:'tool',tool_call_id:call.id,content:(result.ok?result.text||'(empty result)':'Tool failed: '+(result.code||'failed')+(result.text?'\n'+result.text:''))+(trace?.note??'')})

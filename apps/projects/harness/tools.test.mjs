@@ -200,3 +200,44 @@ test('zero time budget starts no adapter, expired file scans stop, malformed not
  for(const result of [{items:[]},[{title:'x',path:'a.md'}],null])
   assert.equal((await createReadTools({notes:async()=>result}).run('search_notes',{query:'x'})).code,'failed')
 })
+test('search and list take a file path, a directory path or no path, and say how to recover from a wrong one',async t=>{
+ const {root,tools}=await fixture(t)
+ await writeFile(join(root,'a.txt'),'needle one\nsecond line')
+ await mkdir(join(root,'folder'));await writeFile(join(root,'folder','b.txt'),'needle two')
+ // 文件路径只搜这一个文件，不再被当成参数错误。
+ const one=good(await tools.run('search_files',{query:'needle',path:'a.txt'}))
+ assert.match(one.text,/a\.txt:1: needle one/);assert.doesNotMatch(one.text,/folder|b\.txt/)
+ assert.deepEqual(one.source,['a.txt']);assert.match(one.text,/\[scan complete\]/)
+ // 目录路径保持原来的递归行为。
+ const dir=good(await tools.run('search_files',{query:'needle',path:'folder'}))
+ assert.match(dir.text,/folder\/b\.txt:1: needle two/);assert.deepEqual(dir.source,['folder/b.txt'])
+ // 不传 path 仍然扫整个文件夹。
+ assert.match(good(await tools.run('search_files',{query:'needle'})).text,/a\.txt:1:[\s\S]*folder\/b\.txt:1:/)
+ // 列表对文件路径返回这一项。
+ assert.match(good(await tools.run('list_files',{path:'a.txt'})).text,/a\.txt/)
+ // 路径不存在、参数不对：码不变，但要说得出下一步该怎么做。
+ const missing=await tools.run('search_files',{query:'needle',path:'nope.txt'})
+ assert.equal(missing.ok,false);assert.equal(missing.code,'not_found');assert.match(missing.text,/list_files/)
+ const noQuery=await tools.run('search_files',{path:'a.txt'})
+ assert.equal(noQuery.code,'bad_args');assert.match(noQuery.text,/query/)
+ // 越界路径照旧拒绝，且不泄露根目录。
+ const escape=await tools.run('search_files',{query:'needle',path:'../outside/outer.txt'})
+ assert.equal(escape.code,'outside_root');assert.ok(!escape.text.includes(root))
+})
+test('search sees the staged edits, including a file that exists only there, and never writes',async t=>{
+ const {root}=await fixture(t)
+ await writeFile(join(root,'a.txt'),'needle before edit\n')
+ const state=new Map([['staged.txt','added'],['a.txt','modified']])
+ const staged=new Map([['staged.txt',Buffer.from('needle staged\n')],['a.txt',Buffer.from('needle after edit\n')]])
+ const edits={files:async()=>state,peek:p=>staged.get(p),stage:async()=>{throw Error('search must not stage anything')}}
+ const tools=createReadTools({root,edits})
+ // 只在暂存里新建的文件可以直接按路径搜索。
+ const only=good(await tools.run('search_files',{query:'needle',path:'staged.txt'}))
+ assert.match(only.text,/staged\.txt:1: needle staged/);assert.deepEqual(only.source,['staged.txt'])
+ // 整个文件夹看到的是改动后的内容。
+ const whole=good(await tools.run('search_files',{query:'needle'}))
+ assert.match(whole.text,/a\.txt:1: needle after edit/);assert.match(whole.text,/staged\.txt:1: needle staged/)
+ assert.doesNotMatch(whole.text,/before edit/)
+ // 搜索是只读的：暂存内容没有被改写。
+ assert.equal(staged.size,2);assert.equal(state.size,2)
+})
