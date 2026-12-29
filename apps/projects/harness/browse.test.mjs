@@ -131,3 +131,12 @@ test('htmlLinks reads unquoted, quoted, relative, absolute, entity, duplicate an
  const html=['<a href=/docs/page>Page</a>','<a href="/abs">Abs</a>',"<a href='rel.html'>Rel</a>",'<a href="https://other.test/x">Other</a>','<a href="/q?a=1&amp;b=2">Entity</a>','<a href="/docs/page">Dup</a>','<a href="mailto:a@b.c">Mail</a>','<a href="javascript:void(0)">JS</a>','<a href="/empty"></a>','<a>No href</a>','<a href = /spaced >Spaced</a>','<a href="/long">甲</a>'].join('')
  assert.deepEqual(htmlLinks(html,base),[['Page','https://site.test/docs/page'],['Abs','https://site.test/abs'],['Rel','https://site.test/docs/rel.html'],['Other','https://other.test/x'],['Entity','https://site.test/q?a=1&b=2'],['Spaced','https://site.test/spaced'],['甲','https://site.test/long']])
 })
+
+test('a search that was never opened contributes no source',async t=>{
+ const f=await app(t,[[call('1','web_search',{query:'新闻'})],'只有搜索结果']);await f.ask();await f.idle()
+ const {runs}=await f.c('chatRuns',{chat:f.chat});assert.deepEqual(runs[0].sources,[])
+})
+test('only the pages that were opened are listed as sources, not the candidates',async t=>{
+ const f=await app(t,[[call('1','web_search',{query:'新闻'})],[call('2','open_page',{url:'https://news.com/two'})],'读了一页']);await f.ask();await f.idle()
+ const {runs}=await f.c('chatRuns',{chat:f.chat});assert.deepEqual(runs[0].sources,['https://news.com/two'])
+})

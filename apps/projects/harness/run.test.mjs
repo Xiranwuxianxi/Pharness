@@ -186,3 +186,15 @@ test('the progress guard still stops repeated failures, and lets a new version t
  assert.equal(h.note('run_command',{command:['node','--test']},false,'command_failed',{digest:'f1',version:'v2'}),'')
  assert.equal(h.note('run_command',{command:['node','--test']},false,'command_failed',{digest:'f1',version:'v2'}),'no_progress')
 })
+
+test('search candidates are not sources; only opened pages and read files count',async()=>{
+ const replies=[wants(call('a','web_search',{query:'q'}),call('b','open_page',{url:'https://x.test/a'})),says('done')]
+ const out=await runLoop({turn:async()=>replies.length?replies.shift():says('done'),
+  tools:{specs:[{name:'web_search',description:'d',parameters:{type:'object'}},{name:'open_page',description:'d',parameters:{type:'object'}}],
+   run:async n=>n==='web_search'
+    ?{ok:true,code:'',text:'rows',source:['https://x.test/a','https://x.test/b'],opened:false}
+    :{ok:true,code:'',text:'page',source:['https://x.test/a']}},
+  messages:[{role:'system',content:'s'},{role:'user',content:'q'}]})
+ assert.equal(out.status,'completed')
+ assert.deepEqual(out.sources,['https://x.test/a'])
+})

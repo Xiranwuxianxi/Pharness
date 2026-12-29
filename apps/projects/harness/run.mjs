@@ -114,7 +114,8 @@ export async function runLoop({turn,tools,messages,plain,signal,emit=()=>{},limi
        throw e
       }
      }
-     for(const s of result.source??[])if(!sources.includes(s)&&sources.length<100)sources.push(s)
+     // 搜索结果只是候选：只有真正打开的页面和读过的文件才进来源。
+     if(result.opened!==false)for(const s of result.source??[])if(!sources.includes(s)&&sources.length<100)sources.push(s)
      // 按结果内容判断有没有新证据：换路径、换说法但拿到同样的内容不算推进。
      const digest=createHash('sha256').update(result.ok?'ok\n'+(result.text??''):'fail\n'+call.name+'\n'+(result.code??'')).digest('hex')
      const novelty=guard.fresh(digest)

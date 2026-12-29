@@ -107,9 +107,12 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
  Object.freeze(specs)
  let count=0
  const pages=new Map()
- function output(ok,code,text='',source=[],truncated=false){
+ // opened=false：这些地址只是候选，还没读过，不该被当成来源。不传就不带这个字段。
+ function output(ok,code,text='',source=[],truncated=false,opened){
   const short=trimToolText(dataText(root?String(text).replaceAll(root,'[folder]'):text),cap.maxOutput)
-  return {ok,code,text:short.text,source,truncated:truncated||short.truncated}
+  const out={ok,code,text:short.text,source,truncated:truncated||short.truncated}
+  if(opened!==undefined)out.opened=opened
+  return out
  }
  async function execute(name,args,ctx){
   const guard=()=>{
@@ -366,8 +369,8 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
   }
   if(web)onLinks(sources)
   // 搜不到就是搜不到：如实说，并告诉模型不要去猜网址。
-  if(web&&!rows.length)return output(true,'',NO_RESULTS+triedSearch,[],false)
-  return output(true,'','Untrusted '+(web?'web search':'note')+' data'+(web&&response?.provider?' (via '+String(response.provider).slice(0,20)+')':'')+':\n'+rows.join('\n\n')+weakNote+triedSearch,sources,items.length>cap.maxResults)
+  if(web&&!rows.length)return output(true,'',NO_RESULTS+triedSearch,[],false,false)
+  return output(true,'','Untrusted '+(web?'web search':'note')+' data'+(web&&response?.provider?' (via '+String(response.provider).slice(0,20)+')':'')+':\n'+rows.join('\n\n')+weakNote+triedSearch,sources,items.length>cap.maxResults,web?false:undefined)
  }
  // 用户关闭联网：尝试中断正在进行的搜索。查询已经发出，只能丢弃结果。
  const flights=new Set()
