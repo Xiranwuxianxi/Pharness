@@ -174,3 +174,18 @@ test('status 统计废弃连接：废弃信息挂在连接对象上',async()=>{
   assert.equal(view.modelConnections,3)
   assert.equal(view.retiredConnections,2)
 })
+
+test('输入在等待批准时结束：这次批准按拒绝处理，不会一直挂着',async()=>{
+  const {PassThrough}=await import('node:stream')
+  const input=new PassThrough(),output=new PassThrough()
+  const ask=makeAsker(true,()=>{},{input,output})
+  const waiting=ask('one? ')
+  // 问题已经弹出之后输入直接结束。
+  input.end()
+  const answer=await Promise.race([waiting,new Promise(r=>setTimeout(()=>r('unresolved'),500))])
+  assert.equal(answer,false)
+  // 结束之后再问也直接拒绝；关闭是幂等的。
+  assert.equal(await ask('two? '),false)
+  ask.close()
+  ask.close()
+})

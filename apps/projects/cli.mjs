@@ -54,13 +54,29 @@ export function makeAsker(interactive,write,{input=process.stdin,output=process.
   const deny=async question=>{write(question+' (not a terminal: denied)\n');return false}
   if(!interactive)return Object.assign(deny,{close(){}})
   const rl=createInterface({input,output})
-  let closed=false
-  rl.on('close',()=>{closed=true})
+  let closed=false,pending=null
+  // 输入结束或关闭时，正在等待的那次批准按拒绝处理：不能一直挂着。
+  const settle=value=>{const done=pending;pending=null;if(done)done(value)}
+  const onClosed=()=>{closed=true;settle(false)}
+  const onClose=()=>{rl.off('close',onClose);onClosed()}
+  rl.on('close',onClose)
+  input.on('end',onClosed)
+  input.on('close',onClosed)
   const ask=question=>new Promise(done=>{
-    if(closed){write(question+' (input closed: denied)\n');done(false);return}
-    rl.question(question,answer=>done(/^y(es)?$/i.test(String(answer).trim())))
+    if(closed||pending){write(question+' (input closed: denied)\n');done(false);return}
+    pending=done
+    rl.question(question,answer=>settle(/^y(es)?$/i.test(String(answer).trim())))
   })
-  ask.close=()=>{try{rl.close()}catch{}}
+  let closedByUs=false
+  // 关闭是幂等的：重复调用不会再次触发或抛错。
+  ask.close=()=>{
+    if(closedByUs)return
+    closedByUs=true
+    input.off('end',onClosed)
+    input.off('close',onClosed)
+    try{rl.close()}catch{}
+    onClosed()
+  }
   return ask
 }
 
