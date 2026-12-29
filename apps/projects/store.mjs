@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
-import { mkdirSync,realpathSync,statSync,writeFileSync,readFileSync,rmSync,chmodSync,existsSync } from 'node:fs'
+import { mkdirSync,realpathSync,rmdirSync,statSync,writeFileSync,readFileSync,rmSync,chmodSync,existsSync } from 'node:fs'
 import { join,isAbsolute,basename,dirname,resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { spawn,execFileSync } from 'node:child_process'
@@ -1564,7 +1564,13 @@ export function openStore(file,initial,options={}){
       if(existsSync(target))throw Error('这个文件夹已经存在，没有覆盖或接管它：'+target)
       // 只建一个空目录：不放模板、不装依赖、不复制任何已有项目。
       mkdirSync(target)
-      const id=add(target)
+      let id
+      try{ id=add(target) }
+      catch(e){
+        // 登记失败就把刚建的空目录收回去，不留一个没登记的假项目。只删空目录，绝不碰任何内容。
+        try{rmdirSync(target)}catch{}
+        throw e
+      }
       return {id,path:canonical(target),name,root}
     }
    // 供自动更新判断是否仍有运行中的助手任务。

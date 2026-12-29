@@ -116,3 +116,70 @@ test('界面接线：新建项目入口、默认目录设置和双语键都在',
   }
 })
 
+
+test('默认项目目录跨重启仍然生效',async t=>{
+  // 自己建目录：这个用例要开两个服务实例，清理必须排在最后一个关闭之后。
+  const root=mkdtempSync(join(realpathSync.native(tmpdir()),'pharness-projectdir-restart-'))
+  const db=join(root,'t.sqlite'),target=join(root,'kept-root')
+  const opts=()=>({botAuto:false,modelProbe:false,secrets:memoryBox(),members:()=>({}),noFetch:true,searchProvider:null,memoryRoot:join(root,'memory')})
+  const first=service(undefined,db,opts())
+  await first.handle({op:'setProjectRoot',path:target})
+  await first.close()
+  // 重启：同一个库、同样的默认设置，不靠任何内存状态。
+  const second=service(undefined,db,opts())
+  t.after(async()=>{await second.close();rmSync(root,{recursive:true,force:true})})
+  const info=await second.handle({op:'projectRoot'})
+  assert.equal(info.custom,true)
+  assert.equal(info.root,realpathSync.native(target))
+})
+
+test('名称中间的空格和中文都可用',async t=>{
+  const {root,call}=rig(t)
+  const base=join(root,'projects')
+  await call('setProjectRoot',{path:base})
+  const made=await call('projectCreate',{name:'我的 项目 二号'})
+  assert.equal(made.name,'我的 项目 二号')
+  assert.equal(made.path,realpathSync.native(join(base,'我的 项目 二号')))
+  assert.deepEqual(readdirSync(made.path),[])
+})
+
+test('登记失败时回收刚建的空目录，不留没登记的假项目',async t=>{
+  const {root,call}=rig(t)
+  const base=join(root,'projects')
+  await call('setProjectRoot',{path:base})
+  // 另一个连接占住写锁：登记这一步会失败。
+  const {DatabaseSync}=await import('node:sqlite')
+  const lock=new DatabaseSync(join(root,'t.sqlite'))
+  lock.exec('BEGIN IMMEDIATE')
+  try{
+    await assert.rejects(()=>call('projectCreate',{name:'半成品'}),Error)
+  }finally{
+    lock.exec('ROLLBACK');lock.close()
+  }
+  // 目录被收回去，库里也没有这个项目。
+  assert.equal(existsSync(join(base,'半成品')),false)
+  assert.equal((await call('state')).projects.some(p=>p.path.endsWith('半成品')),false)
+})
+
+test('项目体积来源与可清理项：只统计，不删除任何文件',async t=>{
+  const {root,call}=rig(t)
+  const dir=join(root,'sized')
+  mkdirSync(join(dir,'src'),{recursive:true});writeFileSync(join(dir,'src','main.js'),'x'.repeat(300))
+  mkdirSync(join(dir,'node_modules','dep'),{recursive:true});writeFileSync(join(dir,'node_modules','dep','big.bin'),Buffer.alloc(4000))
+  mkdirSync(join(dir,'target'),{recursive:true});writeFileSync(join(dir,'target','out.bin'),Buffer.alloc(1500))
+  const id=await call('add',{path:dir})
+  const usage=await call('projectSize',{project:id})
+  assert.equal(usage.bytes,300+4000+1500)
+  assert.equal(usage.files,3)
+  assert.equal(usage.truncated,false)
+  assert.deepEqual(usage.top.map(x=>x.name),['node_modules','target','src'])
+  assert.deepEqual(usage.cleanable.map(x=>x.path).sort(),['node_modules','target'])
+  // 源码不会出现在可清理清单里。
+  assert.equal(usage.cleanable.some(x=>x.path.startsWith('src')),false)
+  // 统计不删东西。
+  assert.equal(existsSync(join(dir,'node_modules','dep','big.bin')),true)
+  assert.equal(existsSync(join(dir,'target','out.bin')),true)
+  assert.equal(existsSync(join(dir,'src','main.js')),true)
+  // 没登记的项目不给出统计。
+  await assert.rejects(()=>call('projectSize',{project:999999}),/项目不存在/)
+})

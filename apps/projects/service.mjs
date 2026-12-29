@@ -6,6 +6,7 @@ import {parseSchedule,nextRun,describeSchedule} from './schedule.mjs'
 import {optimizePrompt} from './prompt-optimizer.mjs'
 import {webSearch} from './websearch.mjs'
 import {openStore,storagePath,secretBox,memoryBox,dispatchHash} from './store.mjs'
+import {projectUsage} from './diskusage.mjs'
 import {AVATARS,memberKey,moderatorPrompt,speakerPrompt,parseModerator,nextByRoundRobin,normalizeBody} from './group.mjs'
 import {CONNECTORS,CONNECTOR_CATEGORIES,CONNECTOR_NAME_PREFIX,connectorBySlug,connectorName,installPlan,normalizeSlug} from './connectors.mjs'
 import {ask,discover,memberFacts,seatMembers,quotaPeers,withQuota,taskPackagePrompt,WRITE_TIMEOUT_MS} from './cast.mjs'
@@ -2857,6 +2858,13 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
     return store.call(a)
   }
   if(a.op==='permanentTick')return permanentTick(a.job)
+  // 项目体积来源：只读统计，不删除、不移动任何文件；可清理项只是给用户看的清单。
+  if(a.op==='projectSize'){
+    const id=Number(a.project)
+    const found=(store.call({op:'state'}).projects??[]).find(x=>x.id===id)
+    if(!found)throw Error('项目不存在')
+    return projectUsage(found.path)
+  }
   if(a.op==='commandDecision'){
      const ask=commandAsks.get(a.run)
      if(!ask||ask.chat!==a.chat||typeof a.allow!=='boolean')throw Error('这条命令已不在等待批准')

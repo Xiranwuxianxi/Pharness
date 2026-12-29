@@ -45,6 +45,7 @@
       "../apps/projects/connectors.mjs": "apps/projects/connectors.mjs",
       "../apps/projects/context.mjs": "apps/projects/context.mjs",
       "../apps/projects/copykit.mjs": "apps/projects/copykit.mjs",
+      "../apps/projects/diskusage.mjs": "apps/projects/diskusage.mjs",
       "../apps/projects/crew.mjs": "apps/projects/crew.mjs",
       "../apps/projects/desktop-mcp.mjs": "apps/projects/desktop-mcp.mjs",
       "../apps/projects/desktop.mjs": "apps/projects/desktop.mjs",

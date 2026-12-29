@@ -229,3 +229,40 @@ test('a command that cannot be started is reported as such, and the copy is remo
  const cd=copiesDir(f.root)
  assert.equal(cd?readdirSync(cd).length:-1,1)
 })
+
+// 多轮“改—跑—改坏—再跑”之后，项目文件夹里不能出现 Pharness 的缓存或嵌套副本。
+test('after several edit-and-test rounds the project folder holds no Pharness cache or nested copy',async t=>{
+ const f=await app(t,[
+  [call('1','edit_file',{path:'value.txt',old:'1',new:'2'})],
+  [call('2','run_command',{command:['node','--test','check.test.mjs']})],
+  [call('3','edit_file',{path:'value.txt',old:'2',new:'3'})],
+  [call('4','run_command',{command:['node','--test','check.test.mjs']})],
+  [call('5','edit_file',{path:'value.txt',old:'3',new:'2'})],
+  [call('6','run_command',{command:['node','--test','check.test.mjs']})],
+  '跑完了'],{setup:({c})=>c('setTools',{shell:'ask'})})
+ let done=false
+ const approvals=(async()=>{while(!done){const a=(await f.runs()).commandAsk;if(a)await f.c('commandDecision',{chat:f.chat,run:a.run,allow:true});await wait(20)}})()
+ try{await f.ask();await f.idle()}finally{done=true}
+ await approvals
+ // 项目里只有用户自己的文件：一个字节都没多。
+ assert.deepEqual(readdirSync(f.dir).sort(),['check.test.mjs','value.txt'])
+ assert.equal(readFileSync(join(f.dir,'value.txt'),'utf8'),'1\n')
+ // 没有任何嵌套副本或缓存目录。
+ const nested=(dir,name)=>{
+  for(const e of readdirSync(dir,{withFileTypes:true})){
+   const p=join(dir,e.name)
+   if(!e.isDirectory())continue
+   if(e.name===name)return p
+   const hit=nested(p,name)
+   if(hit)return hit
+  }
+  return null
+ }
+ assert.equal(nested(f.dir,'worker-copies'),null)
+ assert.equal(nested(f.dir,'node_modules'),null)
+ assert.equal(nested(f.dir,'.pharness'),null)
+ // 副本确实存在，但只在应用数据区，不在项目里。
+ const cd=copiesDir(f.root)
+ assert.ok(cd,'the copy root lives beside the database, not inside the project')
+ assert.equal(cd.startsWith(f.dir),false)
+})
