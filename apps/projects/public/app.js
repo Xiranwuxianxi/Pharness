@@ -10,6 +10,7 @@ paths.clock='M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm0 2.5a6.5 6.5 0 1 1 0 13 6.5 6
 paths.disk='M4 6h16v12H4zM4 10h16M8 14h4'
 paths.gear='M10 5.4L10.4 2.9h3.2l.4 2.5 1.2.5 2.1-1.4 2.2 2.2-1.4 2.1.5 1.2 2.5.4v3.2l-2.5.4-.5 1.2 1.4 2.1-2.2 2.2-2.1-1.4-1.2.5-.4 2.5h-3.2l-.4-2.5-1.2-.5-2.1 1.4-2.2-2.2 1.4-2.1-.5-1.2-2.5-.4v-3.2l2.5-.4.5-1.2-1.4-2.1 2.2-2.2 2.1 1.4zM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0'
 paths.bot='M12 3v4M7 7h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zM9.5 12.5h.01M14.5 12.5h.01M9.5 16h5M3 12v3M21 12v3'
+paths.spark='M12 2.5l2.2 6.3 6.3 2.2-6.3 2.2-2.2 6.3-2.2-6.3-6.3-2.2 6.3-2.2z'
 paths.down='M12 5v14M6 13l6 6 6-6';paths.more='M5 12h.01M12 12h.01M19 12h.01'
 const icon=k=>'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[k]+'"/></svg>'
 const btn=(action,label,ico='',cls='',id='',hint='')=>'<button type="button" data-go="'+action+'" data-id="'+id+'" class="'+cls+'" title="'+escape(hint||label)+'" aria-label="'+escape(hint||label)+'">'+(ico?icon(ico):'')+escape(label)+'</button>'
@@ -904,13 +905,15 @@ export function thread(st=state,embedded=false,dock=''){
  const th=st.thread
  if(!th)return '<div class="blank">'+icon('chat')+'<h2>'+escape(q?t('chat.emptySearch'):t('chat.emptyNone'))+'</h2>'+btn(st.view==='standalone'?'newStandalone':'new',t('nav.newChat'),'plus','primary')+'</div>'
  const bot=th.kind==='bot'
+ const cmp=!bot&&isCompanionThread(st)
  const modelId=bot?String(st.bot?.model||botUi.bots.find(b=>String(b?.id)===String(th.id))?.model||'api-auto'):selected
  const picker=bot?botModelChipHtml(modelId,botUi.agents):agentsButtonHtml(selected)
  const chip=bot?'':folderChip(st)
- const head='<header>'+(bot?botHeaderHtml(st,botUi.bots,botUi.busy):'<strong>'+escape(th.title)+'</strong>')+'<details class="bot-menu"><summary title="'+escape(t('bot.menu'))+'" aria-label="'+escape(t('bot.menu'))+'">'+icon('more')+'</summary><div class="bot-menu-list">'+chatActionsHtml(th)+'</div></details></header>'
+ const head='<header>'+(bot?botHeaderHtml(st,botUi.bots,botUi.busy):'<strong>'+escape(cmp?companionNameOf(companionUi.info):th.title)+'</strong>')+'<details class="bot-menu"><summary title="'+escape(t('bot.menu'))+'" aria-label="'+escape(t('bot.menu'))+'">'+icon('more')+'</summary><div class="bot-menu-list">'+chatActionsHtml(th)+'</div></details></header>'
+ const overview=cmp?'<div id="aevra-overview-slot">'+companionOverviewHtml(companionUi.info)+'</div>':''
  // v0.21 M2b：短对话（<= 上限）输出与旧 messages(st) 逐字一致；长对话只渲染尾部窗口并在顶部带「加载更早」。
  const logHtml=(st.messages||[]).length<=CHAT_RENDER_LIMIT?messages(st):windowedLogHtml(st)
- return '<div class="thread'+(bot?' bot-thread':'')+'">'+(embedded?'':head)+'<div id="log" role="log">'+logHtml+'</div><div class="to-bottom"><button type="button" id="to-bottom" data-go="toBottom" hidden title="'+escape(t('chat.toBottom'))+'" aria-label="'+escape(t('chat.toBottom'))+'">'+icon('down')+'</button></div>'+
+ return '<div class="thread'+(bot?' bot-thread':cmp?' companion-thread':'')+'">'+(embedded?'':head)+overview+'<div id="log" role="log">'+logHtml+'</div><div class="to-bottom"><button type="button" id="to-bottom" data-go="toBottom" hidden title="'+escape(t('chat.toBottom'))+'" aria-label="'+escape(t('chat.toBottom'))+'">'+icon('down')+'</button></div>'+
  dock+'<div id="group-panels">'+groupPanelsHtml()+'</div>'+(th.archived?'':('<div class="compose"><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="message-queue" aria-live="polite"></div><header>'+chip+picker+(modelId==='api-auto'?webChipHtml(st):'')+btn('optimize','','wand','icon-only','',t('chat.optimizeHint'))+'<small id="saving"></small>'+(ctxOpen||st.summary||st.context?.status?.shouldWarn||st.context?.status?.overBudget?contextPanelHtml(st,ctxOpen):'')+btn('save',t('chat.ask'),'send','primary')+'</header></div>'))+'</div>'
 }
 // ===== 连接器面板：侧栏一个小入口，点开才展开；目录来自服务层，安装只写本机配置 =====
@@ -3948,19 +3951,21 @@ function botDialog(id){
  return d
 }
 // 页内单行输入弹窗（替代原生 prompt）：resolve 输入文本，取消/Esc 为 null；无 DOM 时立即返回 null。
-export function askPrompt(label){
+export function askPrompt(label,initial='',max=BOT_TPL_NAME_MAX){
  return new Promise(resolve=>{
   if(typeof document==='undefined'){resolve(null);return}
   const d=document.createElement('dialog')
   d.id='bot-prompt'
   d.className='bot-dialog bot-prompt-dialog'
   d.innerHTML='<form method="dialog"><h2>'+escape(label)+'</h2>'+
-   '<input type="text" name="value" maxlength="'+BOT_TPL_NAME_MAX+'" autocomplete="off">'+
+   '<input type="text" name="value" maxlength="'+Number(max||BOT_TPL_NAME_MAX)+'" value="'+escape(initial)+'" autocomplete="off">'+
    '<footer><button value="cancel" type="submit">'+escape(t('common.cancel'))+'</button><button value="ok" type="submit" class="primary">'+escape(t('common.save'))+'</button></footer></form>'
   d.addEventListener('close',()=>{const v=d.returnValue==='ok'?String(d.querySelector('[name=value]')?.value??''):null;d.remove();resolve(v)},{once:true})
   document.body.append(d)
   d.showModal?.()
-  d.querySelector?.('[name=value]')?.focus?.()
+  const inp=d.querySelector?.('[name=value]')
+  inp?.focus?.()
+  try{inp?.select?.()}catch{}
  })
 }
 // 只在内容变化时替换节点，避免反复重建抢走焦点。
@@ -4408,22 +4413,76 @@ export function settingsButtonHtml(){
  return '<button type="button" data-go="settings" class="settings-gear" aria-haspopup="dialog" title="'+label+'" aria-label="'+label+'">'+icon('gear')+'</button>'
 }
 // 连接器入口：侧栏底部一个图标按钮，点开才展开面板，平时不占地方。
-// ===== 长期伙伴：侧栏一个图标入口，打开专用只读对话；有未读报告时才亮一个小数字 =====
-const companionUi={info:{chat:null,unseen:0,indexed:0}}
+// ===== 长期伙伴 Aevra：侧栏顶置微状态卡（流动亮点+呼吸感）+ 对话顶部只读概览条 =====
+const COMPANION_DEFAULT_NAME='Aevra'
+const companionUi={info:{chat:null,name:COMPANION_DEFAULT_NAME,unseen:0,indexed:0}}
+export function companionNameOf(info=companionUi.info){
+ const n=String(info?.name??'').trim()
+ return n||COMPANION_DEFAULT_NAME
+}
+export function isCompanionThread(st=state,info=companionUi.info){
+ return st?.thread?.id!=null&&info?.chat!=null&&String(st.thread.id)===String(info.chat)
+}
 export function companionReportsHtml(reports=[]){
  const items=reports.length?reports.map(r=>'<article><h3>'+escape(r.title)+'</h3><p>'+escape(r.body)+'</p><small>'+escape(fmt(r.at))+'</small></article>').join('')
   :'<p class="cn-empty">'+escape(t('companion.none'))+'</p>'
  return '<div class="cmp-list">'+items+'</div><small class="cn-note">'+escape(t('companion.readonly'))+'</small>'
 }
-export function companionButtonHtml(info=companionUi.info){
- const label=escape(t('companion.title')),n=Number(info?.unseen||0)
- return '<button type="button" data-go="companion" class="settings-gear" aria-haspopup="dialog" title="'+label+'" aria-label="'+label+'">'+icon('chat')+
-  (n?'<span class="cmp-badge">'+n+'</span>':'')+'</button>'
+export function companionButtonHtml(info=companionUi.info,st=state){
+ const name=companionNameOf(info),label=escape(t('companion.title'))
+ const n=Math.max(0,Number(info?.unseen||0)),active=isCompanionThread(st,info)
+ const sub=n?t('companion.statusUnseen',{n}):t('companion.statusQuiet')
+ const renameLabel=escape(t('companion.rename'))
+ return '<div class="aevra-card" data-unseen="'+(n>0)+'" data-active="'+active+'">'+
+  '<div class="aevra-inner">'+
+   '<button type="button" data-go="companion" class="aevra-main"'+(active?' aria-current="page"':'')+' title="'+escape(name)+' — '+label+'" aria-label="'+escape(name)+' — '+label+'">'+
+    '<span class="aevra-orb" aria-hidden="true">'+icon('spark')+'<i class="aevra-dot"></i></span>'+
+    '<span class="aevra-meta"><span class="aevra-name">'+escape(name)+'</span><span class="aevra-sub">'+escape(sub)+'</span></span>'+
+   '</button>'+
+   '<span class="aevra-side">'+
+    (n?'<span class="cmp-badge">'+n+'</span>':'')+
+    '<button type="button" data-go="companionRename" class="aevra-rename" title="'+renameLabel+'" aria-label="'+renameLabel+'">'+icon('edit')+'</button>'+
+   '</span>'+
+  '</div></div>'
+}
+export function companionOverviewHtml(info=companionUi.info){
+ const name=companionNameOf(info)
+ const indexed=Math.max(0,Number(info?.indexed||0)),unseen=Math.max(0,Number(info?.unseen||0))
+ return '<div class="aevra-overview" role="region" aria-label="'+escape(name)+' — '+escape(t('companion.badge'))+'">'+
+  '<span class="aevra-ov-id"><span class="aevra-ov-orb" aria-hidden="true">'+icon('spark')+'</span>'+
+   '<strong class="aevra-ov-name">'+escape(name)+'</strong>'+
+   '<span class="aevra-pill">'+escape(t('companion.badge'))+'</span></span>'+
+  '<span class="aevra-ov-stats"><span>'+escape(t('companion.indexedCount',{n:indexed}))+'</span>·<span'+(unseen?' class="is-alert"':'')+'>'+escape(t('companion.unreadCount',{n:unseen}))+'</span></span>'+
+  '<span class="aevra-ov-actions">'+
+   '<button type="button" data-go="companionReports" class="'+(unseen?'is-alert':'')+'">'+escape(t('companion.viewReports'))+(unseen?' ('+unseen+')':'')+'</button>'+
+   '<button type="button" data-go="companionRename">'+escape(t('companion.rename'))+'</button>'+
+  '</span></div>'
+}
+function paintCompanion(){
+ if(typeof document==='undefined')return
+ const slot=$('companion-slot')
+ if(slot)slot.innerHTML=companionButtonHtml(companionUi.info,state)
+ const ov=$('aevra-overview-slot')
+ if(ov)ov.innerHTML=companionOverviewHtml(companionUi.info)
+ if(isCompanionThread(state,companionUi.info)){
+  const h=document.querySelector('.companion-thread header strong')
+  if(h)h.textContent=companionNameOf(companionUi.info)
+ }
 }
 async function loadCompanion(){
- try{companionUi.info=await rpc({op:'companionState'})}catch{companionUi.info={chat:null,unseen:0,indexed:0}}
- const slot=typeof document!=='undefined'?$('companion-slot'):null
- if(slot)slot.innerHTML=companionButtonHtml()
+ try{const next=await rpc({op:'companionState'});companionUi.info={chat:next?.chat??null,name:companionNameOf(next),unseen:Number(next?.unseen||0),indexed:Number(next?.indexed||0)}}
+ catch{companionUi.info={chat:null,name:COMPANION_DEFAULT_NAME,unseen:0,indexed:0}}
+ paintCompanion()
+}
+async function renameCompanion(){
+ const cur=companionNameOf(companionUi.info)
+ const v=await askPrompt(t('companion.renamePrompt'),cur,40)
+ if(v===null)return
+ const r=await rpc({op:'companionRename',name:v})
+ const name=companionNameOf(r)
+ companionUi.info={...companionUi.info,name}
+ paintCompanion()
+ tell(t('companion.renamed',{name}))
 }
 async function openCompanionReports(){
  const {reports}=await rpc({op:'companionReports',unseen:true})
@@ -4512,19 +4571,20 @@ export function sidebarHtml(st=state,sec=section,md=mode,bots=botUi.bots){
   st.projects.map(x=>'<button class="project '+(x.id===p?.id?'active':'')+'" title="'+escape(x.path)+'" data-go="select" data-id="'+x.id+'">'+icon('folder')+'<span>'+escape(x.name)+'</span><b>'+x.pending+'</b></button>').join('')+'</div>'
  const toggle=btn('toggleList',project?(md==='board'?t('nav.projects'):t('nav.projectHistory')):t('nav.history'),'down','toggle-list')
  // Bot 入口下直接列出所有 Bot，点击即可打开对话；入口本身仍打开概览弹窗。
+ const cmpSlot='<div id="companion-slot">'+companionButtonHtml(companionUi.info,st)+'</div>'
  const botNav='<div class="bot-nav" data-bot-nav>'+botEntryHtml(bots)+botSidebarHtml(bots,st.thread?.kind==='bot'?st.thread.id:null)+'</div>'
  if(!project){
   // 侧栏对话板块只放独立对话；项目内对话仍在项目板块里。当前若停在项目视图，列表来自 standaloneChats。
   const solo=st.view==='standalone'
   const chats=solo?st.chats||[]:st.standaloneChats||[]
   const list=historyHtml({chats,thread:solo?st.thread:null})
-  return nav+'<div class="context">'+botNav+historyToolsHtml()+toggle+'<div class="lists">'+list+'</div></div>'
+  return nav+'<div class="context">'+cmpSlot+botNav+historyToolsHtml()+toggle+'<div class="lists">'+list+'</div></div>'
  }
- return nav+'<div class="context">'+botNav+toggle+'<div class="lists">'+projects+(md==='board'?'':historyHtml(st))+'</div></div>'
+ return nav+'<div class="context">'+cmpSlot+botNav+toggle+'<div class="lists">'+projects+(md==='board'?'':historyHtml(st))+'</div></div>'
 }
 // 整个侧栏：导航与列表 + 左下角设置齿轮与本地工作区标识（知识库视图也保留齿轮）。
 function asideHtml(){
- return sidebarHtml()+'<div class="bottom"><span id="companion-slot">'+companionButtonHtml()+'</span>'+permanentButtonHtml()+connectorsButtonHtml()+settingsButtonHtml()+'</div>'
+ return sidebarHtml()+'<div class="bottom">'+permanentButtonHtml()+connectorsButtonHtml()+settingsButtonHtml()+'</div>'
 }
 function render(keepSearch=false){
  closeMsgMenu()
@@ -5268,6 +5328,12 @@ async function perform(action,id){
     await loadCompanion()
     if(companionUi.info.unseen)await openCompanionReports()
    }catch(e){tell(String(e?.message??e))}
+   break}
+  case 'companionReports':{
+   try{await openCompanionReports()}catch(e){tell(String(e?.message??e))}
+   break}
+  case 'companionRename':{
+   try{await renameCompanion()}catch(e){tell(String(e?.message??e))}
    break}
  case 'settings':openSettings();break
  case 'agents':openSettings('models');break

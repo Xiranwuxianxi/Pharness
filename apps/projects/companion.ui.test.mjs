@@ -3,24 +3,56 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
 import {dirname,join} from 'node:path'
-import {botActions,companionButtonHtml,companionReportsHtml} from './public/app.js'
+import {botActions,companionButtonHtml,companionOverviewHtml,companionReportsHtml,companionNameOf,isCompanionThread} from './public/app.js'
 import {DICT,setLangValue} from './public/i18n.js'
 
 const here=dirname(fileURLToPath(import.meta.url))
 const source=readFileSync(join(here,'public','app.js'),'utf8')
+const css=readFileSync(join(here,'public','style.css'),'utf8')
 const strip=s=>s.replace(/\/\*[\s\S]*?\*\//g,'').replace(/(^|[^:])\/\/.*$/gm,'$1')
 
-test('the companion entry is a quiet icon that only shows a number when something is unread',ctx=>{
+test('the companion card defaults to Aevra, reflects custom names safely and shows unread count only when needed',ctx=>{
  ctx.after(()=>setLangValue('en'))
+ assert.equal(companionNameOf({}),'Aevra')
+ assert.equal(companionNameOf({name:'  Nova  '}),'Nova')
+ assert.equal(isCompanionThread({thread:{id:4}},{chat:4}),true)
+ assert.equal(isCompanionThread({thread:{id:5}},{chat:4}),false)
  for(const lang of ['en','zh']){
   setLangValue(lang)
-  const quiet=companionButtonHtml({chat:4,unseen:0,indexed:9})
+  const quiet=companionButtonHtml({chat:4,unseen:0,indexed:9},{thread:{id:99}})
+  assert.ok(quiet.includes('class="aevra-card"'))
+  assert.ok(quiet.includes('data-unseen="false"'))
+  assert.ok(quiet.includes('data-active="false"'))
   assert.ok(quiet.includes('data-go="companion"'))
+  assert.ok(quiet.includes('data-go="companionRename"'))
+  assert.ok(quiet.includes('>Aevra<'))
+  assert.ok(quiet.includes(DICT[lang]['companion.statusQuiet']))
   assert.ok(!quiet.includes('cmp-badge'),'nothing unread, nothing shown')
-  const loud=companionButtonHtml({chat:4,unseen:3})
+  const loud=companionButtonHtml({chat:4,name:'<img src=x>',unseen:3,indexed:12},{thread:{id:4}})
+  assert.ok(loud.includes('data-unseen="true"'))
+  assert.ok(loud.includes('data-active="true"'))
+  assert.ok(loud.includes('aria-current="page"'))
   assert.ok(loud.includes('<span class="cmp-badge">3</span>'))
-  assert.ok(loud.includes(DICT[lang]['companion.title']))
+  assert.ok(!loud.includes('<img'),'custom name stays escaped text')
+  assert.ok(loud.includes('&lt;img src=x&gt;'))
  }
+})
+
+test('the companion overview bar shows read-only status, counts and escaped name',ctx=>{
+ ctx.after(()=>setLangValue('en'))
+ setLangValue('zh')
+ const quiet=companionOverviewHtml({chat:4,name:'Aevra',indexed:12,unseen:0})
+ assert.ok(quiet.includes('aevra-overview'))
+ assert.ok(quiet.includes('已索引 12 条'))
+ assert.ok(quiet.includes('未读 0 条'))
+ assert.ok(quiet.includes('data-go="companionReports"'))
+ assert.ok(quiet.includes('data-go="companionRename"'))
+ assert.ok(!quiet.includes('is-alert'))
+ const alert=companionOverviewHtml({chat:4,name:'<b>Aevra</b>',indexed:15,unseen:2})
+ assert.ok(!alert.includes('<b>'))
+ assert.ok(alert.includes('&lt;b&gt;Aevra&lt;/b&gt;'))
+ assert.ok(alert.includes('未读 2 条'))
+ assert.ok(alert.includes('class="is-alert"'))
 })
 
 test('companion reports are escaped text and an empty list says so',ctx=>{
@@ -33,20 +65,32 @@ test('companion reports are escaped text and an empty list says so',ctx=>{
  assert.ok(companionReportsHtml([]).includes(DICT.en['companion.none']))
 })
 
-test('the entry opens the persistent conversation and reports only through real service calls',()=>{
+test('the entry sits above conversations, opens and renames only through real service calls',()=>{
  const code=strip(source)
- assert.match(code,/id="companion-slot"/,'the sidebar renders the entry')
+ assert.match(code,/id="companion-slot"/,'the sidebar renders the card')
+ assert.ok(!/\.bottom[^>]*companion-slot/.test(code),'no duplicate icon left in the bottom bar')
+ assert.match(code,/class="context">'\+cmpSlot\+botNav/,'the card is pinned above the conversation list')
  assert.match(code,/case 'companion':[\s\S]{0,400}rpc\(\{op:'companionOpen'\}\)/,'the entry opens the persistent conversation')
  assert.match(code,/case 'companion':[\s\S]{0,400}botUi\.openChat\(chat\)/,'and switches to it')
+ assert.match(code,/case 'companionRename':[\s\S]{0,200}renameCompanion\(\)/,'rename action is wired')
+ assert.match(code,/rpc\(\{op:'companionRename',name:v\}\)/,'rename persists via service')
  assert.match(code,/rpc\(\{op:'companionReports',unseen:true\}\)/,'reports come from the service')
  assert.match(code,/rpc\(\{op:'companionSeen'\}\)/,'marking read goes through the service')
  assert.match(code,/syncRenderWindow\(\)\s*\n\s*loadCompanion\(\)/,'the unread count follows refreshes')
- // 入口不能自己建对话，也不能改当前视图偏好。
  assert.ok(!/case 'companion':[\s\S]{0,400}newStandalone/.test(code),'the entry never creates a second conversation')
 })
 
+test('Aevra orbiting highlight and breathing glow honor prefers-reduced-motion',()=>{
+ assert.match(css,/@keyframes aevra-orbit/)
+ assert.match(css,/@keyframes aevra-breathe/)
+ assert.match(css,/@keyframes aevra-beam-breathe/)
+ assert.match(css,/@keyframes aevra-orb-breathe/)
+ assert.match(css,/@keyframes aevra-sheen/)
+ assert.match(css,/@media\(prefers-reduced-motion:reduce\)\{[^}]*aevra-card/)
+})
+
 test('every companion label exists in both languages',()=>{
- for(const key of ['companion.title','companion.reports','companion.markRead','companion.none','companion.close','companion.readonly']){
+ for(const key of ['companion.title','companion.reports','companion.markRead','companion.none','companion.close','companion.readonly','companion.badge','companion.statusQuiet','companion.statusUnseen','companion.indexedCount','companion.unreadCount','companion.viewReports','companion.rename','companion.renamePrompt','companion.renamed']){
   assert.ok(DICT.en[key]?.trim(),'en '+key)
   assert.ok(DICT.zh[key]?.trim(),'zh '+key)
  }

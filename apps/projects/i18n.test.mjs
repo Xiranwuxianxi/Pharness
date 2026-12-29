@@ -1012,7 +1012,9 @@ test('navigation exposes just two named icon buttons (knowledge is hidden for no
     assert.equal(gear.replace(/<[^>]+>/g, ''), '', 'no visible text content')
   }
   const app = readFileSync(join(here, 'public/app.js'), 'utf8')
-  assert.ok(app.includes("return sidebarHtml()+'<div class=\"bottom\"><span id=\"companion-slot\">'+companionButtonHtml()+'</span>'+permanentButtonHtml()+connectorsButtonHtml()+settingsButtonHtml()"), 'companion, permanent, connector and gear entries sit in the sidebar bottom area')
+  assert.ok(app.includes("return sidebarHtml()+'<div class=\"bottom\">'+permanentButtonHtml()+connectorsButtonHtml()+settingsButtonHtml()"), 'permanent, connector and gear entries sit in the sidebar bottom area')
+  assert.ok(app.includes("const cmpSlot='<div id=\"companion-slot\">'+companionButtonHtml(companionUi.info,st)+'</div>'"), 'v0.47 Aevra card is built for the top of the conversation sidebar')
+  assert.ok(app.includes("'<div class=\"context\">'+cmpSlot+botNav"), 'v0.47 Aevra card sits above the conversation list')
   assert.equal((app.match(/innerHTML=sidebarHtml\(\)/g) || []).length, 0, 'every sidebar repaint keeps the gear')
   assert.ok(app.includes("document.querySelector('[data-go=settings]')?.focus()"), 'closing settings returns focus to the gear')
   const css = readFileSync(join(here, 'public/style.css'), 'utf8')
