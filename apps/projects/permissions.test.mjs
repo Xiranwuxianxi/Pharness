@@ -105,6 +105,8 @@ test('「永久允许」会写进文件夹的授权文件，换一个对话也�
  await f.ask()
  const ask=await f.until(async()=>(await f.runs()).commandAsk,'commandAsk')
  assert.equal(ask.program,'mytool')
+ // 批准卡上的命令必须等于真正要跑的那一条：程序名不重复出现在参数里。
+ assert.deepEqual(ask.args,['x'],'the approval card lists arguments without repeating the program')
  await f.c('commandDecision',{chat:f.chat,run:ask.run,allow:true,always:true})
  await f.idle()
  const saved=readPermissions(f.dir)

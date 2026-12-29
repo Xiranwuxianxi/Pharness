@@ -2846,7 +2846,8 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
     return {runs:a.run?[]:store.runs.list(a.chat),active:active?.id??null,run:row?.chat===a.chat?row:null,events:row?.chat===a.chat?store.runs.events(id,Number.isSafeInteger(a.after)&&a.after>0?a.after:0):[],
      todo:row?.chat===a.chat?store.runs.todoOf(id):[],
      // 待批准的命令只把参数交给界面，不写进运行事件。
-     commandAsk:ask&&ask.chat===a.chat?{run:id,program:ask.program,args:ask.argv}:null}
+     // argv 是整条命令行，程序名单独给出：参数里不再重复一次，批准卡上的文字才等于真正要跑的命令。
+     commandAsk:ask&&ask.chat===a.chat?{run:id,program:ask.program,args:ask.argv.slice(1)}:null}
    }
    // 停止当前回合：普通对话与项目对话直接中止，Bot 的运行沿用它自己的控制器。
    if(a.op==='runCase'){
