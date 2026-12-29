@@ -43,6 +43,7 @@ import {buildMcpViewRows,planSkillMove,SKILL_STALE_DAYS} from './capabilities-hu
 import {createMcpClient,validateServer,toolName} from './mcp.mjs'
 import {createHttpMcpClient,validateHttpServer,defaultGuard} from './mcp-http.mjs'
 import {createConnectorSecrets} from './connector-secrets.mjs'
+import {runWithFailover} from './quota-failover.mjs'
 import {runLoop,RUN_LIMITS} from './harness/run.mjs'
 import {classifyRunError} from './harness/contracts.mjs'
 import {caseFromRun} from './harness/casefile.mjs'
@@ -245,9 +246,31 @@ export function service(initial,file=storagePath(),options={}){
        const configured=members()
        // Injected adapters without a registered seat retain their existing behavior.
        if(!Object.hasOwn(configured,id))return options.ask(id,text,image,dir,meta)
-       return withQuota(id,probe=>options.ask(id,text,image,dir,{...meta,...probe}),{quota:store.quota,members:configured,clock:now})
+       const runSeat=seatId=>withQuota(seatId,probe=>options.ask(seatId,text,image,dir,{...meta,...probe}),{quota:store.quota,members:configured,clock:now})
+       if(options.quotaFailover===false||meta.noFailover)return runSeat(id)
+       return (await runWithFailover({
+         primaryId:id,
+         members:configured,
+         quota:store.quota,
+         clock:now,
+         signal:meta.signal,
+         priority:Array.isArray(options.quotaPriority)?options.quotaPriority:[],
+         onSwitch:ev=>options.onQuotaSwitch?.(ev),
+         run:runSeat
+       })).value
      }
-     return ask(id,text,image,dir,{...meta,quota:store.quota,quotaClock:now})
+     const configured=options.quotaFailover===false||meta.noFailover?null:members()
+     if(!configured||!Object.hasOwn(configured,id))return ask(id,text,image,dir,{...meta,quota:store.quota,quotaClock:now})
+     return (await runWithFailover({
+       primaryId:id,
+       members:configured,
+       quota:store.quota,
+       clock:now,
+       signal:meta.signal,
+       priority:Array.isArray(options.quotaPriority)?options.quotaPriority:[],
+       onSwitch:ev=>options.onQuotaSwitch?.(ev),
+       run:seatId=>ask(seatId,text,image,dir,{...meta,quota:store.quota,quotaClock:now})
+     })).value
    }
    if(image)throw Error('自动路由目前只处理文字')
    return (await models.answer(text)).text
