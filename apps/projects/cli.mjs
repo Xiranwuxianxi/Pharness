@@ -201,7 +201,7 @@ if(process.argv[1]&&fileURLToPath(import.meta.url)===resolve(process.argv[1])){
   const argv=process.argv.slice(2)
   const db=argv.includes('--db')?argv[argv.indexOf('--db')+1]:(process.env.PHARNESS_DB||undefined)
   // 命令行不跑 Bot 调度循环（桌面版已经在跑），也不做废弃区试探，保持无副作用。
-  const api=service(undefined,db,{botAuto:false,modelProbe:false})
+  const api=service(undefined,db,{botAuto:false,modelProbe:false,permanentAuto:false})
   try{process.exitCode=await runCli(argv.filter((x,i)=>x!=='--db'&&argv[i-1]!=='--db'),{api,dbPath:db??''})}
   catch(e){process.stderr.write(String(e?.message??e)+'\n');process.exitCode=1}
   finally{await api.close()}

@@ -346,10 +346,16 @@ export function openStore(file,initial,options={}){
       status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','paused','blocked','done','stopped')),
       budget INTEGER NOT NULL,budget_spent INTEGER NOT NULL DEFAULT 0,steps INTEGER NOT NULL DEFAULT 0,idle_streak INTEGER NOT NULL DEFAULT 0,
       max_steps INTEGER NOT NULL DEFAULT 20,checkpoint TEXT NOT NULL DEFAULT '',next_at INTEGER NOT NULL,running INTEGER NOT NULL DEFAULT 0,
-      last_error TEXT NOT NULL DEFAULT '',last_message INTEGER,created INTEGER NOT NULL,updated INTEGER NOT NULL);
+      last_error TEXT NOT NULL DEFAULT '',last_message INTEGER,created INTEGER NOT NULL,updated INTEGER NOT NULL,
+      epoch INTEGER NOT NULL DEFAULT 0,owner_pid INTEGER NOT NULL DEFAULT 0,owner_start INTEGER,lease_until INTEGER NOT NULL DEFAULT 0);
     CREATE INDEX IF NOT EXISTS permanent_jobs_due ON permanent_jobs(status,next_at);
     CREATE TABLE IF NOT EXISTS permanent_events(job INTEGER NOT NULL REFERENCES permanent_jobs ON DELETE CASCADE,seq INTEGER NOT NULL,
       type TEXT NOT NULL,data TEXT NOT NULL,at INTEGER NOT NULL,PRIMARY KEY(job,seq));`)
+   // v0.43：认领者、租约与代次。旧库补列，旧数据视为无主。
+   const permanentColumns=new Set(db.prepare('PRAGMA table_info(permanent_jobs)').all().map(x=>x.name))
+   for(const [column,type] of [['epoch','INTEGER NOT NULL DEFAULT 0'],['owner_pid','INTEGER NOT NULL DEFAULT 0'],['owner_start','INTEGER'],['lease_until','INTEGER NOT NULL DEFAULT 0']]){
+     if(!permanentColumns.has(column))db.exec('ALTER TABLE permanent_jobs ADD COLUMN '+column+' '+type)
+   }
    for(const [name,type] of [['shell_mode',"TEXT CHECK(shell_mode IS NULL OR shell_mode IN ('off','ask','auto'))"],
     ['browser_profile',"TEXT CHECK(browser_profile IS NULL OR browser_profile IN ('isolated','shared'))"],
     ['auto_compact','INTEGER'],['skills_on','INTEGER'],['memory_on','INTEGER']])
@@ -727,7 +733,7 @@ export function openStore(file,initial,options={}){
      for(const row of rows('permanent_jobs')){
        const chatId=mapped(maps.chats,row.chat)
        if(chatId==null){count('skipped','permanent_jobs');continue}
-       insert('permanent_jobs',{...row,chat:chatId,project:mapped(maps.projects,row.project),running:0,next_at:Math.max(Number(row.next_at)||0,importedAt)},'INSERT OR IGNORE')
+       insert('permanent_jobs',{...row,chat:chatId,project:mapped(maps.projects,row.project),running:0,owner_pid:0,owner_start:null,lease_until:0,next_at:Math.max(Number(row.next_at)||0,importedAt)},'INSERT OR IGNORE')
      }
      return result
    })
@@ -1645,19 +1651,49 @@ export function openStore(file,initial,options={}){
     return {id}
   }
   if(a.op==='permanentList'){
-    return {jobs:all('SELECT id,project,chat,title,goal,status,budget,budget_spent,steps,idle_streak,max_steps,next_at,running,last_error,created,updated FROM permanent_jobs ORDER BY id DESC LIMIT 100')}
+    return {jobs:all('SELECT id,project,chat,title,goal,status,budget,budget_spent,steps,idle_streak,max_steps,next_at,running,epoch,last_error,created,updated FROM permanent_jobs ORDER BY id DESC LIMIT 100')}
   }
   if(a.op==='permanentGet'){
     const job=permanentJob(a.job)
     return {job,events:all('SELECT seq,type,data,at FROM permanent_events WHERE job=? ORDER BY seq DESC LIMIT 200',job.id).reverse()}
   }
   if(a.op==='permanentDue'){
-    return {jobs:all("SELECT * FROM permanent_jobs WHERE status='active' AND running=0 AND next_at<=? ORDER BY next_at LIMIT 20",now)}
+    // 租约过期的持有者视为已放弃：可以被重新认领，不至于永久卡住。
+    return {jobs:all("SELECT * FROM permanent_jobs WHERE status='active' AND next_at<=? AND (running=0 OR (lease_until>0 AND lease_until<=?)) ORDER BY next_at LIMIT 20",now,now)}
   }
   if(a.op==='permanentMark'){
+    // 运维/测试用：不带所有者，视为遗留标记。
     const job=permanentJob(a.job)
-    run('UPDATE permanent_jobs SET running=?,updated=? WHERE id=?',a.running?1:0,now,job.id)
+    run('UPDATE permanent_jobs SET running=?,owner_pid=0,owner_start=NULL,lease_until=0,updated=? WHERE id=?',a.running?1:0,now,job.id)
     return {ok:true}
+  }
+  if(a.op==='permanentClaim'){
+    // 原子认领：只有没人持有、或持有者的租约已过期时才能拿到。拿到即独占，别人不能再推进这一步。
+    const job=permanentJob(a.job)
+    if(job.status!=='active')return {claimed:false,reason:'status'}
+    if(job.budget_spent>=job.budget)return {claimed:false,reason:'budget'}
+    if(job.steps>=job.max_steps)return {claimed:false,reason:'steps'}
+    const pid=Number.isSafeInteger(a.pid)&&a.pid>0?a.pid:process.pid,lease=Math.max(1000,Math.floor(Number(a.leaseMs)||0)||900000)
+    const r=run("UPDATE permanent_jobs SET running=1,owner_pid=?,owner_start=?,lease_until=?,updated=? WHERE id=? AND status='active' AND (running=0 OR (lease_until>0 AND lease_until<=?))",pid,myStart(),now+lease,now,job.id,now)
+    if(!r.changes)return {claimed:false,reason:'running'}
+    const cur=permanentJob(job.id)
+    permanentEvent(job.id,'claimed',{pid,epoch:cur.epoch,remaining:cur.budget-cur.budget_spent})
+    return {claimed:true,epoch:cur.epoch,remaining:cur.budget-cur.budget_spent}
+  }
+  if(a.op==='permanentLease'){
+    const job=permanentJob(a.job)
+    const pid=Number.isSafeInteger(a.pid)&&a.pid>0?a.pid:process.pid,lease=Math.max(1000,Math.floor(Number(a.leaseMs)||0)||900000)
+    const r=run('UPDATE permanent_jobs SET lease_until=?,updated=? WHERE id=? AND running=1 AND owner_pid=? AND owner_start IS ?',now+lease,now,job.id,pid,myStart())
+    return {ok:r.changes>0}
+  }
+  if(a.op==='permanentRelease'){
+    const job=permanentJob(a.job)
+    run('UPDATE permanent_jobs SET running=0,owner_pid=0,owner_start=NULL,lease_until=0,updated=? WHERE id=? AND owner_pid=? AND owner_start IS ?',now,job.id,Number.isSafeInteger(a.pid)&&a.pid>0?a.pid:process.pid,myStart())
+    return {ok:true}
+  }
+  if(a.op==='permanentReleaseMine'){
+    const r=run('UPDATE permanent_jobs SET running=0,owner_pid=0,owner_start=NULL,lease_until=0,updated=? WHERE running=1 AND owner_pid=? AND owner_start IS ?',now,process.pid,myStart())
+    return {released:r.changes}
   }
   if(a.op==='permanentNote'){
     const job=permanentJob(a.job)
@@ -1672,14 +1708,15 @@ export function openStore(file,initial,options={}){
     if(job.status==='stopped'||job.status==='done')throw Error('这个长期任务已经结束')
     const to=a.op==='permanentPause'?'paused':a.op==='permanentResume'?'active':'stopped'
     if(a.op==='permanentResume'&&job.status==='active')return {status:'active'}
-    run('UPDATE permanent_jobs SET status=?,next_at=?,idle_streak=?,last_error=?,updated=? WHERE id=?',to,now,to==='active'?0:job.idle_streak,to==='active'?'':job.last_error,now,job.id)
+    // 代次 +1：已经发出去的那一步回来时只会结账，不会覆盖这次决定。
+    run('UPDATE permanent_jobs SET status=?,next_at=?,idle_streak=?,last_error=?,epoch=epoch+1,running=0,owner_pid=0,owner_start=NULL,lease_until=0,updated=? WHERE id=?',to,now,to==='active'?0:job.idle_streak,to==='active'?'':job.last_error,now,job.id)
     permanentEvent(job.id,'status',{from:job.status,to,reason:'user'})
     return {status:to}
   }
   if(a.op==='permanentBlock'){
     const job=permanentJob(a.job)
     const reason=['budget','steps'].includes(a.reason)?a.reason:'budget'
-    run("UPDATE permanent_jobs SET status='blocked',last_error=?,running=0,updated=? WHERE id=?",reason,now,job.id)
+    run("UPDATE permanent_jobs SET status='blocked',last_error=?,running=0,owner_pid=0,owner_start=NULL,lease_until=0,updated=? WHERE id=?",reason,now,job.id)
     permanentEvent(job.id,'status',{from:job.status,to:'blocked',reason})
     return {status:'blocked',reason}
   }
@@ -1687,29 +1724,45 @@ export function openStore(file,initial,options={}){
     const job=permanentJob(a.job)
     const kind=['progress','idle','done','failed'].includes(a.kind)?a.kind:'failed'
     const usage=a.usage&&typeof a.usage==='object'?a.usage:{}
+    // 无论这一步是否被采纳，已经花掉的 token 都要记账：失败、取消和被丢弃的尝试同样计费。
     const spent=job.budget_spent+Math.max(0,Math.floor(Number(usage.input)||0))+Math.max(0,Math.floor(Number(usage.output)||0))
     const steps=job.steps+1,text=String(a.text??'').trim().slice(0,1200)
+    const epoch=Number.isSafeInteger(a.epoch)?a.epoch:job.epoch
+    const pid=Number.isSafeInteger(a.pid)&&a.pid>0?a.pid:process.pid
+    const mine=a.pid!=null&&job.owner_pid===pid&&job.owner_start===myStart()
+    // 迟到的一步：用户改过状态、代次已变，或认领已经转给别人。只结账，不动状态。
+    if(job.status!=='active'||epoch!==job.epoch||(a.pid!=null&&!mine)){
+      const reason=job.status!=='active'?'status':epoch!==job.epoch?'epoch':'owner'
+      if(mine)run('UPDATE permanent_jobs SET budget_spent=?,running=0,owner_pid=0,owner_start=NULL,lease_until=0,last_message=?,updated=? WHERE id=?',spent,a.message??null,now,job.id)
+      else run('UPDATE permanent_jobs SET budget_spent=?,last_message=?,updated=? WHERE id=?',spent,a.message??null,now,job.id)
+      permanentEvent(job.id,'step_discarded',{kind,epoch,reason,spent})
+      return {id:job.id,status:job.status,discarded:true,budget_spent:spent}
+    }
     let status=job.status,next=now,idle=job.idle_streak,checkpoint=job.checkpoint,error=''
     if(kind==='progress'||kind==='done'){idle=0;checkpoint=appendCheckpoint(job.checkpoint,text);next=now+PERMANENT_STEP_MS;if(kind==='done')status='done'}
     else if(kind==='idle'){idle=job.idle_streak+1;next=now+PERMANENT_IDLE_MS;if(idle>=PERMANENT_IDLE_PARK)status='paused'}
     else{error=String(a.error??'这一步没有完成').slice(0,400);next=now+Math.min(1800000,60000*2**Math.min(steps,5))}
-    // 运行中被用户暂停或停止：只清运行标记，不覆盖用户决定。
-    if(job.status!=='active'){run('UPDATE permanent_jobs SET running=0,last_message=?,updated=? WHERE id=?',a.message??null,now,job.id);permanentEvent(job.id,'step_discarded',{kind});return {id:job.id,status:job.status,discarded:true}}
     let reason=''
     if(status==='active'){
       if(spent>=job.budget){status='blocked';reason='budget';error='budget'}
       else if(steps>=job.max_steps){status='blocked';reason='steps';error='steps'}
     }
-    run('UPDATE permanent_jobs SET status=?,budget_spent=?,steps=?,idle_streak=?,checkpoint=?,next_at=?,running=0,last_error=?,last_message=?,updated=? WHERE id=?',
+    run('UPDATE permanent_jobs SET status=?,budget_spent=?,steps=?,idle_streak=?,checkpoint=?,next_at=?,running=0,owner_pid=0,owner_start=NULL,lease_until=0,last_error=?,last_message=?,updated=? WHERE id=?',
       status,spent,steps,idle,checkpoint,next,error,a.message??null,now,job.id)
     permanentEvent(job.id,kind,{steps,spent,text:text.slice(0,400),error})
     if(status!==job.status)permanentEvent(job.id,'status',{from:job.status,to:status,reason})
     return {id:job.id,status,steps,budget_spent:spent,idle_streak:idle,next_at:next}
   }
   if(a.op==='permanentRecover'){
-    const rows=all('SELECT id FROM permanent_jobs WHERE running=1')
-    for(const row of rows){run('UPDATE permanent_jobs SET running=0,next_at=?,updated=? WHERE id=?',now,now,row.id);permanentEvent(row.id,'recovered',{})}
-    return {recovered:rows.length}
+    // 启动时只回收「持有者已经不在了」或「租约已经过期」的标记；另一个进程正在跑的步骤不能被清掉。
+    const rows=all('SELECT id,owner_pid,owner_start,lease_until FROM permanent_jobs WHERE running=1')
+    let recovered=0
+    for(const row of rows){
+      if(row.lease_until>now&&ownerAlive(row))continue
+      const r=run('UPDATE permanent_jobs SET running=0,owner_pid=0,owner_start=NULL,lease_until=0,next_at=?,updated=? WHERE id=? AND running=1 AND owner_pid IS ? AND owner_start IS ?',now,now,row.id,row.owner_pid,row.owner_start)
+      if(r.changes){permanentEvent(row.id,'recovered',{reason:row.lease_until<=now?'lease':'owner'});recovered++}
+    }
+    return {recovered,kept:rows.length-recovered}
   }
   if(a.op==='newStandalone'){
      const id=run("INSERT INTO chats(project,title,updated) VALUES(NULL,'新对话',?)",now).lastInsertRowid

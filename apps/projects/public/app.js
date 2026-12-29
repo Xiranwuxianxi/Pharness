@@ -6,6 +6,7 @@ const escape=v=>String(v??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>
 const paths={folder:'M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',plus:'M12 5v14M5 12h14',board:'M3 4h18v16H3zM9 4v16M15 4v16',chat:'M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3V6a2 2 0 0 1 1-2zM8 9h9M8 13h6',archive:'M3 4h18v5H3zM5 9v11h14V9M10 13h4',search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6',team:'M16 20v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M17 4a3 3 0 0 1 0 6M18 14a5 5 0 0 1 4 5',list:'M4 6h1M9 6h11M4 12h1M9 12h11M4 18h1M9 18h11',edit:'M16 4l4 4M4 20l5-1L21 7l-4-4L5 15z',more:'M5 12h.1M12 12h.1M19 12h.1',close:'M6 6l12 12M18 6L6 18',send:'M12 20V4M5 11l7-7 7 7',down:'M6 9l6 6 6-6',lock:'M12 3l8 3v6c0 4.6-3.2 7.7-8 9-4.8-1.3-8-4.4-8-9V6zM9 12l2 2 4-4',wand:'M12 4l1.7 4.8 4.8 1.7-4.8 1.7L12 17l-1.7-4.8-4.8-1.7 4.8-1.7zM18.5 15l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z'}
 paths.settings='M4 7h5m4 0h7M4 17h10m4 0h2M13 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M18 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0'
 paths.book='M12 6Q7 3 3 5v14q4-2 9 1 5-3 9-1V5q-4-2-9 1v14'
+paths.clock='M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm0 2.5a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13zm-.9 2.6v4.4l3.2 1.9.8-1.3-2.5-1.5V8.1z'
 paths.gear='M10 5.4L10.4 2.9h3.2l.4 2.5 1.2.5 2.1-1.4 2.2 2.2-1.4 2.1.5 1.2 2.5.4v3.2l-2.5.4-.5 1.2 1.4 2.1-2.2 2.2-2.1-1.4-1.2.5-.4 2.5h-3.2l-.4-2.5-1.2-.5-2.1 1.4-2.2-2.2 1.4-2.1-.5-1.2-2.5-.4v-3.2l2.5-.4.5-1.2-1.4-2.1 2.2-2.2 2.1 1.4zM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0'
 paths.bot='M12 3v4M7 7h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zM9.5 12.5h.01M14.5 12.5h.01M9.5 16h5M3 12v3M21 12v3'
 paths.down='M12 5v14M6 13l6 6 6-6';paths.more='M5 12h.01M12 12h.01M19 12h.01'
@@ -4413,6 +4414,58 @@ async function openCompanionReports(){
  $('cmp-close').onclick=()=>d.close()
  $('cmp-read').onclick=async()=>{try{await rpc({op:'companionSeen'})}catch(e){tell(String(e?.message??e))}d.close();await loadCompanion()}
 }
+// ===== 长期任务：侧栏一个图标入口，点开才展开面板；平时不占地方 =====
+export function permanentButtonHtml(){
+ const label=escape(t('perm.title'))
+ return '<button type="button" data-go="permanent" class="settings-gear" aria-haspopup="dialog" title="'+label+'" aria-label="'+label+'">'+icon('clock')+'</button>'
+}
+export function permanentPanelHtml(jobs=[]){
+ const rows=jobs.length?jobs.map(j=>{
+  const acts=[]
+  if(j.status==='active')acts.push('<button type="button" data-perm="tick" data-id="'+j.id+'">'+escape(t('perm.step'))+'</button>','<button type="button" data-perm="pause" data-id="'+j.id+'">'+escape(t('perm.pause'))+'</button>')
+  if(j.status==='paused'||j.status==='blocked')acts.push('<button type="button" data-perm="resume" data-id="'+j.id+'">'+escape(t('perm.resume'))+'</button>')
+  if(j.status!=='stopped'&&j.status!=='done')acts.push('<button type="button" data-perm="stop" data-id="'+j.id+'">'+escape(t('perm.stop'))+'</button>')
+  return '<article class="perm-job"><h3>'+escape(j.title)+'</h3><p>'+escape(j.goal)+'</p><small>'+escape(t('perm.status.'+j.status))+' · '+
+   escape(t('perm.steps'))+' '+Number(j.steps)+'/'+Number(j.max_steps)+' · '+escape(t('perm.budget'))+' '+Number(j.budget_spent)+'/'+Number(j.budget)+
+   (j.last_error?' · '+escape(j.last_error):'')+'</small><div class="group">'+acts.join('')+'</div></article>'
+ }).join(''):'<p class="cn-empty">'+escape(t('perm.none'))+'</p>'
+ return '<div class="perm-list">'+rows+'</div>'
+}
+async function openPermanent(){
+ let jobs=[]
+ try{jobs=(await rpc({op:'permanentList'})).jobs??[]}catch(e){tell(String(e?.message??e));return}
+ let d=$('permanent-dialog')
+ if(!d){d=document.createElement('dialog');d.id='permanent-dialog';d.className='companion-dialog';document.body.appendChild(d)}
+ if(d.open)d.close()
+ const chat=state.thread?.id??null,project=state.current?.id??null
+ const create=chat==null?'<p class="cn-empty">'+escape(t('perm.needChat'))+'</p>':
+  '<form id="perm-create"><label>'+escape(t('perm.jobTitle'))+'<input name="title" required maxlength="120"></label>'+
+  '<label>'+escape(t('perm.goal'))+'<textarea name="goal" required maxlength="2000"></textarea></label>'+
+  '<label>'+escape(t('perm.budget'))+'<input name="budget" type="number" min="1000" max="2000000" value="20000" required></label>'+
+  '<label>'+escape(t('perm.maxSteps'))+'<input name="maxSteps" type="number" min="1" max="200" value="20" required></label>'+
+  '<button class="primary" type="submit">'+escape(t('perm.create'))+'</button></form>'
+ d.innerHTML='<header><h2>'+escape(t('perm.title'))+'</h2><button type="button" id="perm-close" title="'+escape(t('perm.close'))+'" aria-label="'+escape(t('perm.close'))+'">'+icon('close')+'</button></header>'+
+  create+permanentPanelHtml(jobs)+'<footer><small class="cn-note">'+escape(t('perm.note'))+'</small></footer>'
+ d.showModal()
+ $('perm-close').onclick=()=>d.close()
+ const form=$('perm-create')
+ if(form)form.onsubmit=async e=>{
+  e.preventDefault()
+  const fd=new FormData(form)
+  try{
+   await rpc({op:'permanentCreate',project,chat,title:String(fd.get('title')??''),goal:String(fd.get('goal')??''),budget:Number(fd.get('budget')),maxSteps:Number(fd.get('maxSteps')),attended:true})
+   await openPermanent()
+  }catch(err){tell(String(err?.message??err))}
+ }
+ d.querySelectorAll('[data-perm]').forEach(b=>{b.onclick=async()=>{
+  const job=Number(b.dataset.id),act=b.dataset.perm
+  try{
+   if(act==='tick')await rpc({op:'permanentTick',job})
+   else await rpc({op:act==='pause'?'permanentPause':act==='resume'?'permanentResume':'permanentStop',job})
+  }catch(err){tell(String(err?.message??err))}
+  await openPermanent()
+ }})
+}
 function connectorsButtonHtml(){
  const label=escape(t('conn.title'))
  return '<button type="button" data-go="connectors" class="settings-gear" aria-haspopup="dialog" title="'+label+'" aria-label="'+label+'">'+icon('team')+'</button>'
@@ -4450,7 +4503,7 @@ export function sidebarHtml(st=state,sec=section,md=mode,bots=botUi.bots){
 }
 // 整个侧栏：导航与列表 + 左下角设置齿轮与本地工作区标识（知识库视图也保留齿轮）。
 function asideHtml(){
- return sidebarHtml()+'<div class="bottom"><span id="companion-slot">'+companionButtonHtml()+'</span>'+connectorsButtonHtml()+settingsButtonHtml()+'</div>'
+ return sidebarHtml()+'<div class="bottom"><span id="companion-slot">'+companionButtonHtml()+'</span>'+permanentButtonHtml()+connectorsButtonHtml()+settingsButtonHtml()+'</div>'
 }
 function render(keepSearch=false){
  closeMsgMenu()
@@ -5144,6 +5197,7 @@ async function perform(action,id){
    await switchScope('standalone',undefined,'conversations');break
  case 'projects':await switchScope('project',state.current?.id,'projects');break
  case 'connectors':await openConnectors();break
+ case 'permanent':await openPermanent();break
   case 'companion':{
    // 入口是持久的：打开已有的专用对话，没有才新建；只有真有未读报告时才弹报告。
    try{

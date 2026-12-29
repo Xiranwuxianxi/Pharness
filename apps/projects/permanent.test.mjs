@@ -3,15 +3,16 @@ import assert from 'node:assert/strict'
 import {mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {spawn} from 'node:child_process'
 import {service} from './service.mjs'
 import {memoryBox,openStore} from './store.mjs'
 
 const call=(id,name,args)=>({id,type:'function',function:{name,arguments:JSON.stringify(args)}})
 const step=kind=>'检查过了。\nSTEP: '+kind
 
-function make(root,db,script){
+function make(root,db,script,opts={}){
   const bodies=[];let turn=0
-  const api=service(undefined,db,{botAuto:false,secrets:memoryBox(),members:()=>({}),noFetch:true,searchProvider:null,
+  const api=service(undefined,db,{botAuto:false,permanentAuto:false,secrets:memoryBox(),members:()=>({}),noFetch:true,searchProvider:null,...opts,
     memoryRoot:join(root,'memory'),modelProbe:false,commandAskMs:2000,
     fetch:async(url,q)=>{
       if(url.endsWith('/models'))return {ok:true,status:200,json:async()=>({data:[{id:'gpt-test'}]})}
@@ -24,16 +25,17 @@ function make(root,db,script){
   return {api,c,bodies}
 }
 
-async function boot(t,{script=[step('progress')]}={}){
+async function boot(t,{script=[step('progress')],opts={}}={}){
   const root=mkdtempSync(join(realpathSync.native(tmpdir()),'pharness-permanent-')),dir=join(root,'docs'),db=join(root,'t.sqlite')
   mkdirSync(dir);writeFileSync(join(dir,'a.txt'),'内容\n')
-  const f=make(root,db,script)
+  const f=make(root,db,script,opts)
   t.after(async()=>{try{await f.api.close()}catch{};try{rmSync(root,{recursive:true,force:true})}catch{}})
   await f.c('modelConnect',{endpoint:'https://x.test/v1',key:'k'})
   const chat=await f.c('newStandalone')
   await f.c('setWorkdir',{project:null,chat,path:dir,allow:true})
   await f.c('setTools',{shell:'ask'})
-  const create=(over={})=>f.c('permanentCreate',{project:null,chat,title:'保持文档与代码一致',goal:'检查 a.txt 与说明是否一致',budget:5000,maxSteps:10,attended:true,...over})
+  // 预算要能覆盖一次请求的估算：覆盖不了的额度在发起前就会被拒绝（见下一个测试）。
+  const create=(over={})=>f.c('permanentCreate',{project:null,chat,title:'保持文档与代码一致',goal:'检查 a.txt 与说明是否一致',budget:20000,maxSteps:10,attended:true,...over})
   const get=async id=>(await f.c('permanentGet',{job:id}))
   return {...f,root,dir,db,chat,create,get}
 }
@@ -120,6 +122,55 @@ test('an exhausted token budget blocks the job and no further step is started',a
   assert.ok(events.some(e=>e.type==='status'&&JSON.parse(e.data).reason==='budget'))
 })
 
+test('a step the remaining budget cannot cover is never sent, and the job stops with the reason',async t=>{
+  const f=await boot(t,{script:[step('progress')]})
+  const {id}=await f.create({budget:1000})
+  const before=f.bodies.length
+  await f.c('permanentTick',{job:id})
+  const {job,events}=await f.get(id)
+  assert.equal(f.bodies.length,before,'no request is sent when the remaining budget cannot cover it')
+  assert.equal(job.budget_spent,0)
+  assert.equal(job.status,'blocked')
+  assert.equal(job.last_error,'budget')
+  assert.ok(events.some(e=>e.type==='status'&&JSON.parse(e.data).reason==='budget'))
+})
+
+test('a failed attempt is billed from the run ledger instead of being free',async t=>{
+  const f=await boot(t,{script:[()=>({ok:false,status:500,json:async()=>({error:{message:'boom'}})})]})
+  const {id}=await f.create()
+  await f.c('permanentTick',{job:id})
+  const {job}=await f.get(id)
+  assert.equal(job.steps,1)
+  assert.ok(job.budget_spent>0,'a failed attempt still costs tokens')
+  const runs=(await f.c('chatRuns',{chat:f.chat})).runs
+  assert.ok((runs.at(-1).usage?.input??0)+(runs.at(-1).usage?.output??0)>0)
+})
+
+test('a claim held by a live process survives a restart; a dead owner is recovered',async t=>{
+  const f=await boot(t)
+  const {id}=await f.create()
+  const storeUrl=new URL('./store.mjs',import.meta.url).href
+  const file=join(f.root,'claim.mjs')
+  writeFileSync(file,`import {openStore} from ${JSON.stringify(storeUrl)}\nconst st=openStore(${JSON.stringify(f.db)})\nconst r=st.call({op:'permanentClaim',job:${id}})\nprocess.stdout.write(JSON.stringify(r)+'\\n')\nsetTimeout(()=>{},120000)\n`)
+  const child=spawn(process.execPath,[file],{stdio:['ignore','pipe','pipe']})
+  t.after(()=>{try{child.kill()}catch{}})
+  const line=await new Promise((res,rej)=>{
+    let buf=''
+    child.stdout.on('data',d=>{buf+=d;if(buf.includes('\n'))res(buf.trim())})
+    child.on('error',rej)
+    setTimeout(()=>rej(Error('the claiming process did not answer')),30000)
+  })
+  assert.equal(JSON.parse(line).claimed,true)
+  const kept=await f.c('permanentRecover')
+  assert.equal(kept.recovered,0,'a live owner keeps its claim')
+  assert.equal((await f.get(id)).job.running,1)
+  child.kill()
+  await new Promise(r=>child.once('exit',r))
+  const after=await f.c('permanentRecover')
+  assert.equal(after.recovered,1,'a dead owner is recovered')
+  assert.equal((await f.get(id)).job.running,0)
+})
+
 test('pause, resume and stop are user decisions that a late step cannot overwrite',async t=>{
   const f=await boot(t,{script:[step('progress')]})
   const {id}=await f.create()
@@ -152,13 +203,40 @@ test('a job left running by a crashed process is recovered on the next start',as
   const {id}=await f.create()
   await f.c('permanentMark',{job:id,running:1})
   await f.api.close()
-  const g=make(f.root,f.db,[step('progress')])
+  const g=make(f.root,f.db,[step('progress')],{permanentAuto:true})
   t.after(async()=>{try{await g.api.close()}catch{}})
   const {job,events}=await g.c('permanentGet',{job:id})
   assert.equal(job.running,0)
   assert.ok(events.some(e=>e.type==='recovered'))
   assert.deepEqual(await g.c('permanentTick',{job:id}),{stepped:[id]})
   assert.equal((await g.c('permanentGet',{job:id})).job.steps,1)
+})
+
+test('the scheduler steps only due jobs, and never two steps at once',async t=>{
+  const f=await boot(t,{script:[step('progress')]})
+  const {id}=await f.create()
+  // 新建即可推进；推进一步后下次时间在未来，无参数推进不会再碰它。
+  assert.deepEqual(await f.c('permanentTick',{job:id}),{stepped:[id]})
+  const before=f.bodies.length
+  assert.deepEqual(await f.c('permanentTick'),{stepped:[]},'a job that is not due yet is left alone')
+  assert.equal(f.bodies.length,before)
+  await f.c('permanentNote',{job:id,note:'现在检查一次'})
+  assert.deepEqual(await f.c('permanentTick'),{stepped:[id]})
+  await f.c('permanentMark',{job:id,running:1})
+  assert.deepEqual(await f.c('permanentTick'),{stepped:[]},'a job that is already running is not started twice')
+  assert.equal((await f.get(id)).job.steps,2)
+})
+
+test('an enabled scheduler steps due jobs on its own and stops when the service closes',async t=>{
+  const f=await boot(t,{script:[step('progress')],opts:{permanentAuto:true,permanentInterval:20}})
+  const {id}=await f.create()
+  await f.c('permanentNote',{job:id,note:'开始'})
+  for(let i=0;i<200&&(await f.get(id)).job.steps<1;i++)await new Promise(r=>setTimeout(r,10))
+  assert.equal((await f.get(id)).job.steps,1,'the background scheduler ran the due step')
+  await f.api.close()
+  const after=f.bodies.length
+  await new Promise(r=>setTimeout(r,120))
+  assert.equal(f.bodies.length,after,'a closed service makes no further model call')
 })
 
 test('a permanent job travels with a backup, without the running flag of the other machine',()=>{

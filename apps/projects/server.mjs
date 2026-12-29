@@ -6,8 +6,8 @@ import {service} from './service.mjs'
 const initial=fileURLToPath(new URL('../../',import.meta.url))
 // Backend resources are required at startup, and are never added to the HTTP page whitelist.
 for(const name of ['assistants-process.mjs','assistants-acp.mjs','assistants-http.mjs','evidence.mjs','vcache.mjs'])readFileSync(new URL('./'+name,import.meta.url))
-// 浏览器版不跑 Bot 15 秒调度循环，避免与桌面版重复执行同一条规则、调用本机助手。
-const api=service(initial,process.env.PHARNESS_TEST_DB||undefined,{botAuto:false})
+// 浏览器版不跑 Bot 15 秒调度循环，也不跑长期任务的后台调度，避免与桌面版重复执行同一条规则、调用本机助手，或在桌面版没开时自行推进无人值守任务。
+const api=service(initial,process.env.PHARNESS_TEST_DB||undefined,{botAuto:false,permanentAuto:false})
 // 会运行 Bot、读写本机目录或修改 Bot 的命令只在桌面版可用；只读的 botState / botDetail / botRuns / botRun 保留。
 const DESKTOP_ONLY=new Set(['ask','groupStart','groupTurn','permissionGet','permissionGrant','permissionRevoke','permissionClear','kbSuggest','kbPoll','botCreate','botUpdate','botDelete','botPause','botScheduleAdd','botScheduleUpdate',
  'botScheduleRemove','botRunNow','botTask','botRetry','botRunReview','botMemoryAppend','botMemoryHistory','botMemoryRestore',
@@ -15,6 +15,11 @@ const DESKTOP_ONLY=new Set(['ask','groupStart','groupTurn','permissionGet','perm
  'botItemCreate','botItemUpdate','botItemRun','botItemAnswer','botItemAccept','botItemClose','botItemReopen','botItemPause',
  'botRulesUpdate','botLessonAccept','botLessonDismiss','botWatch','botWatchDismiss',
  'botNotifySave','botNotifyRemove','botNotifyTest','botNotifySend','botTemplatesUpdate','quotaRetry',
+ // 长期任务与伙伴：浏览器版只读（permanentList/Get/Due、companionState/Index/Reports）；创建、推进、认领、暂停恢复停止、记账和写入一律走桌面版。
+ 'permanentCreate','permanentTick','permanentPause','permanentResume','permanentStop','permanentNote','permanentMark','permanentClaim','permanentLease','permanentRelease','permanentReleaseMine','permanentRecover','permanentStep','permanentBlock',
+ 'companionOpen','companionIndexAdd','companionReport','companionSeen',
+ // 授权、备份、外部服务器与连接器：批准命令、导入导出本机数据、写 MCP 配置和保存密钥都只能在桌面版发生。
+ 'commandDecision','backupExport','backupApply','mcpSave','mcpRemove','mcpRefresh','connectorInstall','connectorSecret','connectorRemove',
  'dispatchApprove','dispatchDeny','dispatchResume','dispatchRun','crewPlan','crewApprove','crewStop','stopTurn','webDecision','webSignIn','editsDiff','editsApply','editsUndo','editsDiscard','crewRetry','crewDiff','crewMerge','crewUndo','crewDiscard','crewAccept','crewAnswer'])
 // The page set is fixed and small, so read it once. Restart to pick up edits.
 const pages=new Map([['/','index.html','text/html'],['/style.css','style.css','text/css'],['/app.js','app.js','text/javascript'],

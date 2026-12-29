@@ -757,3 +757,12 @@ form.bot-memo{background:#fafbfd}
 .cmp-list h3{font-size:13px;margin:0 0 4px}
 .cmp-list p{margin:0 0 6px;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}
 .cmp-list small{color:#6b7280;font-size:11px}
+
+/* 长期任务面板：与伙伴报告共用对话框样式，条目之间留出呼吸空间。 */
+.perm-list{display:flex;flex-direction:column;gap:12px;margin-top:12px}
+.perm-job{padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
+.perm-job h3{margin:0 0 4px;font-size:14px}
+.perm-job p{margin:0 0 6px;font-size:13px;color:var(--muted);white-space:pre-wrap}
+.perm-job small{display:block;margin-bottom:8px;font-size:12px;color:var(--muted)}
+#perm-create{display:grid;gap:10px;margin-bottom:4px}
+#perm-create label{display:grid;gap:4px;font-size:12px;color:var(--muted)}

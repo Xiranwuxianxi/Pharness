@@ -57,11 +57,22 @@ test('The browser server keeps its pages, headers and request checks',async t=>{
  for(const op of ['botItems','botItem','botDetail','botEvents','dispatch','dispatchRunExtra','botItemCreateX','botWatchExtra','botNotifySaveX','botTemplatesUpdateX','botReport'])
    assert.notEqual(JSON.parse((await send('POST','/api',good,JSON.stringify({op,bot:1,id:1}))).body).error,'调用本机助手请使用桌面版',op)
  assert.notEqual(JSON.parse((await send('POST','/api',good,'{"op":"botStateExtra"}')).body).error,'调用本机助手请使用桌面版')
+ // 长期任务与伙伴：写、推进、认领和记账在浏览器版一律拒绝，只读入口保留（真实 HTTP 请求，不是源码正则）。
+ for(const op of ['permanentCreate','permanentTick','permanentPause','permanentResume','permanentStop','permanentNote','permanentMark','permanentClaim','permanentLease','permanentRelease','permanentReleaseMine','permanentRecover','permanentStep','permanentBlock','companionOpen','companionIndexAdd','companionReport','companionSeen'])
+   assert.equal(JSON.parse((await send('POST','/api',good,JSON.stringify({op,job:1,chat:1,note:'x',title:'x',goal:'x',budget:20000,maxSteps:5,attended:true,pid:1,leaseMs:1000,kind:'progress',usage:{},running:1,reason:'x',body:'x',ref:'x'}))).body).error,'调用本机助手请使用桌面版',op)
+ for(const op of ['permanentList','permanentGet','permanentDue','companionState','companionIndex','companionReports'])
+   assert.notEqual(JSON.parse((await send('POST','/api',good,JSON.stringify({op,job:1,chat:1,query:'x',limit:5}))).body).error,'调用本机助手请使用桌面版',op)
+ // 授权、备份、外部服务器与连接器：浏览器版同样拒绝。
+ for(const op of ['commandDecision','backupExport','backupApply','mcpSave','mcpRemove','mcpRefresh','connectorInstall','connectorSecret','connectorRemove'])
+   assert.equal(JSON.parse((await send('POST','/api',good,JSON.stringify({op,chat:1,run:1,allow:true,name:'x',slug:'x',token:'x',text:'x'}))).body).error,'调用本机助手请使用桌面版',op)
+ // 只读入口仍然可用：拦截依赖显式清单。
+ for(const op of ['backupPreview','botRun','botReport','mcpServers','connectorList'])
+   assert.notEqual(JSON.parse((await send('POST','/api',good,JSON.stringify({op,id:1,bot:1,text:'{}'}))).body).error,'调用本机助手请使用桌面版',op)
 })
 
-test('The browser server never starts the Bot scheduler and requires the evidence module at startup',()=>{
+test('The browser server never starts the Bot or permanent scheduler and requires the evidence module at startup',()=>{
  const source=readFileSync(new URL('./server.mjs',import.meta.url),'utf8')
- assert.match(source,/service\(initial,process\.env\.PHARNESS_TEST_DB\|\|undefined,\{botAuto:false\}\)/)
+ assert.match(source,/service\(initial,process\.env\.PHARNESS_TEST_DB\|\|undefined,\{botAuto:false,permanentAuto:false\}\)/)
  assert.match(source,/for\(const name of \[[^\]]*'evidence\.mjs'[^\]]*\]\)readFileSync/)
  assert.doesNotMatch(source,/\['\/evidence\.mjs'/,'backend modules are never served as pages')
 })
