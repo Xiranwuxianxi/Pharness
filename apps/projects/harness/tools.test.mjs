@@ -272,3 +272,24 @@ test('a known tool that is not registered names the missing capability instead o
  assert.equal(other.code,'unknown_tool');assert.match(other.text,/memory_search is not available in this run/)
  assert.equal((await tools.run('totally_unknown',{})).text,'')
 })
+
+test('a duplicated program in the command arguments is refused before any approval or execution',async t=>{
+ const {root}=await fixture(t)
+ const calls=[]
+ const shell={
+  approve:async argv=>{calls.push(['approve',argv]);return 'allow'},
+  run:async argv=>{calls.push(['run',argv]);return {ok:true,code:'',text:'ran'}},
+ }
+ const tools=createReadTools({root,shell})
+ // M3 里真实出现过的形状：program 已经是 node，args[0] 又写了 node。
+ const bad=await tools.run('run_command',{command:['node','node','tools/stress-starttime.mjs','24','3']})
+ assert.equal(bad.ok,false)
+ assert.equal(bad.code,'duplicate_program')
+ assert.match(bad.text,/do not repeat/)
+ assert.match(bad.text,/tools\/stress-starttime\.mjs/)
+ assert.deepEqual(calls,[],'既不请求批准也不启动进程')
+ // 同样的命令去掉重复的 node 就照常走批准和执行。
+ const ok=await tools.run('run_command',{command:['node','tools/stress-starttime.mjs','24','3']})
+ assert.equal(ok.ok,true)
+ assert.deepEqual(calls.map(c=>c[0]),['approve','run'])
+})

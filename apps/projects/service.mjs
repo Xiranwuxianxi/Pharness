@@ -40,6 +40,7 @@ import {runLoop,RUN_LIMITS} from './harness/run.mjs'
 import {classifyRunError} from './harness/contracts.mjs'
 import {caseFromRun} from './harness/casefile.mjs'
 import {earlierMaterial,egressDecision} from './harness/egress.mjs'
+import {flagRiskyDiffPaths} from './harness/preflight.mjs'
 import {CREW_ATTEMPTS,CREW_PARALLEL,changeSummary,copyBusy,copyClosed,copyPending,usesCopy,crewActive,crewView,fallbackSummary,haltCrew,newTask,parsePlan,parseReport,parseWorker,autoGuide,planGuide,planHash,readyTasks,reportGuide,reportReference,reviewBlocks,skipBlocked,unskip,workerPrompt} from './crew.mjs'
 import {BACKUP_TABLES,BACKUP_MAX_FILES,BACKUP_FILE_MAX_BYTES,BACKUP_MAX_BYTES,buildBackup,parseBackup,analyzeConflicts,backupFileName,normalizeBackupPath} from './backup.mjs'
 import {existsSync,lstatSync,readdirSync,readFileSync,mkdirSync,writeFileSync,renameSync,rmSync} from 'node:fs'
@@ -629,7 +630,8 @@ export function service(initial,file=storagePath(),options={}){
        if(!opened)return
        const {files}=await copies.changes(copy)
        if(!files.length){store.runs.edits(run,null);await copies.remove(copy);return}
-       store.runs.edits(run,{copy,root,state:'pending',files:files.slice(0,50)});store.runs.event(run,'edits_ready',{files:files.length})
+       // 高敏感路径（CI、锁文件、权限、构建配置）只做标记：照常暂存，由用户在完整 diff 里自己判断。
+      store.runs.edits(run,{copy,root,state:'pending',files:files.slice(0,50)});store.runs.event(run,'edits_ready',{files:files.length,risky:flagRiskyDiffPaths(files.map(f=>f.path)).paths})
      }
    }
  }
@@ -637,7 +639,10 @@ export function service(initial,file=storagePath(),options={}){
    const run=Number.isSafeInteger(a.run)?store.runs.get(a.run):null,e=run?.edits
    if(!run||run.chat!==a.chat||!e)throw Error('这份改动已不存在')
    const view=()=>{const r=store.runs.get(run.id);return {edits:r?.edits?{state:r.edits.state,files:r.edits.files}:null}}
-   if(a.op==='editsDiff')return {...view(),...await copies.diff(e.copy)}
+   if(a.op==='editsDiff'){
+   const d=await copies.diff(e.copy)
+   return {...view(),...d,risky:flagRiskyDiffPaths((d.files||[]).map(f=>f.path)).paths}
+  }
    if(editBusy.has(run.id))throw Error('正在处理这份改动，请稍候')
    const need=a.op==='editsUndo'?['merged','interrupted']:['pending']
    if(!need.includes(e.state))throw Error('这份改动已处理过')

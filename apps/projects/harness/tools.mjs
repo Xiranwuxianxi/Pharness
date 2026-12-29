@@ -5,6 +5,7 @@ import {IGNORED_DIRS,isSensitive,redact} from '../evidence.mjs'
 import {checkArgs,trimToolText} from './contracts.mjs'
 import {TODO_STATES,normalizeTodos,todoProgressText} from './todo.mjs'
 import {parseCommand} from './shell.mjs'
+import {checkRunCommandArgs} from './preflight.mjs'
 import {parseToolName} from '../mcp.mjs'
 
 const order=(a,b)=>a<b?-1:a>b?1:0
@@ -315,6 +316,9 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
    if(!shell)fail('not_authorized')
    let argv
    try{argv=parseCommand(args.command)}catch(e){return output(false,e?.code==='bad_program'?'command_denied':'bad_args','')}
+   // 参数形状明显写错（典型：program 已经是 node，args[0] 又写了 node）时不启动任何东西，也不去打扰用户批准。
+   const pre=checkRunCommandArgs({program:argv[0],args:argv.slice(1)})
+   if(!pre.ok)return output(false,pre.code,pre.hint)
    const result=await shell.run(argv,{signal:ctx.signal,timeoutMs:ctx.timeoutMs})
    if(!result||typeof result!=='object')fail('failed')
    onMaterial('command_output')
@@ -445,7 +449,10 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
    const gate=new AbortController(),stop=()=>gate.abort(abort())
    signal?.addEventListener('abort',stop,{once:true})
    try{
-    const verdict=await shell.approve(parseCommand(args.command),{signal:gate.signal})
+    const argv=parseCommand(args.command)
+    const pre=checkRunCommandArgs({program:argv[0],args:argv.slice(1)})
+    if(!pre.ok)return output(false,pre.code,pre.hint)
+    const verdict=await shell.approve(argv,{signal:gate.signal})
     if(signal?.aborted)throw abort()
     if(verdict!=='allow')return output(false,verdict==='expired'?'approval_expired':verdict==='deny'?'command_denied':'not_approved',verdict==='deny'?'This command is not allowed by the host policy. Use a different way to get the answer.':'The user did not approve this command.')
    }catch(e){

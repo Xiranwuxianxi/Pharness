@@ -63,3 +63,16 @@ test('a cut-off plan is never shown to the user; it is planned again in its own 
  let n=0;const f=await app(t,['x'],{members:()=>({boss:{kind:'claude',provider:'a'},w1:{kind:'codex',provider:'b'}}),ask:async(id,text)=>/read-only worker/.test(text)?'ok\n'+done:++n===1?'我来分工。\n```pharness-plan\n{"tasks":[{"key":"a","ti':n===2?plan([{key:'a',title:'甲',brief:'查甲',scene:'check'}]):'汇总'}),bot=(await f.c('botCreate',{name:'B',model:'boss'})).id
  assert.equal((await f.say('分头查',bot)).body,'我来分工。');await f.until(async()=>(await f.c('botItems',{bot})).items[0]?.crew?.state==='reported','crew')
 })
+
+test('a staged change that touches CI, lock files or permission config is flagged, not blocked',async t=>{
+ const f=await app(t,[[call('1','write_file',{path:'package.json',content:'{"name":"x"}'}),call('2','write_file',{path:'notes.md',content:'hi'})],'好了'])
+ await f.say()
+ const run=await f.run(),base={chat:f.chat,run:run.id}
+ const d=await f.c('editsDiff',base)
+ assert.deepEqual(d.risky,['package.json'],'只有高敏感路径被标记')
+ assert.equal(run.edits.state,'pending','照常暂存，不被拦下')
+ const {events}=await f.c('chatRuns',{chat:f.chat,run:run.id})
+ const ready=events.filter(e=>e.type==='edits_ready').at(-1)
+ const data=typeof ready.data==='string'?JSON.parse(ready.data):ready.data
+ assert.deepEqual(data.risky,['package.json'],'事件里也带着标记')
+})

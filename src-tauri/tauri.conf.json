@@ -61,6 +61,7 @@
       "../apps/projects/harness/contracts.mjs": "apps/projects/harness/contracts.mjs",
       "../apps/projects/harness/egress.mjs": "apps/projects/harness/egress.mjs",
       "../apps/projects/harness/events.mjs": "apps/projects/harness/events.mjs",
+      "../apps/projects/harness/preflight.mjs": "apps/projects/harness/preflight.mjs",
       "../apps/projects/harness/run.mjs": "apps/projects/harness/run.mjs",
       "../apps/projects/harness/shell.mjs": "apps/projects/harness/shell.mjs",
       "../apps/projects/harness/todo.mjs": "apps/projects/harness/todo.mjs",
