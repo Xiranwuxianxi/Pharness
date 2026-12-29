@@ -183,3 +183,58 @@ test('项目体积来源与可清理项：只统计，不删除任何文件',asy
   // 没登记的项目不给出统计。
   await assert.rejects(()=>call('projectSize',{project:999999}),/项目不存在/)
 })
+
+// 新建项目弹窗要把“会建在哪里”摆出来；磁盘占用面板只显示，不提供任何自动清理。
+test('the new-project dialog shows the full target path, and says why a name cannot be used',async()=>{
+  const {projectPathPreview}=await import('./public/app.js')
+  const {setLangValue}=await import('./public/i18n.js')
+  setLangValue('en')
+  const root='C:\\Users\\me\\PharnessProjects'
+  assert.deepEqual(projectPathPreview(root,''),{ok:true,text:root,empty:true})
+  assert.equal(projectPathPreview(root,'我的 项目').text,root+'\\我的 项目')
+  assert.equal(projectPathPreview(root+'\\','x').text,root+'\\x')
+  for(const bad of ['a/b','a\\b','con','aux.txt','..','.','末尾.','带:冒号','x'.repeat(65)]){
+    const p=projectPathPreview(root,bad)
+    assert.equal(p.ok,false,bad+' 不能用')
+    assert.match(p.text,/cannot be a folder/)
+  }
+  setLangValue('zh')
+  assert.match(projectPathPreview(root,'a/b').text,/不能当文件夹/)
+})
+
+test('the disk-usage panel shows sources and cleanable items, escapes text, and never offers deletion',async()=>{
+  const {projectUsageHtml}=await import('./public/app.js')
+  const {setLangValue}=await import('./public/i18n.js')
+  setLangValue('en')
+  const html=projectUsageHtml({bytes:7100,files:3,truncated:true,
+    top:[{name:'node_modules',bytes:5000,files:1},{name:'src',bytes:2100,files:2}],
+    cleanable:[{path:'node_modules',bytes:5000,files:1,reason:'依赖目录'}]})
+  assert.match(html,/6\.9 KB in 3 files/)
+  assert.match(html,/node_modules/)
+  assert.match(html,/Dependency folder/)
+  assert.match(html,/data-role="truncated"/)
+  assert.match(html,/Read-only/)
+  // 面板里没有任何删除动作。
+  assert.equal(/data-go="(delete|remove|clean|usageClean)/.test(html),false)
+  // 名字是文本，不是标记。
+  const evil=projectUsageHtml({bytes:1,files:1,top:[{name:'<img src=x onerror=alert(1)>',bytes:1,files:1}],cleanable:[]})
+  assert.equal(evil.includes('<img'),false)
+  assert.ok(evil.includes('&lt;img src=x onerror=alert(1)&gt;'))
+  // 空清单如实显示为空。
+  assert.match(projectUsageHtml({bytes:0,files:0,top:[],cleanable:[]}),/Nothing to show/)
+  setLangValue('zh')
+  assert.match(projectUsageHtml({bytes:0,files:0,top:[],cleanable:[]}),/没有可显示的内容/)
+})
+
+test('界面接线：目标路径预览与磁盘占用入口都在',async()=>{
+  const app=readFileSync(new URL('./public/app.js',import.meta.url),'utf8')
+  const i18n=readFileSync(new URL('./public/i18n.js',import.meta.url),'utf8')
+  assert.ok(app.includes('data-role="target"'),'新建项目弹窗要有目标路径')
+  assert.ok(app.includes('bindProjectTarget('),'输入名称时要实时更新目标路径')
+  assert.ok(app.includes("op:'projectSize'"),'磁盘占用要走真实的 projectSize')
+  assert.ok(app.includes("plus('projectUsage'"),'项目区要有磁盘占用入口')
+  assert.ok(app.includes("case 'projectUsage':"),'入口要接到打开面板')
+  for(const key of ['project.nameInvalid','usage.title','usage.total','usage.sources','usage.cleanable','usage.none','usage.truncated','usage.note','usage.close']){
+    assert.equal(i18n.split("'"+key+"'").length-1,2,key+' 需要英文和中文各一条')
+  }
+})

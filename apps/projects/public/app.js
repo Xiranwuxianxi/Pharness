@@ -7,6 +7,7 @@ const paths={folder:'M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a
 paths.settings='M4 7h5m4 0h7M4 17h10m4 0h2M13 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M18 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0'
 paths.book='M12 6Q7 3 3 5v14q4-2 9 1 5-3 9-1V5q-4-2-9 1v14'
 paths.clock='M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm0 2.5a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13zm-.9 2.6v4.4l3.2 1.9.8-1.3-2.5-1.5V8.1z'
+paths.disk='M4 6h16v12H4zM4 10h16M8 14h4'
 paths.gear='M10 5.4L10.4 2.9h3.2l.4 2.5 1.2.5 2.1-1.4 2.2 2.2-1.4 2.1.5 1.2 2.5.4v3.2l-2.5.4-.5 1.2 1.4 2.1-2.2 2.2-2.1-1.4-1.2.5-.4 2.5h-3.2l-.4-2.5-1.2-.5-2.1 1.4-2.2-2.2 1.4-2.1-.5-1.2-2.5-.4v-3.2l2.5-.4.5-1.2-1.4-2.1 2.2-2.2 2.1 1.4zM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0'
 paths.bot='M12 3v4M7 7h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zM9.5 12.5h.01M14.5 12.5h.01M9.5 16h5M3 12v3M21 12v3'
 paths.down='M12 5v14M6 13l6 6 6-6';paths.more='M5 12h.01M12 12h.01M19 12h.01'
@@ -4487,7 +4488,7 @@ export function sidebarHtml(st=state,sec=section,md=mode,bots=botUi.bots){
  const nav='<div class="brand"><i>P</i> Pharness</div>'+navigationHtml(sec)
  if(sec==='knowledge')return nav
  const project=sec==='projects'
- const projects='<div class="section">'+escape(t('nav.projects'))+plus('add',t('nav.addFolder'))+plus('newProject',t('project.newTitle'))+'</div><div class="projects">'+
+ const projects='<div class="section">'+escape(t('nav.projects'))+plus('add',t('nav.addFolder'))+plus('newProject',t('project.newTitle'))+(state.current?plus('projectUsage',t('usage.title')):'')+'</div><div class="projects">'+
   st.projects.map(x=>'<button class="project '+(x.id===p?.id?'active':'')+'" title="'+escape(x.path)+'" data-go="select" data-id="'+x.id+'">'+icon('folder')+'<span>'+escape(x.name)+'</span><b>'+x.pending+'</b></button>').join('')+'</div>'
  const toggle=btn('toggleList',project?(md==='board'?t('nav.projects'):t('nav.projectHistory')):t('nav.history'),'down','toggle-list')
  // Bot 入口下直接列出所有 Bot，点击即可打开对话；入口本身仍打开概览弹窗。
@@ -4562,6 +4563,47 @@ function formatBytes(n){
  if(v<1024*1024)return (v/1024).toFixed(1)+' KB'
  if(v<1024*1024*1024)return (v/(1024*1024)).toFixed(1)+' MB'
  return (v/(1024*1024*1024)).toFixed(2)+' GB'
+}
+// 新建项目时把“会建在哪里”直接摆出来：名字合法就显示完整目标路径，不合法就说明为什么不行。
+// 这里只是即时提示；真正的裁决仍在后端 projectCreate。
+export function projectPathPreview(root,name){
+ const s=String(name??'').trim()
+ const base=String(root??'').replace(/[\\/]+$/,'')
+ const sep=String(root??'').includes('\\')?'\\':'/'
+ if(!s)return {ok:true,text:base,empty:true}
+ const bad=/[\\/:*?"<>|\u0000-\u001f]/.test(s)||s==='.'||s==='..'||/[. ]$/.test(s)||/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(s)||s.length>64
+ if(bad)return {ok:false,text:t('project.nameInvalid')}
+ return {ok:true,text:base+sep+s}
+}
+// 体积来源与可清理项：只显示，不提供任何自动清理。源码和未提交改动永远不会出现在可清理清单里。
+export function projectUsageHtml(u={}){
+ const list=(items,row)=>items.length?'<ul class="usage-list">'+items.map(row).join('')+'</ul>':'<p class="usage-none">'+escape(t('usage.none'))+'</p>'
+ const top=list(u.top??[],x=>'<li><span>'+escape(x.name)+'</span><span>'+escape(formatBytes(x.bytes))+'</span></li>')
+ const clean=list(u.cleanable??[],x=>'<li><span>'+escape(x.path)+'<em>'+escape(localize(x.reason))+'</em></span><span>'+escape(formatBytes(x.bytes))+'</span></li>')
+ return '<div class="usage">'+
+  '<p data-role="total">'+escape(t('usage.total',{size:formatBytes(u.bytes),files:Number(u.files)||0}))+'</p>'+
+  (u.truncated?'<p class="danger" data-role="truncated">'+escape(t('usage.truncated'))+'</p>':'')+
+  '<h3>'+escape(t('usage.sources'))+'</h3>'+top+
+  '<h3>'+escape(t('usage.cleanable'))+'</h3>'+clean+
+  '<small>'+escape(t('usage.note'))+'</small></div>'
+}
+function bindProjectTarget(root){
+ const d=$('dialog');if(!d)return
+ const input=d.querySelector('[name=name]'),out=d.querySelector('[data-role=target]')
+ if(!input||!out)return
+ const paint=()=>{
+  const p=projectPathPreview(root,input.value)
+  out.textContent=p.text
+  out.className=p.ok?'target-path':'target-path danger'
+  out.setAttribute('data-ok',p.ok?'1':'0')
+ }
+ input.addEventListener('input',paint);paint()
+}
+async function openProjectUsage(){
+ const id=state.current?.id
+ if(!id)return
+ const usage=await rpc({op:'projectSize',project:id})
+ modal(t('usage.title'),projectUsageHtml(usage),async()=>{},t('usage.close'),'',true)
 }
 function updateReleaseLink(u){
  const url=u?.latest?.releaseUrl
@@ -5219,11 +5261,13 @@ async function perform(action,id){
  case 'optimize':openOptimizer();break
  case 'newProject':{
    const info=await rpc({op:'projectRoot'}).catch(()=>null)
-   modal(t('project.newTitle'),field(t('project.nameField'),'name','')+'<small>'+escape(t('project.newHint',{root:info?.root??''}))+'</small>',async v=>{
+   modal(t('project.newTitle'),field(t('project.nameField'),'name','')+'<p class="target-path" data-role="target"></p>'+'<small>'+escape(t('project.newHint',{root:info?.root??''}))+'</small>',async v=>{
     const made=await rpc({op:'projectCreate',name:v.name})
     section='projects';view='project';q='';mode='board';await refresh(made.id)
    },t('project.newBtn'))
+   bindProjectTarget(info?.root??'')
    break}
+ case 'projectUsage':await openProjectUsage();break
  case 'rootChange':{
    const info=await rpc({op:'projectRoot'})
    modal(t('project.rootTitle'),field(t('project.rootField'),'path',info.root)+btn('pick',t('common.browseFolder'),'folder')+'<small>'+escape(t('project.rootHint'))+'</small>',async v=>{
