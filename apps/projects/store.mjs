@@ -339,8 +339,14 @@ export function openStore(file,initial,options={}){
     CREATE INDEX IF NOT EXISTS message_images_message ON message_images(message);
     CREATE TABLE IF NOT EXISTS run_todos(run INTEGER PRIMARY KEY REFERENCES harness_runs ON DELETE CASCADE,chat INTEGER NOT NULL,items TEXT NOT NULL,updated INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS mcp_servers(name TEXT PRIMARY KEY,command TEXT NOT NULL,args TEXT NOT NULL DEFAULT '[]',env TEXT NOT NULL DEFAULT '',
-     enabled INTEGER NOT NULL DEFAULT 1,created INTEGER NOT NULL,updated INTEGER NOT NULL);`)
+     transport TEXT NOT NULL DEFAULT 'stdio',url TEXT NOT NULL DEFAULT '',
+     enabled INTEGER NOT NULL DEFAULT 1,created INTEGER NOT NULL,updated INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS connector_secrets(slug TEXT PRIMARY KEY,entry TEXT NOT NULL,updated INTEGER NOT NULL);`)
    if(!db.prepare('PRAGMA table_info(chat_summaries)').all().some(x=>x.name==='covered'))db.exec('ALTER TABLE chat_summaries ADD COLUMN covered INTEGER NOT NULL DEFAULT 0')
+   // 远程 MCP 连接器：已有库补上传输方式与地址两列，旧行一律是本机 stdio。
+   const mcpColumns=db.prepare('PRAGMA table_info(mcp_servers)').all().map(x=>x.name)
+   if(!mcpColumns.includes('transport'))db.exec("ALTER TABLE mcp_servers ADD COLUMN transport TEXT NOT NULL DEFAULT 'stdio'")
+   if(!mcpColumns.includes('url'))db.exec("ALTER TABLE mcp_servers ADD COLUMN url TEXT NOT NULL DEFAULT ''")
    // v0.35 群聊：由主 agent 创建，成员、主持人与发言都落库；随对话一起删除。
    db.exec(`CREATE TABLE IF NOT EXISTS group_chats(id INTEGER PRIMARY KEY AUTOINCREMENT,project INTEGER REFERENCES projects ON DELETE CASCADE,
      chat INTEGER NOT NULL REFERENCES chats ON DELETE CASCADE,title TEXT NOT NULL,topic TEXT NOT NULL DEFAULT '',moderator TEXT NOT NULL DEFAULT 'host',
@@ -1518,18 +1524,39 @@ export function openStore(file,initial,options={}){
   // 只给服务层用：取出本机加密后的环境变量密文引用（明文永远不经过这里）。调用方必须自己把关。
   if(a.op==='mcpEnvRef')return one('SELECT env FROM mcp_servers WHERE name=?',String(a.name??''))?.env??''
   if(a.op==='mcpServers')
-   return all('SELECT name,command,args,env,enabled,created,updated FROM mcp_servers ORDER BY name').map(r=>({name:r.name,command:r.command,args:jsonValue(r.args,[]),hasEnv:!!r.env,enabled:!!r.enabled,created:r.created,updated:r.updated}))
+   return all('SELECT name,command,args,env,transport,url,enabled,created,updated FROM mcp_servers ORDER BY name').map(r=>({name:r.name,command:r.command,args:jsonValue(r.args,[]),hasEnv:!!r.env,transport:r.transport==='http'?'http':'stdio',url:r.url||'',enabled:!!r.enabled,created:r.created,updated:r.updated}))
   if(a.op==='mcpSave'){
    const name=String(a.name??'').trim()
    if(!/^[a-z0-9][a-z0-9_-]{0,31}$/i.test(name))throw Error('服务器名称需为字母、数字、下划线或连字符')
-   const command=required(a.command,300)
+   // 远程连接器只存地址；令牌不进这张表，由服务层放进加密的连接器保险箱。
+   const transport=a.transport==='http'?'http':'stdio'
+   const url=transport==='http'?required(a.url,500):''
+   const command=transport==='http'?'':required(a.command,300)
    const args=Array.isArray(a.args)?a.args.map(x=>{if(typeof x!=='string'||x.length>2000)throw Error('启动参数无效');return x}):[]
    if(args.length>32)throw Error('启动参数过多')
    // env 由服务层加密后传入；留空表示沿用已保存的值。
    const env=typeof a.env==='string'?a.env.slice(0,20000):''
-   run(`INSERT INTO mcp_servers(name,command,args,env,enabled,created,updated) VALUES(?,?,?,?,?,?,?)
-     ON CONFLICT(name) DO UPDATE SET command=excluded.command,args=excluded.args,env=CASE WHEN excluded.env='' THEN mcp_servers.env ELSE excluded.env END,updated=excluded.updated`,
-     name,command,JSON.stringify(args),env,a.enabled===false?0:1,now,now)
+   run(`INSERT INTO mcp_servers(name,command,args,env,transport,url,enabled,created,updated) VALUES(?,?,?,?,?,?,?,?,?)
+     ON CONFLICT(name) DO UPDATE SET command=excluded.command,args=excluded.args,env=CASE WHEN excluded.env='' THEN mcp_servers.env ELSE excluded.env END,
+     transport=excluded.transport,url=excluded.url,updated=excluded.updated`,
+     name,command,JSON.stringify(args),env,transport,url,a.enabled===false?0:1,now,now)
+   return
+  }
+  // 远程连接器的令牌：整张表读写，只给服务层用；密文与本机绑定，不进备份。
+  if(a.op==='connectorSecretsLoad'){
+   const out={}
+   for(const r of all('SELECT slug,entry FROM connector_secrets')){
+    try{const entry=JSON.parse(r.entry);if(entry&&typeof entry==='object'&&!Array.isArray(entry))out[r.slug]=entry}catch{throw Error('连接器密钥记录已损坏')}
+   }
+   return out
+  }
+  if(a.op==='connectorSecretsSave'){
+   const entries=a.entries&&typeof a.entries==='object'&&!Array.isArray(a.entries)?a.entries:{}
+   run('DELETE FROM connector_secrets')
+   for(const [slug,entry] of Object.entries(entries)){
+    if(typeof slug!=='string'||!slug)throw Error('连接器标识无效')
+    run('INSERT INTO connector_secrets(slug,entry,updated) VALUES(?,?,?)',slug,JSON.stringify(entry??{}),now)
+   }
    return
   }
   if(a.op==='mcpRemove'){run('DELETE FROM mcp_servers WHERE name=?',String(a.name??''));return}
@@ -1965,7 +1992,7 @@ export function openStore(file,initial,options={}){
      scopedChat(p,c)
      run('DELETE FROM chat_grants WHERE chat=?',c);return
    }
-   if(['setTools','mcpServers','mcpEnvRef','mcpSave','mcpRemove','mcpToggle'].includes(a.op))return toolOps(a)
+   if(['setTools','mcpServers','mcpEnvRef','mcpSave','mcpRemove','mcpToggle','connectorSecretsLoad','connectorSecretsSave'].includes(a.op))return toolOps(a)
    const t=scopedChat(p,c)
    switch(a.op){
      case 'open':show(p,c);break

@@ -37,6 +37,8 @@ import {todoProgress} from './harness/todo.mjs'
 import {classify,isVerifyCommand,runCommand,formatResult} from './harness/shell.mjs'
 import {listSkills,readSkill,skillRoots} from './skills.mjs'
 import {createMcpClient,validateServer,toolName} from './mcp.mjs'
+import {createHttpMcpClient,validateHttpServer,defaultGuard} from './mcp-http.mjs'
+import {createConnectorSecrets} from './connector-secrets.mjs'
 import {runLoop,RUN_LIMITS} from './harness/run.mjs'
 import {classifyRunError} from './harness/contracts.mjs'
 import {caseFromRun} from './harness/casefile.mjs'
@@ -187,6 +189,17 @@ export function service(initial,file=storagePath(),options={}){
  const dataDir=dirname(file===':memory:'?storagePath():file)
  // 启动时不联网、不解密：连接与模型直接从 SQLite 读取，Key 在首次调用时才解密。
  const secrets=options.secrets||(file===':memory:'?memoryBox():secretBox({dir:join(dirname(file),'model-keys')}))
+ // 远程连接器的令牌：明文只在这里解一次，密文进数据库，备份带不走。
+ const connectorSecrets=createConnectorSecrets({
+  encrypt:text=>secrets.seal(text),
+  decrypt:ref=>secrets.open(ref),
+  load:()=>store.call({op:'connectorSecretsLoad'}),
+  save:entries=>store.call({op:'connectorSecretsSave',entries}),
+  now:Date.now
+ })
+ const remoteToken=async name=>{
+  try{const entry=await connectorSecrets.get(name);return entry?.kind==='bearer'?entry.token:''}catch{return ''}
+ }
  const models=gateway(options.fetch,{catalog:store.models,secrets})
  // 废弃区试探：最多每 5 分钟一次，只记下“可以恢复”，从不自动恢复；不阻塞任何请求。
  const PROBE_EVERY_MS=5*60*1000
@@ -927,8 +940,13 @@ export function service(initial,file=storagePath(),options={}){
    if(entry&&entry.updated!==row.updated){entry.client?.close?.();mcpClients.delete(row.name);entry=null}
    if(!entry){entry={client:null,updated:row.updated,tools:[]};mcpClients.set(row.name,entry)}
    if(!entry.client){
-    const env=await mcpEnv(row.name)
-    entry.client=createMcpClient({name:row.name,command:row.command,args:row.args,env})
+    if(row.transport==='http'){
+     const token=await remoteToken(row.name)
+     entry.client=createHttpMcpClient({name:row.name,url:row.url,token})
+    }else{
+     const env=await mcpEnv(row.name)
+     entry.client=createMcpClient({name:row.name,command:row.command,args:row.args,env})
+    }
    }
    return entry
  }
@@ -2936,6 +2954,24 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      return store.call(a)
    }
    if(a.op==='mcpSave'){
+     // 远程连接器：只要一个 HTTPS 地址和可选令牌；地址与令牌都要过校验，令牌进加密保险箱。
+     if(a.transport==='http'){
+      let server
+      try{server=validateHttpServer({name:a.name,url:a.url})}
+      catch(e){throw Error('远程 MCP 配置无效：'+String(e?.message||e))}
+      if(!/^[a-z0-9][a-z0-9_-]{0,28}$/.test(server.name))throw Error('远程连接器名称需为小写字母、数字、下划线或连字符，最长 29 个字符')
+      // 地址必须是公开地址：内网、回环、链路本地一律不存。
+      let publicHost=true
+      try{publicHost=await defaultGuard(new URL(server.url).hostname)}catch{publicHost=false}
+      if(!publicHost)throw Error('远程 MCP 地址必须是公开地址：内网、回环与链路本地地址不接受')
+      if(typeof a.token==='string'&&a.token.trim()){
+       try{await connectorSecrets.setBearer(server.name,a.token.trim())}
+       catch(e){throw Error('远程连接器令牌无效（'+String(e?.code??'bad_args')+'）：需为 1 到 4000 个可打印字符')}
+      }
+      await store.call({op:'mcpSave',name:server.name,transport:'http',url:server.url,enabled:a.enabled})
+      mcpClients.get(server.name)?.client?.close?.();mcpClients.delete(server.name)
+      return store.call({op:'mcpServers'})
+     }
      let server
      try{server=validateServer({name:a.name,command:a.command,args:a.args,env:a.env===undefined?{}:a.env})}
      catch{throw Error('MCP 服务器配置无效：名称、启动命令、参数或环境变量不合法')}
@@ -2949,7 +2985,20 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      const name=String(a.name??'')
      mcpClients.get(name)?.client?.close?.();mcpClients.delete(name)
      await store.call({op:'mcpRemove',name})
+     try{await connectorSecrets.remove(name)}catch{}
      return store.call({op:'mcpServers'})
+   }
+   // 真实握手一次：能列出工具就说能，不能就把服务器给的错误原样带回来。
+   if(a.op==='mcpTest'){
+     const name=String(a.name??'')
+     const row=store.call({op:'mcpServers'}).find(s=>s.name===name)
+     if(!row)throw Error('服务器不存在')
+     let entry
+     try{entry=await mcpEntry(row)}catch(e){return {ok:false,code:String(e?.code??'mcp_unavailable'),message:String(e?.message??'')}}
+     try{
+      const {tools}=await entry.client.start()
+      return {ok:true,transport:row.transport,count:tools.length,tools:tools.map(t=>String(t?.name??'')).filter(Boolean).slice(0,50)}
+     }catch(e){return {ok:false,transport:row.transport,code:String(e?.code??'mcp_failed'),message:String(e?.message??'')}}
    }
    if(a.op==='mcpToggle'){
      const name=String(a.name??'')
