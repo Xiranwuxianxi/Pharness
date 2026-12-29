@@ -7,6 +7,8 @@
 //   - Error messages carry only safe error codes, never tokens, authorization codes, verifiers, or raw server bodies.
 import {createHash, randomBytes, timingSafeEqual} from 'node:crypto'
 import {createServer} from 'node:http'
+import https from 'node:https'
+import {Readable} from 'node:stream'
 import {publicTarget} from './guardproxy.mjs'
 
 const fail=(code,extra)=>{throw Object.assign(Error(code),{code,...extra})}
@@ -17,6 +19,45 @@ const MAX_BODY_BYTES=1024*1024
 
 export async function defaultOauthGuard(host){
  return !!(await publicTarget(host))
+}
+
+async function requireGuard(host,guard,blocked){
+ let ok=false
+ try{ok=await guard(host)}catch{}
+ if(!ok)fail(blocked)
+}
+
+// Shared by OAuth and MCP. Resolve once per request and keep the URL hostname for Host and TLS.
+export async function transportFor(url,{fetchImpl=fetch,guard=defaultOauthGuard,allowLoopbackForTests=false},blocked){
+ if(allowLoopbackForTests)return init=>fetchImpl(url,init)
+ const host=new URL(url).hostname
+ if(fetchImpl!==fetch){
+  await requireGuard(host,guard,blocked)
+  return init=>fetchImpl(url,init)
+ }
+ if(guard!==defaultOauthGuard)await requireGuard(host,guard,blocked)
+ const target=await publicTarget(host)
+ if(!target)fail(blocked)
+ return ({method,headers,body,signal})=>new Promise((resolve,reject)=>{
+  // A pooled socket could have been opened for a different DNS answer.
+  const req=https.request(url,{
+   method,headers,signal,agent:false,family:target.family,
+   lookup(_host,options,done){
+    if(options.all)done(null,[target])
+    else done(null,target.address,target.family)
+   }
+  },res=>{
+   const status=res.statusCode
+   const body=Readable.toWeb(res,{strategy:{highWaterMark:65536,size:chunk=>chunk.byteLength}})
+   resolve({status,ok:status>=200&&status<300,headers:new Headers(res.headers),body})
+  })
+  req.on('error',reject)
+  req.end(body)
+ })
+}
+
+export async function cancelBody(res){
+ try{await res.body?.cancel?.()}catch{}
 }
 
 function base64Url(buf){
@@ -44,17 +85,19 @@ export function createPkcePair(){
  return {verifier,challenge,method:'S256',state}
 }
 
-/** Validate an OAuth endpoint URL (https only, no embedded credentials, optional public-host guard). */
-export async function validateOauthEndpoint(raw,{guard=defaultOauthGuard,allowLoopbackForTests=false}={}){
+function endpointUrl(raw,allowLoopbackForTests){
  const text=cleanText(raw,MAX_URL_LEN)
  let u
  try{u=new URL(text)}catch{fail('bad_args')}
  if(u.username||u.password||u.hash)fail('oauth_blocked')
- if(allowLoopbackForTests)return u.toString()
- if(u.protocol!=='https:')fail('oauth_blocked')
- let ok=false
- try{ok=!!(await guard(u.hostname))}catch{ok=false}
- if(!ok)fail('oauth_blocked')
+ if(!allowLoopbackForTests&&u.protocol!=='https:')fail('oauth_blocked')
+ return u
+}
+
+/** Validate an OAuth endpoint URL (https only, no embedded credentials, optional public-host guard). */
+export async function validateOauthEndpoint(raw,{guard=defaultOauthGuard,allowLoopbackForTests=false}={}){
+ const u=endpointUrl(raw,allowLoopbackForTests)
+ if(!allowLoopbackForTests)await requireGuard(u.hostname,guard,'oauth_blocked')
  return u.toString()
 }
 
@@ -249,10 +292,10 @@ function normalizeTokenResponse(data,nowMs=Date.now()){
 }
 
 async function runTokenPost(endpoint,params,opts={}){
- const url=await validateOauthEndpoint(endpoint,{guard:opts.guard,allowLoopbackForTests:opts.allowLoopbackForTests})
+ const url=endpointUrl(endpoint,opts.allowLoopbackForTests).toString()
+ const post=await transportFor(url,opts,'oauth_blocked')
  const signal=opts.signal
  if(signal?.aborted)fail('aborted')
- const fetchImpl=opts.fetchImpl??fetch
  const timeoutMs=opts.timeoutMs??15000
  const controller=new AbortController()
  let timedOut=false
@@ -263,7 +306,7 @@ async function runTokenPost(endpoint,params,opts={}){
  try{
   let res
   try{
-   res=await fetchImpl(url,{
+   res=await post({
     method:'POST',
     headers:{'Content-Type':'application/x-www-form-urlencoded','Accept':'application/json'},
     body:new URLSearchParams(params).toString(),
@@ -275,13 +318,14 @@ async function runTokenPost(endpoint,params,opts={}){
    if(timedOut)fail('oauth_timeout')
    fail('oauth_unavailable')
   }
-  if(res.status>=300&&res.status<400)fail('oauth_redirect_refused')
+  if(res.status>=300&&res.status<400){void cancelBody(res);fail('oauth_redirect_refused')}
   let data=null
   try{
    data=await readBoundedJson(res)
   }catch(e){
    if(signal?.aborted)fail('aborted')
    if(timedOut)fail('oauth_timeout')
+   if(!res.ok&&e?.code==='oauth_bad_response')fail('oauth_failed',{status:res.status})
    throw e
   }
   if(!res.ok){
@@ -324,10 +368,10 @@ export async function refreshAccessToken({tokenEndpoint,clientId,refreshToken,sc
 
 /** Best-effort RFC 7009 token revocation. Never follows redirects and never leaks tokens in errors. */
 export async function revokeToken({revocationEndpoint,clientId,token,tokenTypeHint='refresh_token'},opts={}){
- const url=await validateOauthEndpoint(revocationEndpoint,{guard:opts.guard,allowLoopbackForTests:opts.allowLoopbackForTests})
+ const url=endpointUrl(revocationEndpoint,opts.allowLoopbackForTests).toString()
+ const post=await transportFor(url,opts,'oauth_blocked')
  const signal=opts.signal
  if(signal?.aborted)fail('aborted')
- const fetchImpl=opts.fetchImpl??fetch
  const timeoutMs=opts.timeoutMs??10000
  const controller=new AbortController()
  let timedOut=false
@@ -340,7 +384,7 @@ export async function revokeToken({revocationEndpoint,clientId,token,tokenTypeHi
   if(tokenTypeHint==='access_token'||tokenTypeHint==='refresh_token')params.token_type_hint=tokenTypeHint
   let res
   try{
-   res=await fetchImpl(url,{
+   res=await post({
     method:'POST',
     headers:{'Content-Type':'application/x-www-form-urlencoded'},
     body:new URLSearchParams(params).toString(),
@@ -352,6 +396,7 @@ export async function revokeToken({revocationEndpoint,clientId,token,tokenTypeHi
    if(timedOut)fail('oauth_timeout')
    fail('oauth_unavailable')
   }
+  void cancelBody(res)
   if(res.status>=300&&res.status<400)fail('oauth_redirect_refused')
   // RFC 7009 §2.2: 200 OK indicates revocation succeeded or token was already invalid.
   return {ok:res.ok,status:res.status}

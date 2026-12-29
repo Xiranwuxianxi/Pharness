@@ -2,6 +2,11 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import {createServer} from 'node:http'
+import dns from 'node:dns/promises'
+import https from 'node:https'
+import {syncBuiltinESMExports} from 'node:module'
+import {Readable} from 'node:stream'
+import {EventEmitter} from 'node:events'
 import {
  createPkcePair,
  validateOauthEndpoint,
@@ -12,6 +17,57 @@ import {
  refreshAccessToken,
  revokeToken
 } from './oauth-pkce.mjs'
+
+const refresh={tokenEndpoint:'https://auth.example.com/token',clientId:'cid',refreshToken:'rt'}
+
+test('malformed token errors retain HTTP status while malformed successes stay invalid',async()=>{
+ for(const status of [400,503,200]){
+  const opts={guard:async()=>true,fetchImpl:async()=>new Response('<html>private</html>',{status})}
+  await assert.rejects(refreshAccessToken(refresh,opts),status===200?
+   {code:'oauth_bad_response'}:{code:'oauth_failed',message:'oauth_failed',status})
+ }
+})
+
+test('revocation cancels unused bodies even on redirects and ignores cancellation errors',async()=>{
+ const args={revocationEndpoint:'https://auth.example.com/revoke',clientId:'cid',token:'rt'}
+ for(const status of [200,400,307]){
+  let cancelled=0
+  const opts={guard:async()=>true,fetchImpl:async()=>new Response(new ReadableStream({
+   cancel(){cancelled++;throw Error('closed')}
+  }),{status})}
+  if(status===307)await assert.rejects(revokeToken(args,opts),{code:'oauth_redirect_refused'})
+  else assert.deepEqual(await revokeToken(args,opts),{ok:status===200,status})
+  assert.equal(cancelled,1)
+ }
+})
+
+test('default HTTPS uses only the validated DNS address and rechecks revocation',async t=>{
+ const answers=[{address:'93.184.216.34',family:4},{address:'127.0.0.1',family:4}]
+ let lookups=0
+ const lookup=t.mock.method(dns,'lookup',async()=>[answers[lookups++]])
+ syncBuiltinESMExports()
+ t.after(()=>{lookup.mock.restore();syncBuiltinESMExports()})
+ const requests=[]
+ t.mock.method(https,'request',(url,options,respond)=>{
+  requests.push({url,options})
+  const req=new EventEmitter()
+  req.end=()=>respond(Object.assign(Readable.from([Buffer.from('{"access_token":"ok"}')]),{statusCode:200,headers:{}}))
+  return req
+ })
+ assert.equal((await refreshAccessToken(refresh)).accessToken,'ok')
+ assert.equal(lookups,1)
+ const [{url,options}]=requests
+ assert.equal(url,refresh.tokenEndpoint)
+ assert.equal(options.agent,false)
+ const pinned=await new Promise((resolve,reject)=>options.lookup('auth.example.com',{},(err,address,family)=>{
+  if(err)reject(err)
+  else resolve({address,family})
+ }))
+ assert.deepEqual(pinned,answers[0])
+ await assert.rejects(revokeToken({revocationEndpoint:'https://auth.example.com/revoke',clientId:'cid',token:'rt'}),{code:'oauth_blocked'})
+ assert.equal(lookups,2)
+ assert.equal(requests.length,1)
+})
 
 async function withServer(handler,fn){
  const server=createServer(handler)

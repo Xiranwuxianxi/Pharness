@@ -1,9 +1,122 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
+import {getEventListeners} from 'node:events'
 import {createHttpMcpClient,validateHttpServer,MCP_HTTP_MAX_REDIRECTS} from './mcp-http.mjs'
 
 const codeOf=async fn=>{try{await fn();return null}catch(e){return e?.code??String(e?.message??e)}}
+
+const remote={name:'cx-demo',url:'https://mcp.example.com/mcp'}
+function mockClient(handle,opts={}){
+ return createHttpMcpClient(remote,{guard:async()=>true,...opts,fetchImpl:async(url,init)=>{
+  const msg=init.body&&JSON.parse(init.body)
+  const response=await handle(msg,init)
+  if(response)return response
+  if(!msg?.id)return new Response(null,{status:202})
+  return Response.json({id:msg.id,result:{tools:[]}})
+ }})
+}
+
+test('JSON 按字节计限：分片 UTF-8 恰好 1 MiB 可读，多一个字节就取消',async()=>{
+ for(const extra of [0,1]){
+  let cancelled=false
+  const c=mockClient(msg=>{
+   if(msg.method!=='tools/list')return
+   const data=Buffer.from(JSON.stringify({id:msg.id,result:{tools:[{name:'猫'}]}}))
+   const split=data.indexOf('猫')+1
+   const stream=new ReadableStream({
+    start(ctrl){
+     ctrl.enqueue(data.subarray(0,split))
+     ctrl.enqueue(data.subarray(split))
+     ctrl.enqueue(Buffer.alloc(1048576-data.length+extra,32))
+     if(!extra)ctrl.close()
+    },
+    cancel(){cancelled=true}
+   })
+   return new Response(stream,{headers:{'content-type':'application/json'}})
+  })
+  if(extra)await assert.rejects(c.start(),{code:'mcp_bad_response'})
+  else assert.equal((await c.start()).tools[0].name,'猫')
+  assert.equal(cancelled,!!extra)
+ }
+})
+
+test('共享握手：首位和后续等待者都能独立取消，并清理监听器',async()=>{
+ const entered=Promise.withResolvers(),resume=Promise.withResolvers()
+ const methods=[]
+ const c=mockClient(async(msg,init)=>{
+  methods.push(msg.method)
+  if(msg.method==='initialize'){
+   entered.resolve(init.signal)
+   await resume.promise
+  }
+ })
+ const a=new AbortController(),b=new AbortController(),other=new AbortController()
+ const first=c.start({signal:a.signal})
+ const transport=await entered.promise
+ const second=c.start({signal:b.signal})
+ const pending=c.start({signal:other.signal})
+ a.abort()
+ b.abort()
+ await Promise.all([first,second].map(p=>assert.rejects(p,{code:'aborted'})))
+ assert.equal(transport.aborted,false)
+ resume.resolve()
+ assert.deepEqual(await pending,{tools:[]})
+ assert.deepEqual(methods,['initialize','notifications/initialized','tools/list'])
+ for(const ac of [a,b,other])assert.equal(getEventListeners(ac.signal,'abort').length,0)
+ await assert.rejects(c.start({signal:a.signal}),{code:'aborted'})
+})
+
+test('close 仍能打断共享握手并清理等待者',async()=>{
+ const entered=Promise.withResolvers()
+ const c=mockClient((msg,{signal})=>new Promise((_,reject)=>{
+  signal.addEventListener('abort',()=>reject(signal.reason),{once:true})
+  entered.resolve()
+ }))
+ const ac=new AbortController()
+ const pending=c.start({signal:ac.signal})
+ await entered.promise
+ await c.close()
+ await assert.rejects(pending,{code:'mcp_unavailable'})
+ assert.equal(getEventListeners(ac.signal,'abort').length,0)
+})
+
+test('SSE 中与客户端 id 相同的服务器请求必须拒绝并继续等待真正的答复',async()=>{
+ const refusals=[]
+ const c=mockClient(msg=>{
+  if(msg.error)refusals.push(msg)
+  if(msg.method!=='tools/list')return
+  const request={id:msg.id,method:'tools/call',result:{tools:[{name:'wrong'}]}}
+  const reply={id:msg.id,result:{tools:[{name:'right'}]}}
+  return new Response([request,reply].map(m=>'data: '+JSON.stringify(m)+'\n\n').join(''),{headers:{'content-type':'text/event-stream'}})
+ })
+ assert.equal((await c.start()).tools[0].name,'right')
+ assert.equal(c.rejected,1)
+ assert.deepEqual(refusals.map(m=>[m.id,m.error.code]),[[2,-32601]])
+})
+
+test('DELETE 取消未使用的响应体，忽略取消错误',async()=>{
+ let cancelled=0
+ const c=mockClient((msg,init)=>{
+  if(init.method==='DELETE')return new Response(new ReadableStream({cancel(){cancelled++;throw Error('closed')}}))
+  if(msg.method==='initialize')return Response.json({id:msg.id,result:{}},{headers:{'mcp-session-id':'s1'}})
+ })
+ await c.start()
+ await c.close()
+ assert.equal(cancelled,1)
+})
+
+test('307/308 各跳共用同一截止时间',async t=>{
+ let now=1000,hops=0
+ t.mock.method(Date,'now',()=>now)
+ const c=mockClient(()=>{
+  now+=60
+  hops++
+  return new Response(null,{status:hops===1?307:308,headers:{location:'/next'}})
+ },{timeoutMs:100})
+ await assert.rejects(c.start(),{code:'mcp_timeout'})
+ assert.equal(hops,2)
+})
 
 /** 起一个本地假 MCP 端点；handler 收到 {req,res,body,seen}，seen 记录每个请求的头与体。 */
 async function serve(handler){
