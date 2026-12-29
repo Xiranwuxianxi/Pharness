@@ -721,6 +721,11 @@ form.bot-memo{background:#fafbfd}
 .cn-tools{display:flex;align-items:center;gap:10px;padding:12px 18px 8px}
 .cn-tools input{flex:1;min-width:0;padding:8px 12px;border:1px solid #d7dae6;border-radius:10px;font:inherit}
 .cn-count{color:#6b7280;font-size:12px;white-space:nowrap}
+.cn-filters{display:flex;flex-wrap:wrap;gap:6px;padding:0 18px 10px}
+.cn-filter{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border:1px solid #d7dae6;border-radius:999px;background:#fff;color:#374151;font-size:12px;cursor:pointer}
+.cn-filter.on{border-color:#434ac6;background:#eef0ff;color:#312e81}
+.cn-filter-n{color:#6b7280;font-size:11px}
+.cn-filter.on .cn-filter-n{color:#434ac6}
 .cn-body{overflow:auto;padding:0 18px 12px;max-height:calc(88vh - 170px)}
 .cn-group h3{margin:16px 0 8px;font-size:12px;font-weight:600;letter-spacing:.04em;color:#6b7280}
 .cn-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px}

@@ -931,7 +931,7 @@ export function thread(st=state,embedded=false,dock=''){
  dock+'<div id="group-panels">'+groupPanelsHtml()+'</div>'+(th.archived?'':('<div class="compose"><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="message-queue" aria-live="polite"></div><header>'+chip+picker+(modelId==='api-auto'?webChipHtml(st):'')+btn('optimize','','wand','icon-only','',t('chat.optimizeHint'))+'<small id="saving"></small>'+(ctxOpen||st.summary||st.context?.status?.shouldWarn||st.context?.status?.overBudget?contextPanelHtml(st,ctxOpen):'')+btn('save',t('chat.ask'),'send','primary')+'</header></div>'))+'</div>'
 }
 // ===== 连接器面板：侧栏一个小入口，点开才展开；目录来自服务层，安装只写本机配置 =====
-export const connUi={catalog:null,installed:{},q:'',probes:{}}
+export const connUi={catalog:null,installed:{},q:'',probes:{},filter:'all'}
 function connText(entry,suffix){
  const k='conn.'+entry.slug+'.'+suffix
  const v=t(k)
@@ -943,6 +943,25 @@ function connState(entry){
  if(inst)return inst.enabled?'installed':'off'
  if(entry.transport==='stdio')return 'available'
  return entry.transport==='remote'?'remote':'none'
+}
+// 商场筛选：每组对应一种真实状态，不把"缺远程传输层"和"没有官方接口"混在一起。
+export const CONN_FILTERS=['all','installed','available','builtin','remote','none']
+function connInFilter(entry,filter=connUi.filter){
+ if(filter==='all')return true
+ const state=connState(entry)
+ // 已安装包含"已停用"：装过就算装了。
+ if(filter==='installed')return state==='installed'||state==='off'
+ return state===filter
+}
+export function connFilterHtml(){
+ const list=connUi.catalog?.connectors||[]
+ const buttons=CONN_FILTERS.map(f=>{
+  const n=list.filter(e=>connInFilter(e,f)).length
+  const on=connUi.filter===f
+  return '<button type="button" class="cn-filter'+(on?' on':'')+'" data-conn-filter="'+f+'" aria-pressed="'+(on?'true':'false')+'">'+
+   escape(t('conn.filter.'+f))+'<span class="cn-filter-n">'+n+'</span></button>'
+ }).join('')
+ return '<div class="cn-filters" role="group" aria-label="'+escape(t('conn.filter.label'))+'">'+buttons+'</div>'
 }
 function connBtn(action,slug,label,cls=''){
  return '<button type="button" class="cn-btn '+cls+'" data-conn="'+action+'" data-slug="'+escape(slug)+'">'+escape(label)+'</button>'
@@ -971,10 +990,10 @@ export function connCardHtml(entry){
   '<p>'+escape(connText(entry,'summary'))+'</p>'+warn+connProbeHtml(entry)+
   '<footer><span class="cn-state">'+escape(t('conn.state.'+state))+'</span><span class="cn-actions">'+actions+'</span></footer></article>'
 }
-function connPanelHtml(){
+export function connPanelHtml(){
  const list=connUi.catalog?.connectors||[]
  const q=connUi.q.trim().toLowerCase()
- const match=e=>!q||e.slug.includes(q)||e.name.toLowerCase().includes(q)||connText(e,'name').toLowerCase().includes(q)||connText(e,'summary').toLowerCase().includes(q)
+ const match=e=>connInFilter(e)&&(!q||e.slug.includes(q)||e.name.toLowerCase().includes(q)||connText(e,'name').toLowerCase().includes(q)||connText(e,'summary').toLowerCase().includes(q))
  let html=''
  for(const cat of connUi.catalog?.categories||[]){
   const rows=list.filter(e=>e.category===cat&&match(e))
@@ -986,8 +1005,14 @@ function connPanelHtml(){
 function connPaint(){
  const body=$('conn-body')
  if(body)body.innerHTML=connPanelHtml()
+ const filters=$('conn-filters')
+ if(filters)filters.innerHTML=connFilterHtml()
  const count=$('conn-count')
- if(count)count.textContent=String((connUi.catalog?.connectors||[]).length)
+ if(count){
+  const list=connUi.catalog?.connectors||[]
+  const shown=list.filter(e=>connInFilter(e)).length
+  count.textContent=connUi.filter==='all'?String(list.length):shown+' / '+list.length
+ }
 }
 async function connLoad(){
  const [catalog,list]=await Promise.all([rpc({op:'connectorCatalog'}),rpc({op:'connectorList'})])
@@ -1000,11 +1025,13 @@ async function openConnectors(){
  if(d.open){d.close();return}
  d.innerHTML='<header><h2>'+escape(t('conn.title'))+'</h2><button type="button" id="conn-close" title="'+escape(t('conn.close'))+'" aria-label="'+escape(t('conn.close'))+'">'+icon('close')+'</button></header>'+
   '<div class="cn-tools"><input id="conn-q" type="search" maxlength="60" placeholder="'+escape(t('conn.search'))+'" aria-label="'+escape(t('conn.search'))+'"><span id="conn-count" class="cn-count"></span></div>'+
-  '<div id="conn-body" class="cn-body"></div><small class="cn-note">'+escape(t('conn.note'))+'</small>'
+  '<div id="conn-filters"></div>'+'<div id="conn-body" class="cn-body"></div><small class="cn-note">'+escape(t('conn.note'))+'</small>'
  d.showModal()
  $('conn-close').onclick=()=>d.close()
  $('conn-q').oninput=e=>{connUi.q=e.target.value||'';connPaint()}
  d.onclick=async e=>{
+  const f=e.target.closest('[data-conn-filter]')
+  if(f){connUi.filter=f.dataset.connFilter;connPaint();return}
   const b=e.target.closest('[data-conn]')
   if(!b)return
   const slug=b.dataset.slug,action=b.dataset.conn
@@ -1012,7 +1039,9 @@ async function openConnectors(){
    if(action==='install'||action==='secret'){
     const entry=(connUi.catalog?.connectors||[]).find(c=>c.slug===slug)
     modal(t('conn.secret.title'),'<label>'+escape(t('conn.secret.field'))+'<input name="token" type="password" autocomplete="off" maxlength="4000"></label>'+
-     '<small>'+escape(t('conn.secret.note'))+'</small><small>'+escape(connText(entry,'name'))+' · '+escape(entry.tokenEnv||'')+'</small>',
+     '<small>'+escape(t('conn.secret.note'))+'</small>'+
+     (entry&&entry.command==='npx'&&(entry.args||[]).includes('-y')?'<small class="cn-warn">'+escape(t('conn.secret.npx'))+'</small>':'')+
+     '<small>'+escape(connText(entry,'name'))+' · '+escape(entry.tokenEnv||'')+'</small>',
      async v=>{await rpc({op:action==='install'?'connectorInstall':'connectorSecret',slug,token:String(v.token||'')});await connLoad();connPaint()},
      t('conn.btn.install'))
     return
