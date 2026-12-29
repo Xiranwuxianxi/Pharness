@@ -67,8 +67,6 @@ const DENO_VALUE_FLAGS = new Set([
   '--seed',
   '--v8-flags',
   '--cert',
-  '--reload',
-  '--check',
 ])
 
 const VALID_HINT_CODES = ['ready', 'missing_launcher', 'may_download', 'not_stdio', 'invalid']

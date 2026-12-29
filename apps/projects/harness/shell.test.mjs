@@ -1,11 +1,11 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {EventEmitter} from 'node:events'
-import {mkdtempSync,realpathSync,writeFileSync,readFileSync,existsSync,rmSync} from 'node:fs'
+import {mkdtempSync,mkdirSync,realpathSync,writeFileSync,readFileSync,existsSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {setTimeout as wait} from 'node:timers/promises'
-import {runCommand,formatResult} from './shell.mjs'
+import {runCommand,formatResult,classify,parseCommand,commandEnv,spawnArgv} from './shell.mjs'
 
 function fakeChild(pid){
  const child=new EventEmitter()
@@ -223,4 +223,72 @@ setInterval(()=>{},1000)
  let alive=true
  for(let i=0;i<50&&alive;i++){try{process.kill(pid,0);alive=true}catch{alive=false}if(alive)await wait(100)}
  assert.equal(alive,false,'the grandchild process is still alive after POSIX group kill')
+})
+
+test('path deny normalizes backslashes and rejects .. segments, leading \\, and drive-relative args',()=>{
+ const deny=arg=>classify(parseCommand(['git','diff',arg])).decision
+ assert.equal(deny('foo\\..\\bar'),'deny')
+ assert.equal(deny('foo/../bar'),'deny')
+ assert.equal(deny('..'),'deny')
+ assert.equal(deny('foo\\..'),'deny')
+ assert.equal(deny('\\Windows\\notepad.exe'),'deny')
+ assert.equal(deny('C:foo'),'deny')
+ assert.equal(deny('C:'),'deny')
+ assert.equal(deny('C:\\Windows\\notepad.exe'),'deny')
+ assert.equal(classify(parseCommand(['git','diff','src/app.mjs'])).decision,'allow')
+})
+
+test('git denies pager open flags and diff/show external helpers',()=>{
+ for(const args of [
+  ['git','grep','-O','pattern'],
+  ['git','grep','-Oless','pattern'],
+  ['git','grep','--open-files-in-pager','pattern'],
+  ['git','grep','--open-files-in-pager=less','pattern'],
+  ['git','diff','--ext-diff'],
+  ['git','diff','--ext-diff=evil'],
+  ['git','show','--textconv'],
+  ['git','show','--textconv=evil'],
+ ])assert.equal(classify(parseCommand(args)).decision,'deny',args.join(' '))
+ assert.equal(classify(parseCommand(['git','diff','--no-ext-diff','--no-textconv'])).decision,'allow')
+ assert.equal(classify(parseCommand(['git','grep','pattern'])).decision,'allow')
+})
+
+test('npm/yarn/pnpm run is allow only for verify scripts and otherwise asks with the script in the key',()=>{
+ assert.deepEqual(classify(parseCommand(['npm','run','test'])),{decision:'allow',program:'npm',key:'npm run test',reason:'allowlist'})
+ assert.deepEqual(classify(parseCommand(['yarn','run','lint'])),{decision:'allow',program:'yarn',key:'yarn run lint',reason:'allowlist'})
+ assert.deepEqual(classify(parseCommand(['pnpm','run','typecheck'])),{decision:'allow',program:'pnpm',key:'pnpm run typecheck',reason:'allowlist'})
+ assert.deepEqual(classify(parseCommand(['npm','run','deploy'])),{decision:'ask',program:'npm',key:'npm run deploy',reason:'unlisted'})
+ assert.deepEqual(classify(parseCommand(['yarn','run','publish-docs'])),{decision:'ask',program:'yarn',key:'yarn run publish-docs',reason:'unlisted'})
+ assert.deepEqual(classify(parseCommand(['pnpm','run','release'])),{decision:'ask',program:'pnpm',key:'pnpm run release',reason:'unlisted'})
+ assert.equal(classify(parseCommand(['npm','test'])).decision,'allow')
+})
+
+test('commandEnv sets NoDefaultCurrentDirectoryInExePath',()=>{
+ assert.equal(commandEnv({PATH:'C:\\Windows\\System32'}).NoDefaultCurrentDirectoryInExePath,'1')
+})
+
+test('win32 spawnArgv resolves PATH outside cwd and uses System32 cmd only for .cmd/.bat',{skip:process.platform!=='win32'?'Windows PATH resolution':false},t=>{
+ const area=mkdtempSync(join(realpathSync.native(tmpdir()),'pharness-win-spawn-'))
+ t.after(()=>rmSync(area,{recursive:true,force:true}))
+ const cwd=join(area,'cwd'),bin=join(area,'bin')
+ mkdirSync(cwd);mkdirSync(bin)
+ writeFileSync(join(cwd,'pharnessprobe.cmd'),'@echo off\r\n')
+ writeFileSync(join(cwd,'pharnessprobe.exe'),'decoy')
+ writeFileSync(join(bin,'pharnessprobe.cmd'),'@echo off\r\n')
+ writeFileSync(join(bin,'pharnessprobe.exe'),'real')
+ const env={PATH:'.'+';'+cwd+';'+bin,PATHEXT:'.EXE;.CMD',SystemRoot:process.env.SystemRoot||'C:\\Windows'}
+ const calls=[]
+ const spawnStub=(cmd,args,opts)=>{calls.push({cmd,args,opts});return fakeChild(1)}
+ spawnArgv(['pharnessprobe'],{cwd,env,platform:'win32',spawn:spawnStub})
+ assert.equal(calls.length,1)
+ assert.equal(String(calls[0].cmd).toLowerCase(),join(bin,'pharnessprobe.exe').toLowerCase())
+ assert.deepEqual(calls[0].args,[])
+ calls.length=0
+ writeFileSync(join(bin,'pharnessbat.cmd'),'@echo off\r\n')
+ writeFileSync(join(cwd,'pharnessbat.cmd'),'@echo off\r\n')
+ spawnArgv(['pharnessbat','ok'],{cwd,env,platform:'win32',spawn:spawnStub})
+ assert.equal(calls.length,1)
+ assert.equal(String(calls[0].cmd).toLowerCase(),join(env.SystemRoot,'System32','cmd.exe').toLowerCase())
+ assert.match(String(calls[0].args[3]),new RegExp(join(bin,'pharnessbat.cmd').replace(/\\/g,'\\\\'),'i'))
+ assert.throws(()=>spawnArgv(['onlycwd'],{cwd,env:{...env,PATH:cwd},platform:'win32',spawn:spawnStub}),{code:'spawn_failed'})
 })

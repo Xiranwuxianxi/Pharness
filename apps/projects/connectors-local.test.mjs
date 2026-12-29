@@ -86,6 +86,25 @@ test('detectAutoDownload: bunx, uvx, and deno remote URLs', () => {
   )
 })
 
+test('detectAutoDownload: deno --reload and --check are boolean flags, not value flags', () => {
+  assert.deepEqual(
+    detectAutoDownload('deno', ['--reload', 'https://example.com/server.ts']),
+    {usesAutoDownload: true, flag: 'https://', packageName: 'https://example.com/server.ts'},
+  )
+  assert.deepEqual(
+    detectAutoDownload('deno', ['run', '--check', 'jsr:@scope/mcp']),
+    {usesAutoDownload: true, flag: 'jsr:', packageName: 'jsr:@scope/mcp'},
+  )
+  assert.deepEqual(
+    detectAutoDownload('deno', ['run', '--config=deno.json', 'https://example.com/server.ts']),
+    {usesAutoDownload: true, flag: 'https://', packageName: 'https://example.com/server.ts'},
+  )
+  assert.deepEqual(
+    detectAutoDownload('deno', ['run', '--config', 'deno.json', 'npm:@scope/pkg']),
+    {usesAutoDownload: true, flag: 'npm:', packageName: 'npm:@scope/pkg'},
+  )
+})
+
 test('detectAutoDownload: node and local binaries do not auto-download', () => {
   assert.deepEqual(
     detectAutoDownload('node', ['/opt/mcp/server.mjs']),

@@ -2,6 +2,8 @@
 // 三档判定：allow（白名单内的只读/测试/构建命令，直接运行）、ask（必须由用户逐条批准）、deny（永远拒绝）。
 // 环境变量只保留运行所需的少数几项，密钥类变量一律不传。
 import {spawn as spawnChild} from 'node:child_process'
+import {statSync} from 'node:fs'
+import {win32 as pathWin32} from 'node:path'
 
 export const SHELL_LIMITS=Object.freeze({maxArgs:24,maxArgLength:400,timeoutMs:120000,maxTimeoutMs:600000,minTimeoutMs:5000,maxOutput:20000})
 const fail=code=>{throw Object.assign(Error(code),{code})}
@@ -17,10 +19,10 @@ const DENY=new Set(['rm','del','erase','rmdir','rd','format','diskpart','shutdow
  'route','ifconfig','ip','arp','ping','tracert','traceroute','nslookup','dig','net','net1','sc','wmic','bcdedit','vssadmin','wevtutil','setx','pathping','sfc','dism','winget','choco','scoop','brew','apt','apt-get','yum','dnf','pacman','apk','gem','pip','pip3','pipx','poetry','conda'])
 // 白名单：第一个参数必须匹配，其余参数只做通用检查。
 const ALLOW={
- npm:/^(?:test|t|run|ls|ll|la|outdated|explain)$/,
+ npm:/^(?:test|t|ls|ll|la|outdated|explain)$/,
  npx:/^(?:--version|-v)$/,
- yarn:/^(?:test|run|why|list)$/,
- pnpm:/^(?:test|run|list|why)$/,
+ yarn:/^(?:test|why|list)$/,
+ pnpm:/^(?:test|list|why)$/,
  git:/^(?:status|diff|log|show|branch|ls-files|rev-parse|blame|describe|shortlog|whatchanged|cat-file|grep|check-ignore|check-attr|diff-tree|name-rev|rev-list|count-objects|verify-commit|verify-tag)$/,
  cargo:/^(?:test|check|build|clippy|fmt|tree|metadata|bench|doc|nextest)$/,
  go:/^(?:test|build|vet|fmt|list|version|env|tool)$/,
@@ -67,8 +69,22 @@ const ASK_SUBCOMMANDS={npm:/^(?:install|i|ci|add|remove|uninstall|update|publish
  gradlew:/^(?:publish|deploy|clean)$/,
  dotnet:/^(?:publish|run|install|tool)$/}
 const VERIFY_PROGRAM=new Set(['pytest','jest','vitest','mocha','tsc','eslint','prettier','stylelint','ruff','mypy','black','golangci-lint','gofmt','shellcheck','hadolint','phpunit'])
+const VERIFY_SCRIPT=/^(?:test|build|lint|check|typecheck|verify|ci|compile|spec)\b/i
 const VERIFY_SUB={npm:/^(?:test|t)$/,yarn:/^(?:test)$/,pnpm:/^(?:test)$/,cargo:/^(?:test|check|build|clippy|bench|nextest|doc)$/,go:/^(?:test|build|vet)$/,
  mvn:/^(?:test|verify|compile|checkstyle)$/,gradle:/^(?:test|build|check|assemble)$/,gradlew:/^(?:test|build|check|assemble)$/,dotnet:/^(?:test|build)$/,make:/^(?:test|check|build|all|lint)$/,rake:/^(?:test|spec)$/}
+
+function deniedPathArg(a){
+ if(a==='~'||a.startsWith('~/')||a.startsWith('~\\'))return true
+ if(a.startsWith('\\')||a.startsWith('/'))return true
+ if(/^[a-zA-Z]:/.test(a))return true
+ return a.replace(/\\/g,'/').split('/').some(seg=>seg==='..')
+}
+function deniedGitFlag(program,first,rest){
+ if(program!=='git')return false
+ if(rest.some(a=>a==='-O'||(a.startsWith('-O')&&!a.startsWith('--'))||a==='--open-files-in-pager'||a.startsWith('--open-files-in-pager=')))return true
+ if(first!=='diff'&&first!=='show')return false
+ return rest.some(a=>a==='--ext-diff'||a.startsWith('--ext-diff=')||a==='--textconv'||a.startsWith('--textconv='))
+}
 
 /** 校验并规范化参数数组；不合法直接抛 code。 */
 export function parseCommand(input){
@@ -91,8 +107,15 @@ export function classify(argv,{platform=process.platform}={}){
  if(DENY.has(program))return {decision:'deny',program,key,reason:'program'}
  if(rest.some(a=>/^--?(?:eval|exec|shell|command|pty|attach)$/i.test(a)))return {decision:'deny',program,key,reason:'flag'}
  if(INTERPRETER.test(program)&&rest.some(a=>/^(?:-e|-c|-i|--interactive|-)$/.test(a)))return {decision:'deny',program,key,reason:'flag'}
- if(rest.some(a=>a==='..'||a.startsWith('../')||a.includes('/../')||a==='~'||a.startsWith('~/')||/^[a-z]:[\\/]/i.test(a)||a.startsWith('/')||a.startsWith('\\\\')))return {decision:'deny',program,key,reason:'path'}
+ if(rest.some(deniedPathArg))return {decision:'deny',program,key,reason:'path'}
+ if(deniedGitFlag(program,first,rest))return {decision:'deny',program,key,reason:'flag'}
  if(platform==='win32'&&argv.some(a=>WIN_UNSAFE.test(a)))return {decision:'deny',program,key,reason:'metachar'}
+ if((program==='npm'||program==='yarn'||program==='pnpm')&&first==='run'){
+  const script=String(argv[2]??'')
+  const runKey=program+' run'+(script?' '+script.toLowerCase():'')
+  if(VERIFY_SCRIPT.test(script))return {decision:'allow',program,key:runKey,reason:'allowlist'}
+  return {decision:'ask',program,key:runKey,reason:'unlisted'}
+ }
  if(ASK_SUBCOMMANDS[program]?.test(first))return {decision:'ask',program,key,reason:'subcommand'}
  const pair=ALLOW_PAIRS[program]
  if(pair){
@@ -110,8 +133,8 @@ export function isVerifyCommand(argv){
  if(VERIFY_PROGRAM.has(program))return true
  if(program==='node'&&first==='--test')return true
  if((program==='python'||program==='python3'||program==='py')&&first==='-m'&&PY_MODULES.has((argv[2]??'').toLowerCase()))return true
- if(program==='npm'&&first==='run')return /^(?:test|build|lint|check|typecheck|verify|ci|compile|spec)\b/i.test(argv[2]??'')
- if(program==='yarn'||program==='pnpm')return first==='run'?/^(?:test|build|lint|check|typecheck|verify|ci|compile|spec)\b/i.test(argv[2]??''):first==='test'
+ if(program==='npm'&&first==='run')return VERIFY_SCRIPT.test(argv[2]??'')
+ if(program==='yarn'||program==='pnpm')return first==='run'?VERIFY_SCRIPT.test(argv[2]??''):first==='test'
  return VERIFY_SUB[program]?.test(first)??false
 }
 
@@ -126,16 +149,64 @@ export function commandEnv(env=process.env){
  out.NO_COLOR='1'
  out.GIT_TERMINAL_PROMPT='0'
  out.GIT_PAGER='cat'
+ out.NoDefaultCurrentDirectoryInExePath='1'
  return out
 }
 
 const quoteWin=a=>/\s/.test(a)?'"'+a+'"':a
-/** 按平台启动一条命令：POSIX 直接执行，Windows 交给 cmd.exe /d /s /c 转发（调用方须先排除元字符）。 */
+function win32IsFile(p){try{return statSync(p).isFile()}catch{return false}}
+function win32CmdPath(env){
+ const root=env?.SystemRoot||env?.SYSTEMROOT||'C:\\Windows'
+ return pathWin32.join(root,'System32','cmd.exe')
+}
+function win32SameDir(a,b){
+ if(!a||!b)return false
+ try{
+  return pathWin32.resolve(String(a)).replace(/[\\/]+$/,'').toLowerCase()===pathWin32.resolve(String(b)).replace(/[\\/]+$/,'').toLowerCase()
+ }catch{return false}
+}
+function win32PathDirs(env){
+ return String(env?.PATH??env?.Path??env?.path??'').split(';').map(d=>d.trim().replace(/^"(.*)"$/,'$1')).filter(d=>d&&d!=='.')
+}
+function win32NameExts(env,name){
+ const raw=String(env?.PATHEXT??env?.pathext??'.COM;.EXE;.BAT;.CMD')
+ const exts=raw.split(';').map(e=>e.trim()).filter(Boolean)
+ const list=exts.length?exts:['.COM','.EXE','.BAT','.CMD']
+ const lower=name.toLowerCase()
+ if(list.some(ext=>lower.endsWith(ext.toLowerCase())))return ['']
+ return list
+}
+/** 在 PATH 里解析 Windows 程序：跳过 “.” 与 cwd，避免当前目录里的同名文件劫持。 */
+function resolveWin32Program(name,{cwd,env}={}){
+ if(typeof name!=='string'||!name)return null
+ if(pathWin32.isAbsolute(name))return name
+ if(name.includes('/')||name.includes('\\')){
+  const abs=pathWin32.resolve(cwd||'.',name)
+  if(win32IsFile(abs))return abs
+  for(const ext of win32NameExts(env,name)){
+   if(ext&&win32IsFile(abs+ext))return abs+ext
+  }
+  return null
+ }
+ const dirs=win32PathDirs(env).filter(dir=>!win32SameDir(dir,cwd))
+ for(const dir of dirs){
+  for(const ext of win32NameExts(env,name)){
+   const candidate=pathWin32.join(dir,name+ext)
+   if(win32IsFile(candidate))return candidate
+  }
+ }
+ return null
+}
+/** 按平台启动一条命令：POSIX 直接执行；Windows 先把 argv0 解析成 cwd 之外的绝对路径，仅 .cmd/.bat 交给 System32\\cmd.exe。 */
 export function spawnArgv(argv,{cwd,env,platform=process.platform,spawn=spawnChild,stdio=['ignore','pipe','pipe']}={}){
  if(platform==='win32'){
-  const line=[argv[0],...argv.slice(1).map(quoteWin)].join(' ')
-  const comspec=env.ComSpec||env.COMSPEC||'cmd.exe'
-  return spawn(comspec,['/d','/s','/c','"'+line+'"'],{cwd,env,windowsHide:true,windowsVerbatimArguments:true,stdio})
+  const resolved=resolveWin32Program(argv[0],{cwd,env:env||{}})
+  if(!resolved)throw Object.assign(Error('spawn_failed'),{code:'spawn_failed'})
+  if(/\.(?:cmd|bat)$/i.test(resolved)){
+   const line=[resolved,...argv.slice(1)].map(quoteWin).join(' ')
+   return spawn(win32CmdPath(env||{}),['/d','/s','/c','"'+line+'"'],{cwd,env,windowsHide:true,windowsVerbatimArguments:true,stdio})
+  }
+  return spawn(resolved,argv.slice(1),{cwd,env,windowsHide:true,shell:false,stdio})
  }
  return spawn(argv[0],argv.slice(1),{cwd,env,windowsHide:true,shell:false,detached:true,stdio})
 }
