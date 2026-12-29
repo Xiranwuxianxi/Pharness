@@ -117,7 +117,29 @@ export function desktop(store,options={}){
  let stopped=false,closed=false,loading,windowCache=null,statusCache=null,server=null,ipcToken='',queue=Promise.resolve()
 
  const adapter=()=>loading??=options.adapter?Promise.resolve(usable(options.adapter)?options.adapter:unsupported):loadAdapter()
- function prefs(){const p=store.call({op:'desktopPrefs'});return {mode:p.desktop,risk:p.risk,image:p.image,onboarded:p.onboarded,closeAction:p.closeAction}}
+ // 接管输入的适配器与后台适配器分开加载：后台路径不导入 drive-win.mjs。
+ let driveLoading
+ const driveApi=()=>driveLoading??=options.driveAdapter!==undefined
+   ?Promise.resolve(options.driveAdapter||null)
+   :import('./desktop/drive-win.mjs').then(m=>m.createDriveAdapter()).catch(()=>null)
+ // 返回 true 表示不需要坐标；返回 null 表示无法确定位置，必须拒绝执行。
+ function drivePoint(op,plan){
+   if(op==='key')return true
+   const send=plan.send
+   if(Number.isSafeInteger(send.x)&&Number.isSafeInteger(send.y))return true
+   const w=plan.window
+   const base=w&&Number.isSafeInteger(w.x)&&Number.isSafeInteger(w.y)?w:null
+   if(!base)return null
+   if((op==='click'||op==='type')&&send.ref!=null){
+     const e=plan.element
+     if(!e||!Number.isFinite(e.x)||!Number.isFinite(e.y))return null
+     return {x:Math.round(base.x+e.x+(Number.isFinite(e.w)?e.w:0)/2),y:Math.round(base.y+e.y+(Number.isFinite(e.h)?e.h:0)/2)}
+   }
+   if(op==='click')return null
+   if(!Number.isFinite(w.w)||!Number.isFinite(w.h))return null
+   return {x:Math.round(base.x+w.w/2),y:Math.round(base.y+w.h/2)}
+ }
+ function prefs(){const p=store.call({op:'desktopPrefs'});return {mode:p.desktop,risk:p.risk,image:p.image,drive:p.drive,onboarded:p.onboarded,closeAction:p.closeAction}}
  const profileValues=()=>store.call({op:'desktopProfileValues'}).values
  // 对话不存在时由存储层抛出「当前对话不存在」。
  function levelOf(chat,mode){
@@ -125,8 +147,8 @@ export function desktop(store,options={}){
    return mode==='off'?null:level??(mode==='ask'?null:mode)
  }
  // 动作已经发生时，审计写入失败不能反过来让调用报错；关闭后的迟到写入同样忽略。
- function audit(chat,{op,risk,decision,target='',detail=''}){
-   try{store.call({op:'desktopAuditAdd',chat,action:clip(op||'unknown',40),risk,decision,target,detail})}catch{}
+ function audit(chat,{op,risk,decision,target='',detail='',via=''}){
+   try{store.call({op:'desktopAuditAdd',chat,action:clip(op||'unknown',40),risk,decision,target,detail,via})}catch{}
  }
 
  // 状态查询在 Windows 上要启动一次进程，短时间内的重复查询共用结果。
@@ -318,7 +340,7 @@ export function desktop(store,options={}){
    return new Promise(resolve=>{
      const createdAt=now()
      const item={id:randomUUID(),chat,kind:'action',op,summary:plan.summary,detail:clip(plan.detail,2000),textPreview:plan.textPreview,
-       windowTitle:plan.title,createdAt,expiresAt:createdAt+confirmTimeoutMs,resolve,record}
+       windowTitle:plan.title,via:record.via||'',createdAt,expiresAt:createdAt+confirmTimeoutMs,resolve,record}
      item.timer=setTimeout(()=>settle(item,false),confirmTimeoutMs)
      pending.set(item.id,item)
    })
@@ -448,7 +470,9 @@ export function desktop(store,options={}){
    }
    if(op==='screenshot')return takeScreenshot(plan,state.image,values,record)
    return enqueue(async()=>{
-     const api=await adapter()
+     const api=plan.send.mode==='drive'?(await driveApi()):await adapter()
+     if(plan.send.mode==='drive'&&!api)
+       throw refuse('当前平台没有接管输入的实现，本次操作未执行。','failed')
      // 排队期间可能已停止、撤销授权或删除对话。
      const {refusal}=gate(chat,op)
      if(refusal)throw refuse(refusal,'denied')
@@ -456,7 +480,8 @@ export function desktop(store,options={}){
      try{
        const done=await api[op](plan.send)
        if(op==='focus'){targets.delete(chat);targets.set(chat,plan.send.windowId);if(targets.size>200)targets.delete(targets.keys().next().value)}
-       return (op==='click'||op==='scroll')&&typeof done?.via==='string'?{ok:true,via:done.via}:{ok:true}
+       const via=typeof done?.via==='string'?done.via:plan.send.mode==='drive'?'drive':null
+       return via?{ok:true,via}:{ok:true}
      }finally{windowCache=null;treeCache.invalidate()}
    })
  }
@@ -499,13 +524,25 @@ export function desktop(store,options={}){
      // 判断用原文，不用展开后的真实值。
      const {risk,reason}=assessRisk({op,args:{...plan.send,text:args.text},element:plan.element,windowInfo:plan.window})
      record.risk=risk
+     // 接管输入会移动真实指针并抢占前台：只在显式开启时启用，并且每次都要人在场确认。
+     const drive=state.drive==='on'&&CONTROL.includes(op)&&op!=='focus'
+     if(drive)plan.send.mode='drive'
      if(risk==='block'){
        if(op==='type')record.detail=''
        throw refuse(reason==='self'?'不能操作 Pharness 自己的窗口，请由用户本人处理。':'密码框不允许自动输入。','blocked')
      }
      if(risk==='guard'&&state.risk==='guard')
        throw refuse('该操作被本地安全策略拦截，如需执行请在 Pharness 的桌面设置中调整风险处理方式。','blocked')
-     if(risk==='guard'&&state.risk==='ask'){
+     if(drive){
+       // 没有接管实现时直接拒绝：绝不退回后台路径冒充接管，也不先问用户再失败。
+       if(!(await driveApi()))throw refuse('当前平台没有接管输入的实现，本次操作未执行。','failed')
+       // 物理输入没有 ref 解析能力：先在这里把控件换算成屏幕坐标，换算不出来就拒绝，不猜位置。
+       const point=drivePoint(op,plan)
+       if(point===null)throw refuse('接管输入需要明确的屏幕坐标，无法确定目标位置，本次操作未执行。','failed')
+       if(point!==true)Object.assign(plan.send,point)
+       record.via='drive'
+     }
+     if(drive||(risk==='guard'&&state.risk==='ask')){
        if(!await confirm(chat,op,plan,record))throw refuse(CANCELLED,'cancelled',{logged:true})
        // 等待期间可能已停止、关闭、撤销授权或删除对话。
        let after
@@ -533,7 +570,7 @@ export function desktop(store,options={}){
  }
 
  // ---- 前端 RPC：返回 undefined 的 op 由 service 交给 store ----
- const publicPrefs=p=>({mode:p.desktop,risk:p.risk,image:p.image,onboarded:p.onboarded,closeAction:p.closeAction})
+ const publicPrefs=p=>({mode:p.desktop,risk:p.risk,image:p.image,drive:p.drive,onboarded:p.onboarded,closeAction:p.closeAction})
  const ops={
    async desktopState(a){
      const state=prefs()
@@ -542,14 +579,14 @@ export function desktop(store,options={}){
      const waiting=[...pending.values()].filter(x=>a.chat==null||x.chat===a.chat).length
      return {platform:process.platform,...state,level,stopped,capabilities:await capabilities(),pending:waiting}
    },
-   desktopSetPref:a=>publicPrefs(store.call({op:'desktopSetPref',mode:a.mode,risk:a.risk,image:a.image,onboarded:a.onboarded,closeAction:a.closeAction})),
+   desktopSetPref:a=>publicPrefs(store.call({op:'desktopSetPref',mode:a.mode,risk:a.risk,image:a.image,drive:a.drive,onboarded:a.onboarded,closeAction:a.closeAction})),
    desktopGrant:a=>store.call({op:'desktopGrantSet',chat:a.chat,level:a.level}),
    desktopStop:stop,
    desktopResume(){stopped=false;return {stopped}},
    desktopPending(a){
      store.call({op:'desktopGrantGet',chat:a.chat})
-     return {items:[...pending.values()].filter(x=>x.chat===a.chat).map(({id,kind,op,summary,detail,textPreview,windowTitle,createdAt})=>
-       ({id,kind,op,summary,detail,textPreview,windowTitle,createdAt}))}
+     return {items:[...pending.values()].filter(x=>x.chat===a.chat).map(({id,kind,op,summary,detail,textPreview,windowTitle,via,createdAt})=>
+       ({id,kind,op,summary,detail,textPreview,windowTitle,via,createdAt}))}
    },
    desktopDecide(a){
      if(typeof a.allow!=='boolean')throw invalid()

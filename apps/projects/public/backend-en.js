@@ -2,6 +2,28 @@
 // Exact matches are checked before pattern rules.
 
 export const BACKEND_EN = {
+  // 接管输入（drive）独立实现
+  '当前平台没有接管输入的实现，本次操作未执行。': 'There is no takeover input implementation on this platform, so this action was not performed.',
+  '接管输入需要明确的屏幕坐标，无法确定目标位置，本次操作未执行。': 'Takeover input needs explicit screen coordinates. The target position could not be determined, so this action was not performed.',
+  '接管输入没有返回结果': 'Takeover input returned no result.',
+  '接管输入返回的结果无法解析': 'The result returned by takeover input could not be parsed.',
+  '接管输入失败': 'Takeover input failed.',
+  '接管输入需要明确的窗口编号': 'Takeover input needs an explicit window id.',
+  '无法启动接管输入脚本：': 'Could not start the takeover input script: ',
+  '接管输入超时': 'Takeover input timed out.',
+  '无法写入接管输入请求：': 'Could not write the takeover input request: ',
+  '缺少要输入的文字': 'The text to type is missing.',
+  '要输入的文字过长': 'The text to type is too long.',
+  '缺少按键': 'The key is missing.',
+  '滚动格数无效': 'The scroll amount is invalid.',
+  '缺少请求': 'The request is missing.',
+  '请求不是有效的 JSON': 'The request is not valid JSON.',
+  '不支持的接管操作': 'Unsupported takeover action.',
+  '目标窗口不存在或已关闭': 'The target window does not exist or has been closed.',
+  '无法把目标窗口切到前台，接管输入已放弃': 'Could not bring the target window to the front, so takeover input was abandoned.',
+  '接管点击需要有效的屏幕坐标': 'Takeover click needs valid screen coordinates.',
+  '滚动方向无效': 'The scroll direction is invalid.',
+  '接管滚动需要有效的屏幕坐标': 'Takeover scroll needs valid screen coordinates.',
   "依赖目录": "Dependency folder",
   "构建输出": "Build output",
   "构建缓存": "Build cache",

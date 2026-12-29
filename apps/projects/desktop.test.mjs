@@ -89,7 +89,7 @@ test('v2 数据库升级到 v4 保留设置；中途失败整体回滚；重复�
  build(file)
  for(let i=0;i<2;i++){
    const store=openStore(file)
-   assert.deepEqual(store.call({op:'desktopPrefs'}),{desktop:'ask',risk:'guard',image:'redacted',onboarded:false,closeAction:'minimize',grants:[],profile:[]})
+   assert.deepEqual(store.call({op:'desktopPrefs'}),{desktop:'ask',risk:'guard',image:'redacted',drive:'off',onboarded:false,closeAction:'minimize',grants:[],profile:[]})
    assert.equal(store.call({op:'state'}).settings.permission,'full')
    store.close()
  }
@@ -108,13 +108,13 @@ test('v2 数据库升级到 v4 保留设置；中途失败整体回滚；重复�
 test('偏好与引导状态：默认值、逐项更新、非法值不生效',async t=>{
  const s=setup(t)
  assert.equal((await s.rpc('desktopState')).onboarded,false)
- assert.deepEqual(await s.rpc('desktopSetPref',{onboarded:true}),{mode:'ask',risk:'guard',image:'redacted',onboarded:true,closeAction:'minimize'})
- assert.deepEqual(await s.rpc('desktopSetPref',{risk:'ask',image:'off'}),{mode:'ask',risk:'ask',image:'off',onboarded:true,closeAction:'minimize'})
- assert.deepEqual(await s.rpc('desktopSetPref'),{mode:'ask',risk:'ask',image:'off',onboarded:true,closeAction:'minimize'})
- for(const bad of [{onboarded:'yes'},{onboarded:1},{mode:'full'},{risk:null},{image:''},{mode:'read',risk:'x'}])
+ assert.deepEqual(await s.rpc('desktopSetPref',{onboarded:true}),{mode:'ask',risk:'guard',image:'redacted',drive:'off',onboarded:true,closeAction:'minimize'})
+ assert.deepEqual(await s.rpc('desktopSetPref',{risk:'ask',image:'off'}),{mode:'ask',risk:'ask',image:'off',drive:'off',onboarded:true,closeAction:'minimize'})
+ assert.deepEqual(await s.rpc('desktopSetPref'),{mode:'ask',risk:'ask',image:'off',drive:'off',onboarded:true,closeAction:'minimize'})
+ for(const bad of [{onboarded:'yes'},{onboarded:1},{mode:'full'},{risk:null},{image:''},{mode:'read',risk:'x'},{drive:'maybe'}])
    await assert.rejects(s.rpc('desktopSetPref',bad),/桌面操控设置无效/)
  await assert.rejects(s.rpc('desktopSetPref',{closeAction:'hide'}),/关闭行为设置无效/)
- assert.deepEqual(await s.rpc('desktopSetPref',{closeAction:'quit'}),{mode:'ask',risk:'ask',image:'off',onboarded:true,closeAction:'quit'})
+ assert.deepEqual(await s.rpc('desktopSetPref',{closeAction:'quit'}),{mode:'ask',risk:'ask',image:'off',drive:'off',onboarded:true,closeAction:'quit'})
  assert.equal((await s.rpc('desktopState')).closeAction,'quit')
  assert.equal((await s.rpc('desktopState')).mode,'ask')
 })
@@ -356,7 +356,7 @@ test('逐次确认：允许后执行，拒绝与超时取消',async t=>{
  await s.rpc('desktopSetPref',{risk:'ask'})
  let job=s.run('key',key),item=await pendingItem(s)
  assert.deepEqual([item.kind,item.op,item.windowTitle],['action','key','记事本 138••••5678'])
- assert.deepEqual(Object.keys(item).sort(),['createdAt','detail','id','kind','op','summary','textPreview','windowTitle'])
+ assert.deepEqual(Object.keys(item).sort(),['createdAt','detail','id','kind','op','summary','textPreview','via','windowTitle'])
  assert.equal((await s.rpc('desktopState',{chat:s.chat})).pending,1)
  await assert.rejects(s.rpc('desktopDecide',{id:item.id,allow:'yes'}),/参数无效/)
  assert.deepEqual(await s.rpc('desktopDecide',{id:item.id,allow:true}),{ok:true})
@@ -1205,4 +1205,87 @@ test('截图标记：脱敏图上按界面树与文字识别给可点控件编�
  assert.equal(plainImg.data.readUInt32BE((45*80+40)*4),original.data.readUInt32BE((45*80+40)*4),'默认图不画边框')
  assert.notEqual(plain.image.data,shot.image.data)
  assert.match(JSON.stringify(s.last()),/涂黑 5 处，标记 \d+ 个/)
+})
+
+const driveFake=()=>{
+ const calls=[]
+ const adapter={platform:'test-drive',
+  click:a=>{calls.push(['click',a]);return {via:'drive',focused:true}},
+  type:a=>{calls.push(['type',a]);return {via:'drive',focused:true}},
+  key:a=>{calls.push(['key',a]);return {via:'drive',focused:true}},
+  scroll:a=>{calls.push(['scroll',a]);return {via:'drive',focused:true}},
+  stop(){}}
+ return {adapter,calls,last:()=>calls.at(-1)}
+}
+
+test('接管输入：默认关闭；开启后每次都要在场确认，物理输入走独立适配器，硬禁不因此放宽',async t=>{
+ const drive=driveFake()
+ const s=setup(t,{level:'control',driveAdapter:drive.adapter})
+ // 默认关闭：照旧后台执行，后台适配器收不到 mode，审计 via 为空。
+ assert.deepEqual(await s.run('key',{windowId:7,key:'a'}),{ok:true})
+ assert.deepEqual(s.f.last('key'),{windowId:7,key:'a',modifiers:[]})
+ assert.equal(s.last().via,'')
+ assert.equal(drive.calls.length,0)
+ // 开启后：即使风险策略是 allow，也要人在场确认；确认之前不执行。
+ await s.rpc('desktopSetPref',{drive:'on',risk:'allow'})
+ const job=s.run('key',{windowId:7,key:'a'})
+ const item=await pendingItem(s)
+ assert.equal(item.via,'drive')
+ assert.equal(drive.calls.length,0,'确认之前不执行')
+ assert.deepEqual(await s.rpc('desktopDecide',{id:item.id,allow:true}),{ok:true})
+ assert.deepEqual(await job,{ok:true,via:'drive'})
+ assert.deepEqual(drive.last(),['key',{windowId:7,key:'a',modifiers:[],mode:'drive'}])
+ assert.equal(s.f.did('key').length,1,'后台适配器没有被调用')
+ assert.deepEqual([s.last().via,s.last().decision],['drive','confirmed'])
+ // 密码框照旧硬禁：接管不绕过，被拦截的操作也不会记成接管。
+ await assert.rejects(s.run('type',{windowId:7,ref:'1',text:'abc'}),/密码框/)
+ assert.equal(drive.calls.length,1)
+ assert.equal(s.last().via,'')
+ // 高危动作照旧受本地策略约束：guard 设置下不因接管而放行。
+ await s.rpc('desktopSetPref',{risk:'guard'})
+ await assert.rejects(s.run('key',{windowId:7,key:'enter'}),/本地安全策略拦截/)
+ assert.equal(drive.calls.length,1)
+ // 无人确认时超时取消，不执行。
+ await s.rpc('desktopSetPref',{risk:'allow'})
+ const late=s.run('key',{windowId:7,key:'b'})
+ await pendingItem(s)
+ await assert.rejects(late,/未确认/)
+ assert.equal(drive.calls.length,1)
+ // 关闭后回到后台路径。
+ await s.rpc('desktopSetPref',{drive:'off'})
+ assert.deepEqual(await s.run('key',{windowId:7,key:'c'}),{ok:true})
+ assert.equal(drive.calls.length,1)
+ assert.equal(s.f.did('key').length,2)
+})
+
+test('接管输入：没有实现时直接拒绝，不会退回后台路径冒充接管',async t=>{
+ const s=setup(t,{level:'control',driveAdapter:null})
+ await s.rpc('desktopSetPref',{drive:'on',risk:'allow'})
+ await assert.rejects(s.run('key',{windowId:7,key:'a'}),/没有接管输入的实现/)
+ assert.equal(s.f.did('key').length,0)
+ assert.equal(s.last().via,'')
+ assert.equal((await s.rpc('desktopPending',{chat:s.chat})).items.length,0,'不会先问用户再失败')
+})
+
+test('接管输入：按控件编号操作时先换算成屏幕坐标，定位不了就拒绝',async t=>{
+ const drive=driveFake()
+ const s=setup(t,{level:'control',driveAdapter:drive.adapter})
+ await s.rpc('desktopSetPref',{drive:'on',risk:'allow'})
+ await s.run('getTree',{windowId:7})
+ // 控件 2 的窗口坐标是 140,60,20x8，窗口在 100,50：屏幕中心应为 250,114。
+ const job=s.run('click',{windowId:7,ref:'2'})
+ const item=await pendingItem(s)
+ await s.rpc('desktopDecide',{id:item.id,allow:true})
+ assert.deepEqual(await job,{ok:true,via:'drive'})
+ assert.deepEqual(drive.last(),['click',{windowId:7,ref:'2',expect:{role:'Text',name:'电话 '+PHONE},mode:'drive',x:250,y:114}])
+ // 直接给坐标时不换算。
+ const direct=s.run('scroll',{windowId:7,direction:'down',amount:2,x:300,y:200})
+ const item2=await pendingItem(s)
+ await s.rpc('desktopDecide',{id:item2.id,allow:true})
+ await direct
+ assert.deepEqual(drive.last(),['scroll',{windowId:7,direction:'down',amount:2,x:300,y:200,mode:'drive'}])
+ // 没有坐标也没有窗口信息时拒绝，不猜位置。
+ const noWindow=s.run('click',{windowId:9,ref:'2'})
+ await assert.rejects(noWindow,/窗口不存在/)
+ assert.equal(drive.calls.length,2)
 })

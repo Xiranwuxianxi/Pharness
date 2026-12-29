@@ -297,6 +297,11 @@ export function openStore(file,initial,options={}){
    db.exec('ALTER TABLE prefs ADD COLUMN context_budget_unit TEXT')
   if(!db.prepare('PRAGMA table_info(prefs)').all().some(x=>x.name==='context_max_messages'))
    db.exec('ALTER TABLE prefs ADD COLUMN context_max_messages INTEGER')
+  // 接管输入：默认关闭；审计 via 记录这次操作走的是后台还是真实鼠标键盘。
+  if(!db.prepare('PRAGMA table_info(prefs)').all().some(x=>x.name==='desktop_drive'))
+   db.exec("ALTER TABLE prefs ADD COLUMN desktop_drive TEXT CHECK(desktop_drive IS NULL OR desktop_drive IN ('off','on'))")
+  if(!db.prepare('PRAGMA table_info(desktop_audit)').all().some(x=>x.name==='via'))
+   db.exec("ALTER TABLE desktop_audit ADD COLUMN via TEXT NOT NULL DEFAULT ''")
   if(!db.prepare('PRAGMA table_info(prefs)').all().some(x=>x.name==='close_action'))
    db.exec("ALTER TABLE prefs ADD COLUMN close_action TEXT CHECK(close_action IS NULL OR close_action IN ('minimize','quit'))")
    if(!db.prepare('PRAGMA table_info(prefs)').all().some(x=>x.name==='project_root'))
@@ -1441,8 +1446,8 @@ export function openStore(file,initial,options={}){
    language:()=>one('SELECT lang FROM prefs WHERE id=1')?.lang==='zh'?'zh':'en'
  }
  function desktopPrefs(){
-   const row=one('SELECT desktop,desktop_risk,desktop_image,onboarded,close_action FROM prefs WHERE id=1')
-   return {desktop:row?.desktop??'ask',risk:row?.desktop_risk??'guard',image:row?.desktop_image??'redacted',onboarded:!!row?.onboarded,
+   const row=one('SELECT desktop,desktop_risk,desktop_image,desktop_drive,onboarded,close_action FROM prefs WHERE id=1')
+   return {desktop:row?.desktop??'ask',risk:row?.desktop_risk??'guard',image:row?.desktop_image??'redacted',drive:row?.desktop_drive==='on'?'on':'off',onboarded:!!row?.onboarded,
      closeAction:row?.close_action==='quit'?'quit':'minimize',
      grants:all('SELECT chat,level,updated FROM desktop_grants ORDER BY chat'),profile:profileNames()}
  }
@@ -1453,6 +1458,7 @@ export function openStore(file,initial,options={}){
      if(a.mode!==undefined)patch.desktop=oneOf(a.mode,['off','ask','read','control'],bad)
      if(a.risk!==undefined)patch.desktop_risk=oneOf(a.risk,['guard','ask','allow'],bad)
      if(a.image!==undefined)patch.desktop_image=oneOf(a.image,['off','redacted','full'],bad)
+     if(a.drive!==undefined)patch.desktop_drive=oneOf(a.drive,['off','on'],bad)
      if(a.onboarded!==undefined)patch.onboarded=+oneOf(a.onboarded,[true,false],bad)
      if(a.closeAction!==undefined)patch.close_action=oneOf(a.closeAction,['minimize','quit'],'关闭行为设置无效')
      if(Object.keys(patch).length)prefsSet(patch)
@@ -1472,14 +1478,15 @@ export function openStore(file,initial,options={}){
      oneOf(a.risk,['read','control','guard','block'],bad)
      oneOf(a.decision,['allowed','denied','confirmed','cancelled','blocked','failed'],bad)
      if(typeof a.action!=='string'||!a.action||a.action.length>40||a.chat!=null&&!Number.isSafeInteger(a.chat))throw Error(bad)
-     const id=run('INSERT INTO desktop_audit(chat,ts,op,risk,decision,target,detail) VALUES(?,?,?,?,?,?,?)',
-       a.chat??null,Date.now(),a.action,a.risk,a.decision,text(a.target,120),text(a.detail,2000)).lastInsertRowid
+     oneOf(a.via??'',['','background','drive'],bad)
+     const id=run('INSERT INTO desktop_audit(chat,ts,op,risk,decision,target,detail,via) VALUES(?,?,?,?,?,?,?,?)',
+       a.chat??null,Date.now(),a.action,a.risk,a.decision,text(a.target,120),text(a.detail,2000),a.via??'').lastInsertRowid
      run('DELETE FROM desktop_audit WHERE id NOT IN (SELECT id FROM desktop_audit ORDER BY id DESC LIMIT 1000)')
      return {id:Number(id)}
    },
    desktopAuditList(a){
      const limit=Math.min(1000,Math.max(1,Math.trunc(Number(a.limit??200))||200))
-     return {items:all('SELECT id,chat,ts,op,risk,decision,target,detail FROM desktop_audit ORDER BY id DESC LIMIT ?',limit)}
+     return {items:all('SELECT id,chat,ts,op,risk,decision,target,detail,via FROM desktop_audit ORDER BY id DESC LIMIT ?',limit)}
    },
    desktopAuditClear(){return {cleared:Number(run('DELETE FROM desktop_audit').changes)}},
    desktopProfileList(){return {names:profileNames()}},
