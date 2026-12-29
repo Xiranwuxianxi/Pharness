@@ -28,6 +28,8 @@
 
 ## 记录方式
 
+- [v0.53：能力中心（连接器 / Skill / MCP）与 20 天闲置提醒](v0.53-capabilities-hub.md)：设计稿未实现；一页三视图各自呈现（目录式 / 三列生命周期看板 / 结构化表格）；Skill 暂存与移除只软隐藏、不删 `SKILL.md`、零执行；20 天未用只提醒、可一键暂存或推迟，绝不自动移动；`skill_state` 表与 `skillsView/skillMove/skillSnooze/mcpList` RPC，分四期落地。
+
 - [v0.52：IM 入站 webhook、出站凭据注入与传输层加固](v0.52-webhook-and-hardening.md)：as-built 记录 09fe327/bd9ea8f/04beeac/e7869c0；拒绝 openshell 重型沙箱，只采纳凭据注入模式（`secret-proxy.mjs`）；im-webhook/secret-proxy/voice-bridge 未接入 `service.mjs`/界面/`tauri.conf.json`，入站隧道与 macOS/Linux 桌面验证待做。
 
 - [v0.51：六个并行独立模块与 vendor/agent-cast 精简](v0.51-parallel-modules.md)：as-built 记录 OAuth PKCE、凭据库、本地 stdio 探测、AgentVoice 回环桥、POSIX 进程组终止、远程预设（全 `verified:false`）；均未接入 `service.mjs`/界面/`tauri.conf.json`；全量测试有间歇性失败；agent-cast 只留 LICENSE 与 NOTICE。
