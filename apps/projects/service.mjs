@@ -414,12 +414,13 @@ export function service(initial,file=storagePath(),options={}){
  const builtin=options.browser??(options.fetch||options.webSearch?null:createBrowser({dir:browserDir}))
  const browser=options.browser||!builtin?builtin:pickBrowser({dir:browserDir,builtin})
  // 搜索：配置了 Key 的搜索服务优先（稳定、不受验证页影响）；失败或没有时用本机浏览器查 Bing 与 Google；都没有再用 Bing RSS。
- const searchService=()=>options.searchProvider!==undefined?options.searchProvider:activeProvider()
+  const searchService=()=>options.searchProvider!==undefined?options.searchProvider:activeProvider()
+  const rssSearch=options.rssSearch??promptSearch
  const findOnWeb=async(query,o={})=>{
   if(options.webSearch)return {...await promptSearch(query,o),provider:'bing-rss'}
   // 每条路径失败都记下原因再换下一条：搜索服务 → 本机浏览器 → Bing RSS，不在同一条路上原地重试。
   const attempts=[]
-  const note=(via,why)=>attempts.push({via,why})
+  const note=(via,why,url)=>attempts.push({via,why,...(url?{url}:{})})
   const p=searchService()
   if(p){try{
     const results=await p.search(p.key,query,{limit:8,signal:o.signal})
@@ -431,11 +432,22 @@ export function service(initial,file=storagePath(),options={}){
     const r=await browser.search(query,{...o,deadline:o.deadline,timeoutMs:o.timeoutMs})
     if(r?.results?.length)return {...r,provider:'browser',attempts:[...attempts,...(r.attempts??[])]}
     note('browser','empty')
-   }catch(e){if(o.signal?.aborted||e?.code==='needs_person')throw e;note('browser',String(e?.code??'failed'))}
+   }catch(e){
+     if(o.signal?.aborted)throw e
+     // 某一路要人工验证：不去碰验证页，也不因此放弃，换一条独立的公开路径继续；状态如实记在 attempts 里。
+     note('browser',String(e?.code??'failed'),e?.url)
+   }
   }
   // 浏览器也搜不到时换一条真正不同的路（直接请求，不跑脚本），而不是把失败原样抛上去。
-  try{return {...await promptSearch(query,o),provider:'bing-rss',attempts}}
-  catch(e){if(o.signal?.aborted)throw e;note('bing-rss',String(e?.code??'failed'));throw Object.assign(Error('search_failed'),{code:'search_failed',attempts})}
+  try{return {...await rssSearch(query,o),provider:'bing-rss',attempts}}
+  catch(e){
+   if(o.signal?.aborted)throw e
+   note('bing-rss',String(e?.code??'failed'))
+   // 公开路径也失败时，如果有一路要人工验证，如实说需要人，不要假装查过。
+   const person=attempts.find(a=>a.why==='needs_person')
+   if(person)throw Object.assign(Error('needs_person'),{code:'needs_person',url:person.url??'',attempts})
+   throw Object.assign(Error('search_failed'),{code:'search_failed',attempts})
+  }
  }
  // 读网页：先直接请求（快、不跑脚本），内容太薄或失败再用浏览器；本机都读不到时，交给配置了 Key 的搜索服务去读。
  const openPage=async(url,o={})=>{

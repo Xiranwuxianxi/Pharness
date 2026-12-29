@@ -67,7 +67,15 @@ test('earlier results are shortened when the conversation grows, recent ones sta
 })
 test('a search that finds nothing says so and stops the model from guessing addresses',async t=>{
  const f=await app(t,[[call('1','web_search',{query:'没有结果'})],'好的'],{searchProvider:{name:'serper',key:'k',search:async()=>[]},browser:{available:()=>true,search:async q=>({query:q,results:[],attempts:[]}),signedIn:()=>false,signIn:async()=>'',close(){},read:async u=>({title:'',url:u,text:'',links:[]})},webSearch:async q=>({query:q,results:[]})});await f.ask();await f.idle();assert.match(f.tools(1)[0],/No usable results[\s\S]*Do not guess/)
- const g=await app(t,[[call('1','web_search',{query:'验证'})],'好的'],{searchProvider:null,browser:{available:()=>true,search:async()=>{throw Object.assign(Error('needs_person'),{code:'needs_person',url:'https://www.google.com/sorry/index'})},signedIn:()=>false,signIn:async()=>'',close(){},read:async u=>({title:'',url:u,text:'',links:[]})}});await g.ask();await g.idle();assert.match(g.tools(1)[0],/needs_person[\s\S]*do not guess addresses/)
+ const g=await app(t,[[call('1','web_search',{query:'验证'})],'好的'],{searchProvider:null,browser:{available:()=>true,search:async()=>{throw Object.assign(Error('needs_person'),{code:'needs_person',url:'https://www.google.com/sorry/index'})},signedIn:()=>false,signIn:async()=>'',close(){},read:async u=>({title:'',url:u,text:'',links:[]})},rssSearch:async q=>({query:q,results:[{title:'公开结果',url:'https://rss.example/1',snippet:'摘要'}]})});await g.ask();await g.idle()
+ // 人工验证不终止整条链：换一条独立的公开路径，并把验证状态如实告诉模型。
+ assert.match(g.tools(1)[0],/公开结果[\s\S]*tried: browser:needs_person/)
+ const h=await app(t,[[call('1','web_search',{query:'验证'})],'好的'],{searchProvider:null,browser:{available:()=>true,search:async()=>{throw Object.assign(Error('needs_person'),{code:'needs_person',url:'https://www.google.com/sorry/index'})},signedIn:()=>false,signIn:async()=>'',close(){},read:async u=>({title:'',url:u,text:'',links:[]})},rssSearch:async q=>({query:q,results:[]})});await h.ask();await h.idle()
+ // 公开路径也没有结果：如实说搜不到，并保留“需要人”的记录。
+ assert.match(h.tools(1)[0],/No usable results[\s\S]*Do not guess[\s\S]*tried: browser:needs_person/)
+ const k=await app(t,[[call('1','web_search',{query:'验证'})],'好的'],{searchProvider:null,browser:{available:()=>true,search:async()=>{throw Object.assign(Error('needs_person'),{code:'needs_person',url:'https://www.google.com/sorry/index'})},signedIn:()=>false,signIn:async()=>'',close(){},read:async u=>({title:'',url:u,text:'',links:[]})},rssSearch:async()=>{throw Error('rss down')}});await k.ask();await k.idle()
+ // 公开路径直接失败：仍然如实说需要人，不假装查过。
+ assert.match(k.tools(1)[0],/needs_person[\s\S]*do not guess addresses/)
 })
 test('the knowledge module is hidden from navigation while its code stays',()=>{assert.equal(navigationHtml('conversations').includes('knowledge'),false)})
 
