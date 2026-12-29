@@ -2843,7 +2843,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
     return {path:wrote.path,allow:wrote.permissions.allow}
   }
   // 长期伙伴：入口、索引、报告都只读写本机数据，不发任何东西出去。
-  if(['companionState','companionOpen','companionIndex','companionIndexAdd','companionReport','companionReports','companionSeen'].includes(a.op))return store.call(a)
+  if(['companionState','companionOpen','companionRename','companionIndex','companionIndexAdd','companionReport','companionReports','companionSeen'].includes(a.op))return store.call(a)
   // 长期任务：创建只能在有人在场时发生；推进是显式调用，v0.42 没有后台循环。
   if(a.op==='permanentCreate'){
     if(a.attended!==true)throw Error('长期任务只能在有人在场时创建')

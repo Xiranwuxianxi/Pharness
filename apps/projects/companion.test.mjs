@@ -137,3 +137,41 @@ test('the entry, index and reports survive a backup import, and old reports arri
   assert.ok(kinds.some(k=>k.startsWith('run:')))
   assert.equal((await target.c('companionReports')).reports.length,1)
 })
+
+test('the companion has a default name, the user can change it, and it survives a restart',async t=>{
+  const f=await boot(t)
+  assert.equal((await f.c('companionState')).name,'Aevra','a fresh install answers with the default name')
+  assert.deepEqual(await f.c('companionRename',{name:'  小舟  '}),{ok:true,name:'小舟'})
+  assert.equal((await f.c('companionState')).name,'小舟')
+  await f.api.close()
+  const g=make(f.root,f.db,['好'])
+  f.cleanup([f.api,g.api])
+  assert.equal((await g.c('companionState')).name,'小舟','the name is stored, not just kept in memory')
+})
+
+test('a name that is not usable text is refused, and an empty one falls back to the default',async t=>{
+  const f=await boot(t)
+  await f.c('companionRename',{name:'小舟'})
+  for(const bad of ['x'.repeat(41),'a\nb',7,{},['a']])
+    await assert.rejects(()=>f.c('companionRename',{name:bad}),/伙伴名字/,JSON.stringify(bad)+' must be refused')
+  assert.equal((await f.c('companionState')).name,'小舟','a refused rename leaves the stored name alone')
+  assert.deepEqual(await f.c('companionRename',{name:'   '}),{ok:true,name:'Aevra'})
+  assert.deepEqual(await f.c('companionRename',{}),{ok:true,name:'Aevra'})
+  assert.equal((await f.c('companionState')).name,'Aevra')
+})
+
+test('the name travels with a backup, and a backup without one falls back to the default',async t=>{
+  const f=await boot(t)
+  await f.c('companionOpen')
+  await f.c('companionRename',{name:'小舟'})
+  const out=await f.c('backupExport')
+  const kept=make(f.root,join(f.root,'kept.sqlite'),['好'])
+  const old=make(f.root,join(f.root,'old.sqlite'),['好'])
+  f.cleanup([f.api,kept.api,old.api])
+  await kept.c('backupApply',{text:out.text})
+  assert.equal((await kept.c('companionState')).name,'小舟','a renamed companion comes back with its name')
+  const withoutName=JSON.parse(out.text)
+  for(const row of withoutName.data.companion_state)delete row.name
+  await old.c('backupApply',{text:JSON.stringify(withoutName)})
+  assert.equal((await old.c('companionState')).name,'Aevra','a backup from before names existed still opens')
+})

@@ -78,6 +78,20 @@ function canonical(path){
 // macOS / Windows 为进程创建时间（毫秒时间戳，由系统保留创建时的值，不随之后时钟调整变化）。
 const PID_REUSE_TOLERANCE_MS=5000
 const LINUX_MS_SPAN=2**40
+// v0.47 长期伙伴名字：默认 Aevra，用户可改。空值回退默认；非文字、控制字符、超长拒绝。
+export const COMPANION_DEFAULT_NAME='Aevra'
+export const COMPANION_NAME_MAX=40
+export function companionNameInput(input){
+ if(input==null)return COMPANION_DEFAULT_NAME
+ if(typeof input!=='string')throw Error('伙伴名字必须是文字')
+ if(/[\u0000-\u001f\u007f]/.test(input))throw Error('伙伴名字不能包含控制字符')
+ const name=input.replace(/\s+/g,' ').trim()
+ if(!name)return COMPANION_DEFAULT_NAME
+ // 整句字面量（不拼接）：英文界面靠 BACKEND_EN 精确匹配才能翻出来。改上限时两处一起改。
+ if(name.length>COMPANION_NAME_MAX)throw Error('伙伴名字不能超过 40 个字符')
+ return name
+}
+export const companionNameOf=row=>{const n=String(row?.name??'').trim();return n||COMPANION_DEFAULT_NAME}
 export function processStartMs(pid){
  if(!Number.isSafeInteger(pid)||pid<=0)return null
  try{
@@ -351,6 +365,8 @@ export function openStore(file,initial,options={}){
     CREATE INDEX IF NOT EXISTS permanent_jobs_due ON permanent_jobs(status,next_at);
     CREATE TABLE IF NOT EXISTS permanent_events(job INTEGER NOT NULL REFERENCES permanent_jobs ON DELETE CASCADE,seq INTEGER NOT NULL,
       type TEXT NOT NULL,data TEXT NOT NULL,at INTEGER NOT NULL,PRIMARY KEY(job,seq));`)
+   // v0.47 伙伴名字：可改、可持久、可备份；旧库与旧备份没有这一列时按默认名读取。
+   if(!db.prepare('PRAGMA table_info(companion_state)').all().some(x=>x.name==='name'))db.exec('ALTER TABLE companion_state ADD COLUMN name TEXT')
    // v0.43：认领者、租约与代次。旧库补列，旧数据视为无主。
    const permanentColumns=new Set(db.prepare('PRAGMA table_info(permanent_jobs)').all().map(x=>x.name))
    for(const [column,type] of [['epoch','INTEGER NOT NULL DEFAULT 0'],['owner_pid','INTEGER NOT NULL DEFAULT 0'],['owner_start','INTEGER'],['lease_until','INTEGER NOT NULL DEFAULT 0']]){
@@ -1597,10 +1613,17 @@ export function openStore(file,initial,options={}){
      return {settings:{context:{budget,maxMessages}}}
    }
    if(a.op==='companionState'){
-    const chat=one('SELECT chat FROM companion_state WHERE id=1')?.chat??null
+    const row=one('SELECT chat,name FROM companion_state WHERE id=1')
+    const chat=row?.chat??null
     const alive=chat!=null&&!!one('SELECT id FROM chats WHERE id=?',chat)
-    return {chat:alive?chat:null,indexed:Number(one('SELECT count(*) AS n FROM companion_index')?.n??0),
+    return {chat:alive?chat:null,name:companionNameOf(row),indexed:Number(one('SELECT count(*) AS n FROM companion_index')?.n??0),
       unseen:Number(one('SELECT count(*) AS n FROM companion_reports WHERE seen=0')?.n??0)}
+  }
+   if(a.op==='companionRename'){
+    // 空值（null/空串/纯空白）回退默认名；非文字、控制字符、超长一律拒绝，不写库。
+    const name=companionNameInput(a.name)
+    run('INSERT INTO companion_state(id,name,created,updated) VALUES(1,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,updated=excluded.updated',name,now,now)
+    return {ok:true,name}
   }
   if(a.op==='companionOpen'){
     // 入口是持久的：已有专用对话就直接回去，不新建、不抢占当前视图。
