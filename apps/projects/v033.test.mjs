@@ -50,7 +50,8 @@ test('an allow-listed command waits for approval, runs once approved, and never 
  const f=await app(t,[[call('1','run_command',{command:['node','--version']})],'跑完了'],{setup:({c})=>c('setTools',{shell:'ask'})})
  await f.ask()
  const ask=await f.until(async()=>(await f.runs()).commandAsk,'commandAsk')
- assert.deepEqual(ask.args,['node','--version'])
+ // 批准卡只带参数，程序名单独给出：拼出来的文字才等于真正要跑的那条命令。
+ assert.deepEqual(ask.args,['--version'])
  assert.equal(ask.program,'node')
  await f.c('commandDecision',{chat:f.chat,run:ask.run,allow:true})
  await f.idle()
