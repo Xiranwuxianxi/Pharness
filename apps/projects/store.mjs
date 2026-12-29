@@ -341,7 +341,8 @@ export function openStore(file,initial,options={}){
     CREATE TABLE IF NOT EXISTS mcp_servers(name TEXT PRIMARY KEY,command TEXT NOT NULL,args TEXT NOT NULL DEFAULT '[]',env TEXT NOT NULL DEFAULT '',
      transport TEXT NOT NULL DEFAULT 'stdio',url TEXT NOT NULL DEFAULT '',
      enabled INTEGER NOT NULL DEFAULT 1,created INTEGER NOT NULL,updated INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS connector_secrets(slug TEXT PRIMARY KEY,entry TEXT NOT NULL,updated INTEGER NOT NULL);`)
+    CREATE TABLE IF NOT EXISTS connector_secrets(slug TEXT PRIMARY KEY,entry TEXT NOT NULL,updated INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS skill_state(key TEXT PRIMARY KEY,entry TEXT NOT NULL,updated INTEGER NOT NULL);`)
    if(!db.prepare('PRAGMA table_info(chat_summaries)').all().some(x=>x.name==='covered'))db.exec('ALTER TABLE chat_summaries ADD COLUMN covered INTEGER NOT NULL DEFAULT 0')
    // 远程 MCP 连接器：已有库补上传输方式与地址两列，旧行一律是本机 stdio。
    const mcpColumns=db.prepare('PRAGMA table_info(mcp_servers)').all().map(x=>x.name)
@@ -749,6 +750,14 @@ export function openStore(file,initial,options={}){
      for(const row of rows('desktop_profile'))insert('desktop_profile',row,empty?'INSERT':'INSERT OR IGNORE')
      // MCP 的环境变量在本机加密，导出包里的密文拿到别的机器上打不开：只带走启动方式，密钥要重新填。
      for(const row of rows('mcp_servers'))insert('mcp_servers',{...row,env:''},'INSERT OR REPLACE')
+     // Skill 软状态按 key 合并：冲突时保留本机更新时间不早于备份的那一行，绝不覆盖更新的状态。
+     for(const row of rows('skill_state')){
+       const key=String(row.key??'')
+       if(!key){count('skipped','skill_state');continue}
+       const old=one('SELECT updated FROM skill_state WHERE key=?',key)
+       if(old&&Number(old.updated)>=Number(row.updated??0)){count('skipped','skill_state');continue}
+       insert('skill_state',{key,entry:row.entry,updated:row.updated},'INSERT OR REPLACE')
+     }
      for(const row of rows('kb_items'))insert('kb_items',row)
      count('skipped','kb_vault',rows('kb_vault').length)
      // 长期伙伴：入口是本机单例，非空库不覆盖；索引按引用合并；报告不带原编号，也不当作新提醒。
@@ -1559,6 +1568,32 @@ export function openStore(file,initial,options={}){
    }
    return
   }
+  // Skill 软状态：整张表读写，只给服务层用。一行一个技能的状态与时间戳，不含 SKILL.md 正文。
+  if(a.op==='skillStateLoad'){
+   const out={}
+   for(const r of all('SELECT key,entry FROM skill_state')){
+    try{const row=JSON.parse(r.entry);if(row&&typeof row==='object'&&!Array.isArray(row))out[r.key]=row}catch{throw Error('技能状态记录已损坏')}
+   }
+   return out
+  }
+  if(a.op==='skillStateSave'){
+   const entries=a.entries&&typeof a.entries==='object'&&!Array.isArray(a.entries)?a.entries:{}
+   run('DELETE FROM skill_state')
+   for(const [key,row] of Object.entries(entries)){
+    if(typeof key!=='string'||!key)throw Error('技能标识无效')
+    run('INSERT INTO skill_state(key,entry,updated) VALUES(?,?,?)',key,JSON.stringify(row??{}),now)
+   }
+   return
+  }
+  // 能力中心只看已登记的项目；不给项目编号就用默认项目根。
+  if(a.op==='skillProjectRoot'){
+   const id=a.project==null?null:Number(a.project)
+   if(id==null)return {root:projectRoot()}
+   if(!Number.isInteger(id)||id<=0)throw Error('项目编号无效')
+   const row=one('SELECT path FROM projects WHERE id=?',id)
+   if(!row)throw Error('项目不存在')
+   return {root:row.path}
+  }
   if(a.op==='mcpRemove'){run('DELETE FROM mcp_servers WHERE name=?',String(a.name??''));return}
   if(typeof a.enabled!=='boolean')throw Error('开关设置无效')
   if(!run('UPDATE mcp_servers SET enabled=?,updated=? WHERE name=?',+a.enabled,now,String(a.name??'')).changes)throw Error('服务器不存在')
@@ -1992,7 +2027,7 @@ export function openStore(file,initial,options={}){
      scopedChat(p,c)
      run('DELETE FROM chat_grants WHERE chat=?',c);return
    }
-   if(['setTools','mcpServers','mcpEnvRef','mcpSave','mcpRemove','mcpToggle','connectorSecretsLoad','connectorSecretsSave'].includes(a.op))return toolOps(a)
+   if(['setTools','mcpServers','mcpEnvRef','mcpSave','mcpRemove','mcpToggle','connectorSecretsLoad','connectorSecretsSave','skillStateLoad','skillStateSave','skillProjectRoot'].includes(a.op))return toolOps(a)
    const t=scopedChat(p,c)
    switch(a.op){
      case 'open':show(p,c);break
