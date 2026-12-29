@@ -2738,7 +2738,7 @@ test('backup UI keeps native dialogs out, registers its dialogs and adds no exte
   assert.match(app, /function anyDialogOpen\(\)\{return \[[^\]]*'backup-dialog','backup-result'[^\]]*\]/)
   for (const op of ['backupExport', 'backupPreview', 'backupApply']) assert.ok(app.includes(`op:'${op}'`), op)
   assert.ok(app.includes("'export_backup'"))
-  assert.equal(/^\s*import\s/m.test(app.replace(/^import \{knowledgeView\} from '\.\/knowledge\.js'\nimport \{[^}]*\} from '\.\/i18n\.js'\n/, '')), false, 'no new imports')
+  assert.equal(/^\s*import\s/m.test(app.replace(/^import \{knowledgeView\} from '\.\/knowledge\.js'\nimport \{createWorkbenchController\} from '\.\/workbench-ui\.js'\nimport \{[^}]*\} from '\.\/i18n\.js'\n/, '')), false, 'no new imports')
   const css = readFileSync(join(here, 'public/style.css'), 'utf8')
   assert.doesNotMatch(css, /@import|url\(\s*['"]?https?:/i)
   const block = app.slice(app.indexOf('const BACKUP_CHOICES'), app.indexOf('const LEVEL_KEYS'))

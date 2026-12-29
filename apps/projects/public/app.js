@@ -1,4 +1,5 @@
 import {knowledgeView} from './knowledge.js'
+import {createWorkbenchController} from './workbench-ui.js'
 import {LANGS,getLang,setLangValue,t,localize,applyDocumentLang,isUnknownOp,needsOtherAssistant,internalRequest,localeTag,localizeRouteReason,localizeReplyNotice} from './i18n.js'
 // diffkit（stableHash/appendOnly）内联于本文件（与 apps/projects/diffkit.mjs 同算法，i18n.test 校验一致）。
 const $=id=>document.getElementById(id)
@@ -4894,6 +4895,22 @@ async function openPermanent(){
   await openPermanent()
  }})
 }
+let wbUi=null
+async function openWorkbench(){
+ const p=state.current
+ if(!p)return tell(t('workspace.emptyTitle'))
+ const d=$('workbench-dialog')
+ if(!d)return
+ d.innerHTML='<div class="dialog-head"><h2>'+escape(t('wb.title'))+' — '+escape(p.name)+'</h2><button type="button" class="small" data-wb-close aria-label="'+escape(t('common.close'))+'">'+icon('close')+'</button></div><div id="workbench-mount"></div>'
+ wbUi=createWorkbenchController({rpc,t,escapeHtml:escape,lang:getLang(),onStatus:msg=>tell(msg)})
+ const mount=$('workbench-mount')
+ if(mount)wbUi.mount(mount)
+ const closeBtn=d.querySelector('[data-wb-close]')
+ if(closeBtn)closeBtn.onclick=()=>d.close()
+ d.onclose=()=>{wbUi?.dispose?.();wbUi=null}
+ if(!d.open)d.showModal()
+ await wbUi.openProject(p.id)
+}
 function connectorsButtonHtml(){
  const label=escape(t('conn.title'))
  return '<button type="button" data-go="connectors" class="settings-gear" aria-haspopup="dialog" title="'+label+'" aria-label="'+label+'">'+icon('team')+'</button>'
@@ -4951,7 +4968,7 @@ function render(keepSearch=false){
  const botSnap=state.thread?.kind==='bot'?botSaveForms($('app')):null
  $('app').innerHTML='<aside>'+asideHtml()+'</aside><main>'+
  (sa?standaloneMain():!p?'<div class="blank">'+icon('folder')+'<h1>'+escape(t('workspace.emptyTitle'))+'</h1><div class="group">'+btn('add',t('workspace.selectFolder'),'plus','primary')+btn('newProject',t('project.newTitle'),'plus')+btn('newStandalone',t('nav.newStandalone'),'chat')+'</div></div>':
- '<div class="crumb">'+icon('folder')+'<span>'+escape(p.name)+'</span>'+projectTabs+'</div><div class="workspace'+(chat?' chat-page':'')+'"><div class="top"><div><h1>'+escape(p.name)+'</h1><button class="path" title="'+escape(t('workspace.relinkTitle'))+'" data-go="relink">'+escape(p.path)+icon('edit')+'</button></div><div class="group top-actions">'+btn('projectPermission',t('workspace.dirPermission'),'lock')+btn(chat?'new':'createTask',chat?t('nav.newChat'):t('workspace.newTask'),'plus','primary')+'</div></div>'+
+ '<div class="crumb">'+icon('folder')+'<span>'+escape(p.name)+'</span>'+projectTabs+'</div><div class="workspace'+(chat?' chat-page':'')+'"><div class="top"><div><h1>'+escape(p.name)+'</h1><button class="path" title="'+escape(t('workspace.relinkTitle'))+'" data-go="relink">'+escape(p.path)+icon('edit')+'</button></div><div class="group top-actions">'+btn('workbench',t('wb.title'),'edit')+btn('projectPermission',t('workspace.dirPermission'),'lock')+btn(chat?'new':'createTask',chat?t('nav.newChat'):t('workspace.newTask'),'plus','primary')+'</div></div>'+
  // 对话模式不再有「对话 + 搜索框」那条栏（搜索走全页对话搜索）；看板模式保留网格/列表与任务搜索。
  (chat?thread():'<div class="bar">'+btn('grid',t('workspace.boardTab'),'board',!list?'tab chosen':'tab')+btn('list',t('workspace.listTab'),'list',list?'tab chosen':'tab')+
  '<label class="search">'+icon('search')+'<input id="query" placeholder="'+escape(t('workspace.searchTasks'))+'" value="'+escape(q)+'"></label></div>'+board())+'</div>')+'</main>'
@@ -5722,6 +5739,7 @@ async function perform(action,id){
    break}
  case 'projects':await switchScope('project',state.current?.id,'projects');break
  case 'connectors':await openCaps();break
+ case 'workbench':await openWorkbench();break
  case 'permanent':await openPermanent();break
   case 'companion':{
    // 入口是持久的：打开已有的专用对话，没有才新建；只有真有未读报告时才弹报告。
