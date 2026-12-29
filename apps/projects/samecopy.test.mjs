@@ -2,6 +2,7 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {mkdirSync,mkdtempSync,readdirSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
+import {spawnSync} from 'node:child_process'
 import {join} from 'node:path'
 import {setTimeout as wait} from 'node:timers/promises'
 import {service} from './service.mjs'
@@ -155,4 +156,76 @@ test('a copy without dependencies says which folders are missing',async t=>{
  const out=f.lastTool()
  assert.match(out,/this copy does not include: node_modules/)
  assert.match(out,/pass 1/)
+})
+
+// 取消正在跑的命令：副本照样清掉，原目录不变，事件如实记被取消，没有谎报通过。
+test('cancelling a running command cleans the copy and never reports a pass',async t=>{
+ const f=await app(t,[
+  [call('1','edit_file',{path:'value.txt',old:'1',new:'2'})],
+  [call('2','run_command',{command:['node','--test','slow.test.mjs']})],
+  '跑完了'],{setup:async({c,dir})=>{
+   writeFileSync(join(dir,'slow.test.mjs'),"import {test} from 'node:test'\ntest('slow',async()=>{await new Promise(r=>setTimeout(r,60000))})\n")
+   return c('setTools',{shell:'ask'})
+  }})
+ await f.ask()
+ const ask=await f.until(async()=>(await f.runs()).commandAsk,'commandAsk')
+ await f.c('commandDecision',{chat:f.chat,run:ask.run,allow:true})
+ const runId=ask.run
+ // 等这条命令真的在副本上起来，再取消这一轮。
+ await f.until(async()=>{
+  const ev=(await f.c('chatRuns',{chat:f.chat,run:runId})).events
+  return ev.some(e=>e.type==='command_started'&&e.data?.copy===true)?true:null
+ },'command started')
+ await f.c('stopTurn',{chat:f.chat})
+ let events=null
+ for(let i=0;i<600;i++){
+  events=(await f.c('chatRuns',{chat:f.chat,run:runId})).events
+  if(events.some(e=>e.type==='command_finished'))break
+  await wait(100)
+ }
+ assert.ok(events?.some(e=>e.type==='command_finished'),'the cancelled command is recorded as finished')
+ const finished=events.filter(e=>e.type==='command_finished').at(-1).data
+ assert.equal(finished.copy,true)
+ assert.equal(finished.ok,false)
+ assert.notEqual(finished.hash,'')
+ // 原文件夹没动，改动仍然待用户确认；临时副本已经删掉。
+ assert.equal(readFileSync(join(f.dir,'value.txt'),'utf8'),'1\n')
+ const list=(await f.runs()).runs
+ const last=list.reduce((a,r)=>r.id>a.id?r:a,list[0])
+ assert.equal(last.edits?.state,'pending')
+ const cd=copiesDir(f.root)
+ assert.equal(cd?readdirSync(cd).length:-1,1)
+ // 工具结果里没有“通过”的说法。
+ const out=f.lastTool()
+ assert.equal(/pass 1/.test(out),false)
+})
+
+// 程序起不来：如实记 spawn_failed，仍然跑在副本语义里，副本清掉，不回退原目录。
+test('a command that cannot be started is reported as such, and the copy is removed',async t=>{
+ const probe=spawnSync('phpunit',['--version'],{stdio:'ignore'})
+ if(!probe.error||probe.error.code!=='ENOENT'){t.skip('phpunit is installed here, so this machine cannot produce a real start failure');return}
+ const f=await app(t,[
+  [call('1','edit_file',{path:'value.txt',old:'1',new:'2'})],
+  [call('2','run_command',{command:['phpunit','--version']})],
+  '没跑成'],{setup:({c})=>c('setTools',{shell:'ask'})})
+ let done=false
+ const approvals=(async()=>{while(!done){const a=(await f.runs()).commandAsk;if(a)await f.c('commandDecision',{chat:f.chat,run:a.run,allow:true});await wait(20)}})()
+ try{await f.ask();await f.idle()}finally{done=true}
+ await approvals
+ const out=f.lastTool()
+ // 启动失败怎么报，取决于宿主平台：Windows 下包一层 shell，缺程序表现为退出码 1；其它平台是 spawn 失败。
+ // 两种都算如实失败，但都必须说明跑在副本上，且不能出现“通过”。
+ assert.match(out,/could not be started|exit code 1/)
+ assert.match(out,/ran in a temporary working copy of the selected folder with the staged edits applied/)
+ assert.equal(/pass 1/.test(out),false)
+ assert.equal(readFileSync(join(f.dir,'value.txt'),'utf8'),'1\n')
+ const list=(await f.runs()).runs
+ const run=list.reduce((a,r)=>r.id>a.id?r:a,list[0])
+ const evs=(await f.c('chatRuns',{chat:f.chat,run:run.id})).events
+ const finished=evs.filter(e=>e.type==='command_finished').at(-1)?.data
+ assert.equal(finished?.ok,false)
+ assert.equal(finished?.copy,true)
+ assert.notEqual(finished?.hash,'')
+ const cd=copiesDir(f.root)
+ assert.equal(cd?readdirSync(cd).length:-1,1)
 })
