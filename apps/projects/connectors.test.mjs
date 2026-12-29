@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {service} from './service.mjs'
 import {memoryBox} from './store.mjs'
-import {CONNECTORS,CONNECTOR_CATEGORIES,LAUNCHERS,SLUG_RE,TOKEN_ENV_RE,connectorBySlug,installPlan} from './connectors.mjs'
+import {CONNECTORS,CONNECTOR_CATEGORIES,LAUNCHERS,LOCAL_COMMANDS,SLUG_RE,TOKEN_ENV_RE,connectorBySlug,installPlan} from './connectors.mjs'
 
 function rig(t){
   const root=mkdtempSync(join(realpathSync.native(tmpdir()),'pharness-conn-'))
@@ -22,14 +22,17 @@ test('目录：slug 唯一且合法，分类、厂商、传输方式都在允许
     assert.equal(slugs.has(c.slug),false,'重复的 slug '+c.slug)
     slugs.add(c.slug)
     assert.ok(CONNECTOR_CATEGORIES.includes(c.category),'分类 '+c.slug)
-    assert.ok(['pharness','cn','global'].includes(c.vendor),'厂商 '+c.slug)
+    assert.ok(['pharness','cn','global','local'].includes(c.vendor),'厂商 '+c.slug)
     assert.ok(['builtin','stdio','remote','none'].includes(c.transport),'传输 '+c.slug)
     assert.ok(typeof c.name==='string'&&c.name&&typeof c.summary==='string'&&c.summary,'文案 '+c.slug)
     if(c.transport==='stdio'){
-      assert.ok(LAUNCHERS.includes(c.command),'启动器 '+c.slug)
+      // 本机可选连接器只能在目录点名的范围内使用启动器，且必须显式标成 local。
+      const local=c.local===true
+      assert.ok(LAUNCHERS.includes(c.command)||(local&&(LOCAL_COMMANDS[c.slug]||[]).includes(c.command)),'启动器 '+c.slug)
       assert.ok(Array.isArray(c.args)&&c.args.length>0,'参数 '+c.slug)
-      assert.ok(TOKEN_ENV_RE.test(c.tokenEnv),'密钥变量 '+c.slug)
+      assert.ok(TOKEN_ENV_RE.test(c.tokenEnv)||(local&&!c.tokenEnv),'密钥变量 '+c.slug)
     }else{
+      assert.equal(c.local,undefined,'只有 stdio 才能是本机连接器 '+c.slug)
       assert.equal(c.command,undefined,'非 stdio 不该带启动配置 '+c.slug)
     }
   }
@@ -97,4 +100,34 @@ test('拒绝：远程、内置、没有官方接口的连接器，以及非法 s
   await assert.rejects(()=>f.call('connectorInstall',{slug:'../evil'}),/连接器名称不合法/)
   await assert.rejects(()=>f.call('connectorToggle',{slug:'github',enabled:true}),/服务器不存在|不存在/)
   assert.deepEqual(await f.call('mcpServers'),[])
+})
+
+test('本机可选连接器：只在目录点名的范围内放宽启动器，且可以不要密钥',()=>{
+  const av=connectorBySlug('agentvoice')
+  assert.ok(av,'agentvoice 必须在目录里')
+  assert.equal(av.transport,'stdio')
+  assert.equal(av.local,true)
+  assert.equal(av.verified,false,'未在本机验证过的不能标成已验证')
+  const plan=installPlan(av)
+  assert.deepEqual(plan,{name:'cx-agentvoice',command:'av.cmd',args:['mcp'],env:{}})
+  // 通用白名单不变：伪造的本地条目不能借这个例外执行任意命令。
+  assert.throws(()=>installPlan({...av,slug:'fake',command:'evil.exe'}),/启动器不在允许的名单里/)
+  assert.throws(()=>installPlan({...av,slug:'fake',command:'av.cmd'}),/启动器不在允许的名单里/)
+  assert.throws(()=>installPlan({...av,command:'cmd.exe'}),/启动器不在允许的名单里/)
+  // 非本地条目仍然必须有合法密钥变量名。
+  assert.throws(()=>installPlan({slug:'x',transport:'stdio',command:'npx',args:['a'],tokenEnv:''}),/密钥变量名不合法/)
+  assert.ok(!LAUNCHERS.includes('av.cmd'),'本机启动器不进入通用白名单')
+})
+
+test('本机探测走服务层：非本机连接器不探测，本机连接器如实返回就绪状态',async t=>{
+  const f=rig(t)
+  const unsupported=await f.call('connectorProbe',{slug:'github'})
+  assert.deepEqual(unsupported,{slug:'github',supported:false,ready:false})
+  const local=await f.call('connectorProbe',{slug:'agentvoice'})
+  assert.equal(local.supported,true)
+  assert.equal(local.slug,'agentvoice')
+  assert.equal(typeof local.ready,'boolean')
+  // 探测只读：不写任何 MCP 配置。
+  assert.deepEqual((await f.call('connectorList')).installed,{})
+  await assert.rejects(f.call('connectorProbe',{slug:'nope'}),/未知的连接器|连接器名称不合法/)
 })

@@ -93,7 +93,11 @@
       "../apps/projects/websearch.mjs": "apps/projects/websearch.mjs",
       "../apps/projects/workcopy.mjs": "apps/projects/workcopy.mjs",
       "../vendor/agent-cast/": "vendor/agent-cast/",
-      "runtime/": "runtime/"
+      "runtime/": "runtime/",
+      "../apps/projects/harness/review.mjs": "apps/projects/harness/review.mjs",
+      "../apps/projects/harness/micro-rules.mjs": "apps/projects/harness/micro-rules.mjs",
+      "../apps/projects/harness/shield.mjs": "apps/projects/harness/shield.mjs",
+      "../apps/projects/localprobe.mjs": "apps/projects/localprobe.mjs"
     }
   }
 }

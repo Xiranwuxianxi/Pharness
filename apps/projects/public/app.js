@@ -239,7 +239,7 @@ function board(){
 // 常规聊天布局：用户消息靠右（me），模型与系统消息靠左（ai），两侧同底色，只靠位置区分角色。
 // 消息上不放常驻按钮；「从此处分叉」走右键菜单（msgMenuHtml）。
 // ===== v0.28 运行卡：普通对话、项目对话与 Bot 共用。只显示宿主记录的真实步骤，不推测进度。 =====
-const runInfo={chat:null,byMsg:new Map(),events:new Map(),active:null,key:'',ask:new Map(),todo:new Map()}
+const runInfo={chat:null,byMsg:new Map(),events:new Map(),active:null,key:'',ask:new Map(),todo:new Map(),reviews:new Map()}
 let runTimer
 export function runStepText(e){
  if(e?.type==='tool_started'&&['write_file','edit_file','move_file','delete_file'].includes(e.data?.name))return t('run.'+e.data.name,{what:oneLine(String(e.data.args?.path??e.data.args?.from??''),80)})
@@ -322,15 +322,27 @@ export function diffFilesHtml(files=[],key=''){
   (f.binary?'<p>'+escape(t('bot.crew.binary',{before:f.before,after:f.after}))+'</p>':'<pre>'+String(f.text||'').split('\n').map(l=>'<span class="'+(l[0]==='+'?'add':l[0]==='-'?'del':l.startsWith('@@')?'hunk':'')+'">'+escape(l)+'</span>').join('\n')+'</pre>')+
   (f.truncated?'<p class="danger">'+escape(t('bot.crew.diffCut'))+'</p>':'')+'</details>').join('')
 }
+// 独立复核的结果段：结论和每一条意见都只是模型给出的文字，一律当文本渲染。
+export function editsReviewHtml(rev){
+  if(!rev)return ''
+  if(rev.running)return '<p class="edits-review" role="status">'+escape(t('edits.review.running'))+'</p>'
+  if(!rev.ok)return '<p class="edits-review danger" role="alert">'+escape(t('edits.review.failed',{reason:rev.reason||''}))+'</p>'
+  const findings=(rev.review?.findings||[]).map(f=>'<br><code>'+escape(f.path)+'</code> '+escape(f.issue)+' · '+escape(f.severity)).join('')
+  return '<p class="edits-review" role="status">'+escape(t('edits.review.'+(rev.review?.verdict==='concerns'?'concerns':'ok'),{summary:rev.review?.summary||''}))+findings+'</p>'
+}
 export function editsCardHtml(run,diff=null){
  const e=run?.edits,state=e?.state,count=e?.files?.length||0
  if(!e||!['pending','merged','interrupted'].includes(state)||!count)return ''
  const ready=diff&&!diff.error&&diff.complete
  // 高敏感路径（CI、锁文件、权限、构建配置）只提醒，不拦下：决定权仍在看过完整差异的用户手里。
  const risky=diff&&Array.isArray(diff.risky)?diff.risky:[]
+ // 独立复核的意见只是参考：先看清楚再点保存，复核不会代替你的决定。
+ const rev=runInfo.reviews?.get(run.id)
+ const revHtml=editsReviewHtml(rev)
  return '<section class="edits-card" data-edits="'+escape(state)+'"><strong>'+escape(t('edits.'+state,{count}))+'</strong>'+
   (state==='pending'?(risky.length?'<p class="danger" role="alert">'+escape(t('edits.risky',{paths:risky.join('、')}))+'</p>':'')+(diff?.error?'<small class="danger" role="alert">'+escape(diff.error)+'</small>':diff?diffFilesHtml(diff.files,'run-'+run.id):'<small>'+escape(t('common.loading'))+'</small>'):'<small>'+e.files.slice(0,8).map(f=>escape(f.path)).join('、')+'</small>')+
-  '<div>'+(state==='pending'?btn('editsApply',t('edits.apply'),'','primary small'+(ready?'':' is-off'),run.id)+btn('editsDiscard',t('edits.discard'),'','small',run.id):btn('editsUndo',t('edits.undo'),'','small',run.id))+'</div></section>'
+  revHtml+
+  '<div>'+(state==='pending'?btn('editsApply',t('edits.apply'),'','primary small'+(ready?'':' is-off'),run.id)+btn('editsReview',t('edits.review'),'','small'+(rev?.running?' is-off':''),run.id,t('edits.review.hint'))+btn('editsDiscard',t('edits.discard'),'','small',run.id):btn('editsUndo',t('edits.undo'),'','small',run.id))+'</div></section>'
 }
 async function loadEdits(run){
  const chat=state.thread?.id
@@ -919,7 +931,7 @@ export function thread(st=state,embedded=false,dock=''){
  dock+'<div id="group-panels">'+groupPanelsHtml()+'</div>'+(th.archived?'':('<div class="compose"><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="message-queue" aria-live="polite"></div><header>'+chip+picker+(modelId==='api-auto'?webChipHtml(st):'')+btn('optimize','','wand','icon-only','',t('chat.optimizeHint'))+'<small id="saving"></small>'+(ctxOpen||st.summary||st.context?.status?.shouldWarn||st.context?.status?.overBudget?contextPanelHtml(st,ctxOpen):'')+btn('save',t('chat.ask'),'send','primary')+'</header></div>'))+'</div>'
 }
 // ===== 连接器面板：侧栏一个小入口，点开才展开；目录来自服务层，安装只写本机配置 =====
-const connUi={catalog:null,installed:{},q:''}
+export const connUi={catalog:null,installed:{},q:'',probes:{}}
 function connText(entry,suffix){
  const k='conn.'+entry.slug+'.'+suffix
  const v=t(k)
@@ -935,11 +947,20 @@ function connState(entry){
 function connBtn(action,slug,label,cls=''){
  return '<button type="button" class="cn-btn '+cls+'" data-conn="'+action+'" data-slug="'+escape(slug)+'">'+escape(label)+'</button>'
 }
-function connCardHtml(entry){
+// 本机连接器（local）的探测结果：只显示事实，不代用户安装或启动任何东西。
+function connProbeHtml(entry){
+ const p=connUi.probes[entry.slug]
+ if(!entry.local||!p)return ''
+ const missing=[p.http?'':'conn.probe.http',p.command?'':'conn.probe.command'].filter(Boolean).map(k=>t(k)).join('、')
+ const text=p.ready?t('conn.probe.ready'):t('conn.probe.missing',{reason:missing})
+ return '<small class="cn-probe'+(p.ready?' ok':' warn')+'" role="status">'+escape(text)+'</small>'
+}
+export function connCardHtml(entry){
  const state=connState(entry)
  const name=connText(entry,'name')
  let actions=''
- if(entry.transport==='stdio'){
+ if(entry.local)actions=connBtn('probe',entry.slug,t('conn.btn.probe'))
+ else if(entry.transport==='stdio'){
   const inst=connUi.installed[entry.slug]
   if(!inst)actions=connBtn('install',entry.slug,t('conn.btn.install'),'primary')
   else actions=connBtn('secret',entry.slug,t('conn.btn.secret'))+connBtn(inst.enabled?'disable':'enable',entry.slug,t(inst.enabled?'conn.btn.disable':'conn.btn.enable'))+connBtn('remove',entry.slug,t('conn.btn.remove'),'danger')
@@ -947,7 +968,7 @@ function connCardHtml(entry){
  const warn=entry.transport==='stdio'&&!entry.verified?'<small class="cn-warn">'+escape(t('conn.unverified'))+'</small>':''
  return '<article class="cn-card" data-state="'+state+'"><header><span class="cn-avatar">'+escape(name.slice(0,1))+'</span>'+
   '<div class="cn-head"><h4>'+escape(name)+'</h4><span class="cn-badge cn-'+entry.vendor+'">'+escape(t('conn.vendor.'+entry.vendor))+'</span></div></header>'+
-  '<p>'+escape(connText(entry,'summary'))+'</p>'+warn+
+  '<p>'+escape(connText(entry,'summary'))+'</p>'+warn+connProbeHtml(entry)+
   '<footer><span class="cn-state">'+escape(t('conn.state.'+state))+'</span><span class="cn-actions">'+actions+'</span></footer></article>'
 }
 function connPanelHtml(){
@@ -996,6 +1017,7 @@ async function openConnectors(){
      t('conn.btn.install'))
     return
    }
+   if(action==='probe'){connUi.probes[slug]=await rpc({op:'connectorProbe',slug});connPaint();return}
    if(action==='enable'||action==='disable')await rpc({op:'connectorToggle',slug,enabled:action==='enable'})
    else if(action==='remove')await rpc({op:'connectorRemove',slug})
    await connLoad();connPaint()
@@ -5020,6 +5042,7 @@ function settingsBody(tab,isDesktop,st){
   return '<form id="permission-form">'+choice(t('settings.globalPerm'),'permission',LEVEL_KEYS.map(levelLabel),permIndex)+
    '<details class="bot-fold"><summary>'+escape(t('settings.whatItMeans'))+'</summary><small>'+escape(t('settings.globalPermNote'))+'<br>'+escape(t('settings.globalPermDetail'))+'<br>'+escape(t('perm.boundary'))+'</small></details>'+
    submitRow(t('common.save'))+'</form><h3>'+escape(t('shell.heading'))+'</h3><div id="shell-settings">'+shellSettingsHtml(st?.settings?.tools)+'</div>'+
+   '<h3>'+escape(t('security.title'))+'</h3><div id="security-check">'+escape(t('common.loading'))+'</div>'+
    '<h3>'+escape(t('projPerm.title'))+'</h3><div id="project-permissions">'+escape(t('common.loading'))+'</div><h3>'+escape(t('desktop.panelTitle'))+'</h3><div id="desktop-settings">'+escape(t('common.loading'))+'</div>'
  }
  const langOpts=LANGS.map(l=>'<option value="'+l.id+'"'+(getLang()===l.id?' selected':'')+'>'+escape(l.label)+'</option>').join('')
@@ -5036,6 +5059,26 @@ export function shellSettingsHtml(tools={}){
  return '<label>'+escape(t('shell.label'))+'<select id="shell-mode">'+opts+'</select></label>'+
   '<small class="desktop-note">'+escape(t('shell.note'))+'</small>'+
   '<small class="desktop-note">'+escape(t('shell.note2'))+'</small>'
+}
+// 安全体检卡：只读展示后端扫描出的发现；文字一律当文本渲染，不代为处理。
+export function securityCheckHtml(check){
+ if(!check)return '<p>'+escape(t('security.loading'))+'</p>'
+ if(check.error)return '<p class="danger" role="alert">'+escape(t('security.failed',{reason:check.error}))+'</p>'
+ const all=Array.isArray(check.findings)?check.findings:[]
+ const shown=all.slice(0,12)
+ const head=check.ok?(check.warnings?t('security.warn',{warnings:check.warnings,remote:check.remoteMissingTransport}):t('security.ok',{remote:check.remoteMissingTransport})):t('security.bad')
+ return '<p role="status">'+escape(head)+'</p>'+
+  (shown.length?'<ul class="security-findings">'+shown.map(f=>'<li><code>'+escape(f.subject||'')+'</code> '+escape(f.message||'')+'</li>').join('')+'</ul>':'')+
+  (all.length>shown.length?'<small class="desktop-note">'+escape(t('security.more',{count:all.length-shown.length}))+'</small>':'')+
+  '<div class="group">'+btn('securityCheck',t('security.rerun'))+'</div>'
+}
+async function loadSecurityCheck(slot){
+ if(!slot)return
+ const chat=state.thread?.id
+ try{
+  const check=await rpc({op:'securityCheck',chat:chat??null})
+  if(slot.isConnected)slot.innerHTML=securityCheckHtml(check)
+ }catch(x){if(slot.isConnected)slot.innerHTML=securityCheckHtml({error:x?.message||''})}
 }
 // 上下文预算设置：与后端 setContextLimits 校验范围一致，先在前端拦下明显错误。
 // 默认项目目录：只显示状态，改动由后端校验。
@@ -5120,6 +5163,7 @@ function openSettings(tab='general',focusGrant=false){
    await rpc({op:'setPermission',permission:LEVEL_KEYS[v.permission]})
    await refresh()
   })
+  loadSecurityCheck($('security-check')).catch(fail)
   loadProjectPermissions($('project-permissions')).catch(fail)
   loadDesktopPanel($('desktop-settings'),focusGrant).catch(fail)
  }else if(tab==='models'){
@@ -5398,6 +5442,14 @@ async function perform(action,id){
  case 'useFolder':{const x=folderChoices()[id];if(x){if($('dialog').open)$('dialog').close();await applyFolder(x.path)}break}
  case 'switchAgent':return perform('agents')
  case 'webToggle':{const on=!state.settings?.webSearch;await rpc({op:'setWebSearch',on});if(state.settings)state.settings.webSearch=on;const b=document.querySelector('[data-go=webToggle]');if(b)b.outerHTML=webChipHtml();tell(t(on?'web.onToast':'web.offToast'));break}
+ case 'securityCheck':{await loadSecurityCheck($('security-check'));break}
+ case 'editsReview':{
+  if(runInfo.reviews.get(id)?.running)break
+  runInfo.reviews.set(id,{running:true});decorateRuns()
+  try{runInfo.reviews.set(id,await rpc({op:'editsReview',chat:th?.id,run:id}))}
+  catch(x){runInfo.reviews.set(id,{ok:false,reason:x?.message||''})}
+  decorateRuns()
+  break}
  case 'editsApply':case 'editsUndo':case 'editsDiscard':{
   const d=runInfo.diffs?.get(id);if(action==='editsApply'&&!(d&&d.complete))break
   try{await rpc({op:action,chat:th?.id,run:id,...(action==='editsApply'?{hash:d.hash}:{})});tell(t('edits.done.'+action))}

@@ -12,7 +12,7 @@ const plan=tasks=>'我分两路查。\n```pharness-plan\n'+JSON.stringify({tasks
 async function app(t,script,options={}){
  const root=mkdtempSync(join(realpathSync.native(tmpdir()),'pharness-edits-')),dir=join(root,'docs');mkdirSync(dir)
  const file=(n,v)=>v===undefined?readFileSync(join(dir,n),'utf8'):writeFileSync(join(dir,n),v),bodies=[];let turn=0
- const api=service(undefined,join(root,'t.sqlite'),{botAuto:false,secrets:memoryBox(),members:()=>({}),
+ const api=service(undefined,join(root,'t.sqlite'),{...options,botAuto:false,secrets:memoryBox(),members:()=>({}),
   fetch:async(url,q)=>{if(url.endsWith('/models'))return {ok:true,status:200,json:async()=>({data:[{id:'gpt-test'}]})};bodies.push(JSON.parse(q.body));const step=script[Math.min(turn++,script.length-1)],m=typeof step==='function'?step(bodies.at(-1)):step;return {ok:true,status:200,json:async()=>({choices:[{message:typeof m==='string'?{content:m}:{content:null,tool_calls:m}}],usage:{prompt_tokens:5,completion_tokens:1}})}},...options})
  t.after(async()=>{await api.close();rmSync(root,{recursive:true,force:true})})
  const c=(op,a={})=>api.handle({op,...a}),until=async(fn,l)=>{for(let i=0;i<500;i++){const v=await fn();if(v)return v;await wait(5)}throw Error('timeout '+l)}
@@ -75,4 +75,47 @@ test('a staged change that touches CI, lock files or permission config is flagge
  const ready=events.filter(e=>e.type==='edits_ready').at(-1)
  const data=typeof ready.data==='string'?JSON.parse(ready.data):ready.data
  assert.deepEqual(data.risky,['package.json'],'事件里也带着标记')
+})
+
+test('差异卡可以发起一次独立只读复核：只给意见，不写文件、不采用、不改状态',async t=>{
+ const seen=[]
+ const f=await app(t,[[call('1','edit_file',{path:'a.txt',old:'two',new:'2'})]],{
+  promptComplete:async args=>{seen.push(args);return '{"verdict":"concerns","findings":[{"path":"a.txt","issue":"没有配套测试","severity":"warn"}],"summary":"建议补一条断言"}'},
+ })
+ f.file('a.txt','one\ntwo\n');await f.say()
+ const run=await f.run(),base={chat:f.chat,run:run.id}
+ const out=await f.c('editsReview',base)
+ assert.equal(out.ok,true)
+ assert.equal(out.review.verdict,'concerns')
+ assert.equal(out.review.findings[0].path,'a.txt')
+ assert.equal(seen.length,1,'一次点击只发一次请求')
+ assert.match(seen[0].system,/untrusted data to review/)
+ assert.match(seen[0].messages[0].content,/a\.txt/)
+ // 只读：文件夹没被动过，改动仍然是待采用，差异哈希和复核意见绑定。
+ assert.equal(f.file('a.txt'),'one\ntwo\n')
+ assert.equal((await f.run()).edits.state,'pending')
+ const d=await f.c('editsDiff',base)
+ assert.equal(out.hash,d.hash)
+ // 复核不代替批准：仍然要点一次才写入。
+ await f.c('editsApply',{...base,hash:d.hash})
+ assert.equal(f.file('a.txt'),'one\n2\n')
+})
+
+test('复核失败如实返回，不编造结论',async t=>{
+ const f=await app(t,[[call('1','edit_file',{path:'a.txt',old:'two',new:'2'})]],{promptComplete:async()=>'模型今天不想输出 JSON'})
+ f.file('a.txt','one\ntwo\n');await f.say()
+ const base={chat:f.chat,run:(await f.run()).id}
+ const unparsed=await f.c('editsReview',base)
+ assert.equal(unparsed.ok,false)
+ assert.equal(unparsed.reason,'unparsed')
+ assert.equal(unparsed.review,null)
+ assert.equal(f.file('a.txt'),'one\ntwo\n')
+
+ const g=await app(t,[[call('1','edit_file',{path:'a.txt',old:'two',new:'2'})]],{promptComplete:async()=>{throw Error('额度用完了')}})
+ g.file('a.txt','one\ntwo\n');await g.say()
+ const failed=await g.c('editsReview',{chat:g.chat,run:(await g.run()).id})
+ assert.equal(failed.ok,false)
+ assert.match(failed.reason,/额度用完了/)
+ assert.equal(failed.review,null)
+ assert.equal((await g.run()).edits.state,'pending')
 })
