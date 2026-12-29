@@ -401,13 +401,17 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
  const flights=new Set()
  const revokeWeb=()=>{for(const stop of flights)stop();return flights.size}
  const available=()=>webAllowed()?specs:specs.filter(s=>!WEB.has(s.name))
+ // 已知但本次没提供的工具：说清楚缺的是哪项能力，别让模型用写文件去顶替。
+ // 纯说明，不执行任何工具；执行循环拒绝一个没提供的调用时也用它给出可恢复的反馈。
+ const missingText=name=>TOOL_NAMES.has(name)
+  ?name+' is not available in this run. '+(name==='run_command'?'Command execution is off for this conversation. ':'')+'Do not write a file with this name to stand in for it; tell the user what has to be enabled.'
+  :''
  async function run(name,args,{signal,trace={}}={}){
   if(signal?.aborted)throw abort()
   const spec=registry.get(name)
   if(!spec){
-   // 已知但本次没提供的工具：说清楚缺的是哪项能力，别让模型用写文件去顶替。
-   if(TOOL_NAMES.has(name))return output(false,'unknown_tool',name+' is not available in this run. '+(name==='run_command'?'Command execution is off for this conversation. ':'')+'Do not write a file with this name to stand in for it; tell the user what has to be enabled.')
-   return output(false,'unknown_tool')
+   const text=missingText(name)
+   return text?output(false,'unknown_tool',text):output(false,'unknown_tool')
   }
   if(!checkArgs(spec.parameters,args).ok||Object.hasOwn(args,'query')&&!args.query.trim())return output(false,'bad_args',HELP.bad_args)
  // 每一步前后都重新核对授权：运行中撤销后，不再读取，也不交出刚读到的内容。
@@ -483,5 +487,5 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
    controller.signal.removeEventListener('abort',onAbort)
   }
  }
- return {specs,run,available,revokeWeb,evidenceVersion:()=>{try{return String(evidenceVersion?.()??'')}catch{return ''}}}
+ return {specs,run,available,revokeWeb,explainUnavailable:missingText,evidenceVersion:()=>{try{return String(evidenceVersion?.()??'')}catch{return ''}}}
 }

@@ -217,3 +217,34 @@ test('the diagnostic callback sees full tool arguments and failure text, while t
  assert.equal((await boom.go({onTool:()=>{throw Error('observer failed')}})).text,'still done')
  assert.equal((await rig([says('plain')]).go()).text,'plain')
 })
+
+test('asking for run_command without being offered it says the command tool is off, runs nothing and stages nothing',async t=>{
+ const f=await app(t,(body,n)=>n===1
+  ?{message:{content:null,tool_calls:[call('c1','run_command',{command:['node','--version']})]}}
+  :{message:{content:'命令执行是关闭的，我不能运行它。'}}),
+  chat=await f.c('newStandalone')
+ await f.c('setWorkdir',{project:null,chat,path:f.dir,allow:true})
+ await f.c('ask',{project:null,chat,agent:'api-auto',text:'跑一下 node --version'})
+ const s=await f.done(chat)
+ // 这一次确实没有提供命令工具。
+ assert.equal(f.bodies[0].tools.some(x=>x.function.name==='run_command'),false,'the run must not offer run_command')
+ // 模型收到的工具反馈要说清缺的是哪项能力，而不是一个光秃秃的 unknown_tool。
+ const reply=f.bodies[1].messages.at(-1)
+ assert.equal(reply.role,'tool')
+ assert.match(reply.content,/unknown_tool/)
+ assert.match(reply.content,/run_command is not available in this run/)
+ assert.match(reply.content,/Command execution is off for this conversation/)
+ assert.match(reply.content,/Do not write a file with this name to stand in for it/)
+ // 没有执行任何命令，也没有产生暂存改动。
+ const {runs}=await f.c('chatRuns',{chat});const runId=runs[0].id
+ const {events}=await f.c('chatRuns',{chat,run:runId})
+ const types=events.map(e=>e.type)
+ assert.equal(types.includes('command_started'),false,'no command may start')
+ assert.equal(types.includes('command_request'),false,'no command may be requested')
+ assert.equal(types.includes('tool_rejected'),true)
+ assert.match(JSON.stringify(events),/unknown_tool/)
+ assert.equal(runs[0].status,'completed')
+ const diff=await f.c('editsDiff',{chat,run:runId}).catch(()=>null)
+ assert.equal(diff?.files?.length??0,0,'nothing may be staged')
+ assert.match(s.messages.at(-1).body,/命令执行是关闭的/)
+})

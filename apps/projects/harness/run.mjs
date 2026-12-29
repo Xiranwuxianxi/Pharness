@@ -108,7 +108,9 @@ export async function runLoop({turn,tools,messages,plain,signal,emit=()=>{},limi
      if(code)emit('tool_rejected',{id:call.id,name:call.name,code,nameLength:call.nameLength})
      else emit('tool_started',{id:call.id,name:call.name,args:call.args})
      if(onTool)try{onTool({phase:'call',id:call.id,name:call.name,args:call.args})}catch{}
-     try{result=code?{ok:false,code,text:code==='bad_json'||code==='args_too_long'?'The arguments were cut off or invalid. Send less at once; write long files in parts with append.':''}:await within(s=>tools.run(call.name,call.args,{signal:s,trace}),{signal,until:workEnd,now})}
+     // 被拒绝的调用也要给出可恢复的反馈：缺的是哪项能力，而不是一个光秃秃的 unknown_tool。
+     const rejected=code==='bad_json'||code==='args_too_long'?'The arguments were cut off or invalid. Send less at once; write long files in parts with append.':code==='unknown_tool'?(tools.explainUnavailable?.(call.name)??''):''
+     try{result=code?{ok:false,code,text:rejected}:await within(s=>tools.run(call.name,call.args,{signal:s,trace}),{signal,until:workEnd,now})}
      catch(e){
       if(e?.deadline){result={ok:false,code:'timeout',text:''};closing='time'}
       else{
