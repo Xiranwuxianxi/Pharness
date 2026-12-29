@@ -28,6 +28,12 @@
 
 ## 记录方式
 
+- [v0.50：吸收 ECC 的四项原生优化](v0.50-ecc-distilled.md)：不搬大杂烩与 shell hook，围绕今日真坑原生落地 #1 Pre-Flight 契约闸、#2 diff 卡一键独立只读复核、#3 按项目动态微规则卡（≤3 条）、#4 轻量本地安全体检。
+
+- [v0.49：桌面操控 2.0（轻量化模块 + 显式接管 + AgentVoice 连接器）](v0.49-desktop-v2.md)：主包纯 JS 融入帧缓存、SoM 编号、语义填表、反射快指令，升级 `win.ps1` 常驻 Worker 与系统自带 WinRT OCR（兼顾画布敏感涂黑）；物理接管 `drive` 独立显式授权；重能力（Office COM/深度网页/Aevra 语音）走可选 `agentvoice` MCP 连接器。
+
+- [v0.48：远程连接器传输层设计](v0.48-remote-connectors.md)：区分“官方有接口但缺远程传输层”与“无官方接口”，规划 Streamable HTTP/SSE + OAuth/Token 认证与安全守卫，记录 `npx -y` 与文案不一致的已知缺口。
+
 - [v0.47：常驻伙伴 Aevra 顶置微状态卡与对话概览条](v0.47-aevra-ui.md)：默认名定为 `Aevra`（可改名、持久化、进备份），侧栏顶部独立微状态卡（冷靛青微底色 + 流动亮点环绕动效 + `prefers-reduced-motion`）与对话顶部只读概览条，修复 `botUi.openChat` 漏导出。
 
 - [v0.46：闭环优先，各能力继续分批推进](v0.46-priority-clarification.md)：按用户纠正撤销“全面暂停其他能力”的解释；真实项目闭环保持主线，连接器、面板、长期任务、伙伴与 Skills/MCP 按依赖持续交付，等待期间可做独立任务。v0.45 的 M0–M3 仅是闭环验收门槛，不是其他工作的停工条件。
