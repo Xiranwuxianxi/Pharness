@@ -517,7 +517,7 @@ GitHub Actions runs [.github/workflows/desktop-smoke.yml](.github/workflows/desk
 
 ## How It Compares
 
-See the [product characteristics comparison](docs/harness-comparison.md) (in Chinese). The broader historical overview is kept in [docs/compare.md](docs/compare.md).
+See the [product characteristics comparison](docs/harness-comparison.en.md) ([简体中文](docs/harness-comparison.md)). The broader historical overview is kept in [docs/compare.md](docs/compare.md).
 
 The comparison also discusses planned work. The [feature overview](#features-overview) describes what is available today.
 

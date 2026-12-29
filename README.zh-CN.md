@@ -517,7 +517,7 @@ GitHub Actions 的 [.github/workflows/desktop-smoke.yml](.github/workflows/deskt
 
 ## 与市面产品对比
 
-各产品的中性特点对照见[产品特点对照文档](docs/harness-comparison.md)；更广泛的历史分类资料保留在 [docs/compare.md](docs/compare.md)。
+各产品的中性特点对照见[产品特点对照文档](docs/harness-comparison.md)（[English](docs/harness-comparison.en.md)）；更广泛的历史分类资料保留在 [docs/compare.md](docs/compare.md)。
 
 对比文档也讨论了后续规划，当前已实现的能力见[功能一览](#功能一览)。
 
