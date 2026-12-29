@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
-import { mkdirSync,realpathSync,statSync,writeFileSync,readFileSync,rmSync,chmodSync } from 'node:fs'
-import { join,isAbsolute,basename,dirname } from 'node:path'
+import { mkdirSync,realpathSync,statSync,writeFileSync,readFileSync,rmSync,chmodSync,existsSync } from 'node:fs'
+import { join,isAbsolute,basename,dirname,resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { spawn,execFileSync } from 'node:child_process'
 import { randomUUID,createHash } from 'node:crypto'
@@ -284,6 +284,8 @@ export function openStore(file,initial,options={}){
    db.exec('ALTER TABLE prefs ADD COLUMN context_max_messages INTEGER')
   if(!db.prepare('PRAGMA table_info(prefs)').all().some(x=>x.name==='close_action'))
    db.exec("ALTER TABLE prefs ADD COLUMN close_action TEXT CHECK(close_action IS NULL OR close_action IN ('minimize','quit'))")
+   if(!db.prepare('PRAGMA table_info(prefs)').all().some(x=>x.name==='project_root'))
+    db.exec('ALTER TABLE prefs ADD COLUMN project_root TEXT')
   if(!db.prepare('PRAGMA table_info(bot_config)').all().some(x=>x.name==='avatar'))
    db.exec('ALTER TABLE bot_config ADD COLUMN avatar TEXT')
   // v0.17 Bot 2.0：角色、长期笔记（含可撤销账本）、变化门控与路径盯梢、值班回执、熔断、提议闸门、运行来源/标题/交办正文/证据/已阅，均为可空列。
@@ -464,6 +466,28 @@ export function openStore(file,initial,options={}){
    run('INSERT OR IGNORE INTO projects(path,name) VALUES(?,?)',real,basename(real)||real)
    const id=one('SELECT id FROM projects WHERE path=?',real).id
    select(id);return id
+ }
+ // 新建项目的默认目录：主目录下的 PharnessProjects，可在设置里改。只读查询不创建任何目录。
+ const DEFAULT_PROJECT_ROOT='PharnessProjects'
+ const PROJECT_NAME_RE=/^[^\\/:*?"<>|\u0000-\u001f]{1,64}$/
+ const RESERVED_PROJECT_NAMES=/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i
+ const SYSTEM_ROOT_LEAVES=['windows','program files','program files (x86)','system volume information','$recycle.bin']
+ function savedProjectRoot(){
+   const v=one('SELECT project_root FROM prefs WHERE id=1')?.project_root
+   return v&&String(v).trim()?String(v):null
+ }
+ function projectRoot(){return savedProjectRoot()??join(homedir(),DEFAULT_PROJECT_ROOT)}
+ function safeProjectRoot(path){
+   const abs=resolve(path)
+   if(dirname(abs)===abs)throw Error('不能把磁盘根目录设为默认项目目录')
+   if(SYSTEM_ROOT_LEAVES.includes(basename(abs).toLowerCase()))throw Error('这个目录不能用作默认项目目录')
+   return abs
+ }
+ function projectFolderName(name){
+   const s=required(name,64)
+   if(!PROJECT_NAME_RE.test(s)||s==='.'||s==='..'||/[. ]$/.test(s)||RESERVED_PROJECT_NAMES.test(s))
+     throw Error('项目名称不能包含 \\ / : * ? " < > | ，不能以点或空格结尾，也不能用系统保留名')
+   return s
  }
  // 记住当前视图与当前对话，重启后恢复。
  function show(p,c){
@@ -1464,6 +1488,33 @@ export function openStore(file,initial,options={}){
    const p=a.project,c=a.chat,now=Date.now()
    if(Object.hasOwn(desktopOps,a.op))return desktopOps[a.op](a)
    if(a.op==='add')return add(required(a.path,4096))
+   if(a.op==='projectRoot'){
+      const root=projectRoot()
+      return {root,custom:savedProjectRoot()!=null,default:join(homedir(),DEFAULT_PROJECT_ROOT),exists:existsSync(root)}
+    }
+   if(a.op==='setProjectRoot'){
+      const raw=a.path==null?'':String(a.path).trim()
+      let value=null
+      if(raw){
+        // 用户明确指定的目录：不存在就建出来，再按真实路径保存。
+        if(!existsSync(raw))mkdirSync(raw,{recursive:true})
+        value=safeProjectRoot(canonical(raw))
+      }
+      prefsSet({project_root:value})
+      return {root:projectRoot(),custom:value!=null}
+    }
+   if(a.op==='projectCreate'){
+      const name=projectFolderName(a.name)
+      const root=safeProjectRoot(projectRoot())
+      mkdirSync(root,{recursive:true})
+      const target=join(root,name)
+      // 已有同名文件夹就停下：不覆盖、不接管、不往里写任何东西。
+      if(existsSync(target))throw Error('这个文件夹已经存在，没有覆盖或接管它：'+target)
+      // 只建一个空目录：不放模板、不装依赖、不复制任何已有项目。
+      mkdirSync(target)
+      const id=add(target)
+      return {id,path:canonical(target),name,root}
+    }
    // 供自动更新判断是否仍有运行中的助手任务。
    if(a.op==='pendingCount')return Number(all('SELECT count(*) AS n FROM pending_jobs')[0].n)
    if(a.op==='setPermission'){
