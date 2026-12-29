@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
 import {dirname,join} from 'node:path'
-import {botActions,companionButtonHtml,companionOverviewHtml,companionReportsHtml,companionNameOf,isCompanionThread} from './public/app.js'
+import {botActions,companionButtonHtml,companionOverviewHtml,companionReportsHtml,companionNameOf,isCompanionThread,navigationHtml} from './public/app.js'
 import {DICT,setLangValue} from './public/i18n.js'
 
 const here=dirname(fileURLToPath(import.meta.url))
@@ -104,4 +104,16 @@ test('the sidebar entry really opens the conversation: openChat is exported and 
  assert.equal(typeof ui.openChat,'function','botUi.openChat must be exported')
  await ui.openChat(7)
  assert.deepEqual(opened,[7],'the injected opener runs with the conversation id')
+})
+
+test('Aevra is its own category: Conversations never lights up and Aevra stays out of the chat list',()=>{
+ const nav=navigationHtml('companion')
+ assert.ok(!nav.includes('class="nav on"'),'neither Conversations nor Projects is highlighted for Aevra')
+ assert.ok(!nav.includes('aria-current="page"'),'no nav tab claims current page for Aevra')
+ const code=strip(source)
+ assert.match(code,/navigationHtml\(cmpActive\?'companion':sec\)/,'sidebar clears nav highlight when viewing Aevra')
+ assert.match(code,/raw\.filter\(c=>String\(c\.id\)!==String\(cmpId\)\)/,'Aevra chat is excluded from ordinary history list')
+ assert.match(code,/section=isCmp\?'companion':'conversations'/,'opening Aevra selects the companion section instead of conversations')
+ assert.match(code,/if\(section==='conversations'&&solo\(\)&&!isCompanionThread\(state,companionUi\.info\)\)break/,'clicking Conversations exits Aevra')
+ assert.match(code,/companionUi\.info=\{\.\.\.companionUi\.info,chat\}\s*\n\s*await botUi\.openChat\(chat\)/,'chat id is stored before first render to prevent flashing Conversations')
 })

@@ -4085,7 +4085,8 @@ const botUi=botActions({
   if($('settings').open)closeSettings()
   await draftSave
   activeKb=null
-  section='conversations';view='standalone';mode='chat';q='';composing=false
+  const isCmp=companionUi.info?.chat!=null&&String(id)===String(companionUi.info.chat)
+  section=isCmp?'companion':'conversations';view='standalone';mode='chat';q='';composing=false
   await refresh(null,false,id)
   if(state.thread?.kind==='bot')await botUi.reload()
  },
@@ -4495,13 +4496,16 @@ export function companionOverviewHtml(info=companionUi.info){
 }
 function paintCompanion(){
  if(typeof document==='undefined')return
+ const cmp=isCompanionThread(state,companionUi.info)
  const slot=$('companion-slot')
  if(slot)slot.innerHTML=companionButtonHtml(companionUi.info,state)
  const ov=$('aevra-overview-slot')
  if(ov)ov.innerHTML=companionOverviewHtml(companionUi.info)
- if(isCompanionThread(state,companionUi.info)){
+ if(cmp){
+  section='companion'
   const h=document.querySelector('.companion-thread header strong')
   if(h)h.textContent=companionNameOf(companionUi.info)
+  document.querySelectorAll('aside nav button').forEach(b=>{b.classList.remove('on');b.removeAttribute('aria-current')})
  }
 }
 async function loadCompanion(){
@@ -4599,7 +4603,8 @@ export function historyToolsHtml(){
 // 「对话」板块直接列独立对话历史（仅未归档）；项目板块列项目，非看板时附项目内对话历史。
 export function sidebarHtml(st=state,sec=section,md=mode,bots=botUi.bots){
  const p=st.current
- const nav='<div class="brand"><i>P</i> Pharness</div>'+navigationHtml(sec)
+ const cmpActive=isCompanionThread(st,companionUi.info)
+ const nav='<div class="brand"><i>P</i> Pharness</div>'+navigationHtml(cmpActive?'companion':sec)
  if(sec==='knowledge')return nav
  const project=sec==='projects'
  const projects='<div class="section">'+escape(t('nav.projects'))+plus('add',t('nav.addFolder'))+plus('newProject',t('project.newTitle'))+(state.current?plus('projectUsage',t('usage.title')):'')+'</div><div class="projects">'+
@@ -4610,9 +4615,12 @@ export function sidebarHtml(st=state,sec=section,md=mode,bots=botUi.bots){
  const botNav='<div class="bot-nav" data-bot-nav>'+botEntryHtml(bots)+botSidebarHtml(bots,st.thread?.kind==='bot'?st.thread.id:null)+'</div>'
  if(!project){
   // 侧栏对话板块只放独立对话；项目内对话仍在项目板块里。当前若停在项目视图，列表来自 standaloneChats。
+  // Aevra 是独立常驻智能体，不混入普通对话历史列表。
   const solo=st.view==='standalone'
-  const chats=solo?st.chats||[]:st.standaloneChats||[]
-  const list=historyHtml({chats,thread:solo?st.thread:null})
+  const raw=solo?st.chats||[]:st.standaloneChats||[]
+  const cmpId=companionUi.info?.chat
+  const chats=cmpId!=null?raw.filter(c=>String(c.id)!==String(cmpId)):raw
+  const list=historyHtml({chats,thread:solo&&!cmpActive?st.thread:null})
   return nav+'<div class="context">'+cmpSlot+botNav+historyToolsHtml()+toggle+'<div class="lists">'+list+'</div></div>'
  }
  return nav+'<div class="context">'+cmpSlot+botNav+toggle+'<div class="lists">'+projects+(md==='board'?'':historyHtml(st))+'</div></div>'
@@ -5061,6 +5069,12 @@ export function shellSettingsHtml(tools={}){
   '<small class="desktop-note">'+escape(t('shell.note2'))+'</small>'
 }
 // 安全体检卡：只读展示后端扫描出的发现；文字一律当文本渲染，不代为处理。
+// 发现项优先用按类型的本地文案；类型未知时如实显示后端给的原文。
+function securityFindingText(f){
+ const key='security.kind.'+f?.kind
+ const text=t(key)
+ return text===key?String(f?.message||''):text
+}
 export function securityCheckHtml(check){
  if(!check)return '<p>'+escape(t('security.loading'))+'</p>'
  if(check.error)return '<p class="danger" role="alert">'+escape(t('security.failed',{reason:check.error}))+'</p>'
@@ -5069,12 +5083,6 @@ export function securityCheckHtml(check){
  const head=check.ok?(check.warnings?t('security.warn',{warnings:check.warnings,remote:check.remoteMissingTransport}):t('security.ok',{remote:check.remoteMissingTransport})):t('security.bad')
  return '<p role="status">'+escape(head)+'</p>'+
   (shown.length?'<ul class="security-findings">'+shown.map(f=>'<li><code>'+escape(f.subject||'')+'</code> '+escape(securityFindingText(f))+'</li>').join('')+'</ul>':'')+
-// 发现项优先用按类型的本地文案；类型未知时如实显示后端给的原文。
-function securityFindingText(f){
- const key='security.kind.'+f?.kind
- const text=t(key)
- return text===key?String(f?.message||''):text
-}
   (all.length>shown.length?'<small class="desktop-note">'+escape(t('security.more',{count:all.length-shown.length}))+'</small>':'')+
   '<div class="group">'+btn('securityCheck',t('security.rerun'))+'</div>'
 }
@@ -5387,8 +5395,8 @@ async function perform(action,id){
    document.querySelector('.toggle-list').setAttribute('aria-expanded',String(expanded))
    break}
  case 'conversations':
-   // 「对话」板块只承载独立对话。
-   if(section==='conversations'&&solo())break
+   // 「对话」板块只承载普通独立对话；在 Aevra 里点「对话」要真正切回普通对话。
+   if(section==='conversations'&&solo()&&!isCompanionThread(state,companionUi.info))break
    await switchScope('standalone',undefined,'conversations');break
  case 'projects':await switchScope('project',state.current?.id,'projects');break
  case 'connectors':await openConnectors();break
@@ -5397,6 +5405,7 @@ async function perform(action,id){
    // 入口是持久的：打开已有的专用对话，没有才新建；只有真有未读报告时才弹报告。
    try{
     const {chat}=await rpc({op:'companionOpen'})
+    companionUi.info={...companionUi.info,chat}
     await botUi.openChat(chat)
     await loadCompanion()
     if(companionUi.info.unseen)await openCompanionReports()
