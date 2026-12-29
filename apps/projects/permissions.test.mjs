@@ -153,3 +153,14 @@ test('没有选定文件夹时不能保存永久授权',async t=>{
  const cleared=await f.c('permissionClear',{project:null,chat:f.chat,cap:'command'})
  assert.deepEqual(cleared.allow.command,[])
 })
+
+test('the command execution mode is a real three-state setting that persists and refuses invalid values',async t=>{
+ const f=await app(t,[['好']])
+ for(const mode of ['off','ask','auto']){
+  const r=await f.c('setTools',{shell:mode})
+  assert.equal(r.settings.tools.shell,mode)
+  assert.equal((await f.c('state',{scope:'standalone',chat:f.chat})).settings.tools.shell,mode,'state 读回同一个值')
+ }
+ await assert.rejects(()=>f.c('setTools',{shell:'always'}),/工具设置无效/)
+ assert.equal((await f.c('state',{scope:'standalone',chat:f.chat})).settings.tools.shell,'auto','被拒绝的值不写库')
+})

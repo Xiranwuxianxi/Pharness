@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
 import {dirname, join} from 'node:path'
-import {commandAskHtml,projectPermissionsHtml,runCardHtml} from './public/app.js'
+import {commandAskHtml,projectPermissionsHtml,runCardHtml,shellSettingsHtml} from './public/app.js'
 import {setLangValue} from './public/i18n.js'
 
 const here=dirname(fileURLToPath(import.meta.url))
@@ -66,4 +66,23 @@ test('the approvals are wired to the real service operations',()=>{
  assert.ok(app.includes("await rpc({op:action,chat:th?.id,cap,...(action==='permissionRevoke'?{key}:{})})"))
  assert.ok(app.includes("'permissionRevoke','permissionClear'"),'grant ids stay raw strings')
  assert.ok(app.includes("runInfo.ask.set(r.active,r.commandAsk)"),'the pending command reaches the card')
+})
+
+test('the command execution switch offers the three real modes and falls back to off',ctx=>{
+ ctx.after(()=>setLangValue('en'))
+ setLangValue('en')
+ const off=shellSettingsHtml()
+ assert.match(off,/id="shell-mode"/)
+ for(const v of ['off','ask','auto'])assert.match(off,new RegExp('<option value="'+v+'"'))
+ assert.match(off,/<option value="off" selected>/,'没有设置时显示默认的关闭')
+ assert.match(shellSettingsHtml({shell:'ask'}),/<option value="ask" selected>/)
+ assert.match(shellSettingsHtml({shell:'auto'}),/<option value="auto" selected>/)
+ assert.match(shellSettingsHtml({shell:'nonsense'}),/<option value="off" selected>/,'未知值回到默认')
+})
+
+test('the switch is wired to the real backend call and rolls back when it fails',()=>{
+ const code=strip(readFileSync(join(here,'public/app.js'),'utf8'))
+ assert.match(code,/id="shell-settings"/,'设置面板里有这一段')
+ assert.match(code,/el\.id==='shell-mode'[\s\S]{0,400}op:'setTools'/,'改动走真实的 setTools')
+ assert.match(code,/el\.id==='shell-mode'[\s\S]{0,600}el\.value=prev/,'失败时把下拉框恢复成原值')
 })

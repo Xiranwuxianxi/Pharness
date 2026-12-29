@@ -5006,13 +5006,23 @@ function settingsBody(tab,isDesktop,st){
   const permIndex=LEVEL_KEYS.indexOf(state.settings?.permission||'ask')
   return '<form id="permission-form">'+choice(t('settings.globalPerm'),'permission',LEVEL_KEYS.map(levelLabel),permIndex)+
    '<details class="bot-fold"><summary>'+escape(t('settings.whatItMeans'))+'</summary><small>'+escape(t('settings.globalPermNote'))+'<br>'+escape(t('settings.globalPermDetail'))+'<br>'+escape(t('perm.boundary'))+'</small></details>'+
-   submitRow(t('common.save'))+'</form><h3>'+escape(t('projPerm.title'))+'</h3><div id="project-permissions">'+escape(t('common.loading'))+'</div><h3>'+escape(t('desktop.panelTitle'))+'</h3><div id="desktop-settings">'+escape(t('common.loading'))+'</div>'
+   submitRow(t('common.save'))+'</form><h3>'+escape(t('shell.heading'))+'</h3><div id="shell-settings">'+shellSettingsHtml(st?.settings?.tools)+'</div>'+
+   '<h3>'+escape(t('projPerm.title'))+'</h3><div id="project-permissions">'+escape(t('common.loading'))+'</div><h3>'+escape(t('desktop.panelTitle'))+'</h3><div id="desktop-settings">'+escape(t('common.loading'))+'</div>'
  }
  const langOpts=LANGS.map(l=>'<option value="'+l.id+'"'+(getLang()===l.id?' selected':'')+'>'+escape(l.label)+'</option>').join('')
  return '<label>'+escape(t('settings.language'))+'<select id="lang-select">'+langOpts+'</select></label>'+
   '<section id="project-root"><h3>'+escape(t('project.rootTitle'))+'</h3><p data-role="root">'+escape(t('common.loading'))+'</p>'+
   '<small>'+escape(t('project.rootHint'))+'</small><div class="group">'+btn('rootChange',t('project.rootChange'),'folder')+btn('rootReset',t('project.rootReset'))+'</div></section>'+
   '<div id="update-section"></div>'+archivedSectionHtml()+backupSectionHtml()+'<details class="bot-fold"><summary>'+escape(t('bot.advanced'))+'</summary>'+contextLimitsHtml(st?.settings?.context)+'</details>'
+}
+// 命令执行三态：与后端 prefs.shell_mode（off/ask/auto）一致；只读当前值，改动走 setTools。
+export function shellSettingsHtml(tools={}){
+ const cur=['off','ask','auto'].includes(tools?.shell)?tools.shell:'off'
+ const opts=[['off',t('shell.opt.off')],['ask',t('shell.opt.ask')],['auto',t('shell.opt.auto')]]
+  .map(([v,l])=>'<option value="'+v+'"'+(cur===v?' selected':'')+'>'+escape(l)+'</option>').join('')
+ return '<label>'+escape(t('shell.label'))+'<select id="shell-mode">'+opts+'</select></label>'+
+  '<small class="desktop-note">'+escape(t('shell.note'))+'</small>'+
+  '<small class="desktop-note">'+escape(t('shell.note2'))+'</small>'
 }
 // 上下文预算设置：与后端 setContextLimits 校验范围一致，先在前端拦下明显错误。
 // 默认项目目录：只显示状态，改动由后端校验。
@@ -6054,6 +6064,15 @@ document.addEventListener('change',e=>{
   }).catch(err=>{
    el.checked=prev;el.disabled=false;fail(err)
   })
+ }
+ else if(el.id==='shell-mode'){
+  // 命令执行开关：只有后端确认后才算生效；失败时把下拉框恢复成原值，不留假状态。
+  const prev=state.settings?.tools?.shell??'off'
+  el.disabled=true
+  rpc({op:'setTools',shell:el.value}).then(r=>{
+   if(state.settings)state.settings.tools=r?.settings?.tools??{...(state.settings.tools||{}),shell:el.value}
+   el.disabled=false
+  }).catch(err=>{el.value=prev;el.disabled=false;fail(err)})
  }
  else if(el.id==='desktop-mode')setDesktopPref({mode:el.value}).then(ok=>{if(!ok&&desktopState)el.value=desktopState.mode})
  else if(el.id==='desktop-risk')setDesktopPref({risk:el.value}).then(ok=>{if(!ok&&desktopState)el.value=desktopState.risk})
