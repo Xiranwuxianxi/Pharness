@@ -4910,14 +4910,29 @@ async function loadModels(slot){
     '<div class="model-test">'+btn('modelTest',t('models.testBtn'))+'<small id="model-test-result" role="status"></small></div>'+
     '<div id="model-pick"></div>'+
     submitRow(t('models.importBtn'),info.connections.length?btn('disconnect',t('models.deleteAllBtn'),'','danger'):'')+'</form>'
-   settingsForm(slot.querySelector('form'),async v=>{
-     const r=await rpc({op:'modelConnect',...v})
+       settingsForm(slot.querySelector('form'),async v=>{
+     const plan=modelImportPayload(v,document)
+     if(plan.blocked){tell(t('models.pickNoneChosen'));return}
+     const r=await rpc({op:'modelConnect',...plan.payload})
      if(r.count){selected='api-auto';try{localStorage.setItem('assistant',selected)}catch{}}
      const enabledSuffix=r.count?(solo()?t('models.enabledInChat'):t('models.enabledInProject')):''
      tell(t('models.savedToast',{total:r.total,added:r.added,removed:r.removed,count:r.count,enabledSuffix}))
      await refresh();loadAssistants()
    })
  }catch(e){slot.textContent=localize(e.message)}
+}
+// 导入模型时尊重当前勾选：有清单就只导入勾选的，一个没勾就不导入，绝不退化成全部导入。
+export function pickedModels(root){
+  const boxes=[...(root?.querySelectorAll?.('#model-pick input[name=pick]')??[])]
+  return {listed:boxes.length>0,picked:boxes.filter(x=>x.checked).map(x=>x.value)}
+}
+export function setAllPicked(root,on){
+  for(const x of root?.querySelectorAll?.('#model-pick input[name=pick]')??[])x.checked=!!on
+}
+export function modelImportPayload(values,root){
+  const {listed,picked}=pickedModels(root)
+  if(listed&&!picked.length)return {blocked:true}
+  return {blocked:false,payload:listed?{...values,models:picked}:{...values}}
 }
 function rerenderCurrentView(){
  if($('draft')&&state.thread&&!state.thread.archived)state.thread.draft=$('draft').value
@@ -5299,17 +5314,15 @@ async function perform(action,id){
      if(b){b.disabled=false;b.textContent=t('models.testBtn')}
    }
    break}
- case 'modelPickAll':case 'modelPickNone':{
-   const on=go==='modelPickAll'
-   document.querySelectorAll('#model-pick input[name=pick]').forEach(x=>{x.checked=on})
-   break}
+ case 'modelPickAll':setAllPicked(document,true);break
+ case 'modelPickNone':setAllPicked(document,false);break
  case 'modelImportPicked':{
    const form=document.querySelector('[data-go=modelImportPicked]')?.closest('form')
    if(!form)break
    const val=k=>form.elements[k]?.value??''
-   const picked=[...document.querySelectorAll('#model-pick input[name=pick]:checked')].map(x=>x.value)
-   if(!picked.length){tell(t('models.pickNoneChosen'));break}
-   const r=await rpc({op:'modelConnect',endpoint:val('endpoint'),key:val('key'),label:val('label'),models:picked})
+   const plan=modelImportPayload({endpoint:val('endpoint'),key:val('key'),label:val('label')},document)
+   if(plan.blocked){tell(t('models.pickNoneChosen'));break}
+   const r=await rpc({op:'modelConnect',...plan.payload})
    if(r.count){selected='api-auto';try{localStorage.setItem('assistant',selected)}catch{}}
    await showModels(r);loadAssistants()
    tell(t('models.savedToast',{total:r.total,added:r.added,removed:r.removed,count:r.count,enabledSuffix:''}))
