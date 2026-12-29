@@ -3927,6 +3927,8 @@ function reportToggle(bid,opened=true){
    seats:seatsView(),dispatch:dispatchList(bid),dispatchErrors,dispatchPending:dispatchPendingOf(bid)}),
   create:()=>editor(null),edit:id=>{const b=find(id);return b?editor(b):Promise.resolve(null)},
   pause,runNow,remove,open,runs,addSchedule,toggleSchedule,removeSchedule,ensureHistory,loadHistory,
+  // 打开指定对话并切到它：侧栏「长期伙伴」入口依赖它，必须真的导出（botUi.openChat）。
+  openChat,
   checkNow,proposalStart,proposalDismiss,restoreMemory,
   itemRun,itemAnswer,itemAccept,itemClose,itemReopen,itemPause,itemPauseAll,watchScan,watchCreate,watchDismiss,lessonAccept,lessonDismiss,
   quotaRetry,dispatchApprove,dispatchDeny,dispatchRun,dispatchResume,crewDetails,

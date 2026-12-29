@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
 import {dirname,join} from 'node:path'
-import {companionButtonHtml,companionReportsHtml} from './public/app.js'
+import {botActions,companionButtonHtml,companionReportsHtml} from './public/app.js'
 import {DICT,setLangValue} from './public/i18n.js'
 
 const here=dirname(fileURLToPath(import.meta.url))
@@ -50,4 +50,14 @@ test('every companion label exists in both languages',()=>{
   assert.ok(DICT.en[key]?.trim(),'en '+key)
   assert.ok(DICT.zh[key]?.trim(),'zh '+key)
  }
+})
+
+test('the sidebar entry really opens the conversation: openChat is exported and actually runs',async()=>{
+ // 回归：botActions 的返回对象曾经漏掉 openChat，侧栏「长期伙伴」一点就抛 botUi.openChat is not a function。
+ const opened=[]
+ const ui=botActions({openChat:async id=>{opened.push(id)},rpc:async()=>({}),tell:()=>{},render:()=>{},refresh:async()=>{},
+  timer:{set:()=>0,clear:()=>{}},now:()=>0})
+ assert.equal(typeof ui.openChat,'function','botUi.openChat must be exported')
+ await ui.openChat(7)
+ assert.deepEqual(opened,[7],'the injected opener runs with the conversation id')
 })
