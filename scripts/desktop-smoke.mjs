@@ -478,7 +478,8 @@ async function smoke(platform){
       await locate()
       const activeAfter=list.result.windows.find(w=>w.active)
       // 前台窗口可以仍是模拟用户窗口，也可以是本机用户自己正在使用的其它窗口（无真实输入时也不能是目标窗口）。
-      const fgSafe=activeAfter?.title===FOREGROUND||(!!activeAfter?.title&&seen.fg!==TITLE&&seen.stolenNoInput===0)
+      // 托管 Windows Runner 在监视进程退出瞬间可能返回空的 active 窗口，此时仍要求监视进程最后采样确认不是目标窗口且零抢占。
+      const fgSafe=activeAfter?.title===FOREGROUND||(!!activeAfter?.title&&seen.fg!==TITLE&&seen.stolenNoInput===0)||(!activeAfter&&seen.samples>0&&!!seen.fg&&seen.fg!==TITLE&&seen.stolenNoInput===0)
       check('前台窗口没有被目标窗口抢占',fgSafe,'前台 '+activeAfter?.title+'，监视进程末次采样 '+seen.fg+'，期间真实输入 '+seen.inputs+' 次')
     }else{
       throw Error('当前平台没有桌面冒烟实现')

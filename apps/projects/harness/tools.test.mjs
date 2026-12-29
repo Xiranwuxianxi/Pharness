@@ -1,14 +1,17 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {mkdtemp,mkdir,writeFile,rm,symlink,link,rename} from 'node:fs/promises'
+import {realpathSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {dirname,join,relative,isAbsolute} from 'node:path'
 import {createReadTools,TOOL_NAMES} from './tools.mjs'
 
+// Canonical temp base: macOS /var -> /private/var, Windows 8.3 names (RUNNER~1) fail the root realpath check.
+const TMP=realpathSync.native(tmpdir())
 async function fixture(t){
- const area=await mkdtemp(join(tmpdir(),'pharness-read-tools-')),root=join(area,'root'),outside=join(area,'outside')
+ const area=await mkdtemp(join(TMP,'pharness-read-tools-')),root=join(area,'root'),outside=join(area,'outside')
  t.after(async()=>{
-  assert.equal(dirname(area),tmpdir());assert.ok(area.startsWith(join(tmpdir(),'pharness-read-tools-')))
+  assert.equal(dirname(area),TMP);assert.ok(area.startsWith(join(TMP,'pharness-read-tools-')))
   await rm(area,{recursive:true,force:true})
  })
  await mkdir(root);await mkdir(outside)

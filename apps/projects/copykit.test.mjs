@@ -2,12 +2,14 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {mkdtemp, mkdir, writeFile, readFile, rm, symlink, link, lstat} from 'node:fs/promises';
+import {realpathSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve, relative, isAbsolute} from 'node:path';
 import {planCopy, snapshot, compareSnapshots, mergePlan} from './copykit.mjs';
 
 async function fixture(t) {
-  const parent = resolve(tmpdir());
+  // Canonical temp base: macOS /var -> /private/var, Windows 8.3 names (RUNNER~1) fail copykit's realpath check.
+  const parent = realpathSync.native(resolve(tmpdir()));
   const dir = await mkdtemp(join(parent, 'pharness-copykit-'));
   t.after(async () => {
     const rel = relative(parent, resolve(dir));
