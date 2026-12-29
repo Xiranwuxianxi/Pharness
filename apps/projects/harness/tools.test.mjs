@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {mkdtemp,mkdir,writeFile,rm,symlink,link,rename} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {dirname,join,relative,isAbsolute} from 'node:path'
-import {createReadTools} from './tools.mjs'
+import {createReadTools,TOOL_NAMES} from './tools.mjs'
 
 async function fixture(t){
  const area=await mkdtemp(join(tmpdir(),'pharness-read-tools-')),root=join(area,'root'),outside=join(area,'outside')
@@ -240,4 +240,35 @@ test('search sees the staged edits, including a file that exists only there, and
  assert.doesNotMatch(whole.text,/before edit/)
  // 搜索是只读的：暂存内容没有被改写。
  assert.equal(staged.size,2);assert.equal(state.size,2)
+})
+test('a tool name stays a legal file name: existing ones read, change, move and delete normally, and a new one only gets a hint',async t=>{
+ const {root}=await fixture(t)
+ const staged=[]
+ const edits={files:async()=>new Map(),peek:()=>undefined,stage:async(rel,buf)=>{staged.push([rel,buf]);return staged.length}}
+ const tools=createReadTools({root,edits})
+ // 每个注册的工具名都在已知集合里，新增工具不会漏登记。
+ for(const s of tools.specs)assert.ok(TOOL_NAMES.has(s.name),s.name)
+ // 项目里本来就叫 run_command / read_file 的文件：读、搜、改、移、删都不受限制。
+ await writeFile(join(root,'run_command'),'#!/usr/bin/env node\ntimeout:3000\n')
+ await writeFile(join(root,'read_file'),'plain text\n')
+ assert.match(good(await tools.run('read_file',{path:'run_command'})).text,/2: timeout:3000/)
+ assert.match(good(await tools.run('search_files',{query:'timeout',path:'run_command'})).text,/run_command:2: timeout:3000/)
+ good(await tools.run('edit_file',{path:'run_command',old:'timeout:3000',new:'timeout:10000'}))
+ good(await tools.run('move_file',{from:'read_file',to:'notes.txt'}))
+ good(await tools.run('delete_file',{path:'run_command'}))
+ // 新建一个叫工具名的文件仍然允许，只是提醒这不是执行命令的办法。
+ const made=good(await tools.run('write_file',{path:'search_files',content:'node tools/stress-starttime.mjs 24 3'}))
+ assert.match(made.text,/search_files is also a tool name/)
+ assert.match(made.text,/command execution is off/)
+ assert.deepEqual(staged.map(s=>s[0]),['run_command','notes.txt','read_file','run_command','search_files'])
+})
+test('a known tool that is not registered names the missing capability instead of a bare unknown_tool',async t=>{
+ const {tools}=await fixture(t)
+ const missing=await tools.run('run_command',{command:['node','-v']})
+ assert.equal(missing.ok,false);assert.equal(missing.code,'unknown_tool')
+ assert.match(missing.text,/Command execution is off for this conversation/)
+ assert.match(missing.text,/Do not write a file with this name/)
+ const other=await tools.run('memory_search',{query:'x'})
+ assert.equal(other.code,'unknown_tool');assert.match(other.text,/memory_search is not available in this run/)
+ assert.equal((await tools.run('totally_unknown',{})).text,'')
 })

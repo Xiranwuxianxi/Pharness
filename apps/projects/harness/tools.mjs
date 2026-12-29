@@ -42,6 +42,8 @@ function freeze(v){if(v&&typeof v==='object'){for(const x of Object.values(v))fr
 const WEB=new Set(['web_search','open_page']),PART=6500
 const MEMORY_TOOLS=new Set(['memory_list','memory_read','memory_write','memory_search'])
 const WRITES=new Set(['write_file','edit_file','move_file','delete_file'])
+// 全部工具名（不论本次是否注册）：缺某个工具时，模型常把工具名当文件名写出来。
+export const TOOL_NAMES=new Set(['list_files','search_files','read_file','write_file','edit_file','move_file','delete_file','web_search','open_page','search_notes','run_command','todo_write','companion_recall','list_skills','read_skill','memory_list','memory_read','memory_search','memory_write','group_roster','group_start','compact_context'])
 const NO_RESULTS='No usable results for this query. Do not guess or make up an address, and do not give figures, dates or citations you cannot back with a page you opened or a search result in this conversation. If the question can be asked in English, search again with an English query before you give up. If that also finds nothing, tell the user plainly that the search found nothing, and that they can pass the search engine\'s human check with the button under your reply, or set up a search service key.'
 // 参数或路径不对时给模型一句能照着改的话：不给可恢复信息，模型只会原样重试。
 const HELP={
@@ -230,19 +232,21 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
    // 原文件存在就必须是普通文本文件；不存在返回 null。
    const current=async rel=>{try{return await readRaw(rel)}catch(e){if(['ENOENT','ENOTDIR','not_found'].includes(e.code))return null;throw e}}
    const put=async(rel,text)=>{guard();if(text!==null&&text.includes('\0'))fail('not_text');await edits.stage(rel,text===null?null:Buffer.from(text,'utf8'))}
-   const say=what=>output(true,'','Staged change '+(++count)+': '+what+'. Not saved to the folder yet; the user decides after reviewing.')
+   // 工具名是合法文件名：照常暂存，只在新建这类文件时提醒这不是执行命令的办法。
+   const note=rel=>TOOL_NAMES.has(rel)?' Note: '+rel+' is also a tool name. To run a program call the run_command tool when it is in your tool list; when it is not there, command execution is off, so say so instead of writing a file.':''
+   const say=(what,extra='')=>output(true,'','Staged change '+(++count)+': '+what+'. Not saved to the folder yet; the user decides after reviewing.'+extra)
    if(name==='move_file'){
     const from=target(args.from),to=target(args.to),text=await current(from)
     if(text===null)fail('not_found')
     if(await current(to)!==null)fail('exists')
-    await put(to,text);await put(from,null);return say('move '+from+' to '+to)
+    await put(to,text);await put(from,null);return say('move '+from+' to '+to,note(to))
    }
    const rel=target(args.path),old=await current(rel)
    if(name==='delete_file'){if(old===null)fail('not_found');await put(rel,null);return say('delete '+rel)}
    if(name==='write_file'){
     // 原文件里有被隐去的敏感行时，模型看不到全貌，整份覆盖会把它们弄丢。
     if(old!==null&&!args.append&&redact(old)!==old)return output(false,'sensitive','This file contains protected lines you cannot see. Use edit_file for a small change instead.')
-    await put(rel,args.append?(old??'')+args.content:args.content);return say((old===null?'create ':args.append?'append to ':'replace ')+rel)
+    await put(rel,args.append?(old??'')+args.content:args.content);return say((old===null?'create ':args.append?'append to ':'replace ')+rel,old===null?note(rel):'')
    }
    if(old===null)fail('not_found')
    // 模型给的是 \n；原文件用 \r\n 时按原文件的换行改，不混用。
@@ -400,7 +404,11 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
  async function run(name,args,{signal,trace={}}={}){
   if(signal?.aborted)throw abort()
   const spec=registry.get(name)
-  if(!spec)return output(false,'unknown_tool')
+  if(!spec){
+   // 已知但本次没提供的工具：说清楚缺的是哪项能力，别让模型用写文件去顶替。
+   if(TOOL_NAMES.has(name))return output(false,'unknown_tool',name+' is not available in this run. '+(name==='run_command'?'Command execution is off for this conversation. ':'')+'Do not write a file with this name to stand in for it; tell the user what has to be enabled.')
+   return output(false,'unknown_tool')
+  }
   if(!checkArgs(spec.parameters,args).ok||Object.hasOwn(args,'query')&&!args.query.trim())return output(false,'bad_args',HELP.bad_args)
  // 每一步前后都重新核对授权：运行中撤销后，不再读取，也不交出刚读到的内容。
   const files=['list_files','search_files','read_file'].includes(name)||WRITES.has(name)
