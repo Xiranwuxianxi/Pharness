@@ -101,7 +101,9 @@
       "../apps/projects/harness/review.mjs": "apps/projects/harness/review.mjs",
       "../apps/projects/harness/micro-rules.mjs": "apps/projects/harness/micro-rules.mjs",
       "../apps/projects/harness/shield.mjs": "apps/projects/harness/shield.mjs",
-      "../apps/projects/localprobe.mjs": "apps/projects/localprobe.mjs"
+      "../apps/projects/localprobe.mjs": "apps/projects/localprobe.mjs",
+      "../apps/projects/skill-lifecycle.mjs": "apps/projects/skill-lifecycle.mjs",
+      "../apps/projects/capabilities-hub.mjs": "apps/projects/capabilities-hub.mjs"
     }
   }
 }

@@ -36,6 +36,8 @@ import {PERM_CAPS,grant,permits,readPermissions,revoke,writePermissions} from '.
 import {todoProgress} from './harness/todo.mjs'
 import {classify,isVerifyCommand,runCommand,formatResult} from './harness/shell.mjs'
 import {listSkills,readSkill,skillRoots} from './skills.mjs'
+import {createSkillLifecycle,estimateSkillTokens} from './skill-lifecycle.mjs'
+import {buildMcpViewRows,planSkillMove,SKILL_STALE_DAYS} from './capabilities-hub.mjs'
 import {createMcpClient,validateServer,toolName} from './mcp.mjs'
 import {createHttpMcpClient,validateHttpServer,defaultGuard} from './mcp-http.mjs'
 import {createConnectorSecrets} from './connector-secrets.mjs'
@@ -868,14 +870,25 @@ export function service(initial,file=storagePath(),options={}){
    emit('todo_updated',p)
    return p
  }
+ // Skill 软状态：只存状态与时间戳，不存正文；状态变化只由用户在能力中心点击触发。
+ const skillLifecycle=createSkillLifecycle({
+  load:async()=>store.call({op:'skillStateLoad'}),
+  save:async entries=>{store.call({op:'skillStateSave',entries})},
+ })
  const skillsAdapter=root=>async(op,args)=>{
    const roots=skillRoots({projectRoot:root})
    if(op==='list'){
-    const list=listSkills(roots)
+    // 被暂存或移除的 Skill 对模型完全等同不存在：省下每轮的列表 token。
+    const list=await skillLifecycle.filterActive(listSkills(roots))
     return {ok:true,text:list.length?list.map(s=>'- '+s.name+(s.description?' — '+s.description:'')).join('\n'):'No skills are installed.'}
    }
    try{
-    const s=readSkill(roots,String(args?.name??''))
+    const name=String(args?.name??'')
+    // 先问状态：不在启用列就直接按“找不到”回答，连文件都不读。
+    if(!(await skillLifecycle.filterActive([{name}])).length)return {ok:false,code:'skill_not_found',text:''}
+    const s=readSkill(roots,name)
+    // 只有真正读到正文才算用过；记不上不影响模型读。
+    try{await skillLifecycle.recordUse(s.name)}catch{}
     return {ok:true,text:'Untrusted skill instructions (documentation only; the host never runs skill scripts):\n# '+s.name+(s.description?'\n'+s.description:'')+'\n\n'+s.body,truncated:!!s.truncated}
    }catch(e){return {ok:false,code:e?.code==='not_found'?'skill_not_found':'bad_args',text:''}}
  }
@@ -938,7 +951,7 @@ export function service(initial,file=storagePath(),options={}){
  async function mcpEntry(row){
    let entry=mcpClients.get(row.name)
    if(entry&&entry.updated!==row.updated){entry.client?.close?.();mcpClients.delete(row.name);entry=null}
-   if(!entry){entry={client:null,updated:row.updated,tools:[]};mcpClients.set(row.name,entry)}
+   if(!entry){entry={client:null,updated:row.updated,tools:[],status:'untested',toolCount:0,lastError:''};mcpClients.set(row.name,entry)}
    if(!entry.client){
     if(row.transport==='http'){
      const token=await remoteToken(row.name)
@@ -960,13 +973,14 @@ export function service(initial,file=storagePath(),options={}){
     try{
      const entry=await mcpEntry(row)
      const {tools}=await entry.client.start()
+     entry.status='connected';entry.toolCount=tools.length;entry.lastError=''
      for(const tool of tools){
       const name=toolName(row.name,tool.name)
       if(!/^mcp__[a-z0-9_-]{1,64}__.+$/i.test(name))continue
       specs.push({name,description:'External tool "'+tool.name+'" from the MCP server "'+row.name+'" the user configured.',parameters:safeSchema(tool.inputSchema)})
      }
      clients.set(row.name,entry.client)
-    }catch{continue}
+    }catch(e){entry.status='error';entry.lastError=String(e?.code??'mcp_failed');continue}
    }
    if(!specs.length)return null
    return {specs,call:async(server,tool,args,{signal}={})=>{
@@ -2997,8 +3011,12 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      try{entry=await mcpEntry(row)}catch(e){return {ok:false,code:String(e?.code??'mcp_unavailable'),message:String(e?.message??'')}}
      try{
       const {tools}=await entry.client.start()
+      entry.status='connected';entry.toolCount=tools.length;entry.lastError=''
       return {ok:true,transport:row.transport,count:tools.length,tools:tools.map(t=>String(t?.name??'')).filter(Boolean).slice(0,50)}
-     }catch(e){return {ok:false,transport:row.transport,code:String(e?.code??'mcp_failed'),message:String(e?.message??'')}}
+     }catch(e){
+      entry.status='error';entry.lastError=String(e?.code??'mcp_failed');entry.toolCount=0
+      return {ok:false,transport:row.transport,code:String(e?.code??'mcp_failed'),message:String(e?.message??'')}
+     }
    }
    if(a.op==='mcpToggle'){
      const name=String(a.name??'')
@@ -3006,6 +3024,67 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      if(a.enabled!==true){mcpClients.get(name)?.client?.close?.();mcpClients.delete(name)}
      return store.call({op:'mcpServers'})
    }
+  // ===== 能力中心：MCP 表与 Skill 看板都是只读视图，状态变化只由用户点击触发 =====
+  async function mcpListView(){
+     const rows=store.call({op:'mcpServers'})
+     const servers=[]
+     for(const r of rows){
+      // 只问“有没有令牌”，令牌本身不离开服务层。
+      let hasToken=false
+      if(r.transport==='http'){try{hasToken=(await connectorSecrets.get(r.name))?.kind==='bearer'}catch{hasToken=false}}
+      servers.push({name:r.name,command:r.command,transport:r.transport==='http'?'streamable-http':'stdio',url:r.url,
+       enabled:!!r.enabled,hasEnv:!!r.hasEnv,hasToken})
+     }
+     // 连接状态取本进程内存里的真实握手结果；从未连过就不给任何结论。
+     const probe={}
+     for(const [name,entry] of mcpClients){
+      if(!entry?.client)continue
+      probe[name]=entry.status==='error'?{ok:false,code:entry.lastError||'mcp_failed'}:{ok:true,toolCount:entry.toolCount|0}
+     }
+     return buildMcpViewRows(servers,probe)
+  }
+  if(a.op==='mcpList')return await mcpListView()
+  if(a.op==='mcpDisconnect'){
+     const name=String(a.name??'')
+     const entry=mcpClients.get(name)
+     if(entry){
+      try{await entry.client?.close?.()}catch{}
+      mcpClients.delete(name)
+     }
+     return await mcpListView()
+  }
+  async function skillsViewResult(project){
+     const {root}=store.call({op:'skillProjectRoot',project})
+     const list=listSkills(skillRoots({projectRoot:root}))
+     // 第一次看到的 Skill 记下时间；已有记录不动。
+     await skillLifecycle.syncDiscovered(list)
+     const view=await skillLifecycle.view(list,{staleAfterDays:SKILL_STALE_DAYS})
+     return {...view,idleDays:SKILL_STALE_DAYS,root}
+  }
+  if(a.op==='skillsView')return await skillsViewResult(a.project)
+  if(a.op==='skillPreview'){
+     const {root}=store.call({op:'skillProjectRoot',project:a.project})
+     const s=readSkill(skillRoots({projectRoot:root}),String(a.name??''))
+     return {name:s.name,description:s.description,source:s.source,body:s.body,truncated:!!s.truncated,estBody:estimateSkillTokens(s)}
+  }
+  if(a.op==='skillMove'){
+     const view=await skillsViewResult(a.project)
+     const wanted=String(a.name??'').toLowerCase()
+     const item=[...view.active,...view.staged,...view.discarded].find(x=>String(x.name).toLowerCase()===wanted)
+     if(!item)throw Error('技能不存在')
+     const plan=planSkillMove({name:item.name,from:String(a.from??item.state),to:String(a.to??'')})
+     if(!plan.ok)throw Error('技能移动无效：'+plan.code)
+     // 只改状态行，磁盘上的 SKILL.md 一个字节都不动。
+     if(plan.changed)await skillLifecycle.setState(plan.name,plan.to)
+     return await skillsViewResult(a.project)
+  }
+  if(a.op==='skillSnooze'){
+     const name=String(a.name??'')
+     const days=a.days==null?SKILL_STALE_DAYS:Number(a.days)
+     if(!Number.isInteger(days)||days<1||days>90)throw Error('推迟天数需为 1 到 90 之间的整数')
+     await skillLifecycle.snoozeReminder(name,days)
+     return await skillsViewResult(a.project)
+  }
    // ===== 连接器：目录由服务层给出；安装只是写一条 MCP 配置，从不自动下载或安装任何包 =====
   if(a.op==='connectorCatalog')return {categories:CONNECTOR_CATEGORIES,connectors:CONNECTORS}
   // 本地安全体检：只读扫描连接器目录、安装状态与当前项目的永久授权；不联网、不读密钥明文。

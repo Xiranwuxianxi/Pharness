@@ -20,6 +20,7 @@ const DESKTOP_ONLY=new Set(['ask','groupStart','groupTurn','permissionGet','perm
  'companionOpen','companionIndexAdd','companionReport','companionSeen',
  // 授权、备份、外部服务器与连接器：批准命令、导入导出本机数据、写 MCP 配置和保存密钥都只能在桌面版发生。
  'commandDecision','backupExport','backupApply','mcpSave','mcpRemove','mcpRefresh','mcpTest','connectorInstall','connectorSecret','connectorRemove',
+ 'skillMove','skillSnooze','mcpDisconnect',
  'dispatchApprove','dispatchDeny','dispatchResume','dispatchRun','crewPlan','crewApprove','crewStop','stopTurn','webDecision','webSignIn','editsDiff','editsReview','editsApply','editsUndo','editsDiscard','crewRetry','crewDiff','crewMerge','crewUndo','crewDiscard','crewAccept','crewAnswer'])
 // The page set is fixed and small, so read it once. Restart to pick up edits.
 const pages=new Map([['/','index.html','text/html'],['/style.css','style.css','text/css'],['/app.js','app.js','text/javascript'],
