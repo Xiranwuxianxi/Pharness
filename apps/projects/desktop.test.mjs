@@ -1142,3 +1142,31 @@ test('截图涂黑：文字识别不可用时照旧按界面树结果发图，�
  const shot=await s.run('screenshot',{windowId:7})
  assert.deepEqual([shot.sent,shot.redacted,shot.redactions],[true,true,4])
 })
+
+test('界面树缓存：同一窗口短时间复用，输入动作之后重新读取',async t=>{
+ const s=setup(t,{level:'control'})
+ await s.run('getTree',{windowId:7})
+ await s.run('getTree',{windowId:7})
+ assert.equal(s.f.did('getTree').length,1,'第二次读命中缓存')
+ await s.run('click',{windowId:7,ref:'6'})
+ await s.run('getTree',{windowId:7})
+ assert.equal(s.f.did('getTree').length,2,'动作之后重新读取')
+})
+
+test('填表计划：只给占位符，密码与验证码类字段列在跳过里',async t=>{
+ const FILL=[
+  node('0','Window','表单','',100,50,80,60),
+  node('1','Edit','姓名','',110,60,20,8),
+  node('2','Edit','手机号','',140,60,20,8),
+  node('3','Edit','密码','',110,80,20,8,{password:true}),
+  node('4','Edit','验证码','',140,80,20,8),
+  node('5','Edit','备注','',110,95,20,8)]
+ const s=setup(t,{level:'read',fake:{nodes:FILL}})
+ await s.rpc('desktopProfileSet',{name:'name',value:'张三'})
+ await s.rpc('desktopProfileSet',{name:'phone',value:PHONE})
+ const r=await s.run('formPlan',{windowId:7})
+ assert.deepEqual(r.plan.map(p=>[p.ref,p.placeholder]),[['1','{{name}}'],['2','{{phone}}']])
+ assert.deepEqual(r.skipped.map(x=>[x.ref,x.reason]),[['3','password'],['4','sensitive_field']])
+ const text=JSON.stringify(r)
+ assert.ok(!text.includes('张三')&&!text.includes(PHONE),'计划里没有真实值')
+})

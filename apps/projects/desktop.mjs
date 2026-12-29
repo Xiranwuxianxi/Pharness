@@ -6,11 +6,13 @@ import {dirname,join} from 'node:path'
 import {storagePath} from './store.mjs'
 // 用双引号：ipc.test.mjs 的依赖收集只认单引号且不支持子目录；此文件由 packaging.test.mjs 按目录映射检查。
 import {pngSize,redactRects} from "./desktop/png.mjs"
+import {createDesktopCache} from "./desktop/cache.mjs"
+import {planFormFill} from "./desktop/forms.mjs"
 
 // 桌面操控的服务端核心：授权、风险策略、停止、脱敏、截图涂黑、审计都在这里完成，
 // 平台适配器只负责执行动作，助手只能拿到这里处理后的结果。
 // 输入动作一律在后台定向到指定窗口，不占用用户的鼠标键盘，也不切换前台窗口。
-const READ=['status','listWindows','getTree','screenshot','profileList']
+const READ=['status','listWindows','getTree','screenshot','profileList','formPlan']
 const CONTROL=['focus','click','type','key','scroll']
 const CAPTURE_ID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const STOPPED='已停止桌面操控，请在 Pharness 中恢复。'
@@ -176,8 +178,17 @@ export function desktop(store,options={}){
    while(trees.size>50)trees.delete(trees.keys().next().value)
  }
  const treeOf=(chat,windowId)=>trees.get(chat)?.get(String(windowId))
+ // 同一窗口、同一位置、同一参数下的界面树短时间内复用；任何输入动作之后立即作废。
+ // 截图涂黑不走这里：它每次都重新读取，不拿缓存当依据。
+ const treeCache=createDesktopCache({maxEntries:8})
  async function readTree(chat,args){
-   const result=await (await adapter()).getTree(args)
+   const list=await windowsFor(args.windowId)
+   const win=list.find(w=>sameId(w.id,args.windowId))
+   const rect=win?{x:win.x,y:win.y,w:win.w,h:win.h}:undefined
+   const key=String(args.windowId)+'|'+JSON.stringify([args.maxDepth??null,args.maxNodes??null])
+   const cached=treeCache.getTree(key,{rect})
+   const result=cached??await (await adapter()).getTree(args)
+   if(!cached)treeCache.setTree(key,result,{rect})
    const nodes=Array.isArray(result?.nodes)?result.nodes:[]
    rememberTree(chat,args.windowId,nodes)
    return nodes
@@ -205,6 +216,8 @@ export function desktop(store,options={}){
  const preview=text=>sensitiveText(text)?clip(text,40)+'…':text
 
  async function prepare(chat,op,a,values){
+   // 准备动作时一律重新读取界面树：缓存只服务连续的只读查询。
+   if(CONTROL.includes(op))treeCache.invalidate()
    const send={},plan={send,element:null,window:null,target:'',detail:'',summary:'',textPreview:''}
    if(a.windowId!=null)send.windowId=id(a.windowId)
    if(op==='getTree'){
@@ -213,10 +226,11 @@ export function desktop(store,options={}){
      if(a.maxDepth!=null)send.maxDepth=count(a.maxDepth,6)
      if(a.maxNodes!=null)send.maxNodes=count(a.maxNodes,200)
    }
-   if(op==='screenshot'||op==='getTree'){
+   if(op==='formPlan'&&send.windowId==null)throw invalid()
+   if(op==='screenshot'||op==='getTree'||op==='formPlan'){
      // 选定过目标的对话默认截取目标窗口，而不是用户正在用的前台窗口。
      if(op==='screenshot'&&send.windowId==null&&targets.has(chat))send.windowId=targets.get(chat)
-     const list=op==='screenshot'?await windowsFor(send.windowId):windowCache?.list||[]
+     const list=op==='getTree'?windowCache?.list||[]:await windowsFor(send.windowId)
      plan.window=list.find(w=>send.windowId==null?w.active:sameId(w.id,send.windowId))||null
      if(send.windowId==null&&plan.window)send.windowId=plan.window.id
      plan.target=sanitizeText(plan.window?.title||'',values)
@@ -394,6 +408,15 @@ export function desktop(store,options={}){
      record.detail='共 '+nodes.length+' 个节点'
      return {nodes:nodes.map(n=>cleanNode(n,values))}
    }
+   if(op==='formPlan'){
+     const nodes=await readTree(chat,plan.send)
+     const names=store.call({op:'desktopProfileList'}).names
+     const {plan:fill,skipped}=planFormFill(nodes,Array.isArray(names)?names:[])
+     const text=v=>sanitizeText(String(v??''),values)
+     record.detail='可填 '+fill.length+' 项，跳过 '+skipped.length+' 项'
+     // 只给占位符，不给真实值；密码与验证码类字段列在 skipped 里。
+     return {plan:fill.map(p=>({...p,label:text(p.label)})),skipped:skipped.map(s=>({...s,label:text(s.label)}))}
+   }
    if(op==='screenshot')return takeScreenshot(plan,state.image,values,record)
    return enqueue(async()=>{
      const api=await adapter()
@@ -405,7 +428,7 @@ export function desktop(store,options={}){
        const done=await api[op](plan.send)
        if(op==='focus'){targets.delete(chat);targets.set(chat,plan.send.windowId);if(targets.size>200)targets.delete(targets.keys().next().value)}
        return (op==='click'||op==='scroll')&&typeof done?.via==='string'?{ok:true,via:done.via}:{ok:true}
-     }finally{windowCache=null}
+     }finally{windowCache=null;treeCache.invalidate()}
    })
  }
  // 只有一套虚拟输入：所有对话的操作排成一队，同一时刻最多执行一个。等待用户确认时不占用队列。
