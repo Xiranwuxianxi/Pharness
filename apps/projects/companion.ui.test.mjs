@@ -114,6 +114,8 @@ test('Aevra is its own category: Conversations never lights up and Aevra stays o
  assert.match(code,/navigationHtml\(cmpActive\?'companion':sec\)/,'sidebar clears nav highlight when viewing Aevra')
  assert.match(code,/raw\.filter\(c=>String\(c\.id\)!==String\(cmpId\)\)/,'Aevra chat is excluded from ordinary history list')
  assert.match(code,/section=isCmp\?'companion':'conversations'/,'opening Aevra selects the companion section instead of conversations')
- assert.match(code,/if\(section==='conversations'&&solo\(\)&&!isCompanionThread\(state,companionUi\.info\)\)break/,'clicking Conversations exits Aevra')
+ assert.match(code,/const inCompanion=isCompanionThread\(state,companionUi\.info\)/,'Conversations knows when it is inside Aevra')
+ // 只切板块不够：Aevra 的专用对话必须换成一条真正的普通独立对话，没有就新建。
+ assert.match(code,/botUi\.openChat\(plain\?plain\.id:await rpc\(\{op:'newStandalone'\}\)\)/,'Conversations opens a plain chat, creating one when none exists')
  assert.match(code,/companionUi\.info=\{\.\.\.companionUi\.info,chat\}\s*\n\s*await botUi\.openChat\(chat\)/,'chat id is stored before first render to prevent flashing Conversations')
 })

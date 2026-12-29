@@ -5394,10 +5394,17 @@ async function perform(action,id){
    const expanded=document.querySelector('.context').classList.toggle('expanded')
    document.querySelector('.toggle-list').setAttribute('aria-expanded',String(expanded))
    break}
- case 'conversations':
+ case 'conversations':{
    // 「对话」板块只承载普通独立对话；在 Aevra 里点「对话」要真正切回普通对话。
-   if(section==='conversations'&&solo()&&!isCompanionThread(state,companionUi.info))break
-   await switchScope('standalone',undefined,'conversations');break
+   const inCompanion=isCompanionThread(state,companionUi.info)
+   if(section==='conversations'&&solo()&&!inCompanion)break
+   if(inCompanion){
+    // Aevra 的专用对话不算普通对话：回到最近一条普通独立对话，没有就新建一条。
+    const cmpId=companionUi.info?.chat
+    const plain=(state.chats||[]).find(c=>String(c.id)!==String(cmpId)&&c.kind!=='bot')
+    await botUi.openChat(plain?plain.id:await rpc({op:'newStandalone'}))
+   }else await switchScope('standalone',undefined,'conversations')
+   break}
  case 'projects':await switchScope('project',state.current?.id,'projects');break
  case 'connectors':await openConnectors();break
  case 'permanent':await openPermanent();break
