@@ -4281,6 +4281,7 @@ async function setDesktopPref(patch){
   const r=await desktopCall('desktopSetPref',patch)
   if(desktopState)Object.assign(desktopState,r)
   if(patch.mode&&$('desktop-mode'))$('desktop-mode').value=r.mode
+  if(patch.drive&&$('desktop-drive'))$('desktop-drive').value=r.drive==='on'?'on':'off'
   if(patch.closeAction!==undefined)syncCloseAction()
   updateDesktopBar();syncDesktopPolling()
   return true
@@ -4296,6 +4297,15 @@ async function grantDesktop(value){
 }
 function desktopProfilesHtml(){
  return desktopNames.map((n,i)=>'<li><span>'+escape(n)+'</span><code>{{'+escape(n)+'}}</code>'+btn('desktopProfileDelete',t('common.delete'),'','small danger',i,t('desktop.profileDeleteHint',{name:n}))+'</li>').join('')||'<li class="empty">'+escape(t('desktop.profileEmpty'))+'</li>'
+}
+// 接管输入开关：关闭时后台只用界面树与窗口消息；开启后才会真实移动鼠标、发送按键并抢占前台。
+export function desktopDriveSettingsHtml(drive){
+ const cur=drive==='on'?'on':'off'
+ const opts=[['off',t('desktop.drive.off')],['on',t('desktop.drive.on')]]
+  .map(([v,l])=>'<option value="'+v+'"'+(cur===v?' selected':'')+'>'+escape(l)+'</option>').join('')
+ return '<label>'+escape(t('desktop.driveLabel'))+'<select id="desktop-drive">'+opts+'</select></label>'+
+  '<small class="desktop-note">'+escape(t('desktop.driveNote'))+'</small>'+
+  '<small class="desktop-warn"'+(cur==='on'?'':' hidden')+'>'+escape(t('desktop.driveWarn'))+'</small>'
 }
 function desktopPanelHtml(){
  if(!desktopAvailable){
@@ -4314,6 +4324,7 @@ function desktopPanelHtml(){
   '<div class="desktop-section"><label>'+escape(t('desktop.imageLabel'))+'<select id="desktop-image">'+opts(desktopImageOptions(),d.image)+'</select></label>'+
   '<small class="desktop-note">'+escape(t('desktop.imageNote'))+'</small>'+
   '<small class="desktop-warn" id="desktop-full-warn"'+(d.image==='full'?'':' hidden')+'>'+escape(t('desktop.fullWarn'))+'</small></div>'+
+  '<div class="desktop-section">'+desktopDriveSettingsHtml(d.drive)+'</div>'+
   '<div class="desktop-section"><label>'+escape(t('desktop.closeLabel'))+'<select id="close-action">'+opts([['minimize',t('desktop.close.minimize')],['quit',t('desktop.close.quit')]],d.closeAction==='quit'?'quit':'minimize')+'</select></label>'+
   '<small class="desktop-note">'+escape(t('desktop.closeNote'))+'</small></div>'+
   '<div class="desktop-section"><h3>'+escape(t('desktop.capHeading'))+'</h3><small>'+escape(t('desktop.capSummary',{platform:d.platform||t('common.unknown'),read:cap(caps.read),control:cap(caps.control),tree:cap(caps.tree)}))+'</small>'+
@@ -6083,6 +6094,7 @@ document.addEventListener('change',e=>{
   setDesktopPref({image:el.value}).then(ok=>{if(!ok&&desktopState){el.value=desktopState.image;if(w)w.hidden=desktopState.image!=='full'}})
  }
  else if(el.id==='close-action')setDesktopPref({closeAction:el.value}).then(ok=>{if(!ok&&desktopState)el.value=desktopState.closeAction||'minimize'})
+ else if(el.id==='desktop-drive')setDesktopPref({drive:el.value}).then(ok=>{if(!ok&&desktopState)el.value=desktopState.drive==='on'?'on':'off'})
  else if(el.id==='desktop-grant')grantDesktop(el.value)
  else if(el.id==='backup-keys'){const w=$('backup-keys-warn');if(w)w.hidden=!el.checked}
  else if(el.id==='backup-file'){
