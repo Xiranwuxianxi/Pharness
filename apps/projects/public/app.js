@@ -408,14 +408,22 @@ export function signInHtml(events=[]){
  const url=events.findLast?.(e=>e.type==='tool_result'&&e.data?.url)?.data.url;let host='';try{host=new URL(url).host}catch{}
  return host?'<div class="run-signin">'+btn('webSignIn',t('signin.forHost',{host}),'','small',escape(url))+'</div>':''
 }
-function loadLastEvents(run){
- if(!run?.steps||runInfo.events.has(run.id))return
+// 决定一个 run 的事件要不要读：有工具步骤的照旧；最新一条消息的 run 即使没有步骤也要读，
+// 因为“已参考 N 条”来自它的 context_refs 事件，跟它有没有工具步骤无关。
+export function wantsRunEvents(run,isLatest){
+ return !!run&&(!!run.steps||isLatest===true)
+}
+function loadLastEvents(run,isLatest=false){
+ if(!wantsRunEvents(run,isLatest)||runInfo.events.has(run.id))return
  runInfo.events.set(run.id,[]);rpc({op:'chatRuns',chat:state.thread?.id,run:run.id}).then(x=>{runInfo.events.set(run.id,x?.events||[]);runInfo.todo.set(run.id,Array.isArray(x?.todo)?x.todo:[]);if(runInfo.chat===state.thread?.id&&run.id>=refUi.runId){refUi.runId=run.id;refUi.refs=collectRefs(x?.events);paintRefs()}decorateRuns()}).catch(()=>{})
 }
 function decorateRuns(){
  const log=$('log');if(!log?.querySelectorAll||runInfo.chat!==state.thread?.id)return
+ const withRun=[...log.querySelectorAll('article.msg[data-msg]')].filter(el=>runInfo.byMsg.has(String(el.dataset.msg)))
+ const lastRunMsg=withRun[withRun.length-1]
  for(const el of log.querySelectorAll('article.msg[data-msg]')){
   const waiting=el.classList.contains('waiting'),run=runInfo.byMsg.get(String(el.dataset.msg)),old=el.querySelector(':scope>.run-slot')
+  loadLastEvents(run,el===lastRunMsg)
   // 额度用完时直接给出能用的下一步。
   const spent=el.classList.contains('failed')&&el===log.querySelector('article.msg:last-of-type')&&needsOtherAssistant(state.messages.find(m=>String(m.id)===el.dataset.msg)?.body)
   const html=spent?(state.thread?.kind==='bot'?botBtn('edit',t('run.switchBot'),state.thread.id,'primary small'):btn('switchAgent',t('run.switch'),'team','primary small')):waiting?(run?runCardHtml(run,runInfo.events.get(run.id)||[],{live:true,commandAsk:runInfo.ask.get(run.id)||null,todo:runInfo.todo.get(run.id)||[]}):'')+(desktop?btn('stopTurn',t('run.stop'),'','small run-stop'):''):run?(loadEdits(run),el===log.querySelector('article.msg:last-of-type')&&loadLastEvents(run),editsCardHtml(run,runInfo.diffs?.get(run.id)))+(el===log.querySelector('article.msg:last-of-type')?signInHtml(runInfo.events.get(run.id)):'')+runCardHtml(run,runInfo.events.get(run.id)||[],{todo:runInfo.todo.get(run.id)||[]}):''
@@ -436,7 +444,11 @@ async function loadRuns(){
  runInfo.active=r.active??null
  // 待批准的命令不进事件，只在这里交给界面；批准后立刻清掉，免得旧卡片一直显示。
  if(r.active){if(r.commandAsk)runInfo.ask.set(r.active,r.commandAsk);else runInfo.ask.delete(r.active)}
- if(r.active&&r.events?.length)runInfo.events.set(r.active,r.events)
+ if(r.active&&r.events?.length){
+  runInfo.events.set(r.active,r.events)
+  // 正在跑的 run 已经发过 context_refs：界面据此显示“已参考 N 条”，不必等它结束。
+  if(r.active>=refUi.runId){refUi.runId=r.active;refUi.refs=collectRefs(r.events);paintRefs()}
+ }
  // 任务清单跟 active run 一起回来；历史 run 的清单在展开卡片时再取。
  if(r.active&&Array.isArray(r.todo))runInfo.todo.set(r.active,r.todo)
  decorateRuns();pollRun()

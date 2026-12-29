@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {collectRefs,refsPillHtml,refsPanelHtml,refUi} from './public/app.js'
+import {collectRefs,refsPillHtml,refsPanelHtml,refUi,wantsRunEvents} from './public/app.js'
 import {setLangValue} from './public/i18n.js'
 
 // 输入框旁的参考提示：只读列出这一轮实际带进上下文的摘要与索引条目，可当次剔除，不弹任何确认框。
@@ -59,4 +59,14 @@ test('被剔除的条目可以恢复；整个面板不含任何确认框',()=>{
  assert.match(html,/data-go="refsDrop" data-id="index:7"/)
  assert.match(html,/changes nothing that is saved/)
  assert.equal(/<dialog|confirm\(|window\.confirm/i.test(html),false,'不弹阻断确认')
+})
+
+test('最新一条消息的 run 没有工具步骤时也要读事件',()=>{
+ // 纯文本回复的 run 没有任何工具步骤，但它的 context_refs 决定“已参考 N 条”要不要显示。
+ assert.equal(wantsRunEvents(null),false)
+ assert.equal(wantsRunEvents(undefined,true),false)
+ assert.equal(wantsRunEvents({id:1,steps:0}),false)
+ assert.equal(wantsRunEvents({id:1,steps:0},false),false)
+ assert.equal(wantsRunEvents({id:1,steps:0},true),true)
+ assert.equal(wantsRunEvents({id:1,steps:3}),true)
 })
