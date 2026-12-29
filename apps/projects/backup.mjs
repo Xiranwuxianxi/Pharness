@@ -11,6 +11,8 @@ export const BACKUP_TABLES = Object.freeze([
   'bot_items', 'bot_events', 'mcp_servers',
   // 长期伙伴：入口、索引、报告。放在末尾，导入时对话映射已经建好。
   'companion_state', 'companion_index', 'companion_reports',
+  // 长期任务本身是用户数据；permanent_events 是本机证据流水，随任务删除，不进备份。
+  'permanent_jobs',
 ])
 export const BACKUP_FILE_ROOTS = Object.freeze(['notes', 'memory'])
 

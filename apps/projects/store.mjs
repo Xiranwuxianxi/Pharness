@@ -339,7 +339,17 @@ export function openStore(file,initial,options={}){
       ref TEXT NOT NULL,title TEXT NOT NULL,summary TEXT NOT NULL,at INTEGER NOT NULL,UNIQUE(kind,ref));
     CREATE INDEX IF NOT EXISTS companion_index_at ON companion_index(at DESC);
     CREATE TABLE IF NOT EXISTS companion_reports(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT NOT NULL,body TEXT NOT NULL,
-      ref TEXT NOT NULL DEFAULT '',at INTEGER NOT NULL,seen INTEGER NOT NULL DEFAULT 0);`)
+      ref TEXT NOT NULL DEFAULT '',at INTEGER NOT NULL,seen INTEGER NOT NULL DEFAULT 0);
+    -- v0.42 permanent: host-owned durable queue. One row per long job, one row per step event.
+    CREATE TABLE IF NOT EXISTS permanent_jobs(id INTEGER PRIMARY KEY AUTOINCREMENT,project INTEGER REFERENCES projects ON DELETE CASCADE,
+      chat INTEGER NOT NULL REFERENCES chats ON DELETE CASCADE,title TEXT NOT NULL,goal TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','paused','blocked','done','stopped')),
+      budget INTEGER NOT NULL,budget_spent INTEGER NOT NULL DEFAULT 0,steps INTEGER NOT NULL DEFAULT 0,idle_streak INTEGER NOT NULL DEFAULT 0,
+      max_steps INTEGER NOT NULL DEFAULT 20,checkpoint TEXT NOT NULL DEFAULT '',next_at INTEGER NOT NULL,running INTEGER NOT NULL DEFAULT 0,
+      last_error TEXT NOT NULL DEFAULT '',last_message INTEGER,created INTEGER NOT NULL,updated INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS permanent_jobs_due ON permanent_jobs(status,next_at);
+    CREATE TABLE IF NOT EXISTS permanent_events(job INTEGER NOT NULL REFERENCES permanent_jobs ON DELETE CASCADE,seq INTEGER NOT NULL,
+      type TEXT NOT NULL,data TEXT NOT NULL,at INTEGER NOT NULL,PRIMARY KEY(job,seq));`)
    for(const [name,type] of [['shell_mode',"TEXT CHECK(shell_mode IS NULL OR shell_mode IN ('off','ask','auto'))"],
     ['browser_profile',"TEXT CHECK(browser_profile IS NULL OR browser_profile IN ('isolated','shared'))"],
     ['auto_compact','INTEGER'],['skills_on','INTEGER'],['memory_on','INTEGER']])
@@ -713,6 +723,12 @@ export function openStore(file,initial,options={}){
      else count('skipped','companion_state',rows('companion_state').length)
      for(const row of rows('companion_index'))insert('companion_index',row,'INSERT OR IGNORE')
      for(const row of rows('companion_reports')){const {id:_drop,...rest}=row;insert('companion_reports',{...rest,seen:1})}
+     // 长期任务：对话映射不到就跳过；运行标记清零，最早推进时间不早于导入时刻。
+     for(const row of rows('permanent_jobs')){
+       const chatId=mapped(maps.chats,row.chat)
+       if(chatId==null){count('skipped','permanent_jobs');continue}
+       insert('permanent_jobs',{...row,chat:chatId,project:mapped(maps.projects,row.project),running:0,next_at:Math.max(Number(row.next_at)||0,importedAt)},'INSERT OR IGNORE')
+     }
      return result
    })
  }
@@ -1498,6 +1514,22 @@ export function openStore(file,initial,options={}){
    if(!g)throw Error('群聊不存在')
    return g
  }
+ const PERMANENT_STEP_MS=60000,PERMANENT_IDLE_MS=1800000,PERMANENT_IDLE_PARK=3
+ function permanentJob(id){
+  const job=Number.isSafeInteger(Number(id))?one('SELECT * FROM permanent_jobs WHERE id=?',Number(id)):null
+  if(!job)throw Error('长期任务不存在')
+  return job
+ }
+ function permanentEvent(job,type,data){
+  const seq=Number(one('SELECT coalesce(max(seq),0)+1 AS n FROM permanent_events WHERE job=?',job)?.n??1)
+  run('INSERT INTO permanent_events(job,seq,type,data,at) VALUES(?,?,?,?,?)',job,seq,type,JSON.stringify(data??{}),Date.now())
+ }
+ // 检查点只留最近几条短结论，不留工具原文。
+ function appendCheckpoint(old,text){
+  const lines=String(old??'').split('\n').filter(Boolean)
+  if(text)lines.push(String(text).replace(/\s+/g,' ').slice(0,300))
+  return lines.slice(-6).join('\n').slice(0,2400)
+ }
  function call(a){
    const p=a.project,c=a.chat,now=Date.now()
    if(Object.hasOwn(desktopOps,a.op))return desktopOps[a.op](a)
@@ -1597,6 +1629,87 @@ export function openStore(file,initial,options={}){
     if(a.id!=null)run('UPDATE companion_reports SET seen=1 WHERE id=?',Number(a.id))
     else run('UPDATE companion_reports SET seen=1 WHERE seen=0')
     return {ok:true}
+  }
+  // ===== 长期任务（permanent）：宿主队列、事件流水、预算与检查点。不在这里发起任何运行。 =====
+  if(a.op==='permanentCreate'){
+    const title=String(a.title??'').replace(/\s+/g,' ').trim().slice(0,120)
+    const goal=String(a.goal??'').trim().slice(0,2000)
+    const budget=Math.floor(Number(a.budget)||0),maxSteps=a.maxSteps==null?20:Math.floor(Number(a.maxSteps)||0)
+    if(!title||!goal)throw Error('长期任务需要标题和目标')
+    if(!(budget>=1000&&budget<=2000000))throw Error('长期任务的 token 预算需在 1000 到 2000000 之间')
+    if(!(maxSteps>=1&&maxSteps<=200))throw Error('长期任务的步数上限需在 1 到 200 之间')
+    scopedChat(a.project??null,a.chat)
+    const id=Number(run("INSERT INTO permanent_jobs(project,chat,title,goal,status,budget,max_steps,next_at,created,updated) VALUES(?,?,?,?,'active',?,?,?,?,?)",
+      a.project??null,a.chat,title,goal,budget,maxSteps,now,now,now).lastInsertRowid)
+    permanentEvent(id,'created',{title,budget,maxSteps})
+    return {id}
+  }
+  if(a.op==='permanentList'){
+    return {jobs:all('SELECT id,project,chat,title,goal,status,budget,budget_spent,steps,idle_streak,max_steps,next_at,running,last_error,created,updated FROM permanent_jobs ORDER BY id DESC LIMIT 100')}
+  }
+  if(a.op==='permanentGet'){
+    const job=permanentJob(a.job)
+    return {job,events:all('SELECT seq,type,data,at FROM permanent_events WHERE job=? ORDER BY seq DESC LIMIT 200',job.id).reverse()}
+  }
+  if(a.op==='permanentDue'){
+    return {jobs:all("SELECT * FROM permanent_jobs WHERE status='active' AND running=0 AND next_at<=? ORDER BY next_at LIMIT 20",now)}
+  }
+  if(a.op==='permanentMark'){
+    const job=permanentJob(a.job)
+    run('UPDATE permanent_jobs SET running=?,updated=? WHERE id=?',a.running?1:0,now,job.id)
+    return {ok:true}
+  }
+  if(a.op==='permanentNote'){
+    const job=permanentJob(a.job)
+    const note=String(a.note??'').trim().slice(0,400)
+    if(!note)throw Error('补充说明不能为空')
+    run('UPDATE permanent_jobs SET checkpoint=?,idle_streak=0,next_at=?,updated=? WHERE id=?',appendCheckpoint(job.checkpoint,'[用户要求] '+note),now,now,job.id)
+    permanentEvent(job.id,'note',{note})
+    return {ok:true}
+  }
+  if(a.op==='permanentPause'||a.op==='permanentResume'||a.op==='permanentStop'){
+    const job=permanentJob(a.job)
+    if(job.status==='stopped'||job.status==='done')throw Error('这个长期任务已经结束')
+    const to=a.op==='permanentPause'?'paused':a.op==='permanentResume'?'active':'stopped'
+    if(a.op==='permanentResume'&&job.status==='active')return {status:'active'}
+    run('UPDATE permanent_jobs SET status=?,next_at=?,idle_streak=?,last_error=?,updated=? WHERE id=?',to,now,to==='active'?0:job.idle_streak,to==='active'?'':job.last_error,now,job.id)
+    permanentEvent(job.id,'status',{from:job.status,to,reason:'user'})
+    return {status:to}
+  }
+  if(a.op==='permanentBlock'){
+    const job=permanentJob(a.job)
+    const reason=['budget','steps'].includes(a.reason)?a.reason:'budget'
+    run("UPDATE permanent_jobs SET status='blocked',last_error=?,running=0,updated=? WHERE id=?",reason,now,job.id)
+    permanentEvent(job.id,'status',{from:job.status,to:'blocked',reason})
+    return {status:'blocked',reason}
+  }
+  if(a.op==='permanentStep'){
+    const job=permanentJob(a.job)
+    const kind=['progress','idle','done','failed'].includes(a.kind)?a.kind:'failed'
+    const usage=a.usage&&typeof a.usage==='object'?a.usage:{}
+    const spent=job.budget_spent+Math.max(0,Math.floor(Number(usage.input)||0))+Math.max(0,Math.floor(Number(usage.output)||0))
+    const steps=job.steps+1,text=String(a.text??'').trim().slice(0,1200)
+    let status=job.status,next=now,idle=job.idle_streak,checkpoint=job.checkpoint,error=''
+    if(kind==='progress'||kind==='done'){idle=0;checkpoint=appendCheckpoint(job.checkpoint,text);next=now+PERMANENT_STEP_MS;if(kind==='done')status='done'}
+    else if(kind==='idle'){idle=job.idle_streak+1;next=now+PERMANENT_IDLE_MS;if(idle>=PERMANENT_IDLE_PARK)status='paused'}
+    else{error=String(a.error??'这一步没有完成').slice(0,400);next=now+Math.min(1800000,60000*2**Math.min(steps,5))}
+    // 运行中被用户暂停或停止：只清运行标记，不覆盖用户决定。
+    if(job.status!=='active'){run('UPDATE permanent_jobs SET running=0,last_message=?,updated=? WHERE id=?',a.message??null,now,job.id);permanentEvent(job.id,'step_discarded',{kind});return {id:job.id,status:job.status,discarded:true}}
+    let reason=''
+    if(status==='active'){
+      if(spent>=job.budget){status='blocked';reason='budget';error='budget'}
+      else if(steps>=job.max_steps){status='blocked';reason='steps';error='steps'}
+    }
+    run('UPDATE permanent_jobs SET status=?,budget_spent=?,steps=?,idle_streak=?,checkpoint=?,next_at=?,running=0,last_error=?,last_message=?,updated=? WHERE id=?',
+      status,spent,steps,idle,checkpoint,next,error,a.message??null,now,job.id)
+    permanentEvent(job.id,kind,{steps,spent,text:text.slice(0,400),error})
+    if(status!==job.status)permanentEvent(job.id,'status',{from:job.status,to:status,reason})
+    return {id:job.id,status,steps,budget_spent:spent,idle_streak:idle,next_at:next}
+  }
+  if(a.op==='permanentRecover'){
+    const rows=all('SELECT id FROM permanent_jobs WHERE running=1')
+    for(const row of rows){run('UPDATE permanent_jobs SET running=0,next_at=?,updated=? WHERE id=?',now,now,row.id);permanentEvent(row.id,'recovered',{})}
+    return {recovered:rows.length}
   }
   if(a.op==='newStandalone'){
      const id=run("INSERT INTO chats(project,title,updated) VALUES(NULL,'新对话',?)",now).lastInsertRowid

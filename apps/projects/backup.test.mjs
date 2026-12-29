@@ -126,7 +126,7 @@ test('构建时只复制指定表并按顺序补空数组，行、嵌套字段�
     'projects', 'chats', 'messages', 'message_images', 'tasks', 'prefs', 'chat_grants', 'desktop_grants',
     'desktop_audit', 'desktop_profile', 'chat_summaries', 'bot_config', 'bot_schedules',
     'bot_channels', 'bot_runs', 'model_connections', 'model_entries', 'kb_items', 'kb_vault',
-    'bot_items', 'bot_events', 'mcp_servers', 'companion_state', 'companion_index', 'companion_reports',
+    'bot_items', 'bot_events', 'mcp_servers', 'companion_state', 'companion_index', 'companion_reports', 'permanent_jobs',
   ])
   // 长期伙伴入口指向的对话没有映射时置空，索引与报告没有外键，原样保留。
   const remapped = remapBackup({data: {companion_state: [{id: 1, chat: 7, created: 1, updated: 1}]}}, {chats: {7: 9}})
