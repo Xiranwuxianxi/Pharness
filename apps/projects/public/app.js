@@ -1108,17 +1108,175 @@ async function connLoad(){
  }
  connUi.remote=remote
 }
-async function openConnectors(){
- const d=$('connector-dialog')
+// ===== 能力中心：一个对话框三个标签——连接器目录、Skill 三列看板、MCP 服务器表 =====
+// 状态只由用户点击、拖拽或 Alt+方向键改变；磁盘上的 SKILL.md 永远不被移动、删除或改写。
+export const CAPS_TABS=['connectors','skills','mcp']
+export const CAPS_SKILL_COLS=['active','staged','discarded']
+export const capsUi={tab:'connectors',skills:null,mcp:[]}
+let capsDrag=''
+export function capsTabsHtml(){
+ return '<div class="caps-tabs" role="tablist" aria-label="'+escape(t('caps.tabs.label'))+'">'+
+  CAPS_TABS.map(id=>'<button type="button" role="tab" id="caps-tab-'+id+'" class="caps-tab'+(capsUi.tab===id?' on':'')+'" data-caps-tab="'+id+'" aria-selected="'+(capsUi.tab===id?'true':'false')+'" tabindex="'+(capsUi.tab===id?'0':'-1')+'">'+escape(t('caps.tab.'+id))+'</button>').join('')+'</div>'
+}
+function capsSkillCard(s,col){
+ const stale=col==='active'&&s.stale===true
+ const name=escape(String(s.name??''))
+ return '<article class="caps-skill'+(stale?' stale':'')+'" draggable="true" tabindex="0" data-skill="'+name+'" data-state="'+col+'" aria-label="'+name+'">'+
+  '<header><h4>'+name+'</h4>'+(stale?'<span class="caps-flag">'+escape(t('caps.skill.idle',{days:String(s.daysUnused??'')}))+'</span>':'')+'</header>'+
+  (s.description?'<p>'+escape(String(s.description))+'</p>':'')+
+  '<small class="caps-src">'+escape(String(s.source??''))+'</small>'+
+  '<footer><span class="caps-est">'+escape(t('caps.skill.tokens',{n:String(s.estimatedTokens??0)}))+'</span><span class="caps-actions">'+
+   (col!=='active'?'<button type="button" data-skill-move="left" data-skill="'+name+'">'+escape(t('caps.skill.left'))+'</button>':'')+
+   (col!=='discarded'?'<button type="button" data-skill-move="right" data-skill="'+name+'">'+escape(t('caps.skill.right'))+'</button>':'')+
+   (col==='active'?'<button type="button" data-skill-snooze="'+name+'">'+escape(t('caps.skill.snooze'))+'</button>':'')+
+   '<button type="button" data-skill-preview="'+name+'">'+escape(t('caps.skill.preview'))+'</button>'+
+  '</span></footer></article>'
+}
+export function capsSkillsHtml(){
+ const v=capsUi.skills
+ if(!v)return '<p class="cn-empty">'+escape(t('caps.skill.loading'))+'</p>'
+ const stale=(v.stale||[]).filter(s=>s&&s.name)
+ const banner=stale.length?'<div class="caps-stale" role="status" data-caps-stale="'+stale.length+'"><p>'+
+  escape(t('caps.skill.staleBanner',{count:String(stale.length),days:String(v.idleDays??20)}))+'</p><span class="caps-actions">'+
+  stale.map(s=>'<button type="button" data-skill-move="right" data-skill="'+escape(String(s.name))+'">'+escape(t('caps.skill.stage',{name:String(s.name)}))+'</button>'+
+   '<button type="button" data-skill-snooze="'+escape(String(s.name))+'">'+escape(t('caps.skill.snooze'))+'</button>').join('')+'</span></div>':''
+ const cols=CAPS_SKILL_COLS.map(col=>{
+  const items=v[col]||[]
+  return '<section class="caps-col" data-col="'+col+'"><h3>'+escape(t('caps.skill.col.'+col))+'<span class="caps-n">'+items.length+'</span></h3>'+
+   '<div class="caps-drop" data-caps-drop="'+col+'">'+(items.map(s=>capsSkillCard(s,col)).join('')||'<p class="cn-empty">'+escape(t('caps.skill.empty'))+'</p>')+'</div></section>'
+ }).join('')
+ return banner+'<div class="caps-board">'+cols+'</div><small class="cn-note">'+escape(t('caps.skill.note'))+'</small>'
+}
+export function capsMcpHtml(){
+ const rows=capsUi.mcp||[]
+ if(!rows.length)return '<p class="cn-empty">'+escape(t('caps.mcp.none'))+'</p>'
+ const head=['name','transport','enabled','status','auth','tools','actions'].map(k=>'<th scope="col">'+escape(t('caps.mcp.th.'+k))+'</th>').join('')
+ const body=rows.map(r=>{
+  const name=escape(String(r.name??''))
+  return '<tr data-mcp="'+name+'"><th scope="row">'+name+'</th>'+
+   '<td>'+escape(t('caps.mcp.transport.'+r.transport))+'</td>'+
+   '<td>'+escape(r.enabled?t('caps.mcp.on'):t('caps.mcp.off'))+'</td>'+
+   '<td><span class="caps-status '+escape(String(r.status??''))+'" role="status">'+escape(t('caps.mcp.status.'+r.status))+'</span>'+
+    (r.hint?' <small class="caps-hint">'+escape(String(r.hint))+'</small>':'')+'</td>'+
+   '<td>'+escape(t('caps.mcp.auth.'+r.authKind))+'</td>'+
+   '<td>'+(r.toolCount==null?'—':escape(String(r.toolCount)))+'</td>'+
+   '<td><span class="caps-actions">'+
+    '<button type="button" data-mcp-act="test" data-mcp="'+name+'">'+escape(t('caps.mcp.test'))+'</button>'+
+    '<button type="button" data-mcp-act="disconnect" data-mcp="'+name+'">'+escape(t('caps.mcp.disconnect'))+'</button>'+
+    '<button type="button" data-mcp-act="toggle" data-mcp="'+name+'">'+escape(t(r.enabled?'caps.mcp.disable':'caps.mcp.enable'))+'</button>'+
+   '</span></td></tr>'
+ }).join('')
+ return '<table class="caps-table"><thead><tr>'+head+'</tr></thead><tbody>'+body+'</tbody></table><small class="cn-note">'+escape(t('caps.mcp.note'))+'</small>'
+}
+function capsPaint(){
+ if(!$('caps-dialog'))return
+ const tabs=$('caps-tabs')
+ if(tabs)tabs.innerHTML=capsTabsHtml()
+ for(const id of CAPS_TABS){const p=$('caps-panel-'+id);if(p)p.hidden=id!==capsUi.tab}
+ if(capsUi.tab==='connectors')connPaint()
+ else if(capsUi.tab==='skills'){const b=$('caps-skills');if(b)b.innerHTML=capsSkillsHtml()}
+ else{const b=$('caps-mcp');if(b)b.innerHTML=capsMcpHtml()}
+}
+async function capsLoadTab(id){
+ if(id==='connectors'){await connLoad();return}
+ if(id==='skills'){capsUi.skills=await rpc({op:'skillsView'});return}
+ capsUi.mcp=await rpc({op:'mcpList'})
+}
+async function capsSelectTab(id){
+ if(!CAPS_TABS.includes(id))return
+ capsUi.tab=id
+ capsPaint()
+ try{await capsLoadTab(id)}catch(e){tell(String(e?.message??e))}
+ capsPaint()
+}
+async function capsSkillMove(name,to){
+ if(!name||!CAPS_SKILL_COLS.includes(to))return
+ const v=capsUi.skills
+ const from=CAPS_SKILL_COLS.find(col=>(v?.[col]||[]).some(s=>s.name===name))||'active'
+ capsUi.skills=await rpc({op:'skillMove',name,from,to})
+ capsPaint()
+}
+async function openCaps(){
+ const d=$('caps-dialog')
  if(!d)return
  if(d.open){d.close();return}
- d.innerHTML='<header><h2>'+escape(t('conn.title'))+'</h2><button type="button" id="conn-close" title="'+escape(t('conn.close'))+'" aria-label="'+escape(t('conn.close'))+'">'+icon('close')+'</button></header>'+
-  '<div class="cn-tools"><input id="conn-q" type="search" maxlength="60" placeholder="'+escape(t('conn.search'))+'" aria-label="'+escape(t('conn.search'))+'"><span id="conn-count" class="cn-count"></span></div>'+
-  '<div id="conn-filters"></div>'+'<div id="conn-body" class="cn-body"></div><small class="cn-note">'+escape(t('conn.note'))+'</small>'
+ d.innerHTML='<header><h2>'+escape(t('caps.title'))+'</h2><button type="button" id="caps-close" title="'+escape(t('caps.close'))+'" aria-label="'+escape(t('caps.close'))+'">'+icon('close')+'</button></header>'+
+  '<div id="caps-tabs"></div>'+
+  '<div id="caps-panel-connectors" class="caps-panel" role="tabpanel" aria-labelledby="caps-tab-connectors">'+
+   '<div class="cn-tools"><input id="conn-q" type="search" maxlength="60" placeholder="'+escape(t('conn.search'))+'" aria-label="'+escape(t('conn.search'))+'"><span id="conn-count" class="cn-count"></span></div>'+
+   '<div id="conn-filters"></div><div id="conn-body" class="cn-body"></div><small class="cn-note">'+escape(t('conn.note'))+'</small></div>'+
+  '<div id="caps-panel-skills" class="caps-panel" role="tabpanel" aria-labelledby="caps-tab-skills" hidden><div id="caps-skills"></div></div>'+
+  '<div id="caps-panel-mcp" class="caps-panel" role="tabpanel" aria-labelledby="caps-tab-mcp" hidden><div id="caps-mcp"></div></div>'
  d.showModal()
- $('conn-close').onclick=()=>d.close()
+ $('caps-close').onclick=()=>d.close()
+ $('conn-q').value=connUi.q
  $('conn-q').oninput=e=>{connUi.q=e.target.value||'';connPaint()}
+ d.onkeydown=e=>{
+  const tab=e.target.closest?.('[data-caps-tab]')
+  if(tab&&(e.key==='ArrowRight'||e.key==='ArrowLeft')){
+   e.preventDefault()
+   const next=CAPS_TABS[(CAPS_TABS.indexOf(capsUi.tab)+(e.key==='ArrowRight'?1:CAPS_TABS.length-1))%CAPS_TABS.length]
+   capsSelectTab(next).then(()=>$('caps-tab-'+next)?.focus()).catch(err=>tell(String(err?.message??err)))
+   return
+  }
+  const card=e.target.closest?.('[data-skill]')
+  if(card&&e.altKey&&(e.key==='ArrowRight'||e.key==='ArrowLeft')){
+   e.preventDefault()
+   const col=CAPS_SKILL_COLS.indexOf(card.dataset.state)
+   const to=CAPS_SKILL_COLS[col+(e.key==='ArrowRight'?1:-1)]
+   if(to)capsSkillMove(card.dataset.skill,to).catch(err=>tell(String(err?.message??err)))
+  }
+ }
+ d.ondragstart=e=>{
+  const c=e.target.closest?.('[data-skill]')
+  if(!c)return
+  capsDrag=c.dataset.skill
+  if(e.dataTransfer){e.dataTransfer.setData('text/plain',capsDrag);e.dataTransfer.effectAllowed='move'}
+ }
+ d.ondragover=e=>{const col=e.target.closest?.('[data-caps-drop]');if(col){e.preventDefault();col.classList.add('over')}}
+ d.ondragleave=e=>{const col=e.target.closest?.('[data-caps-drop]');if(col)col.classList.remove('over')}
+ d.ondrop=e=>{
+  const col=e.target.closest?.('[data-caps-drop]')
+  if(!col)return
+  e.preventDefault()
+  col.classList.remove('over')
+  const name=String(e.dataTransfer?.getData('text/plain')||capsDrag||'')
+  capsDrag=''
+  if(name)capsSkillMove(name,col.dataset.capsDrop).catch(err=>tell(String(err?.message??err)))
+ }
  d.onclick=async e=>{
+  const tab=e.target.closest('[data-caps-tab]')
+  if(tab){await capsSelectTab(tab.dataset.capsTab);return}
+  const sm=e.target.closest('[data-skill-move]')
+  if(sm){
+   const col=CAPS_SKILL_COLS.indexOf(sm.closest('[data-state]')?.dataset.state||'active')
+   const to=CAPS_SKILL_COLS[col+(sm.dataset.skillMove==='right'?1:-1)]
+   if(to)await capsSkillMove(sm.dataset.skill,to)
+   return
+  }
+  const sn=e.target.closest('[data-skill-snooze]')
+  if(sn){capsUi.skills=await rpc({op:'skillSnooze',name:sn.dataset.skillSnooze});capsPaint();return}
+  const sp=e.target.closest('[data-skill-preview]')
+  if(sp){
+   const s=await rpc({op:'skillPreview',name:sp.dataset.skillPreview})
+   modal(String(s.name??''),'<pre class="caps-preview">'+escape(String(s.body??''))+'</pre>'+
+    (s.truncated?'<small>'+escape(t('caps.skill.truncated'))+'</small>':'')+
+    '<small class="caps-src">'+escape(String(s.source??''))+'</small>',async()=>{},t('caps.close'),'',true)
+   return
+  }
+  const ma=e.target.closest('[data-mcp-act]')
+  if(ma){
+   const name=ma.dataset.mcp,row=(capsUi.mcp||[]).find(r=>r.name===name)
+   if(!row)return
+   if(ma.dataset.mcpAct==='test'){
+    const res=await rpc({op:'mcpTest',name})
+    tell(res?.ok?t('caps.mcp.connected',{count:String(res.count)}):t('caps.mcp.failed',{code:String(res?.code||'mcp_failed')}))
+   }else if(ma.dataset.mcpAct==='disconnect')await rpc({op:'mcpDisconnect',name})
+   else if(ma.dataset.mcpAct==='toggle')await rpc({op:'mcpToggle',name,enabled:!row.enabled})
+   capsUi.mcp=await rpc({op:'mcpList'})
+   capsPaint()
+   return
+  }
   const f=e.target.closest('[data-conn-filter]')
   if(f){connUi.filter=f.dataset.connFilter;connPaint();return}
   const b=e.target.closest('[data-conn]')
@@ -1168,7 +1326,11 @@ async function openConnectors(){
    await connLoad();connPaint()
   }catch(err){tell(String(err?.message??err))}
  }
- try{await connLoad();connPaint()}catch(e){$('conn-body').innerHTML='<p class="cn-empty">'+escape(String(e?.message??e))+'</p>'}
+ try{await capsLoadTab(capsUi.tab)}catch(e){
+  if(capsUi.tab==='connectors')$('conn-body').innerHTML='<p class="cn-empty">'+escape(String(e?.message??e))+'</p>'
+  else tell(String(e?.message??e))
+ }
+ capsPaint()
 }
 
 // ===== 群聊面板：主 agent 建群后直接出现在对话里，桌面定时取新发言 =====
@@ -4360,7 +4522,7 @@ function dismissDesktopConfirm(){
  $('desktop-confirm').close()
  showDesktopConfirm()
 }
-export function anyDialogOpen(){return ['dialog','settings','connector-dialog','optimize-dialog','desktop-confirm','confirm-dialog','desktop-onboard','summary-dialog','backup-dialog','backup-result','bot-overview','bot-edit','bot-runs','chat-search','lang-choice'].some(id=>$(id)?.open)}
+export function anyDialogOpen(){return ['dialog','settings','caps-dialog','optimize-dialog','desktop-confirm','confirm-dialog','desktop-onboard','summary-dialog','backup-dialog','backup-result','bot-overview','bot-edit','bot-runs','chat-search','lang-choice'].some(id=>$(id)?.open)}
 let langPromptShown=false
 export function langChoiceHtml(selected){
  const lang=selected==='zh'?'zh':'en'
@@ -5557,7 +5719,7 @@ async function perform(action,id){
    }else await switchScope('standalone',undefined,'conversations')
    break}
  case 'projects':await switchScope('project',state.current?.id,'projects');break
- case 'connectors':await openConnectors();break
+ case 'connectors':await openCaps();break
  case 'permanent':await openPermanent();break
   case 'companion':{
    // 入口是持久的：打开已有的专用对话，没有才新建；只有真有未读报告时才弹报告。

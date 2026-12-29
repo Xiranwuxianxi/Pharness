@@ -713,11 +713,11 @@ form.bot-memo{background:#fafbfd}
 .gp-actions input{flex:1;min-width:160px}
 
 /* 连接器面板：点开才出现的网格，卡片宽度自适应，不挤压主界面 */
-#connector-dialog{width:min(1040px,94vw);max-height:88vh;padding:0}
-#connector-dialog>header{display:flex;align-items:center;gap:8px;padding:14px 18px;border-bottom:1px solid #e6e8f0}
-#connector-dialog>header h2{margin:0;font-size:16px}
-#connector-dialog>header button{margin-left:auto;width:32px;height:32px;padding:0;border-radius:9px;color:#545c70}
-#connector-dialog>header button svg{width:18px;height:18px}
+#caps-dialog{width:min(1040px,94vw);max-height:88vh;padding:0}
+#caps-dialog>header{display:flex;align-items:center;gap:8px;padding:14px 18px;border-bottom:1px solid #e6e8f0}
+#caps-dialog>header h2{margin:0;font-size:16px}
+#caps-dialog>header button{margin-left:auto;width:32px;height:32px;padding:0;border-radius:9px;color:#545c70}
+#caps-dialog>header button svg{width:18px;height:18px}
 .cn-tools{display:flex;align-items:center;gap:10px;padding:12px 18px 8px}
 .cn-tools input{flex:1;min-width:0;padding:8px 12px;border:1px solid #d7dae6;border-radius:10px;font:inherit}
 .cn-count{color:#6b7280;font-size:12px;white-space:nowrap}
@@ -854,3 +854,31 @@ form.bot-memo{background:#fafbfd}
 .refs-drop:hover{color:var(--text)}
 .refs-drop:focus-visible{outline:2px solid var(--line)}
 .refs-hint{font-size:12px;color:var(--muted)}
+
+/* 能力中心：标签栏、Skill 三列看板与 MCP 表 */
+#caps-dialog .caps-tabs{display:flex;gap:6px;padding:10px 18px 0;border-bottom:1px solid #e6e8f0}
+#caps-dialog .caps-tab{border:0;background:none;padding:8px 14px;border-radius:9px 9px 0 0;color:#545c70;font-size:13px}
+#caps-dialog .caps-tab.on{background:#eef1f8;color:#1d2333;font-weight:600}
+#caps-dialog .caps-panel{padding:14px 18px 18px;overflow:auto;max-height:70vh}
+#caps-dialog .caps-board{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;align-items:start}
+#caps-dialog .caps-col h3{display:flex;justify-content:space-between;margin:0 0 8px;font-size:13px;color:#545c70}
+#caps-dialog .caps-drop{min-height:96px;padding:8px;border:1px dashed #d6dae6;border-radius:12px;display:flex;flex-direction:column;gap:8px}
+#caps-dialog .caps-drop.over{border-color:#6b7cff;background:#f5f7ff}
+#caps-dialog .caps-skill{border:1px solid #e6e8f0;border-radius:12px;padding:10px;background:#fff;cursor:grab}
+#caps-dialog .caps-skill.stale{border-color:#e3b341}
+#caps-dialog .caps-skill header{display:flex;align-items:center;gap:8px;justify-content:space-between}
+#caps-dialog .caps-skill h4{margin:0;font-size:13px}
+#caps-dialog .caps-skill p{margin:6px 0;font-size:12px;color:#545c70}
+#caps-dialog .caps-skill footer{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px}
+#caps-dialog .caps-src,.caps-est,.caps-hint{font-size:11px;color:#7a8296;word-break:break-all}
+#caps-dialog .caps-flag{font-size:11px;color:#8a6100;background:#fdf3d7;border-radius:6px;padding:2px 6px}
+#caps-dialog .caps-stale{border:1px solid #e3b341;background:#fffaf0;border-radius:12px;padding:10px 12px;margin-bottom:12px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+#caps-dialog .caps-stale p{margin:0;font-size:13px}
+#caps-dialog .caps-actions{display:flex;gap:6px;flex-wrap:wrap}
+#caps-dialog .caps-actions button{border:1px solid #d6dae6;background:#fff;border-radius:8px;padding:4px 8px;font-size:12px}
+#caps-dialog .caps-table{width:100%;border-collapse:collapse;font-size:13px}
+#caps-dialog .caps-table th,#caps-dialog .caps-table td{text-align:left;padding:8px 10px;border-bottom:1px solid #eef0f6;vertical-align:top}
+#caps-dialog .caps-status{font-size:12px;border-radius:6px;padding:2px 6px;background:#eef1f8}
+#caps-dialog .caps-status.connected{background:#e7f6ec;color:#17663a}
+#caps-dialog .caps-status.error{background:#fdecec;color:#9b1c1c}
+#caps-dialog .caps-preview{white-space:pre-wrap;word-break:break-word;max-height:50vh;overflow:auto;background:#f7f8fb;border-radius:10px;padding:12px;font-size:12px}
