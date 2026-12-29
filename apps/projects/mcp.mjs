@@ -66,7 +66,7 @@ export function resolveProgram(command,{env=commandEnv(),platform=process.platfo
  fail('mcp_not_found')
 }
 
-function contentText(result){
+export function contentText(result){
  const parts=[]
  for(const item of Array.isArray(result?.content)?result.content:[]){
   if(item?.type==='text'&&typeof item.text==='string')parts.push(item.text)
