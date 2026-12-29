@@ -1,11 +1,11 @@
-// worker 的独立副本：建立、比较、合入与撤销。只做文件操作，不启动助手，不执行仓库里的任何东西。
-// 目录结构：<store>/<id>/base（原始内容，也是撤销依据）、work（worker 在这里改）、meta.json（建好后才写）。
+// worker 的独立副本：建立、比较、合入与撤销。不启动助手，不执行仓库里的钩子和过滤器。
+// work 供 worker 修改。Git 工作树的 base 只存不能从固定提交恢复的原件和撤销时按需取出的文件。
 import {createHash,randomUUID} from 'node:crypto'
 import {constants} from 'node:fs'
-import {copyFile,link,lstat,mkdir,readFile,readdir,rename,rm,rmdir,stat,unlink,writeFile} from 'node:fs/promises'
+import {copyFile,link,lstat,mkdir,mkdtemp,readFile,readdir,realpath,rename,rm,rmdir,stat,unlink,writeFile} from 'node:fs/promises'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
-import {dirname,join,resolve} from 'node:path'
+import {dirname,join,relative,resolve,sep} from 'node:path'
 import {checkAncestors,compareSnapshots,mergePlan,snapshot} from './copykit.mjs'
 
 const LIMITS={maxFiles:5000,maxTotalBytes:128*1024*1024,maxFileBytes:8*1024*1024,maxEntries:40000,maxDepth:40}
@@ -15,25 +15,110 @@ const fail=(code,extra={})=>{throw Object.assign(Error(code),{code,...extra})}
 const AUTO=/(^|\/)(package\.json|makefile|dockerfile|build\.rs|conftest\.py|setup\.py|\.npmrc|\.gitattributes|\.envrc|agents\.md|claude\.md|\.mcp\.json)$|(^|\/)(\.github|\.gitlab-ci\.yml|\.husky|\.vscode|\.idea|\.claude|\.codex|\.cursor)(\/|$)|\.(ps1|bat|cmd|sh)$/i
 const at=(root,path)=>join(root,...path.split('/'))
 const same=(a,b)=>a===undefined?b===undefined:b!==undefined&&a.sha256===b.sha256&&a.size===b.size
+const exec=promisify(execFile)
+async function git(root,args,{hooks='/dev/null',encoding='utf8',maxBuffer=32*1024*1024}={}){
+ const env={...process.env,GIT_TERMINAL_PROMPT:'0',GIT_NO_LAZY_FETCH:'1'}
+ for(const key of ['GIT_DIR','GIT_WORK_TREE','GIT_COMMON_DIR','GIT_INDEX_FILE','GIT_OBJECT_DIRECTORY'])delete env[key]
+ const {stdout}=await exec('git',['--no-optional-locks','--no-replace-objects','-C',root,
+  '-c','core.hooksPath='+hooks,'-c','core.fsmonitor=false','-c','filter.lfs.smudge=','-c','filter.lfs.process=',
+  '-c','core.sparseCheckout=false',...args],{env,encoding,windowsHide:true,timeout:60000,maxBuffer})
+ return stdout
+}
+const emptyHooks=p=>process.platform==='win32'?mkdtemp(join(resolve(p.root),'hooks-')):'/dev/null'
+async function repoRoot(root){
+ const top=(await git(root,['rev-parse','--show-toplevel'])).replace(/\r?\n$/,'')
+ return relative(await realpath(root),await realpath(top))===''
+}
+async function committedHead(root){
+ try{
+  if(await repoRoot(root))return (await git(root,['rev-parse','--verify','HEAD^{commit}'])).trim()
+ }catch{}
+ return null
+}
 
 /**
  * Git 仓库只复制已跟踪和未忽略的文件；不是仓库时返回 null，由 copykit 的规则筛选。不运行钩子和过滤器。
  * 目录本身被上级仓库忽略时 ls-files 什么都不返回：那不代表项目是空的，同样交给 copykit 复制。
  */
-async function gitScope(root){
+async function gitScope(root,worktree){
  try{
-  const {stdout}=await promisify(execFile)('git',['--no-optional-locks','-C',root,'ls-files','-co','--exclude-standard','-z'],{encoding:'utf8',windowsHide:true,timeout:15000,maxBuffer:32*1024*1024})
+  const stdout=await git(root,['ls-files','-co','--exclude-standard','-z'])
   const files=stdout.split('\0').filter(Boolean)
-  return files.length?files:null
- }catch{return null}
+  return files.length||worktree?files:null
+ }catch(e){if(worktree)throw e;return null}
+}
+function verifySnapshot(before,after){
+ const d=compareSnapshots(before,after)
+ if(d.added.length||d.modified.length||d.deleted.length)fail('source_changed')
+}
+async function writeOriginal(side,path,data,mode){
+ const file=at(side,path),dir=dirname(file)
+ await mkdir(dir,{recursive:true})
+ await checkAncestors(dir)
+ await writeFile(file,data,{flag:'wx',mode})
+}
+// 不让 checkout 先把密钥或链接写到磁盘，也不触发任意命名的 smudge/process。
+// 只装载索引，按快照白名单填充工作树。比较原始 blob ID，保留换行转换等造成的字节差异。
+async function populate(p,{project,head,baseSnapshot,modes},hooks){
+ await git(p.work,['read-tree',head],{hooks})
+ const index=await git(p.work,['ls-files','--stage','-z'],{hooks})
+ const blobs=new Map()
+ for(const line of index.split('\0')){
+  const match=/^100(?:644|755) ([a-f0-9]+) 0\t(.+)$/s.exec(line)
+  if(match)blobs.set(match[2],match[1])
+ }
+ for(const [path,want] of Object.entries(baseSnapshot)){
+  const source=at(project,path)
+  await checkAncestors(dirname(source))
+  const st=await lstat(source).catch(()=>fail('source_changed'))
+  if(!st.isFile()||st.nlink!==1||st.size!==want.size)fail('source_changed')
+  const data=verifyBytes(await readFile(source,{flag:constants.O_RDONLY|(constants.O_NOFOLLOW||0)}).catch(()=>fail('source_changed')),want)
+  const mode=st.mode&0o777
+  await writeOriginal(p.work,path,data,mode)
+  const oid=blobs.get(path)
+  if(oid){
+   const hash=createHash(oid.length===64?'sha256':'sha1').update('blob '+data.length+'\0').update(data).digest('hex')
+   if(hash===oid){
+    if(mode!==0o644)modes[path]=mode
+    continue
+   }
+  }
+  await writeOriginal(p.base,path,data,mode)
+ }
+}
+async function cleanWorktree(p,meta,id){
+ if(meta?.mode!=='worktree'||meta.branch!=='pharness-wt-'+id)return
+ if(!await repoRoot(meta.project).catch(()=>false))return
+ const hooks=await emptyHooks(p)
+ for(const args of [['worktree','remove','--force',resolve(p.work)],['branch','-D',meta.branch],['worktree','prune']]){
+  await git(meta.project,args,{hooks}).catch(()=>{})
+ }
 }
 // 单个文件的当前内容；链接、硬链接与特殊文件一律视为异常，不跟随。
-async function fileState(path){
+async function regularBytes(path){
  let st
  try{st=await lstat(path)}catch(e){if(e.code==='ENOENT'||e.code==='ENOTDIR')return undefined;throw e}
  if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1)fail('unsafe_target')
- const data=await readFile(path)
+ return readFile(path)
+}
+async function fileState(path){
+ const data=await regularBytes(path)
+ if(!data)return undefined
  return {sha256:createHash('sha256').update(data).digest('hex'),size:data.length}
+}
+function verifyBytes(data,want){
+ if(!data||data.length!==want.size||createHash('sha256').update(data).digest('hex')!==want.sha256)fail('source_changed')
+ return data
+}
+async function originalBytes(p,meta,path,want,materialize=false){
+ if(!want)return Buffer.alloc(0)
+ const file=at(p.base,path),dir=dirname(file)
+ const local=await guardDirs(p.base,dir)?await regularBytes(file):undefined
+ if(local||meta.mode!=='worktree')return verifyBytes(local,want)
+ const data=verifyBytes(await git(meta.project,['cat-file','blob',meta.head+':'+path],
+  {encoding:'buffer',maxBuffer:LIMITS.maxFileBytes}),want)
+ if(materialize)await writeOriginal(p.base,path,data,Object.hasOwn(meta.modes??{},path)?meta.modes[path]:0o644)
+ return data
 }
 export function workCopies(store){
  const home=id=>{if(!ID.test(String(id)))fail('bad_copy');return join(store,id)}
@@ -43,35 +128,59 @@ export function workCopies(store){
   const p=paths(id),root=resolve(project),old=await ready(id)
   if(old){if(old.project!==root)fail('project_changed');return p.work}
   await rm(p.root,{recursive:true,force:true})
+  let registered
   try{
-   const only=await gitScope(root),before=await snapshot(root,{...LIMITS,...(only?{only}:{})})
-   for(const side of [p.base,p.work]){
-    await mkdir(side,{recursive:true})
-    for(const path of Object.keys(before)){
-     await mkdir(dirname(at(side,path)),{recursive:true})
-     await copyFile(at(root,path),at(side,path),constants.COPYFILE_EXCL)
+   await checkAncestors(root)
+   const head=await committedHead(root),only=await gitScope(root,!!head)
+   const before=await snapshot(root,{...LIMITS,...(only?{only}:{})})
+   await mkdir(p.base,{recursive:true})
+   if(head){
+    const branch='pharness-wt-'+id,hooks=await emptyHooks(p)
+    await git(root,['worktree','add','--no-checkout','-b',branch,resolve(p.work),head],{hooks})
+    registered={mode:'worktree',project:root,head,branch,baseSnapshot:before,modes:Object.create(null)}
+    await populate(p,registered,hooks)
+    verifySnapshot(before,await snapshot(p.work,LIMITS))
+    // 再取一次范围，捕获建副本期间新增、修改或删除的文件。排除项目内的副本自身。
+    const prefix=relative(root,p.root).split(sep).join('/')+'/'
+    const current=(await gitScope(root,true)).filter(path=>!path.startsWith(prefix))
+    verifySnapshot(before,await snapshot(root,{...LIMITS,only:current}))
+   }else{
+    await mkdir(p.work,{recursive:true})
+    for(const side of [p.base,p.work]){
+     for(const path of Object.keys(before)){
+      await mkdir(dirname(at(side,path)),{recursive:true})
+      await copyFile(at(root,path),at(side,path),constants.COPYFILE_EXCL)
+     }
+     verifySnapshot(before,await snapshot(side,LIMITS))
     }
-    // 复制期间项目有变化就放弃，不留下混合内容。
-    const d=compareSnapshots(before,await snapshot(side,LIMITS))
-    if(d.added.length||d.modified.length||d.deleted.length)fail('source_changed')
    }
-   await writeFile(p.meta,JSON.stringify({project:root,created:Date.now()}))
+   await writeFile(p.meta,JSON.stringify({mode:'copy',project:root,...registered,created:Date.now()}))
    return p.work
-  }catch(e){await rm(p.root,{recursive:true,force:true}).catch(()=>{});throw e}
+  }catch(e){
+   await cleanWorktree(p,registered,id).catch(()=>{})
+   await rm(p.root,{recursive:true,force:true}).catch(()=>{})
+   throw e
+  }
  }
  /** 只装改过的文件的小副本：原文件第一次被改时才记下原始内容。合入、撤销与完整副本共用同一套检查。 */
  async function open(id,project){
   const p=paths(id),root=resolve(project),old=await ready(id)
   if(old){if(old.project!==root)fail('project_changed');return}
   for(const side of [p.base,p.work])await mkdir(side,{recursive:true})
-  await writeFile(p.meta,JSON.stringify({project:root,created:Date.now()}))
+  await writeFile(p.meta,JSON.stringify({mode:'copy',project:root,created:Date.now()}))
  }
  /** data 为 Buffer 表示新内容，null 表示删除。只写副本，不碰原文件夹。 */
  async function stage(id,path,data){
   const p=paths(id),meta=await ready(id)
   if(!meta)fail('no_copy')
   const target=at(p.work,path),original=at(p.base,path)
-  if(!await fileState(original)&&!await fileState(target)){
+  const base=meta.mode==='worktree'?meta.baseSnapshot:null
+  if(base){
+   compareSnapshots(base,{[path]:{sha256:'0'.repeat(64),size:0}})
+   await guardDirs(p.work,dirname(target))
+   await fileState(target)
+  }
+  if(!(base&&Object.hasOwn(base,path))&&!await fileState(original)&&!await fileState(target)){
    const source=at(meta.project,path)
    if(await guardDirs(meta.project,dirname(source))){
     const now=await fileState(source)
@@ -79,6 +188,10 @@ export function workCopies(store){
      if(now.size>LIMITS.maxFileBytes)fail('max_file_bytes')
      await mkdir(dirname(original),{recursive:true});await copyFile(source,original,constants.COPYFILE_EXCL)
      if(!same(await fileState(original),now)){await rm(original,{force:true});fail('source_changed')}
+     if(base){
+      meta.baseSnapshot={...base,[path]:now}
+      await writeFile(p.meta,JSON.stringify(meta))
+     }
     }
    }
   }
@@ -89,29 +202,28 @@ export function workCopies(store){
  async function peek(id,path){
   const p=paths(id)
   if(await fileState(at(p.work,path)))return readFile(at(p.work,path))
+  const meta=await ready(id)
+  if(meta?.mode==='worktree'&&Object.hasOwn(meta.baseSnapshot,path))return null
   return await fileState(at(p.base,path))?null:undefined
  }
  async function delta(id){
-  const p=paths(id)
-  if(!await ready(id))fail('no_copy')
-  const base=await snapshot(p.base,LIMITS),work=await snapshot(p.work,LIMITS),d=compareSnapshots(base,work)
+  const p=paths(id),meta=await ready(id)
+  if(!meta)fail('no_copy')
+  const base=meta.mode==='worktree'?Object.assign(Object.create(null),meta.baseSnapshot):await snapshot(p.base,LIMITS)
+  const work=await snapshot(p.work,LIMITS),d=compareSnapshots(base,work)
   const files=['added','modified','deleted'].flatMap(kind=>d[kind].map(path=>({path,kind}))).sort((a,b)=>a.path<b.path?-1:1)
   const hash=createHash('sha256').update(JSON.stringify(files.map(f=>[f.path,f.kind,base[f.path]?.sha256??'',work[f.path]?.sha256??'']))).digest('hex')
-  return {base,work,files,hash}
+  return {meta,base,work,files,hash}
  }
  async function changes(id){const {files,hash}=await delta(id);return {files,hash}}
  /** 展示内容与哈希来自同一份字节；放不下就标明不完整，由调用方禁止合入。 */
  async function diff(id,{maxChars=2000000}={}){
-  const {base,work,files,hash}=await delta(id),p=paths(id),out=[]
+  const {meta,base,work,files,hash}=await delta(id),p=paths(id),out=[]
   let left=maxChars
   for(const f of files){
-   const read=async(side,want)=>{
-    if(!want)return Buffer.alloc(0)
-    const data=await readFile(at(side,f.path))
-    if(createHash('sha256').update(data).digest('hex')!==want.sha256)fail('source_changed')
-    return data
-   }
-   const a=await read(p.base,base[f.path]),b=await read(p.work,work[f.path]),binary=a.includes(0)||b.includes(0)
+   const a=await originalBytes(p,meta,f.path,base[f.path])
+   const b=work[f.path]?verifyBytes(await readFile(at(p.work,f.path)),work[f.path]):Buffer.alloc(0)
+   const binary=a.includes(0)||b.includes(0)
    let text=binary?'':lineDiff(a.toString('utf8'),b.toString('utf8')),truncated=false
    if(text.length>left){text=text.slice(0,left);truncated=true}
    left-=text.length
@@ -135,7 +247,10 @@ export function workCopies(store){
    for(const f of files){await put(root,f.path,base[f.path],work[f.path],p.work);done.push(f)}
   }catch(e){
    const stuck=[]
-   for(const f of done.reverse())try{await put(root,f.path,work[f.path],base[f.path],p.base)}catch{stuck.push(f.path)}
+   for(const f of done.reverse())try{
+    await originalBytes(p,meta,f.path,base[f.path],true)
+    await put(root,f.path,work[f.path],base[f.path],p.base)
+   }catch{stuck.push(f.path)}
    fail(stuck.length?'merge_partial':'merge_failed',{conflicts:stuck,cause:e})
   }
   return {files,hash}
@@ -153,6 +268,8 @@ export function workCopies(store){
    if(same(now,work[f.path])||interrupted&&now===undefined)todo.push({...f,now});else conflicts.push(f.path)
   }
   if(conflicts.length)fail('conflict',{conflicts})
+  // 先确认所有原件可恢复，避免缺失的 Git 对象导致只撤销一部分。
+  for(const f of todo)await originalBytes(p,meta,f.path,base[f.path],true)
   for(const f of todo)await put(root,f.path,f.now,base[f.path],p.base)
   // 收走中断留下的临时文件，只删内容确实属于这次合入的。
   if(interrupted){
@@ -161,7 +278,11 @@ export function workCopies(store){
   }
   return {restored:todo.length}
  }
- async function remove(id){await rm(paths(id).root,{recursive:true,force:true})}
+ async function remove(id){
+  const p=paths(id)
+  await cleanWorktree(p,await ready(id),id).catch(()=>{})
+  await rm(p.root,{recursive:true,force:true})
+ }
  /** 清理没有任何任务引用的副本。刚建立的留一小时，避免与其他进程竞争。 */
  async function sweep(keep){
   let names=[];try{names=await readdir(store)}catch{return}
