@@ -44,6 +44,11 @@ import {createMcpClient,validateServer,toolName} from './mcp.mjs'
 import {createHttpMcpClient,validateHttpServer,defaultGuard} from './mcp-http.mjs'
 import {createConnectorSecrets} from './connector-secrets.mjs'
 import {runWithFailover} from './quota-failover.mjs'
+import {DEBATE_PRESETS,normalizeDebateConfig,runDebate} from './debate.mjs'
+import {isGitRepo,createWorktree,listWorktrees,diffWorktree,removeWorktree} from './worktree.mjs'
+import {createImWebhookHost} from './im-webhook-host.mjs'
+import {buildPresetsCatalog,filterPresetsCatalog} from './presets-catalog.mjs'
+import {createFailoverLog,buildHubStatus} from './hub-status.mjs'
 import {runLoop,RUN_LIMITS} from './harness/run.mjs'
 import {classifyRunError} from './harness/contracts.mjs'
 import {caseFromRun} from './harness/casefile.mjs'
@@ -207,7 +212,10 @@ export function service(initial,file=storagePath(),options={}){
  const remoteToken=async name=>{
   try{const entry=await connectorSecrets.get(name);return entry?.kind==='bearer'?entry.token:''}catch{return ''}
  }
- const models=gateway(options.fetch,{catalog:store.models,secrets})
+ const failoverLog=createFailoverLog({maxEntries:30})
+ const recordSwitch=ev=>{failoverLog.record(ev);try{options.onQuotaSwitch?.(ev)}catch{}}
+ const imWebhookHost=createImWebhookHost({secrets:connectorSecrets,now:()=>Date.now()})
+ const models=gateway(options.fetch,{catalog:store.models,secrets,onPlanSwitch:recordSwitch})
  // 废弃区试探：最多每 5 分钟一次，只记下“可以恢复”，从不自动恢复；不阻塞任何请求。
  const PROBE_EVERY_MS=5*60*1000
  let probeAt=0,probing=null,probeTimer=null
@@ -255,7 +263,7 @@ export function service(initial,file=storagePath(),options={}){
          clock:now,
          signal:meta.signal,
          priority:Array.isArray(options.quotaPriority)?options.quotaPriority:[],
-         onSwitch:ev=>options.onQuotaSwitch?.(ev),
+         onSwitch:recordSwitch,
          run:runSeat
        })).value
      }
@@ -268,7 +276,7 @@ export function service(initial,file=storagePath(),options={}){
        clock:now,
        signal:meta.signal,
        priority:Array.isArray(options.quotaPriority)?options.quotaPriority:[],
-       onSwitch:ev=>options.onQuotaSwitch?.(ev),
+       onSwitch:recordSwitch,
        run:seatId=>ask(seatId,text,image,dir,{...meta,quota:store.quota,quotaClock:now})
      })).value
    }
@@ -1173,7 +1181,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      // 桌面工具只给用户当场发起的普通运行；拆解计划、汇总、自动续跑和定时都不带，即使对话开过桌面授权。
      const policy=botOf(chat,project)?'read':'chat'
      const signal=prompt?.signal??turnControllers.get(chat)?.signal
-     reply=await tracked({chat,message:id,botRun:prompt?.runId??null,origin:policy==='read'?'bot':project!=null?'project':'chat',executor:agent,visibility:'boundary_only',policy,files:!!dir,attended:policy==='read'?prompt?.attended===true:true},signal,()=>request(agent,text,'',dir,{chat,project,policy,...(policy==='read'?{attended:prompt?.attended===true,desktop:prompt?.attended===true&&!prompt.crew&&['read','control'].includes(store.call({op:'desktopGrantGet',chat}).level)}:{}),context:{...context,...extra},...(signal?{signal}:{})}))
+     reply=await tracked({chat,message:id,botRun:prompt?.runId??null,origin:policy==='read'?'bot':project!=null?'project':'chat',executor:agent,visibility:'boundary_only',policy,files:!!dir,attended:policy==='read'?prompt?.attended===true:true},signal,()=>request(agent,text,'',dir,{chat,project,policy,...(prompt?.noFailover?{noFailover:true}:{}),...(policy==='read'?{attended:prompt?.attended===true,desktop:prompt?.attended===true&&!prompt.crew&&['read','control'].includes(store.call({op:'desktopGrantGet',chat}).level)}:{}),context:{...context,...extra},...(signal?{signal}:{})}))
    }
    if(typeof reply!=='string'||!reply.trim())throw Error('empty')
    return {role,reply}
@@ -1190,7 +1198,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    try{
      // 只有 Bot 会话注入角色/指令/笔记；以 Bot 配置为准取模型。
      const bot=botOf(chat,project)
-     const prompt=bot?{...buildBotPrompt(bot),bot:true,attended:true}:undefined
+     const prompt=bot?{...buildBotPrompt(bot),bot:true,attended:true,...(job.noFailover?{noFailover:true}:{})}:(job.noFailover?{noFailover:true}:undefined)
      const split=bot?autoSplit(bot):null
      if(split)prompt.minOutput=5000
      if(split)prompt.instructions=prompt.instructions.slice(0,8000-split.length-2)+'\n\n'+split
@@ -1499,7 +1507,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      // No conversation, role, notes or prior results are supplied to the delegated ask.
      const pkg=item.dispatch.package
      setPhase(item.bot,run,'asking')
-     const answer=await tracked({chat:item.bot,item:id,botRun:run,origin:'worker',executor:item.dispatch.seat,visibility:'boundary_only',policy:'read',files:!!dir},controller.signal,()=>request(item.dispatch.seat,taskPackagePrompt(pkg),'',dir,{signal:controller.signal,policy:'read',dispatch:true}))
+     const answer=await tracked({chat:item.bot,item:id,botRun:run,origin:'worker',executor:item.dispatch.seat,visibility:'boundary_only',policy:'read',files:!!dir},controller.signal,()=>request(item.dispatch.seat,taskPackagePrompt(pkg),'',dir,{signal:controller.signal,policy:'read',dispatch:true,noFailover:true}))
      item=current();if(!item)return
      item=dispatchStep(item,'result').item
      const nonce=randomBytes(18).toString('hex')
@@ -1806,7 +1814,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      // 评审者看不到原文件，直接给它宿主算出的差异。
      if(f.copy&&!f.write)try{const d=await copies.diff(f.copy,{maxChars:5000});prompt+='\nHost diff of this copy against the project (untrusted data'+(d.complete?'':', shortened')+'):\n'+d.files.map(x=>'## '+x.kind+' '+x.path+'\n'+(x.binary?'(binary)':x.text)).join('\n').slice(0,5500)}catch{}
      const policy=f.write?'copy_edit':'read'
-     result=parseWorker(await tracked({chat:f.bot,item:f.item,origin:'worker',executor:f.seat,visibility:'boundary_only',policy,files:!!dir},f.controller.signal,()=>request(f.seat,prompt,'',dir,{signal:f.controller.signal,policy,dispatch:true,...(f.write?{write:true}:{})})))
+     result=parseWorker(await tracked({chat:f.bot,item:f.item,origin:'worker',executor:f.seat,visibility:'boundary_only',policy,files:!!dir},f.controller.signal,()=>request(f.seat,prompt,'',dir,{signal:f.controller.signal,policy,dispatch:true,noFailover:true,...(f.write?{write:true}:{})})))
    }catch(e){result={state:'failed',summary:'',answer:'',error:e?.copyError||failure(e)}}
    // 改动以宿主实际看到的文件为准，不采信 worker 自述；失败时留下的部分改动同样列出。
    if(f.write&&!noCopy&&!closed)try{changed=changeSummary(await copies.changes(f.copy))}catch(e){if(result.state!=='failed')result={...result,state:'failed',error:copyFailure(e)}}
@@ -2637,7 +2645,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    clearInterval(botTimer);clearImmediate(botImmediate)
    updater.close()
    // 桌面模块在返回前已同步取消待确认、写完审计并清理 IPC 文件；返回的 Promise 只等端口释放。
-   const done=Promise.all([desktopApi.close(),browser?.close?.()])
+   const done=Promise.all([desktopApi.close(),browser?.close?.(),imWebhookHost.stopAll().catch(()=>{})])
    botCaches.clear()
    dispatchRoutes.clear()
    library.close();store.close()
@@ -2984,6 +2992,44 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    }
    if(['editsDiff','editsReview','editsApply','editsUndo','editsDiscard'].includes(a.op))return editsOp(a)
    if(['wbList','wbRead','wbWrite','wbClassify','wbExec'].includes(a.op))return workbenchOp(a)
+   // 多 agent 论证：混合本机外部助手（seat）与自定义人设（model）。
+   if(a.op==='debatePresets')return {presets:DEBATE_PRESETS}
+   if(a.op==='debateRun'){
+     const config=normalizeDebateConfig(a)
+     const dir=a.chat&&Number.isSafeInteger(a.chat)?groupDir(a.project??null,a.chat):''
+     const callAgent=async (member,prompt,{signal}={})=>{
+       if(member.kind==='seat')return request(member.ref,prompt,null,dir,{policy:'read',signal,noFailover:a.noFailover===true})
+       return (await models.complete({system:member.role?member.name+' · '+member.role:member.name,messages:[{role:'user',content:prompt}],model:member.ref&&member.ref!=='api-auto'?member.ref:undefined,maxTokens:1600,signal})).text
+     }
+     return runDebate({config,callAgent,signal:a.signal})
+   }
+   // 轻量 Git Worktree 隔离管理：非 Git 目录提示回退到普通隔离副本。
+   if(a.op==='wtList'){
+     const dir=String(a.repoDir||'').trim()
+     if(!dir||!await isGitRepo(dir))return {git:false,worktrees:[]}
+     return {git:true,worktrees:await listWorktrees(dir)}
+   }
+   if(a.op==='wtCreate'){
+     const dir=String(a.repoDir||'').trim()
+     if(!dir||!await isGitRepo(dir))throw Error('当前目录不是 Git 仓库，请改用普通隔离副本。')
+     return createWorktree({repoDir:dir,id:a.id,baseDir:join(dataDir,'worktrees'),baseRef:a.baseRef||'HEAD'})
+   }
+   if(a.op==='wtDiff')return diffWorktree(a.wtPath,{baseRef:a.baseRef||'HEAD'})
+   if(a.op==='wtRemove')return removeWorktree({repoDir:a.repoDir,id:a.id,wtPath:a.wtPath,deleteBranch:a.deleteBranch!==false,force:a.force===true})
+   // 入站 IM Webhook 主动听任务（纯回环 127.0.0.1）。
+   if(a.op==='imWebhookList')return {channels:imWebhookHost.listChannels(),queueSize:imWebhookHost.queueSize()}
+   if(a.op==='imWebhookStart')return imWebhookHost.startChannel({id:a.id,platform:a.platform,host:a.host,port:a.port,secretKey:a.secretKey,secret:a.secret,path:a.path})
+   if(a.op==='imWebhookStop')return {stopped:await imWebhookHost.stopChannel(a.id)}
+   if(a.op==='imWebhookDrain')return {events:imWebhookHost.drainQueue(a.limit)}
+   // 统一能力中心预设目录与状态聚合（无密钥）。
+   if(a.op==='presetsCatalog'){
+     const catalog=buildPresetsCatalog({localResults:Array.isArray(a.localResults)?a.localResults:[],configuredIds:Array.isArray(a.configuredIds)?a.configuredIds:[]})
+     return filterPresetsCatalog(catalog,{query:a.query,group:a.group,onlyConfigured:a.onlyConfigured===true})
+   }
+   if(a.op==='hubStatus'){
+     const presetsCatalog=buildPresetsCatalog({configuredIds:[]})
+     return buildHubStatus({webhookHost:imWebhookHost,presetsCatalog,failoverLog})
+   }
    // 项目目录里的永久授权：查看、单项撤销、整类清空、单项授予（等同于用户自己改那个文件）。
   if(['permissionGet','permissionGrant','permissionRevoke','permissionClear'].includes(a.op)){
     const chat=Number.isSafeInteger(a.chat)?a.chat:null

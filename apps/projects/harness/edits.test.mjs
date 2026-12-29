@@ -57,7 +57,7 @@ test('a worker that is out of credits is replaced automatically, and the reason 
   return meta.context?.instructions?.includes('never ask the user to choose')&&!tried.length?plan([{key:'a',title:'甲',brief:'查甲',scene:'check',seat:'w1'},{key:'b',title:'乙',brief:'查乙',scene:'check',seat:'boss'}]):'汇总'}})
  const bot=(await f.c('botCreate',{name:'B',model:'boss'})).id;await f.say('分头查',bot);const item=await f.until(async()=>{const x=(await f.c('botItems',{bot})).items[0];return x?.crew?.state==='reported'&&x},'crew')
  assert.deepEqual(item.crew.tasks.map(x=>[x.key,x.state,x.seat]),[['a','done','boss'],['b','done','boss']]);assert.equal(tried.filter(x=>x==='w1').length,1)
- await f.c('ask',{project:null,chat:f.chat,agent:'w1',text:'x'}).catch(()=>{});const m=await f.until(async()=>{const l=(await f.c('state',{scope:'standalone',chat:f.chat})).messages.at(-1);return l?.role==='error'&&l},'error').catch(()=>null);assert.match(m.body,/换一个助手/)
+ await f.c('ask',{project:null,chat:f.chat,agent:'w1',text:'x',noFailover:true}).catch(()=>{});const m=await f.until(async()=>{const l=(await f.c('state',{scope:'standalone',chat:f.chat})).messages.at(-1);return l?.role==='error'&&l},'error').catch(()=>null);assert.match(m.body,/换一个助手/)
 })
 test('a cut-off plan is never shown to the user; it is planned again in its own turn',async t=>{
  let n=0;const f=await app(t,['x'],{members:()=>({boss:{kind:'claude',provider:'a'},w1:{kind:'codex',provider:'b'}}),ask:async(id,text)=>/read-only worker/.test(text)?'ok\n'+done:++n===1?'我来分工。\n```pharness-plan\n{"tasks":[{"key":"a","ti':n===2?plan([{key:'a',title:'甲',brief:'查甲',scene:'check'}]):'汇总'}),bot=(await f.c('botCreate',{name:'B',model:'boss'})).id
