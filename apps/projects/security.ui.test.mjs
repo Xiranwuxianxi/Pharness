@@ -26,6 +26,19 @@ test('体检卡按状态渲染，并把发现项当文本处理',()=>{
   assert.match(bad,/High-risk findings/)
 })
 
+test('发现项按类型用本地文案，未知类型如实显示后端原文',()=>{
+  setLangValue('zh')
+  const html=securityCheckHtml({ok:true,warnings:1,remoteMissingTransport:0,
+    findings:[{kind:'unverified',subject:'agentvoice',message:'Connector "agentvoice" is not verified on this machine.'},
+      {kind:'mystery',subject:'x',message:'raw backend text'}]})
+  assert.match(html,/包名未在本机验证/)
+  assert.match(html,/raw backend text/)
+  assert.doesNotMatch(html,/is not verified on this machine/)
+  setLangValue('en')
+  const en=securityCheckHtml({ok:true,warnings:1,remoteMissingTransport:0,findings:[{kind:'implicit_download',subject:'github',message:'raw'}]})
+  assert.match(en,/May download and run packages/)
+})
+
 test('发现项过多时只显示前十二条，并如实写出未显示的数量',()=>{
   setLangValue('en')
   const findings=Array.from({length:20},(_,i)=>({subject:'c'+i,message:'m'+i}))

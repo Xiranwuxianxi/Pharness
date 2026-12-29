@@ -5068,7 +5068,13 @@ export function securityCheckHtml(check){
  const shown=all.slice(0,12)
  const head=check.ok?(check.warnings?t('security.warn',{warnings:check.warnings,remote:check.remoteMissingTransport}):t('security.ok',{remote:check.remoteMissingTransport})):t('security.bad')
  return '<p role="status">'+escape(head)+'</p>'+
-  (shown.length?'<ul class="security-findings">'+shown.map(f=>'<li><code>'+escape(f.subject||'')+'</code> '+escape(f.message||'')+'</li>').join('')+'</ul>':'')+
+  (shown.length?'<ul class="security-findings">'+shown.map(f=>'<li><code>'+escape(f.subject||'')+'</code> '+escape(securityFindingText(f))+'</li>').join('')+'</ul>':'')+
+// 发现项优先用按类型的本地文案；类型未知时如实显示后端给的原文。
+function securityFindingText(f){
+ const key='security.kind.'+f?.kind
+ const text=t(key)
+ return text===key?String(f?.message||''):text
+}
   (all.length>shown.length?'<small class="desktop-note">'+escape(t('security.more',{count:all.length-shown.length}))+'</small>':'')+
   '<div class="group">'+btn('securityCheck',t('security.rerun'))+'</div>'
 }
