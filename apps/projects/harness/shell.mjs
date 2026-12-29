@@ -227,7 +227,7 @@ export function runCommand(argv,{cwd,timeoutMs=SHELL_LIMITS.timeoutMs,signal,env
  const grace=Number.isFinite(graceMs)&&graceMs>=0?Math.round(graceMs):2000
  const started=Date.now()
  return new Promise((resolve,reject)=>{
-  let child,timer,killTimer,done=false,aborted=false,killPromise=null
+  let child,timer,killTimer,done=false,aborted=false,closed=false,killPromise=null
   let stdout='',stderr='',timedOut=false
   // finish 不清理 killTimer：POSIX 上即使直接子进程提前退出，进程组里的孤儿仍可能活着，必须保留 SIGKILL 升级。
   const finish=fn=>{if(done)return;done=true;clearTimeout(timer);signal?.removeEventListener('abort',onAbort);fn()}
@@ -270,7 +270,13 @@ export function runCommand(argv,{cwd,timeoutMs=SHELL_LIMITS.timeoutMs,signal,env
     k.once('close',code=>doneKill(code===0))
    }).then(ok=>{
     try{child.kill('SIGKILL')}catch{}
-    return ok
+    // taskkill 退出时命令可能还占着工作目录。等进程与继承的管道关闭，但不能被孤儿进程无限拖住。
+    if(closed)return ok
+    return new Promise(res=>{
+     const onClose=()=>{clearTimeout(guard);res(ok)}
+     const guard=setTimeout(()=>{child.off('close',onClose);res(false)},grace)
+     child.once('close',onClose)
+    })
    })
    return killPromise
   }
@@ -279,7 +285,7 @@ export function runCommand(argv,{cwd,timeoutMs=SHELL_LIMITS.timeoutMs,signal,env
    aborted=true
    // 已经取消过就不再被后来的超时改写原因。
    clearTimeout(timer)
-   // 不等 close：孤儿进程可能还占着 stdio 管道，close 会一直不来。树终止后如实结束。
+   // 由 killTree 限定等待时间，超时后主动释放管道。
    const settle=confirmed=>{
     try{child?.stdout?.removeAllListeners('data');child?.stdout?.destroy();child?.stderr?.removeAllListeners('data');child?.stderr?.destroy()}catch{}
     finish(()=>resolve(snapshot(null,'SIGKILL',confirmed)))
@@ -294,6 +300,7 @@ export function runCommand(argv,{cwd,timeoutMs=SHELL_LIMITS.timeoutMs,signal,env
   child.stdout?.on('data',c=>take('out',c));child.stderr?.on('data',c=>take('err',c))
   child.on('error',e=>finish(()=>reject(Object.assign(Error('spawn_failed'),{code:'spawn_failed',cause:e}))))
   child.on('close',(code,signalled)=>{
+   closed=true
    // 取消或超时后由 killTree 负责收尾并报告 terminationConfirmed，避免在树终止/SIGKILL 升级完成前提前结算。
    if(aborted)return
    finish(()=>resolve(snapshot(code,signalled,true)))

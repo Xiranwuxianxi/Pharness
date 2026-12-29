@@ -197,7 +197,10 @@ test('cancelling a running command cleans the copy and never reports a pass',asy
  const last=list.reduce((a,r)=>r.id>a.id?r:a,list[0])
  assert.equal(last.edits?.state,'pending')
  const cd=copiesDir(f.root)
- assert.equal(cd?readdirSync(cd).length:-1,1)
+ // command_finished 先于 finally 里的异步删除。等临时副本消失，并核对留下的就是待确认的副本。
+ assert.ok(cd)
+ await f.until(()=>readdirSync(cd).length===1,'temporary copy removal')
+ assert.deepEqual(readdirSync(cd),[last.edits.copy])
  // 工具结果里没有“通过”的说法。
  const out=f.lastTool()
  assert.equal(/pass 1/.test(out),false)

@@ -37,13 +37,13 @@ setInterval(()=>{},1000)
  const beats=()=>existsSync(marker+'.beat')?readFileSync(marker+'.beat','utf8').trim().split('\n').filter(Boolean).length:0
  const ac=new AbortController()
  const done=runCommand(['node',parent],{cwd:dir,signal:ac.signal,timeoutMs:60000})
- // 等孙进程真的起来并且在心跳。
- for(let i=0;i<100&&beats()<2;i++)await wait(100)
+ // 心跳间隔会受并发负载影响；等到实际写出三次，不假定 400ms 内必有下一次。
  const before=beats()
- await wait(400)
- assert.ok(beats()>before,'the grandchild is really running before the cancel')
+ for(let i=0;i<100&&beats()<before+3;i++)await wait(100)
+ const running=beats()>=before+3
  ac.abort()
- const result=await Promise.race([done,wait(20000).then(()=>{throw Error('runCommand did not settle after the cancel')})])
+ const result=await Promise.race([done,wait(20000,undefined,{ref:false}).then(()=>{throw Error('runCommand did not settle after the cancel')})])
+ assert.ok(running,'the grandchild is really running before the cancel')
  assert.equal(result.canceled,true,'the result says the command was canceled')
  assert.equal(result.timedOut,false,'a cancel is not reported as a timeout')
  assert.equal(result.terminationConfirmed,true,'process-tree termination was confirmed')
@@ -88,7 +88,7 @@ test('win32 taskkill async ENOENT error does not crash and reports terminationCo
    return tkProc
   }
   const child=fakeChild(4242)
-  child.kill=sig=>{events.push('child:kill:'+sig);return true}
+  child.kill=sig=>{events.push('child:kill:'+sig);child.emit('close',null,sig);return true}
   return child
  }
  const ac=new AbortController()
@@ -105,7 +105,7 @@ test('win32 taskkill async ENOENT error does not crash and reports terminationCo
 // T6: win32 必须等 taskkill 触发 exit 后再兜底执行 child.kill，否则父 cmd 先死会导致 taskkill 漏掉子树。
 test('win32 waits for taskkill exit before calling child.kill',{timeout:10000},async()=>{
  const events=[]
- let tkProc,tkArgs
+ let tkProc,tkArgs,child
  const spawnStub=(cmd,args)=>{
   if(String(cmd).toLowerCase().includes('taskkill')){
    events.push('taskkill:spawn')
@@ -113,7 +113,7 @@ test('win32 waits for taskkill exit before calling child.kill',{timeout:10000},a
    tkProc=new EventEmitter()
    return tkProc
   }
-  const child=fakeChild(5151)
+  child=fakeChild(5151)
   child.kill=sig=>{events.push('child:kill:'+sig);return true}
   return child
  }
@@ -125,6 +125,11 @@ test('win32 waits for taskkill exit before calling child.kill',{timeout:10000},a
  assert.deepEqual(tkArgs,['/pid','5151','/t','/f'])
  events.push('taskkill:exit')
  tkProc.emit('exit',0,null)
+ let settled=false
+ done.then(()=>{settled=true})
+ await wait(0)
+ assert.equal(settled,false,'taskkill exit alone must not release the working copy')
+ child.emit('close',1,null)
  const result=await done
  assert.equal(result.canceled,true)
  assert.equal(result.timedOut,false)
@@ -133,20 +138,36 @@ test('win32 waits for taskkill exit before calling child.kill',{timeout:10000},a
 
  // taskkill 以非 0（如 128 找不到进程）退出时，不应虚报已确认终止。
  const ac2=new AbortController()
- let tkProc2
+ let tkProc2,child2
  const spawnFail=cmd=>{
   if(String(cmd).toLowerCase().includes('taskkill')){tkProc2=new EventEmitter();return tkProc2}
-  const child=fakeChild(6262)
-  child.kill=()=>true
-  return child
+  child2=fakeChild(6262)
+  child2.kill=()=>true
+  return child2
  }
  const done2=runCommand(['node','app.mjs'],{cwd:process.cwd(),platform:'win32',signal:ac2.signal,spawn:spawnFail})
  ac2.abort()
+ child2.emit('close',1,null)
  await wait(10)
  tkProc2.emit('exit',128,null)
  const result2=await done2
  assert.equal(result2.canceled,true)
  assert.equal(result2.terminationConfirmed,false)
+})
+
+test('win32 does not confirm termination if inherited pipes never close',{timeout:10000},async()=>{
+ const ac=new AbortController(),tk=new EventEmitter(),child=fakeChild(6363)
+ child.kill=()=>true
+ const done=runCommand([process.execPath,'app.mjs'],{
+  cwd:process.cwd(),platform:'win32',signal:ac.signal,graceMs:30,
+  spawn:cmd=>cmd.toLowerCase().includes('taskkill')?tk:child,
+ })
+ ac.abort()
+ tk.emit('exit',0,null)
+ child.emit('exit',1,null)
+ const result=await done
+ assert.equal(result.canceled,true)
+ assert.equal(result.terminationConfirmed,false)
 })
 
 // T7a: POSIX 分支使用 detached: true 启动，按进程组发送 SIGTERM -> SIGKILL，且不被提前 close 取消升级。
