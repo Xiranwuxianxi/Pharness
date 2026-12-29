@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
 import {dirname, join} from 'node:path'
-import {commandAskHtml,projectPermissionsHtml,runCardHtml,shellSettingsHtml} from './public/app.js'
+import {commandAskHtml,editsCardHtml,projectPermissionsHtml,runCardHtml,shellSettingsHtml} from './public/app.js'
 import {setLangValue} from './public/i18n.js'
 
 const here=dirname(fileURLToPath(import.meta.url))
@@ -85,4 +85,16 @@ test('the switch is wired to the real backend call and rolls back when it fails'
  assert.match(code,/id="shell-settings"/,'设置面板里有这一段')
  assert.match(code,/el\.id==='shell-mode'[\s\S]{0,400}op:'setTools'/,'改动走真实的 setTools')
  assert.match(code,/el\.id==='shell-mode'[\s\S]{0,600}el\.value=prev/,'失败时把下拉框恢复成原值')
+})
+
+test('a staged change that touches sensitive paths shows a warning but stays appliable',ctx=>{
+ ctx.after(()=>setLangValue('en'))
+ setLangValue('en')
+ const run={id:7,edits:{state:'pending',files:[{path:'package.json'}]}}
+ const risky=editsCardHtml(run,{complete:true,risky:['package.json','.github/workflows/ci.yml'],files:[]})
+ assert.match(risky,/package\.json、\.github\/workflows\/ci\.yml/)
+ assert.match(risky,/role="alert"/)
+ assert.match(risky,/data-go="editsApply"/,'照常可以采用，没有被拦下')
+ const clean=editsCardHtml(run,{complete:true,risky:[],files:[]})
+ assert.doesNotMatch(clean,/role="alert"/,'普通改动不显示警告')
 })

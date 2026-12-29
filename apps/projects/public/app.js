@@ -326,8 +326,10 @@ export function editsCardHtml(run,diff=null){
  const e=run?.edits,state=e?.state,count=e?.files?.length||0
  if(!e||!['pending','merged','interrupted'].includes(state)||!count)return ''
  const ready=diff&&!diff.error&&diff.complete
+ // 高敏感路径（CI、锁文件、权限、构建配置）只提醒，不拦下：决定权仍在看过完整差异的用户手里。
+ const risky=diff&&Array.isArray(diff.risky)?diff.risky:[]
  return '<section class="edits-card" data-edits="'+escape(state)+'"><strong>'+escape(t('edits.'+state,{count}))+'</strong>'+
-  (state==='pending'?(diff?.error?'<small class="danger" role="alert">'+escape(diff.error)+'</small>':diff?diffFilesHtml(diff.files,'run-'+run.id):'<small>'+escape(t('common.loading'))+'</small>'):'<small>'+e.files.slice(0,8).map(f=>escape(f.path)).join('、')+'</small>')+
+  (state==='pending'?(risky.length?'<p class="danger" role="alert">'+escape(t('edits.risky',{paths:risky.join('、')}))+'</p>':'')+(diff?.error?'<small class="danger" role="alert">'+escape(diff.error)+'</small>':diff?diffFilesHtml(diff.files,'run-'+run.id):'<small>'+escape(t('common.loading'))+'</small>'):'<small>'+e.files.slice(0,8).map(f=>escape(f.path)).join('、')+'</small>')+
   '<div>'+(state==='pending'?btn('editsApply',t('edits.apply'),'','primary small'+(ready?'':' is-off'),run.id)+btn('editsDiscard',t('edits.discard'),'','small',run.id):btn('editsUndo',t('edits.undo'),'','small',run.id))+'</div></section>'
 }
 async function loadEdits(run){
