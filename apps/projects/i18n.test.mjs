@@ -1505,7 +1505,6 @@ const DYNAMIC_FRAGMENTS = new Map([
   ['按下', 'desktop.mjs: covered by BACKEND_PATTERNS /^按下 (.+)$/'],
   [' 字节', 'desktop.mjs: screenshot audit detail covered by BACKEND_PATTERNS'],
   ['涂黑 ', 'desktop.mjs: screenshot audit detail covered by BACKEND_PATTERNS'],
-  [' 处', 'desktop.mjs: screenshot audit detail covered by BACKEND_PATTERNS'],
   ['发送原图', 'desktop.mjs: screenshot audit detail covered by BACKEND_PATTERNS'],
   ['未发送图像', 'desktop.mjs: screenshot audit detail covered by BACKEND_PATTERNS'],
   ['共 ', 'desktop.mjs: window/node count covered by BACKEND_PATTERNS'],

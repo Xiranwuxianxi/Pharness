@@ -686,6 +686,8 @@ export const BACKEND_EN = {
   '可填 ': 'Fillable ',
   ' 项，跳过 ': ' fields, skipped ',
   ' 项': ' fields',
+  ' 处，标记 ': ' areas, marked ',
+  ' 个': ' items',
   '系统不支持 WinRT 异步等待': 'This system does not support WinRT async waiting.',
   '缺少要识别的截图文件': 'The screenshot file to read is missing.',
   '系统没有可用的文字识别语言包': 'No text recognition language pack is available on this system.',

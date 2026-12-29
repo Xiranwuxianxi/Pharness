@@ -8,11 +8,13 @@ import {storagePath} from './store.mjs'
 import {pngSize,redactRects} from "./desktop/png.mjs"
 import {createDesktopCache} from "./desktop/cache.mjs"
 import {planFormFill} from "./desktop/forms.mjs"
+import {matchReflex} from "./desktop/reflex.mjs"
+import {buildMarks,renderMarks} from "./desktop/som.mjs"
 
 // 桌面操控的服务端核心：授权、风险策略、停止、脱敏、截图涂黑、审计都在这里完成，
 // 平台适配器只负责执行动作，助手只能拿到这里处理后的结果。
 // 输入动作一律在后台定向到指定窗口，不占用用户的鼠标键盘，也不切换前台窗口。
-const READ=['status','listWindows','getTree','screenshot','profileList','formPlan']
+const READ=['status','listWindows','getTree','screenshot','profileList','formPlan','reflex']
 const CONTROL=['focus','click','type','key','scroll']
 const CAPTURE_ID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const STOPPED='已停止桌面操控，请在 Pharness 中恢复。'
@@ -226,7 +228,13 @@ export function desktop(store,options={}){
      if(a.maxDepth!=null)send.maxDepth=count(a.maxDepth,6)
      if(a.maxNodes!=null)send.maxNodes=count(a.maxNodes,200)
    }
+   if(op==='screenshot'&&a.markImage!=null)send.markImage=a.markImage===true
    if(op==='formPlan'&&send.windowId==null)throw invalid()
+   if(op==='reflex'){
+     if(typeof a.input!=='string'||!a.input.trim()||a.input.length>40)throw invalid()
+     plan.detail=clip(a.input,60)
+     send.input=a.input
+   }
    if(op==='screenshot'||op==='getTree'||op==='formPlan'){
      // 选定过目标的对话默认截取目标窗口，而不是用户正在用的前台窗口。
      if(op==='screenshot'&&send.windowId==null&&targets.has(chat))send.windowId=targets.get(chat)
@@ -341,17 +349,18 @@ export function desktop(store,options={}){
  // 只做并集：没有语言包、识别失败或没有敏感词时照旧按界面树结果处理，不因此拒绝发图，也不减少涂黑。
  async function ocrWords(png,values){
   let recognized
-  try{recognized=await (await adapter()).ocr?.({png})}catch{return []}
-  if(!Array.isArray(recognized?.words))return []
-  const out=[]
+  try{recognized=await (await adapter()).ocr?.({png})}catch{return {sensitive:[],all:[]}}
+  if(!Array.isArray(recognized?.words))return {sensitive:[],all:[]}
+  const sensitive=[],all=[]
   for(const word of recognized.words){
    const text=String(word?.text??'')
    if(!text.trim())continue
    if(![word.x,word.y,word.w,word.h].every(Number.isFinite)||!(word.w>0&&word.h>0))continue
+   all.push(word)
    // 同一套判定：掩码后发生变化（资料夹值或内置敏感格式），或命中敏感词。
-   if(sanitizeText(text,values)!==text||sensitiveText(text))out.push(word)
+   if(sanitizeText(text,values)!==text||sensitiveText(text))sensitive.push(word)
   }
-  return out
+  return {sensitive,all}
  }
  // 找不到敏感区域的位置就返回说明文字，由调用方决定不发图；绝不退回原图。
  async function redact(windowId,shot,values){
@@ -370,9 +379,12 @@ export function desktop(store,options={}){
      const size=pngSize(shot.png),sx=size.width/win.w,sy=size.height/win.h
      const rects=found.filter(n=>n.w>0&&n.h>0).map(n=>({x:Math.floor((n.x-win.x)*sx)-pad,y:Math.floor((n.y-win.y)*sy)-pad,
        w:Math.ceil(n.w*sx)+pad*2,h:Math.ceil(n.h*sy)+pad*2}))
+     const {sensitive,all}=await ocrWords(shot.png,values)
      // 识别出的词已经在图像坐标上，直接并入。
-     for(const word of await ocrWords(shot.png,values))rects.push({x:Math.floor(word.x)-pad,y:Math.floor(word.y)-pad,w:Math.ceil(word.w)+pad*2,h:Math.ceil(word.h)+pad*2})
-     return redactRects(shot.png,rects)
+     for(const word of sensitive)rects.push({x:Math.floor(word.x)-pad,y:Math.floor(word.y)-pad,w:Math.ceil(word.w)+pad*2,h:Math.ceil(word.h)+pad*2})
+     const done=redactRects(shot.png,rects)
+     // 编号用：界面树全部节点、识别出的全部词；敏感词已涂黑，编号会避开涂黑区域。
+     return {...done,rects,nodes:tree.nodes,words:all,width:size.width,height:size.height,win,sx,sy}
    }catch{return {note:'截图格式无法脱敏，未发送给助手'}}
  }
  async function takeScreenshot(plan,image,values,record){
@@ -387,10 +399,20 @@ export function desktop(store,options={}){
    if(image==='full')result={...base,sent:true,redacted:false,image:picture(shot.png),warning:'原图发送，包含全部画面内容'}
    else if(image==='redacted'){
      const done=await redact(windowId,shot,values)
-     result=done.png?{...base,sent:true,redacted:true,redactions:done.redactions,image:picture(done.png)}:{...base,sent:false,redacted:false,note:done.note}
+     if(!done.png)result={...base,sent:false,redacted:false,note:done.note}
+     else{
+       // 可点控件编号：界面树与文字识别各出一批，涂黑区域不编号；编号画在脱敏后的图上。
+       const {win,sx,sy}=done
+       const marks=buildMarks({nodes:done.nodes,width:done.width,height:done.height,redactedRects:done.rects,
+         windowRect:{x:win.x,y:win.y,w:win.w,h:win.h},
+         ocr:done.words.map(o=>({text:o.text,x:win.x+o.x/sx,y:win.y+o.y/sy,w:o.w/sx,h:o.h/sy}))})
+       // 编号图按需生成：默认发出的仍是未加标注的脱敏图。
+       result={...base,sent:true,redacted:true,redactions:done.redactions,image:picture(plan.send.markImage?renderMarks(done.png,marks):done.png),
+         marks:marks.map(m=>({id:m.id,source:m.source,ref:m.ref,role:m.role,label:sanitizeText(m.label,values)}))}
+     }
    }else result={...base,sent:false,redacted:false}
    record.target=windowTitle
-   record.detail=[shot.png.length+' 字节',shot.width+'x'+shot.height,result.redacted?'涂黑 '+result.redactions+' 处':result.sent?'发送原图':'未发送图像'].join('，')
+   record.detail=[shot.png.length+' 字节',shot.width+'x'+shot.height,result.redacted?'涂黑 '+result.redactions+' 处，标记 '+(result.marks?.length||0)+' 个':result.sent?'发送原图':'未发送图像'].join('，')
    return result
  }
 
@@ -416,6 +438,13 @@ export function desktop(store,options={}){
      record.detail='可填 '+fill.length+' 项，跳过 '+skipped.length+' 项'
      // 只给占位符，不给真实值；密码与验证码类字段列在 skipped 里。
      return {plan:fill.map(p=>({...p,label:text(p.label)})),skipped:skipped.map(s=>({...s,label:text(s.label)}))}
+   }
+   if(op==='reflex'){
+     const hit=matchReflex(plan.send.input)
+     // 只解析不执行：真正执行仍要经过授权、风险判定和审计。
+     if(!hit)return {fast:false,reason:'no_match'}
+     if(!READ.includes(hit.op)&&!CONTROL.includes(hit.op))return {fast:false,reason:'unsupported',op:hit.op}
+     return {fast:true,op:hit.op,args:hit.args}
    }
    if(op==='screenshot')return takeScreenshot(plan,state.image,values,record)
    return enqueue(async()=>{

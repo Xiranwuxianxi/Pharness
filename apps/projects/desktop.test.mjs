@@ -1170,3 +1170,39 @@ test('填表计划：只给占位符，密码与验证码类字段列在跳过�
  const text=JSON.stringify(r)
  assert.ok(!text.includes('张三')&&!text.includes(PHONE),'计划里没有真实值')
 })
+
+test('快指令：只解析唯一明确的短句，复合句与未知句交给模型',async t=>{
+ const s=setup(t,{level:'read'})
+ assert.deepEqual(await s.run('reflex',{input:'向下滚 5'}),{fast:true,op:'scroll',args:{direction:'down',amount:5}})
+ assert.deepEqual(await s.run('reflex',{input:'回到顶部'}),{fast:true,op:'key',args:{key:'home',modifiers:['ctrl']}})
+ assert.deepEqual(await s.run('reflex',{input:'把这段话翻译成英文然后发出去'}),{fast:false,reason:'no_match'})
+ assert.deepEqual(await s.run('reflex',{input:'向下滚 5 然后点击确定'}),{fast:false,reason:'no_match'})
+ assert.deepEqual(await s.run('reflex',{input:'点击 #3'}),{fast:false,reason:'unsupported',op:'click_mark'})
+ assert.equal(s.f.did('scroll').length+s.f.did('key').length,0,'解析不执行任何动作')
+})
+
+test('截图标记：脱敏图上按界面树与文字识别给可点控件编号，涂黑区域不编号',async t=>{
+ const s=setup(t,{level:'read',redactPad:0,fake:{ocr:[{text:'提交',x:65,y:5,w:12,h:6},{text:CARD,x:2,y:55,w:8,h:4}]}})
+ await s.rpc('desktopProfileSet',{name:'address',value:'幸福路 9 号'})
+ const shot=await s.run('screenshot',{windowId:7,markImage:true})
+ assert.equal(shot.sent,true)
+ assert.equal(shot.redactions,5)
+ assert.deepEqual(shot.marks.map(m=>m.id),shot.marks.map((_,i)=>i+1),'编号从 1 连续')
+ // 口令、电话、说明三处被涂黑，不编号；确定按钮照常编号；文字识别的「提交」也在。
+ assert.ok(!shot.marks.some(m=>['1','2','3'].includes(String(m.ref))),'涂黑区域不编号')
+ assert.ok(shot.marks.some(m=>m.ref==='6'&&m.source==='uia'))
+ assert.ok(shot.marks.some(m=>m.source==='ocr'&&m.label==='提交'))
+ assert.ok(!shot.marks.some(m=>m.label.includes(CARD)),'敏感文字不进入编号')
+ assert.ok(!JSON.stringify(shot.marks).includes(PHONE))
+ // 涂黑仍然生效：口令框位置是纯黑；编号边框改写了「确定」按钮的边角像素。
+ const image=decodePng(Buffer.from(shot.image.data,'base64')),original=decodePng(s.f.png)
+ assert.equal(image.data.readUInt32BE((12*80+12)*4),0x000000ff)
+ assert.notEqual(image.data.readUInt32BE((45*80+40)*4),original.data.readUInt32BE((45*80+40)*4),'编号图上有边框')
+ // 不请求编号图时，发出的脱敏图不被标注改写。
+ const plain=await s.run('screenshot',{windowId:7})
+ assert.equal(plain.marks.length,shot.marks.length)
+ const plainImg=decodePng(Buffer.from(plain.image.data,'base64'))
+ assert.equal(plainImg.data.readUInt32BE((45*80+40)*4),original.data.readUInt32BE((45*80+40)*4),'默认图不画边框')
+ assert.notEqual(plain.image.data,shot.image.data)
+ assert.match(JSON.stringify(s.last()),/涂黑 5 处，标记 \d+ 个/)
+})
