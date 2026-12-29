@@ -94,6 +94,7 @@
       "../apps/projects/vcache.mjs": "apps/projects/vcache.mjs",
       "../apps/projects/webfetch.mjs": "apps/projects/webfetch.mjs",
       "../apps/projects/websearch.mjs": "apps/projects/websearch.mjs",
+      "../apps/projects/workbench.mjs": "apps/projects/workbench.mjs",
       "../apps/projects/workcopy.mjs": "apps/projects/workcopy.mjs",
       "../vendor/agent-cast/LICENSE": "vendor/agent-cast/LICENSE",
       "../vendor/agent-cast/NOTICE": "vendor/agent-cast/NOTICE",

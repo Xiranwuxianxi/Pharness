@@ -7,6 +7,8 @@ import {optimizePrompt} from './prompt-optimizer.mjs'
 import {webSearch} from './websearch.mjs'
 import {openStore,storagePath,secretBox,memoryBox,dispatchHash} from './store.mjs'
 import {projectUsage} from './diskusage.mjs'
+import {checkAncestors} from './copykit.mjs'
+import {listTree,readCodeFile,writeCodeFile,classifyTerminalInput} from './workbench.mjs'
 import {AVATARS,memberKey,moderatorPrompt,speakerPrompt,parseModerator,nextByRoundRobin,normalizeBody} from './group.mjs'
 import {CONNECTORS,CONNECTOR_CATEGORIES,CONNECTOR_NAME_PREFIX,connectorBySlug,connectorName,installPlan,normalizeSlug} from './connectors.mjs'
 import {probeAgentVoice} from './localprobe.mjs'
@@ -61,6 +63,8 @@ import {resolve,dirname,join,relative,isAbsolute,parse,sep,extname} from 'node:p
 
 // 本进程启动时间（墙钟毫秒）：启动恢复只处理在此之前开始的运行。
 const PROCESS_START=Date.now()-Math.round(process.uptime()*1000)
+const WORKBENCH_ERRORS=new Set(['bad_root','bad_args','bad_limits','outside_root','sensitive','excluded','link',
+ 'not_found','not_directory','not_file','too_large','binary','bad_content','bad_hash','conflict','changed','max_entries','spawn_failed'])
 const NOTIFY_PLATFORMS=Object.freeze({dingtalk:'a',feishu:'b',wecom:'c'})
 function freezeTemplate(value){
  if(value&&typeof value==='object'){for(const child of Object.values(value))freezeTemplate(child);Object.freeze(value)}
@@ -782,6 +786,49 @@ export function service(initial,file=storagePath(),options={}){
      const env=JSON.parse(await secrets.open(ref))
      return env&&typeof env==='object'&&!Array.isArray(env)?env:{}
    }catch{return {}}
+ }
+ async function workbenchOp(a){
+   const {project,op}=a
+   if(!Number.isSafeInteger(project)||project<=0)return {ok:false,code:'project_not_found'}
+   try{
+     // Resolve the current project grant server-side. Newly added projects may have no chat yet.
+     const {current,thread,settings}=store.call({op:'state',project})
+     const root=current.path,mode=current.permission==='inherit'?settings.permission:current.permission
+     if(mode!=='full'&&!(mode==='ask'&&thread?.access.decision==='allow'&&thread.access.dir===root))
+       return {ok:false,code:'not_authorized'}
+     if(op==='wbList'){
+       const entries=await listTree(root,a.path)
+       return {ok:true,entries,truncated:entries.truncated}
+     }
+     if(op==='wbRead')return {ok:true,...await readCodeFile(root,a.path)}
+     if(op==='wbClassify')return classifyTerminalInput(a.line)
+     if(options.readOnly===true)return {ok:false,code:'readonly'}
+     if(op==='wbWrite'){
+       let before=a.expectedHash
+       if(before==null){
+         try{before=(await readCodeFile(root,a.path)).hash}
+         catch(e){if(e.code!=='not_found')throw e}
+       }
+       const saved=await writeCodeFile(root,a.path,a.content,{expectedHash:a.expectedHash})
+       // A failed audit must not turn an already completed save into a retry.
+       try{store.call({op:'desktopAuditAdd',action:op,chat:thread?.id,risk:'control',decision:'allowed',
+         target:saved.path,detail:JSON.stringify({project,path:saved.path,before:before??null,after:saved.hash})})}catch{}
+       return {ok:true,...saved}
+     }
+     const {action,key,program,argv,reason}=classifyTerminalInput(a.line)
+     if(action==='deny')return {ok:false,code:'command_denied',action,reason}
+     if(action==='ask'&&a.approved!==true)return {ok:false,needsApproval:true,action,key,program,argv}
+     // Unlike the file primitives, runCommand does not validate its working directory.
+     if(!isAbsolute(root)||root.startsWith('\\\\')||root.startsWith('//'))return {ok:false,code:'bad_root'}
+     await checkAncestors(root)
+     const {code,stdout,stderr,timedOut,canceled,terminationConfirmed,ms}=await runCommand(argv,{cwd:root,timeoutMs:30000})
+     return {ok:code===0&&!timedOut&&!canceled,code,stdout,stderr,timedOut,canceled,terminationConfirmed,ms}
+   }catch(e){
+     if(e.message==='项目不存在')return {ok:false,code:'project_not_found'}
+     if(e.code==='unsafe_directory')return {ok:false,code:'bad_root'}
+     if(e.code==='ENOENT'||e.code==='ENOTDIR')return {ok:false,code:'not_found'}
+     return {ok:false,code:WORKBENCH_ERRORS.has(e.code)?e.code:'workbench_failed'}
+   }
  }
  function shellAdapter({root,chat,run,emit}){
    const mode=store.shellMode()
@@ -2913,6 +2960,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      return {text:JSON.stringify(caseFromRun(run,store.runs.events(run.id)),null,1)}
    }
    if(['editsDiff','editsReview','editsApply','editsUndo','editsDiscard'].includes(a.op))return editsOp(a)
+   if(['wbList','wbRead','wbWrite','wbClassify','wbExec'].includes(a.op))return workbenchOp(a)
    // 项目目录里的永久授权：查看、单项撤销、整类清空、单项授予（等同于用户自己改那个文件）。
   if(['permissionGet','permissionGrant','permissionRevoke','permissionClear'].includes(a.op)){
     const chat=Number.isSafeInteger(a.chat)?a.chat:null
