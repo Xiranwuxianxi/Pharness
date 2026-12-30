@@ -49,7 +49,7 @@ test('titles, goals and errors are escaped text',ctx=>{
 
 test('the panel acts only through real service calls',()=>{
  const code=strip(source)
- assert.match(code,/case 'permanent':await openPermanent\(\)/,'the entry opens the panel')
+ assert.match(code,/case 'permanent':[^\n]*await openPermanent\(\)/,'the entry opens the panel')
  assert.match(code,/rpc\(\{op:'permanentList'\}\)/,'the list comes from the service')
  assert.match(code,/op:'permanentCreate'[\s\S]{0,200}attended:true/,'creating a job is an attended action')
  assert.match(code,/rpc\(\{op:'permanentTick',job\}\)/,'a manual step goes through the service')

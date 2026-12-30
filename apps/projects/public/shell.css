@@ -1,13 +1,20 @@
-/* 主窗口骨架：侧栏｜（停靠的工作台）｜对话，最下面一行占用。部件外观在 style.css。 */
+/* 主窗口骨架：侧栏｜对话｜（停靠的工作台），最下面一行占用。部件外观在 style.css。 */
 #shell{display:grid;grid-template-columns:248px minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
 #app{display:contents}
-#shell.docked{grid-template-columns:248px minmax(0,1.35fr) minmax(360px,1fr)}
+#shell.docked{grid-template-columns:248px minmax(0,1fr) 280px}
+#shell.docked:has(.wb-tab,[data-wb=terminal][aria-expanded=true]){grid-template-columns:248px minmax(380px,1fr) minmax(0,1.2fr)}
 #shell>#app>aside{grid-column:1;grid-row:1;min-height:0;padding:14px 10px 8px;background:var(--chrome);border-right:1px solid var(--line)}
-#shell>#app>main{grid-column:-2;grid-row:1;background:var(--bg)}
-#dock{grid-column:2;grid-row:1;display:grid;grid-template-rows:auto minmax(0,1fr);min-width:0;min-height:0;border-right:1px solid var(--line);background:var(--bg)}
+#shell>#app>main{grid-column:2;grid-row:1;background:var(--bg)}
+#dock{grid-column:3;grid-row:1;display:grid;grid-template-rows:auto minmax(0,1fr);min-width:0;min-height:0;border-left:1px solid var(--line);background:var(--bg)}
 #dock[hidden]{display:none}
 .dock-head{display:flex;align-items:center;justify-content:space-between;gap:8px;height:40px;padding:0 8px 0 14px;border-bottom:1px solid var(--line);background:var(--chrome)}
 .dock-head strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:600}
+/* 代码紧挨对话，文件树靠最右；没打开任何文件时只留文件树，对话不被挤窄。 */
+#dock .wb{grid-template-columns:minmax(0,1fr) minmax(170px,220px);grid-template-areas:"center left" "bottom left"}
+#dock .wb-left{border-right:0;border-left:1px solid var(--line)}
+#dock .wb:not(:has(.wb-tab,[data-wb=terminal][aria-expanded=true])){grid-template-columns:minmax(0,1fr);grid-template-areas:"left" "bottom"}
+#dock .wb:not(:has(.wb-tab,[data-wb=terminal][aria-expanded=true])) .wb-left{border-left:0}
+#dock .wb:not(:has(.wb-tab,[data-wb=terminal][aria-expanded=true])) .wb-center{display:none}
 main [data-go=workbench][aria-pressed=true]{background:var(--selected);color:var(--ink)}
 #statusbar{display:flex;flex:none;justify-content:flex-end;height:24px;padding:0 6px;border-top:1px solid var(--line);background:var(--chrome)}
 #statusbar[hidden]{display:none}
@@ -15,13 +22,16 @@ main [data-go=workbench][aria-pressed=true]{background:var(--selected);color:var
 #statusbar button:hover{background:var(--hover);color:var(--ink)}
 /* 放不下三栏时先让出侧栏；更窄就只留工作台，收起后回到对话。 */
 @media(max-width:1180px){
- #shell.docked{grid-template-columns:minmax(0,1.2fr) minmax(330px,1fr)}
+ #shell.docked{grid-template-columns:minmax(0,1fr) 260px}
+ #shell.docked:has(.wb-tab,[data-wb=terminal][aria-expanded=true]){grid-template-columns:minmax(330px,1fr) minmax(0,1.2fr)}
  #shell.docked>#app>aside{display:none}
- #shell.docked #dock{grid-column:1}
+ #shell.docked>#app>main{grid-column:1}
+ #shell.docked #dock{grid-column:2}
 }
 @media(max-width:820px){
- #shell.docked{grid-template-columns:minmax(0,1fr)}
+ #shell.docked,#shell.docked:has(.wb-tab,[data-wb=terminal][aria-expanded=true]){grid-template-columns:minmax(0,1fr)}
  #shell.docked>#app>main{display:none}
+ #shell.docked #dock{grid-column:1}
 }
 @media(max-width:740px){
  #shell:not(.docked){grid-template-columns:54px minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
