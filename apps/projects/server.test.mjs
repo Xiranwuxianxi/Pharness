@@ -63,7 +63,7 @@ test('The browser server keeps its pages, headers and request checks',async t=>{
  for(const op of ['permanentList','permanentGet','permanentDue','companionState','companionIndex','companionReports'])
    assert.notEqual(JSON.parse((await send('POST','/api',good,JSON.stringify({op,job:1,chat:1,query:'x',limit:5}))).body).error,'调用本机助手请使用桌面版',op)
  // 授权、备份、外部服务器与连接器：浏览器版同样拒绝。
- for(const op of ['commandDecision','backupExport','backupApply','mcpSave','mcpRemove','mcpRefresh','connectorInstall','connectorSecret','connectorRemove'])
+ for(const op of ['commandDecision','backupExport','backupApply','mcpSave','mcpRemove','mcpRefresh','connectorInstall','connectOpen','connectSubmit','connectCancel','connectReopen'])
    assert.equal(JSON.parse((await send('POST','/api',good,JSON.stringify({op,chat:1,run:1,allow:true,name:'x',slug:'x',token:'x',text:'x'}))).body).error,'调用本机助手请使用桌面版',op)
  // 只读入口仍然可用：拦截依赖显式清单。
  for(const op of ['backupPreview','botRun','botReport','mcpServers','connectorList'])

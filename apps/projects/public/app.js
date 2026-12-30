@@ -21,7 +21,7 @@ paths.disk='M4 6h16v12H4zM4 10h16M8 14h4'
 paths.gear='M10 5.4L10.4 2.9h3.2l.4 2.5 1.2.5 2.1-1.4 2.2 2.2-1.4 2.1.5 1.2 2.5.4v3.2l-2.5.4-.5 1.2 1.4 2.1-2.2 2.2-2.1-1.4-1.2.5-.4 2.5h-3.2l-.4-2.5-1.2-.5-2.1 1.4-2.2-2.2 1.4-2.1-.5-1.2-2.5-.4v-3.2l2.5-.4.5-1.2-1.4-2.1 2.2-2.2 2.1 1.4zM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0'
 paths.bot='M12 3v4M7 7h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zM9.5 12.5h.01M14.5 12.5h.01M9.5 16h5M3 12v3M21 12v3'
 paths.spark='M12 2.5l2.2 6.3 6.3 2.2-6.3 2.2-2.2 6.3-2.2-6.3-6.3-2.2 6.3-2.2z'
-paths.plug='M9 3v5M15 3v5M7 8h10v3a5 5 0 0 1-10 0V8zM12 16v5'
+paths.code='M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16';paths.plug='M9 3v5M15 3v5M7 8h10v3a5 5 0 0 1-10 0V8zM12 16v5'
 paths.down='M12 5v14M6 13l6 6 6-6';paths.more='M5 12h.01M12 12h.01M19 12h.01'
 const icon=k=>'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[k]+'"/></svg>'
 const btn=(action,label,ico='',cls='',id='',hint='')=>'<button type="button" data-go="'+action+'" data-id="'+id+'" class="'+cls+'" title="'+escape(hint||label)+'" aria-label="'+escape(hint||label)+'">'+(ico?icon(ico):'')+escape(label)+'</button>'
@@ -1113,7 +1113,9 @@ function connText(entry,suffix){
  return v===k?String(entry[suffix]??''):v
 }
 const connBtn=(action,slug,label,cls='')=>'<button type="button" class="cn-btn '+cls+'" data-conn="'+action+'" data-slug="'+escape(slug)+'">'+escape(label)+'</button>'
-const connAvatar=(name,slug)=>'<span class="cn-avatar" aria-hidden="true">'+escape((/^[a-z0-9]/i.test(name)?name:slug.replace(/^cx-/,'')).slice(0,1).toUpperCase())+'</span>'
+// 图标按类别走，不冒用厂商商标，也不用字母凑数。
+const CONN_ICONS={mail:'M3 6h18v12H3zM3 7l9 7 9-7',google:'M4 5h16v14H4zM4 9h16M8 13h3M8 16h6',docs:'M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6',work:'M4 7h16v12H4zM9 7V4h6v3M4 12h16',dev:'M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16',cloud:'M7 18a4 4 0 0 1 0-8 5.5 5.5 0 0 1 10.6 1.2A3.4 3.4 0 0 1 17 18z',data:'M5 6c0-1.7 3-3 7-3s7 1.3 7 3-3 3-7 3-7-1.300-7-3zM5 6v12c0 1.700 3 3 7 3s7-1.300 7-3V6M5 12c0 1.700 3 3 7 3s7-1.300 7-3',design:'M4 20l4-1L19 8l-3-3L5 16zM14 7l3 3',web:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18',ai:paths.spark,business:'M4 20V10M10 20V4M16 20v-7M21 20H3',life:'M12 20s-8-4.700-8-10a4.300 4.300 0 0 1 8-2.200A4.300 4.300 0 0 1 20 10c0 5.300-8 10-8 10z'}
+const connAvatar=category=>'<span class="cn-avatar" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="'+(CONN_ICONS[category]||paths.plug)+'"/></svg></span>'
 // 本机程序的探测结果：只显示事实，不代用户安装或启动任何东西。
 function connProbeHtml(entry){
  const p=connUi.probes[entry.slug]
@@ -1124,7 +1126,7 @@ function connProbeHtml(entry){
 /** 目录里的一项：名称、能做什么、要不要填东西，外加一个按钮。 */
 export function connCardHtml(entry){
  const name=connText(entry,'name'),local=entry.local===true
- return '<article class="cn-card"><header>'+connAvatar(name,entry.slug)+'<div class="cn-head"><h4>'+escape(name)+'</h4></div></header>'+
+ return '<article class="cn-card"><header>'+connAvatar(entry.category)+'<div class="cn-head"><h4>'+escape(name)+'</h4></div></header>'+
   '<p>'+escape(connText(entry,'summary'))+'</p>'+connProbeHtml(entry)+
   '<footer><span class="cn-state">'+escape(t(local?'conn.auth.local':'conn.auth.'+entry.auth))+'</span><span class="cn-actions">'+
   (local?connBtn('probe',entry.slug,t('conn.btn.probe'))+connBtn('install',entry.slug,t('conn.btn.connect'),'primary'):connBtn('connect',entry.slug,t('conn.btn.connect'),'primary'))+'</span></footer></article>'
@@ -1132,7 +1134,7 @@ export function connCardHtml(entry){
 /** 已接入的一项：连没连上照实写，失败把原因带出来；地址与密钥从不显示。 */
 export function connMineHtml(row){
  const name=(inZh()&&row.titleZh)||row.title||row.name,bad=row.status==='error'||row.status==='auth_expired'
- return '<article class="cn-card" data-state="'+escape(row.status)+'"><header>'+connAvatar(name,row.name)+'<div class="cn-head"><h4>'+escape(name)+'</h4></div></header>'+
+ return '<article class="cn-card" data-state="'+escape(row.status)+'"><header>'+connAvatar(row.category)+'<div class="cn-head"><h4>'+escape(name)+'</h4></div></header>'+
   '<small class="cn-remote'+(row.status==='connected'?' ok':bad?' warn':'')+'" role="status">'+escape(t('caps.mcp.status.'+row.status))+(row.status==='connected'?' · '+escape(t('conn.tools',{count:row.toolCount??0})):'')+'</small>'+
   '<footer><span class="cn-actions">'+(bad&&row.service?connBtn('connect',row.service,t('conn.btn.reconnect'),'primary'):connBtn('test',row.name,t('conn.btn.check')))+
   connBtn(row.enabled?'off':'on',row.name,t(row.enabled?'conn.btn.disable':'conn.btn.enable'))+connBtn('remove',row.name,t('conn.btn.remove'),'danger')+'</span></footer></article>'
@@ -2085,7 +2087,7 @@ export function botOverviewHtml(bots=[],o={}){
   o.loaded===false?'<small>'+escape(t('common.loading'))+'</small>':
   '<div class="bot-empty"><p>'+escape(t('bot.empty'))+'</p><small>'+escape(t('bot.emptyNote'))+'</small><div class="group">'+botBtn('create',t('bot.create'),'','primary')+botBtn('settings',t('bot.settings'))+'</div></div>'
  return '<div class="bot-overview-body"><header><h2>'+escape(t('bot.title'))+'</h2>'+botWorkersHtml({workers:bots.flatMap(botWorkers)})+'<button type="button" data-bot="closeOverview" class="small" title="'+escape(t('common.close'))+'" aria-label="'+escape(t('common.close'))+'">'+icon('close')+'</button></header>'+
-  body+(items?'<footer>'+botBtn('create',t('bot.create'))+'</footer>':'')+'</div>'
+  body+'<footer>'+btn('permanent',t('perm.entry'),'clock')+(items?botBtn('create',t('bot.create')):'')+'</footer>'+'</div>'
 }
 // Bot 会话头部；state.bot 为空时用 thread.title。非 Bot 会话返回空串。
 export function botHeaderHtml(st,bots=[],busy=new Set(),extra=''){
@@ -4721,7 +4723,7 @@ function dismissDesktopConfirm(){
  $('desktop-confirm').close()
  showDesktopConfirm()
 }
-export function anyDialogOpen(){return ['dialog','settings','caps-dialog','workbench-dialog','ops-dialog','optimize-dialog','desktop-confirm','confirm-dialog','desktop-onboard','summary-dialog','backup-dialog','backup-result','bot-overview','bot-edit','bot-runs','chat-search','lang-choice'].some(id=>$(id)?.open)}
+export function anyDialogOpen(){return ['dialog','settings','caps-dialog','ops-dialog','optimize-dialog','desktop-confirm','confirm-dialog','desktop-onboard','summary-dialog','backup-dialog','backup-result','bot-overview','bot-edit','bot-runs','chat-search','lang-choice'].some(id=>$(id)?.open)}
 let langPromptShown=false
 export function langChoiceHtml(selected){
  const lang=selected==='zh'?'zh':'en'
@@ -5127,21 +5129,49 @@ async function openPermanent(){
   await openPermanent()
  }})
 }
-let wbUi=null
+// ===== 工作台：文件、编辑器和终端停靠在对话旁边，点一次打开、再点收起；默认不出现 =====
+let wbUi=null,wbProject=null
+// 只在它所属的项目里露出来；离开项目只是藏起，打开的文件都还在。
+function syncDock(){
+ const dock=$('dock');if(!dock)return
+ const on=!!wbUi&&!solo()&&state.current?.id===wbProject
+ dock.hidden=!on
+ dock.setAttribute('aria-label',t('wb.title'))
+ $('shell').classList.toggle('docked',on)
+ document.querySelector('main [data-go=workbench]')?.setAttribute('aria-pressed',String(on))
+}
+async function closeWorkbench(){
+ if(wbUi?.hasUnsaved()&&!await askConfirm(t('wb.closeTitle'),t('wb.closeText'),t('wb.closeOk')))return false
+ wbUi?.dispose?.();wbUi=null;wbProject=null
+ $('dock').replaceChildren();syncDock();return true
+}
 async function openWorkbench(){
  const p=state.current
  if(!p)return tell(t('workspace.emptyTitle'))
- const d=$('workbench-dialog')
- if(!d)return
- d.innerHTML='<div class="dialog-head"><h2>'+escape(t('wb.title'))+' — '+escape(p.name)+'</h2><button type="button" class="small" data-wb-close aria-label="'+escape(t('common.close'))+'">'+icon('close')+'</button></div><div id="workbench-mount"></div>'
+ if(wbUi&&!await closeWorkbench())return
+ $('dock').innerHTML='<div class="dock-head"><strong>'+escape(p.name)+'</strong><button type="button" class="small" data-go="workbench" title="'+escape(t('common.close'))+'" aria-label="'+escape(t('common.close'))+'">'+icon('close')+'</button></div><div id="workbench-mount"></div>'
  wbUi=createWorkbenchController({rpc,t,escapeHtml:escape,lang:getLang(),onStatus:msg=>tell(msg)})
- const mount=$('workbench-mount')
- if(mount)wbUi.mount(mount)
- const closeBtn=d.querySelector('[data-wb-close]')
- if(closeBtn)closeBtn.onclick=()=>d.close()
- d.onclose=()=>{wbUi?.dispose?.();wbUi=null}
- if(!d.open)d.showModal()
+ wbUi.mount($('workbench-mount'));wbProject=p.id
+ syncDock()
  await wbUi.openProject(p.id)
+}
+async function toggleWorkbench(){
+ if(wbUi&&wbProject===state.current?.id){await closeWorkbench();return}
+ await openWorkbench()
+}
+// ===== 底部状态栏：只显示整个应用（含界面进程）真实占用的内存和 CPU；看不到窗口时不测 =====
+const USAGE_EVERY_MS=3000
+export function usageHtml(u){
+ if(!u||!(u.memory>0))return ''
+ const cpu=Number.isFinite(u.cpu)?(u.cpu<10?u.cpu.toFixed(1):String(Math.round(u.cpu)))+'%':'–'
+ const text=t('usage.live',{memory:formatBytes(u.memory),cpu}),hint=t(u.complete===false?'usage.liveHintPartial':'usage.liveHint',{count:u.processes||1})
+ return '<button type="button" data-go="ops" aria-haspopup="dialog" title="'+escape(hint)+'">'+escape(text)+'</button>'
+}
+async function pollUsage(){
+ const bar=$('statusbar')
+ if(!desktop||!bar||document.hidden)return
+ try{const html=usageHtml(await window.__TAURI__.core.invoke('resource_usage'));if(bar._html!==html){bar._html=html;bar.innerHTML=html}bar.hidden=!html}
+ catch{bar.hidden=true}
 }
 let opsUi=null
 function insertIntoDraft(text){
@@ -5227,7 +5257,7 @@ export function sidebarHtml(st=state,sec=section,md=mode,bots=botUi.bots){
 }
 // 整个侧栏：导航与列表 + 左下角设置齿轮与本地工作区标识（知识库视图也保留齿轮）。
 function asideHtml(){
- return sidebarHtml()+'<div class="bottom">'+permanentButtonHtml()+connectorsButtonHtml()+settingsButtonHtml()+opsButtonHtml()+'</div>'
+ return sidebarHtml()+'<div class="bottom">'+connectorsButtonHtml()+settingsButtonHtml()+'</div>'
 }
 function render(keepSearch=false){
  closeMsgMenu()
@@ -5238,7 +5268,7 @@ function render(keepSearch=false){
  const p=state.current,chat=mode!=='board',sa=solo()
  const titles={board:t('nav.board'),chat:t('nav.chat')}
  const projectTabs=section==='projects'?btn('chat',t('nav.conversations'),'chat',chat?'on':'')+btn('board',t('nav.board'),'board',chat?'':'on'):' / '+escape(titles[mode])
- const projectTools=p?'<div class="group top-actions">'+btn('workbench',t('wb.title'),'edit')+
+ const projectTools=p?'<div class="group top-actions">'+btn('workbench',t('wb.title'),'code')+
   btn('projectPermission','','lock','small','',t('workspace.dirPermission'))+
   btn(chat?'new':'createTask',chat?t('nav.newChat'):t('workspace.newTask'),'plus','primary')+'</div>':''
  const expanded=keepSearch&&!!document.querySelector('.context.expanded')
@@ -5264,6 +5294,7 @@ function render(keepSearch=false){
  if($('log')&&renderStart==null)$('log').scrollTop=$('log').scrollHeight
  if($('draft')){$('draft').value=state.thread.draft||'';updateComposer()}
  if(botSnap)botLoadForms($('app'),botSnap,{draft:false})
+ syncDock()
  if(cursor&&$('query')){$('query').focus();$('query').setSelectionRange(...cursor)}
 }
 // 独立对话：进来就是对话本身，没有面包屑、页面标题和搜索栏；无对话时 thread() 自带空态与新建按钮。
@@ -6142,9 +6173,9 @@ async function perform(action,id,source){
    break}
  case 'projects':await switchScope('project',state.current?.id,'projects');break
  case 'connectors':await openCaps();break
- case 'workbench':await openWorkbench();break
+ case 'workbench':await toggleWorkbench();break
  case 'ops':await openOps();break
- case 'permanent':await openPermanent();break
+ case 'permanent':document.querySelector('.bot-overview-body')?.closest('dialog')?.close();await openPermanent();break
   case 'companion':{
    // 入口是持久的：打开已有的专用对话，没有才新建；只有真有未读报告时才弹报告。
    try{
@@ -6872,6 +6903,7 @@ function search(input){
 }
 if(typeof document!=='undefined')bindUi()
 function bindUi(){
+if(desktop){setInterval(pollUsage,USAGE_EVERY_MS);document.addEventListener('visibilitychange',pollUsage);pollUsage()}
 slashUi.bind()
 document.addEventListener('close',()=>{maybeChooseLanguage();maybeOnboard();flushQueue()},true)
 document.addEventListener('keydown',e=>{

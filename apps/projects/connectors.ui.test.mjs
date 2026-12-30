@@ -27,14 +27,14 @@ test('检测结果如实显示，就绪与未就绪都写清楚原因',()=>{
   connUi.probes={agentvoice:{slug:'agentvoice',supported:true,ready:false,http:false,command:false,commandPath:null}}
   const missing=connCardHtml(local)
   assert.match(missing,/Not ready here/)
-  assert.match(missing,/local port is not listening/)
-  assert.match(missing,/command is not on PATH/)
+  assert.match(missing,/the app is not running/)
+  assert.match(missing,/the app was not found/)
 
   // 只缺一项时只写那一项。
   connUi.probes={agentvoice:{slug:'agentvoice',supported:true,ready:false,http:true,command:false,commandPath:null}}
   const partial=connCardHtml(local)
-  assert.doesNotMatch(partial,/local port is not listening/)
-  assert.match(partial,/command is not on PATH/)
+  assert.doesNotMatch(partial,/the app is not running/)
+  assert.match(partial,/the app was not found/)
 })
 
 test('卡片不展示任何密钥内容，异常文本按文本渲染',()=>{

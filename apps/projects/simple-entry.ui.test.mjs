@@ -71,7 +71,7 @@ test('the four sidebar buttons show distinct icons and visible labels',ctx=>{
  assert.equal(DICT.zh['ops.entry'],'运行状态')
  assert.equal(DICT.en['ops.entry'],'Status')
  assert.match(app,/paths\.plug=/)
- assert.match(app,/return sidebarHtml\(\)\+'<div class="bottom">'\+permanentButtonHtml\(\)\+connectorsButtonHtml\(\)\+settingsButtonHtml\(\)\+opsButtonHtml\(\)/)
+ assert.match(app,/return sidebarHtml\(\)\+'<div class="bottom">'\+connectorsButtonHtml\(\)\+settingsButtonHtml\(\)\+'<\/div>'/)
 })
 
 test('one-line create uses the first line as title and default budget and steps',ctx=>{
