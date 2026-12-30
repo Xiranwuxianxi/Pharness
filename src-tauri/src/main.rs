@@ -1,5 +1,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod resource_usage;
+mod window_placement;
+
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -607,7 +610,9 @@ fn main() {
         return;
     }
     let context = tauri::generate_context!();
-    let mut builder = tauri::Builder::default().manage(CloseBehavior(AtomicBool::new(true)));
+    let mut builder = tauri::Builder::default()
+        .manage(CloseBehavior(AtomicBool::new(true)))
+        .manage(resource_usage::Sampler::default());
     {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
             // Starting it again brings the running window back, also when it is hidden in the tray.
@@ -616,6 +621,21 @@ fn main() {
     }
     let app = builder
         .on_window_event(|window, event| {
+            if window.label() == "main" {
+                let app = window.app_handle();
+                if let (Some(state), Some(main)) = (
+                    app.try_state::<window_placement::WindowState>(),
+                    app.get_webview_window("main"),
+                ) {
+                    match event {
+                        tauri::WindowEvent::CloseRequested { .. } => state.save(Some(&main)),
+                        tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
+                            state.observe(&main);
+                        }
+                        _ => {}
+                    }
+                }
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let keep = window
                     .app_handle()
@@ -639,6 +659,10 @@ fn main() {
             if let Ok(tray) = build_tray(app) {
                 app.manage(tray);
             }
+            if let Some(window) = app.get_webview_window("main") {
+                app.manage(window_placement::WindowState::restore(app.handle(), &window));
+                window.show()?;
+            }
 
             Ok(())
         })
@@ -649,6 +673,7 @@ fn main() {
             set_close_action,
             set_tray_labels,
             pick_folder,
+            resource_usage::resource_usage,
             quit_app
         ])
         .build(context)
@@ -657,6 +682,11 @@ fn main() {
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen { .. } = event {
             show_main(app);
+        }
+        if let tauri::RunEvent::ExitRequested { .. } = event {
+            if let Some(state) = app.try_state::<window_placement::WindowState>() {
+                state.save(app.get_webview_window("main").as_ref());
+            }
         }
         if let tauri::RunEvent::Exit = event {
             // Close Node's input first so it can finish what it is doing and close
