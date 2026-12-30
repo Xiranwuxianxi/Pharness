@@ -493,17 +493,19 @@ function fixture(t,options={}){
    sql(fn){const db=new DatabaseSync(file);try{return fn(db)}finally{db.close()}}
  }
 }
+// 只是上限，做完立刻返回；云端 Windows 磁盘慢时 4 秒不够。
+const WAIT_LIMIT_MS=30000
 async function settled(f,bot){
- const until=Date.now()+4000
+ const until=Date.now()+WAIT_LIMIT_MS
  while(Date.now()<until){
    const state=await f.bot(bot),{runs}=await f.call('botRuns',{bot})
    if(!state?.running&&!runs.some(r=>r.status==='running'))return runs
    await wait(5)
  }
- assert.fail('Bot did not settle within four seconds')
+ assert.fail('Bot did not settle in time')
 }
 async function startedAsk(check){
- const until=Date.now()+4000
+ const until=Date.now()+WAIT_LIMIT_MS
  while(!check()&&Date.now()<until)await wait(5)
  assert.ok(check(),'Local request did not start')
 }
@@ -1012,16 +1014,16 @@ test('Close cancels automatic ticks and prevents unfinished Bot execution from w
 
 // ---- v0.17 Bot 2.0 ----
 async function idle(f,chat){
- const until=Date.now()+4000
+ const until=Date.now()+WAIT_LIMIT_MS
  while(Date.now()<until){
    const state=await f.state(chat)
    if(!state.messages.some(m=>m.role==='pending'))return state
    await wait(5)
  }
- assert.fail('Chat did not finish within four seconds')
+ assert.fail('Chat did not finish in time')
 }
 async function checked(f,bot,schedule){
- const until=Date.now()+6000
+ const until=Date.now()+WAIT_LIMIT_MS
  while(Date.now()<until){
    const s=(await f.bot(bot)).schedules.find(x=>x.id===schedule)
    if(s.lastChecked===f.clock)return settled(f,bot)

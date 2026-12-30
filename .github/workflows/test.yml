@@ -33,7 +33,8 @@ jobs:
 
   windows:
     runs-on: windows-2025
-    timeout-minutes: 15
+    # Usually 5-8 minutes; a slow hosted disk has taken almost 15.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
