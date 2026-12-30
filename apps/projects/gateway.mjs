@@ -50,6 +50,100 @@ function address(input){
 const named=base=>{const u=new URL(base);return (u.host+u.pathname).replace(/\/+$/,'')}
 // safe=true 的错误信息不含密钥与原始响应，可直接展示或写入对话历史。
 const safe=(message,extra={})=>Object.assign(Error(message),{safe:true},extra)
+const abortError=()=>new DOMException('Canceled','AbortError')
+function notify(listener,...args){
+ if(typeof listener!=='function')return
+ try{
+   const result=listener(...args)
+   if(typeof result?.then==='function')result.then(undefined,()=>{})
+ }catch{/* 观察者的异常不影响模型回复或换连接 */}
+}
+
+const MAX_STREAM_BYTES=4*1024*1024
+// 每次尝试独立解码。按行处理，保留跨块的半行和 UTF-8 字符。
+export async function parseChatStream(responseBody,{onDelta,signal}={}){
+ if(signal?.aborted)throw abortError()
+ const stream=typeof responseBody.getReader==='function'?responseBody:ReadableStream.from(responseBody)
+ const reader=stream.getReader(),decoder=new TextDecoder(),calls=new Map()
+ let bytes=0,tail='',content='',usage=null
+ function line(text){
+   if(!text.startsWith('data:'))return
+   const data=text.slice(5).trim()
+   if(data==='[DONE]')return true
+   if(!data)return
+   let chunk
+   try{chunk=JSON.parse(data)}catch{throw safe('模型服务返回了无法解析的内容')}
+   if(chunk?.error){
+     // 部分服务在 HTTP 200 后才以事件报告额度错误。
+     const status=Number(chunk.error.status??chunk.status??chunk.error.code)
+     if(status===429||status===402)throw limitError(status,chunk.error)
+     throw safe('模型服务返回了无法解析的内容',{code:'SSE_ERROR'})
+   }
+   if(chunk?.usage)usage=chunk.usage
+   const delta=chunk?.choices?.[0]?.delta
+   if(typeof delta?.content==='string'&&delta.content){
+     content+=delta.content
+     notify(onDelta,delta.content,content)
+     if(signal?.aborted)throw abortError()
+   }
+   if(!Array.isArray(delta?.tool_calls))return
+   for(const part of delta.tool_calls){
+     if(!part)continue
+     const index=part.index??0
+     if(!Number.isSafeInteger(index)||index<0)continue
+     const call=calls.get(index)??{id:'',type:'function',function:{name:'',arguments:''}}
+     if(typeof part.id==='string'&&part.id)call.id=part.id
+     if(typeof part.function?.name==='string')call.function.name+=part.function.name
+     if(typeof part.function?.arguments==='string')call.function.arguments+=part.function.arguments
+     calls.set(index,call)
+   }
+ }
+ // cancel 立即唤醒挂起的 read，不等待上游迭代器完成清理。
+ const cancel=()=>reader.cancel().catch(()=>{})
+ signal?.addEventListener('abort',cancel,{once:true})
+ try{
+   read:for(;;){
+     const {done,value}=await reader.read()
+     if(signal?.aborted)throw abortError()
+     if(done){line(tail+decoder.decode());break}
+     bytes+=typeof value==='string'?Buffer.byteLength(value):value.byteLength
+     if(bytes>MAX_STREAM_BYTES)throw safe('模型服务返回了无法解析的内容',{code:'SSE_TOO_LARGE',limitBytes:MAX_STREAM_BYTES})
+     const chunk=typeof value==='string'?Buffer.from(value):value
+     const lines=decoder.decode(chunk,{stream:true}).split('\n')
+     lines[0]=tail+lines[0]
+     tail=lines.pop()
+     for(const text of lines)if(line(text))break read
+   }
+ }finally{
+   signal?.removeEventListener('abort',cancel)
+   cancel()
+   reader.releaseLock()
+ }
+ const toolCalls=[...calls.keys()].sort((a,b)=>a-b).map(i=>calls.get(i))
+ return {message:{role:'assistant',content,...(toolCalls.length?{tool_calls:toolCalls}:{})},usage}
+}
+
+// 有些代理直接用纯文本拒绝 stream 参数。错误正文仅用于分类，不回显。
+async function providerError(response,checkStream=false){
+ try{
+   if(!checkStream)return (await response.json())?.error
+   if(typeof response.text!=='function'){
+     const data=await response.json()
+     return data?.error??data
+   }
+   const text=await response.text()
+   try{const data=JSON.parse(text);return data?.error??data}catch{return text}
+ }catch{return undefined}
+}
+const errorDetail=error=>typeof error==='string'?error:[error?.code,error?.type,error?.message].filter(v=>typeof v==='string').join(' ')
+function limitError(status,error,retryAfter){
+ const wait=Number(retryAfter),until=Number.isFinite(wait)&&wait>0&&wait<366*86400?Date.now()+wait*1000:0
+ if(status===402||/insufficient[_ ]?quota|quota.{0,40}(?:exhaust|exceed|used up)|balance|billing|arrears|额度|余额|欠费/i.test(errorDetail(error))){
+   const at=until?new Date(until):null
+   return safe('模型服务额度已用完'+(at?'，预计 '+(at.getMonth()+1)+' 月 '+at.getDate()+' 日恢复':'')+'。请换用本机助手，或连接其他模型服务。',{status,quota:true,until})
+ }
+ return safe('模型服务请求过于频繁，请稍后再试。',{status})
+}
 const denied=e=>e?.status===401||e?.status===403
 const gone=e=>e?.status===404||e?.status===410
 const optional=v=>v===''||v==null?undefined:v
@@ -77,38 +171,51 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
  // 额度用完的连接：有别的连接可用时先绕开，到恢复时间（未知则 10 分钟）后再试。
  const spent=new Map()
  const modelKey=(entry,c)=>c.base+'\n'+entry.name
- async function http(base,key,path,body,signal){
+ async function http(base,key,path,body,signal,onDelta){
+   if(signal?.aborted)throw abortError()
    let response
    try{
      response=await send(base+path,{method:body?'POST':'GET',headers:{...(key?{Authorization:'Bearer '+key}:{}),'Content-Type':'application/json'},
        redirect:'error',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(90000)]):AbortSignal.timeout(body?90000:12000),body:body?JSON.stringify(body):undefined})
-   }catch(e){if(signal?.aborted)throw Object.assign(Error('Canceled'),{name:'AbortError'});throw safe(e?.name==='TimeoutError'?'模型服务响应超时，已保留本地列表。':'无法连接模型服务，请检查网络或地址；已保留本地列表。',{network:true})}
+   }catch(e){if(signal?.aborted)throw abortError();throw safe(e?.name==='TimeoutError'?'模型服务响应超时，已保留本地列表。':'无法连接模型服务，请检查网络或地址；已保留本地列表。',{network:true})}
    if(!response.ok){
      // 只识别错误类别，不回显原始响应（可能含凭据或用户内容）。
      let toolsUnsupported=false
      if(body && [400,413,422,501].includes(response.status)){
-       let error
-       try{error=(await response.json())?.error}catch{}
-       const detail=typeof error==='string'?error:[error?.code,error?.type,error?.message].filter(v=>typeof v==='string').join(' ')
+       const checkStream=body.stream&&response.status===400
+       const error=await providerError(response,checkStream)
+       const detail=errorDetail(error)
        if(response.status===413||/context[_ -]?(length[_ -]?exceeded|window|too[_ -]?long)|maximum context length|too many (?:input )?tokens|prompt.{0,30}(?:too long|token limit)|上下文.{0,12}(?:超|长)/i.test(detail))
          throw safe(CONTEXT_TOO_LONG,{status:response.status,contextLength:true})
+       if(checkStream&&/(?:^|[^a-z])stream(?:ing)?(?:$|[^a-z])/i.test(detail+' '+(error?.param??''))){
+         const {stream,...plain}=body
+         return http(base,key,path,plain,signal,onDelta)
+       }
        toolsUnsupported=!!body.tools&&/tool|function/i.test(detail)&&/not support|unsupported|unrecognized|unknown (?:field|param)|not (?:allowed|permitted|available)|不支持/i.test(detail)
      }
      // 只有服务商明确说不支持工具才算，内容审核等其他 400 不能据此改模型能力。
      // 429 有两种：套餐用完（要等很久或换服务）和一时太频繁（稍等即可）。只按类别说明，不回显原文。
      if(response.status===429||response.status===402){
-       let error;try{error=(await response.json())?.error}catch{}
-       const detail=typeof error==='string'?error:[error?.code,error?.type,error?.message].filter(v=>typeof v==='string').join(' ')
-       const wait=Number(response.headers?.get?.('retry-after')),until=Number.isFinite(wait)&&wait>0&&wait<366*86400?Date.now()+wait*1000:0
-       if(response.status===402||/insufficient[_ ]?quota|quota.{0,40}(?:exhaust|exceed|used up)|balance|billing|arrears|额度|余额|欠费/i.test(detail)){
-         const at=until?new Date(until):null
-         throw safe('模型服务额度已用完'+(at?'，预计 '+(at.getMonth()+1)+' 月 '+at.getDate()+' 日恢复':'')+'。请换用本机助手，或连接其他模型服务。',{status:response.status,quota:true,until})
-       }
-       throw safe('模型服务请求过于频繁，请稍后再试。',{status:response.status})
+       throw limitError(response.status,await providerError(response),response.headers?.get?.('retry-after'))
      }
      throw safe('模型服务 HTTP '+response.status,{status:response.status,toolsUnsupported})
    }
-   try{return await response.json()}catch{throw safe('模型服务返回了无法解析的内容')}
+   try{
+     if(typeof onDelta==='function'&&/text\/event-stream/i.test(response.headers?.get?.('content-type'))&&
+       (typeof response.body?.getReader==='function'||typeof response.body?.[Symbol.asyncIterator]==='function')){
+       const {message,usage}=await parseChatStream(response.body,{onDelta,signal})
+       return {choices:[{message}],usage}
+     }
+     const data=await response.json()
+     if(signal?.aborted)throw abortError()
+     const content=data?.choices?.[0]?.message?.content
+     if(typeof content==='string'&&content)notify(onDelta,content,content)
+     return data
+   }catch(e){
+     if(signal?.aborted||e?.name==='AbortError')throw abortError()
+     if(e?.safe)throw e
+     throw safe('模型服务返回了无法解析的内容')
+   }
  }
  // 解密后的 Key 只缓存在内存；引用变化（重新导入/过期）后失效。
  const forget=ref=>isEnvRef(ref)?undefined:secrets.remove(ref)
@@ -402,11 +509,12 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    return {entry,c:connections.get(entry.connection),choice}
  }
  // 共享请求：Key 获取缓存、401/403 过期清理、404/410 自动移除、last 统计与 safe 错误。
- async function chat(entry,c,body,choice,prefix='',{signal,raw=false}={}){
+ async function chat(entry,c,body,choice,prefix='',{signal,raw=false,onDelta}={}){
    const key=await keyFor(c)
    const start=Date.now(),round=generation
    let response
-   try{response=await http(c.base,key,'/chat/completions',body,signal)}
+   const streaming=typeof onDelta==='function'
+   try{response=await http(c.base,key,'/chat/completions',streaming?{...body,stream:true}:body,signal,onDelta)}
    catch(e){
      if(e.quota){spent.set(c.id,e.until||Date.now()+600000);retire(c,{reason:'quota',retryAt:e.until||Date.now()+600000})}
      if(denied(e))throw await expire(c,e.status)
@@ -428,17 +536,11 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    }
    if(round===generation)last={model:entry.name,provider:c.label,level:choice.level,reason:prefix+choice.reason,limit:body.max_tokens,
     input:u.prompt_tokens??null,output:u.completion_tokens??null,cached:u.prompt_tokens_details?.cached_tokens??u.prompt_cache_hit_tokens??null,ms:Date.now()-start}
-   return raw?{model:entry.name,message:response?.choices?.[0]?.message??{},usage:response.usage??null}:{model:entry.name,text:value}
+   return raw?{model:entry.name,message:response?.choices?.[0]?.message??{},usage:response.usage??null}
+     :{model:entry.name,text:value,...(streaming&&response.usage?{usage:response.usage}:{})}
  }
  // 换连接只给安全标识：连接编号与主机名，不含 Key、完整地址或原始响应。
  const planRef=c=>Object.freeze({connection:c.id,host:hostOf(c.base)})
- function notifySwitch(event){
-   if(typeof onPlanSwitch!=='function')return
-   try{
-     const r=onPlanSwitch(event)
-     if(r&&typeof r.then==='function')r.then(undefined,()=>{})
-   }catch{/* 通知失败不影响换连接 */}
- }
  // 用 pickNextApiPlan 挑下一个连接：先绕开同一服务商域名下的别名；没有别的可选时，才退到同域名下未试过的连接。
  function nextConnection(current,failed,skip,vision){
    const now=Date.now()
@@ -456,10 +558,16 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    return pick?Number(pick.id):null
  }
  // 额度用完或请求过频时自动换到另一个有额度的连接；点名的模型（pinned）绝不静默换。
- async function withFailover(selected,attempt,reselect,{signal,vision=false,pinned=false}={}){
+ async function withFailover(selected,attempt,reselect,{signal,vision=false,pinned=false,onDelta}={}){
    const failed=new Map(),skip=new Set()
    for(let switches=0;;switches++){
-     try{return await attempt(selected)}
+     let reset=switches>0
+     const emit=reset&&typeof onDelta==='function'?(delta,full)=>{
+       if(!reset)return onDelta(delta,full)
+       reset=false
+       return onDelta(delta,full,{reset:true})
+     }:onDelta
+     try{return await attempt(selected,emit)}
      catch(e){
        const kind=pinned?null:failoverKind(e)
        if(!kind||signal?.aborted||switches>=MAX_PLAN_SWITCHES)throw e
@@ -470,7 +578,7 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
          try{target=reselect(id)}catch{skip.add(id)}
        }
        if(!target||signal?.aborted)throw e
-       notifySwitch(Object.freeze({from:planRef(from),to:planRef(target.c),reason:kind,kind,exhausted:kind==='quota',at}))
+       notify(onPlanSwitch,Object.freeze({from:planRef(from),to:planRef(target.c),reason:kind,kind,exhausted:kind==='quota',at}))
        selected=target
      }
    }
@@ -524,17 +632,22 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
  }
  function context(text,history=[],options={}){return prepare(text,history,options).assembled}
  async function answer(text,history=[],options={},signal){
+   if(history&&!Array.isArray(history)&&typeof history==='object'){
+     options=history
+     history=[]
+   }
+   signal??=options.signal
    const vision=imageParts(options.images).length>0,tools=!!options.preferTools
    const first=select(text,{tools,vision,modelId:options.modelId})
-   const attempt=selected=>{
+   const attempt=(selected,onDelta)=>{
      const {entry,c,choice,parts,assembled,system}=prepare(text,history,options,selected)
      const context=assembled.messages.map(m=>({role:m.role==='user'?'user':'assistant',content:m.body}))
      const user=parts.length?{role:'user',content:[{type:'text',text},...parts]}:{role:'user',content:text}
      const messages=[{role:'system',content:system},...context,user]
      const body={model:entry.name,messages,max_tokens:outputLimit(entry,c,messages,[],choice.maxTokens)}
-     return chat(entry,c,body,choice,'',{signal})
+     return chat(entry,c,body,choice,'',{signal,onDelta})
    }
-   return withFailover(first,attempt,connection=>select(text,{tools,vision,connection}),{signal,vision,pinned:Number.isSafeInteger(options.modelId)})
+   return withFailover(first,attempt,connection=>select(text,{tools,vision,connection}),{signal,onDelta:options.onDelta,vision,pinned:Number.isSafeInteger(options.modelId)})
  }
  // 供共享执行循环使用：选定一个模型后，同一次运行始终用它。supportsTools 为假时调用方应走 answer。
  function session(text,history=[],options={}){
@@ -557,10 +670,10 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
      // Rebuild a genuine text-only prompt instead of removing substrings.
      plain:()=>thread(prepare(text,history,{...options,activeTools:[],executionMode:'text'},selected)),
      // 写文件的参数可能很长，默认的回答长度会把它截断。
-     turn:(messages,tools,{signal}={})=>{
+     turn:(messages,tools,{signal,onDelta}={})=>{
        const actual=toolsEnabled&&Array.isArray(tools)?tools:[],p=preparedFor(actual)
        const sent=current(messages,p)
-       return chat(entry,c,{model:entry.name,messages:sent,...(actual.length?{tools:actual,tool_choice:'auto'}:{}),max_tokens:outMax(actual,sent)},choice,'',{signal,raw:true})
+       return chat(entry,c,{model:entry.name,messages:sent,...(actual.length?{tools:actual,tool_choice:'auto'}:{}),max_tokens:outMax(actual,sent)},choice,'',{signal,onDelta,raw:true})
      },
      // 发送前的用量估算：输入按本模型的校准系数，输出按单次上限。
      cost:(messages,tools)=>{
@@ -573,7 +686,7 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
  // 提示词优化等自定义系统提示词的多轮调用。固定路由文本要求推理与权衡，确保选到质量足够的模型；
  // 没有推理模型时沿用 route 的回退规则。不改变 answer 的既有行为。
  const OPTIMIZE_ROUTE='提示词优化：深入分析这段提示词的目标、要求与缺口，权衡歧义并做最小改写，需要推理。'
- async function complete({system,messages,maxTokens=4096}={}){
+ async function complete({system,messages,maxTokens=4096,signal,onDelta}={}){
    if(typeof system!=='string'||!system.trim()||system.length>80000)throw Error('系统提示词必须是非空字符串，且不超过 80000 字')
    if(!Array.isArray(messages)||!messages.length||messages.length>20)throw Error('消息列表必须是非空数组，且不超过 20 条')
    let total=0
@@ -585,11 +698,11 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    const asked=Number(maxTokens)
    const tokens=Number.isFinite(asked)?Math.min(8192,Math.max(256,Math.round(asked))):4096
    const sent=[{role:'system',content:system},...messages.map(m=>({role:m.role,content:m.content}))]
-   const attempt=({entry,c,choice})=>{
+   const attempt=({entry,c,choice},emit)=>{
      const body={model:entry.name,messages:sent,max_tokens:outputLimit(entry,c,sent,[],tokens)}
-     return chat(entry,c,body,choice,'提示词优化；')
+     return chat(entry,c,body,choice,'提示词优化；',{signal,onDelta:emit})
    }
-   return withFailover(select(OPTIMIZE_ROUTE),attempt,connection=>select(OPTIMIZE_ROUTE,{connection}))
+   return withFailover(select(OPTIMIZE_ROUTE),attempt,connection=>select(OPTIMIZE_ROUTE,{connection}),{signal,onDelta})
  }
  return {hasOther:()=>new Set(catalog.models().filter(m=>m.enabled&&m.status==='active'&&!(spent.get(m.connection)>Date.now())).map(m=>m.connection)).size>0,connect,test,refresh,restore,dismiss,snooze,probeRetired,add,update,remove,disconnect,answer,session,complete,context,info}
 }
