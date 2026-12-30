@@ -59,7 +59,11 @@ const windowShown=()=>{
 }
 const shot=name=>{
  const to=join(shots,name+'.png')
- if(win)ps(`Add-Type -AssemblyName System.Windows.Forms,System.Drawing;$b=[Windows.Forms.Screen]::PrimaryScreen.Bounds;$i=New-Object Drawing.Bitmap $b.Width,$b.Height;$g=[Drawing.Graphics]::FromImage($i);$g.CopyFromScreen(0,0,0,0,$i.Size);$i.Save('${to}')`)
+ if(win){
+  // 云端机器会弹出系统欢迎页盖住屏幕，所以截程序自己的窗口（用的是包里的桌面脚本）。
+  const windowId=Number(ps('@(Get-Process pharness | Where-Object {$_.MainWindowHandle -ne 0})[0].MainWindowHandle'))
+  run('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',join(app.res,'apps/projects/desktop/win.ps1')],{stdio:['pipe','pipe','inherit'],input:JSON.stringify({id:1,op:'screenshot',windowId,out:to})+'\n',timeout:60000})
+ }
  else if(mac)run('screencapture',['-x',to])
  else run('import',['-window','root',to])
 }
@@ -75,7 +79,7 @@ let host
 try{
  host=await until(backend,'the backend started by the window')
  await until(windowShown,'the window');await until(()=>existsSync(db),'the database')
- await wait(12000);shot('window')
+ await wait(12000);shot('window');assert.ok(existsSync(join(shots,'window.png')),'the window can be captured')
  assert.equal(backend()?.pid,host.pid,'the backend must still be the same process')
  step('window and backend are running')
 }catch(e){try{shot('failed')}catch{};console.error(readFileSync(log,'utf8').slice(-4000));throw e}
