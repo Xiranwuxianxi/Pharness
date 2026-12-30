@@ -10,6 +10,9 @@ import {readAccess} from './access.mjs'
 export const win = process.platform === 'win32'
 export const AUTH_RE = /login|sign.?in|authenticat|unauthori[sz]ed|api.?key|not logged in|\u767b\u5f55/i
 export const MAX_OUTPUT = 1024 * 1024
+export const supportsBridge = kind => ['claude', 'codex', 'acp'].includes(kind)
+export const bridgeScript = fileURLToPath(new URL('./connect-mcp.mjs', import.meta.url))
+export const bridgeEnv = ({url, token}) => ({PHARNESS_BRIDGE_URL: url, PHARNESS_BRIDGE_TOKEN: token})
 export const expandHome = p => String(p).replace(/^~(?=$|[\\/])/, homedir())
 function runnable(p) {
   try { if (!statSync(p).isFile()) return false; if (!win) accessSync(p, constants.X_OK); return true } catch { return false }
@@ -216,11 +219,14 @@ export function extractJsonObject(text) {
  * binary list what is left. Anything still enabled, or a list we cannot read, refuses the launch.
  */
 const CODEX_OFF = ['--disable', 'plugins', '--disable', 'apps', '--disable', 'hooks', '--disable', 'image_generation', '-c', 'web_search="disabled"']
-export async function codexIsolation({cmd, cwd, env, signal, timeoutMs = 20000}) {
+export async function codexIsolation({cmd, cwd, env, signal, timeoutMs = 20000, bridge = false, batch = false}) {
+  const offFeatures = bridge && batch ? [...CODEX_OFF.slice(0, -1), "web_search='disabled'"] : CODEX_OFF
   const list = async extra => {
-    const r = await runProcess({args: [...cmd, 'mcp', 'list', '--json', ...CODEX_OFF, ...extra], cwd, env, input: '', timeoutMs, signal})
+    const r = await runProcess({args: [...cmd, 'mcp', 'list', '--json', ...offFeatures, ...extra], cwd, env, input: '', timeoutMs, signal})
     const rows = r.code === 0 ? JSON.parse(r.stdout) : null
     if (!Array.isArray(rows) || rows.some(x => typeof x?.name !== 'string' || typeof x.enabled !== 'boolean')) throw Error('unreadable')
+    // 受限启动时，保留名不能继承用户 MCP 的传输或环境配置。
+    if (bridge && rows.some(x => x.name === 'pharness')) throw Error('reserved MCP server')
     return rows.filter(x => x.enabled).map(x => x.name)
   }
   try {
@@ -228,13 +234,13 @@ export async function codexIsolation({cmd, cwd, env, signal, timeoutMs = 20000})
     if (names.some(n => !/^[A-Za-z0-9_-]{1,100}$/.test(n))) throw Error('name')
     const off = names.flatMap(n => ['-c', 'mcp_servers.' + n + '.enabled=false'])
     if (names.length && (await list(off)).length) throw Error('still enabled')
-    return [...CODEX_OFF, ...off, '-c', 'notify=[]']
+    return [...offFeatures, ...off, '-c', 'notify=[]']
   } catch (e) {
     if (signal?.aborted) throw e
     throw Object.assign(Error('无法确认 Codex 的外部工具已关闭，未按受限策略启动'), {code: 3, refused: true}) // refused, not a failed run
   }
 }
-export async function callCli({member, cwd, prompt, env, timeoutMs, signal, scratch, quotaClock=Date.now, strict=false, write=false, desktop=false}) {
+export async function callCli({member, cwd, prompt, env, timeoutMs, signal, scratch, quotaClock=Date.now, strict=false, write=false, desktop=false, bridge}) {
   const {kind, model = '', effort = '', firm = false} = member
   // Dispatched work never starts an adapter without a verified read-only mode.
   if (strict && readAccess(kind) !== 'enforced') throw Error('该助手没有已验证的只读模式，不能派发')
@@ -251,12 +257,19 @@ export async function callCli({member, cwd, prompt, env, timeoutMs, signal, scra
   try {
     if (kind === 'codex') {
       answerFile = join(scratch, 'answer.txt')
-      const isolation = strict ? await codexIsolation({cmd, cwd, env, signal}) : []
+      const isolation = strict ? await codexIsolation({cmd, cwd, env, signal, bridge:!!bridge, batch}) : []
       args.push('exec', '--skip-git-repo-check', '-c', 'sandbox_mode=' + tomlString(codexSandbox), ...isolation)
       // Dispatched edits stay inside the isolated copy: no temp folders, no network, no escalation.
       if (strict && write) args.push('-c', 'sandbox_workspace_write.network_access=false', '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true', '-c', 'sandbox_workspace_write.exclude_slash_tmp=true', '-c', 'approval_policy=' + tomlString('never'))
       if (model) args.push('-c', 'model=' + tomlString(model))
       if (effort) args.push('-c', 'model_reasoning_effort=' + tomlString(effort))
+      if (bridge) {
+        const vars = bridgeEnv(bridge)
+        env = {...env, ...vars}
+        args.push('-c', 'mcp_servers.pharness.command=' + tomlString(process.execPath),
+          '-c', 'mcp_servers.pharness.args=[' + tomlString(bridgeScript) + ']',
+          '-c', 'mcp_servers.pharness.env_vars=[' + Object.keys(vars).map(tomlString).join(',') + ']')
+      }
       args.push('-o', answerFile, '-')
     } else if (kind === 'claude') {
       args.push('-p', '--output-format', 'json')
@@ -266,10 +279,17 @@ export async function callCli({member, cwd, prompt, env, timeoutMs, signal, scra
       if (strict) args.push('--restricted', '--tools', write ? 'Read,Glob,Grep,Edit,Write' : 'Read,Glob,Grep', '--strict-mcp-config', '--permission-mode', write ? 'acceptEdits' : 'manual')
       // Strict mode drops the user's MCP servers. Desktop control stays available only where the user
       // enabled it for this conversation, and only through Pharness's own audited server.
-      if (strict && desktop) {
+      if (bridge || strict && desktop) {
+        const mcpServers = {}
+        if (strict && desktop) mcpServers['pharness-desktop'] = {command: process.execPath, args: [fileURLToPath(new URL('./desktop-mcp.mjs', import.meta.url))]}
+        if (bridge) {
+          const vars = bridgeEnv(bridge)
+          env = {...env, ...vars}
+          mcpServers.pharness = {command: process.execPath, args: [bridgeScript], env: Object.fromEntries(Object.keys(vars).map(key => [key, '${' + key + '}']))}
+        }
         mcpFile = join(scratch, 'desktop-mcp.json')
-        writeFileSync(mcpFile, JSON.stringify({mcpServers: {'pharness-desktop': {command: process.execPath, args: [fileURLToPath(new URL('./desktop-mcp.mjs', import.meta.url))]}}}), {mode: 0o600})
-        args.push('--mcp-config', mcpFile, '--allowedTools', 'mcp__pharness-desktop')
+        writeFileSync(mcpFile, JSON.stringify({mcpServers}), {mode: 0o600})
+        args.push('--mcp-config', mcpFile, '--allowedTools', Object.keys(mcpServers).map(name => 'mcp__' + name).join(','))
       }
       if (!strict && win) args.push('--permission-mode', 'bypassPermissions')
       else if (!strict) args.push('--permission-mode', 'acceptEdits', '--settings', JSON.stringify({sandbox: {enabled: true, autoAllowBashIfSandboxed: true}}))

@@ -1,10 +1,12 @@
 import {acpPermission} from './access.mjs'
-import {startProcess, killTree, timeoutError, cancelledError, MAX_OUTPUT, AUTH_RE} from './assistants-process.mjs'
+import {startProcess, killTree, timeoutError, cancelledError, MAX_OUTPUT, AUTH_RE, bridgeScript, bridgeEnv} from './assistants-process.mjs'
 import {safeError} from './cast-output.mjs'
 
 // ACP uses newline-delimited JSON-RPC. Each call owns its process and session.
-export async function callAcp({cmd, env, cwd, prompt, model = '', effort = '', firm = false, timeoutMs = 120000, signal, strict = false}) {
+export async function callAcp({cmd, env, cwd, prompt, model = '', effort = '', firm = false, timeoutMs = 120000, signal, strict = false, bridge}) {
   if (signal?.aborted) throw cancelledError()
+  const mcpServers = bridge ? [{name: 'pharness', command: process.execPath, args: [bridgeScript],
+    env: Object.entries(bridgeEnv(bridge)).map(([name, value]) => ({name, value}))}] : []
   const child = startProcess(cmd, {cwd, env})
   let sequence = 0, session = '', buffer = '', stderr = '', bytes = 0, parts = [''], failure, finished = false
   const pending = new Map()
@@ -40,7 +42,9 @@ export async function callAcp({cmd, env, cwd, prompt, model = '', effort = '', f
       if (u.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text') parts[parts.length - 1] += String(u.content.text ?? '')
       else if (u.sessionUpdate === 'tool_call') parts.push('')
     } else if (method === 'session/request_permission' && Object.hasOwn(message, 'id')) {
-      const option = acpPermission(params, strict)
+      const name = params.toolCall?.name ?? params.toolCall?.title
+      const bridged = bridge && typeof name === 'string' && /^mcp__pharness__[a-z0-9_-]+$/i.test(name)
+      const option = acpPermission(bridged ? {...params, toolCall: {...params.toolCall, kind: 'read'}} : params, strict)
       const allowed = !failure && (!params.sessionId || params.sessionId === session) && option
       send({id: message.id, result: {outcome: allowed ? {outcome: 'selected', optionId: option.optionId} : {outcome: 'cancelled'}}})
     } else if (method && Object.hasOwn(message, 'id')) {
@@ -80,7 +84,7 @@ export async function callAcp({cmd, env, cwd, prompt, model = '', effort = '', f
   if (signal?.aborted) abort()
   try {
     await rpc('initialize', {protocolVersion: 1, clientCapabilities: {fs: {readTextFile: false, writeTextFile: false}, terminal: false}, clientInfo: {name: 'pharness', version: '0.14'}})
-    const opened = await rpc('session/new', {cwd, mcpServers: []})
+    const opened = await rpc('session/new', {cwd, mcpServers})
     session = opened.sessionId
     if (typeof session !== 'string' || !session) throw Error('ACP 未返回会话编号')
     const categories = {model: ['model'], effort: ['thought_level', 'effort', 'reasoning_effort']}

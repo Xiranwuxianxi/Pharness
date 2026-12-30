@@ -45,6 +45,8 @@
       "../apps/projects/cast-output.mjs": "apps/projects/cast-output.mjs",
       "../apps/projects/cast.mjs": "apps/projects/cast.mjs",
       "../apps/projects/classify.mjs": "apps/projects/classify.mjs",
+      "../apps/projects/connect-bridge.mjs": "apps/projects/connect-bridge.mjs",
+      "../apps/projects/connect-mcp.mjs": "apps/projects/connect-mcp.mjs",
       "../apps/projects/cli.mjs": "apps/projects/cli.mjs",
       "../apps/projects/connectors.mjs": "apps/projects/connectors.mjs",
       "../apps/projects/context.mjs": "apps/projects/context.mjs",

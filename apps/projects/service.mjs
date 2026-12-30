@@ -53,6 +53,7 @@ import {createSkillCatalog} from './skill-catalog.mjs'
 import {createSkillLifecycle,estimateSkillTokens} from './skill-lifecycle.mjs'
 import {buildMcpViewRows,planSkillMove,SKILL_STALE_DAYS} from './capabilities-hub.mjs'
 import {createMcpClient,validateServer,toolName} from './mcp.mjs'
+import {createConnectBridge} from './connect-bridge.mjs'
 import {createHttpMcpClient,validateHttpServer,defaultGuard} from './mcp-http.mjs'
 import {createConnectorSecrets} from './connector-secrets.mjs'
 import {runWithFailover} from './quota-failover.mjs'
@@ -301,7 +302,7 @@ export function service(initial,file=storagePath(),options={}){
    try{facts=options.memberFacts?.()??(options.members?{}:memberFacts())}catch{}
    return id=>Object.hasOwn(configured,id)?capabilityCard({kind:configured[id].kind,...facts[id],quota:store.quota.status(id,quotaPeers(id,configured),now()),now:now()}):null
  }
- const request=async (id,text,image,dir,meta={})=>{
+ const request=async (id,text,image,dir,{connect=false,...meta}={})=>{
    if(id!=='api-auto'){
      if(options.ask){
        if(!options.members)return options.ask(id,text,image,dir,meta)
@@ -322,7 +323,8 @@ export function service(initial,file=storagePath(),options={}){
        })).value
      }
      const configured=options.quotaFailover===false||meta.noFailover?null:members()
-     if(!configured||!Object.hasOwn(configured,id))return ask(id,text,image,dir,{...meta,quota:store.quota,quotaClock:now})
+     const runSeat=seatId=>ask(seatId,text,image,dir,{...meta,quota:store.quota,quotaClock:now,...(connect?{openBridge:openConnectedTools}:{})})
+     if(!configured||!Object.hasOwn(configured,id))return runSeat(id)
      return (await runWithFailover({
        primaryId:id,
        members:configured,
@@ -331,7 +333,7 @@ export function service(initial,file=storagePath(),options={}){
        signal:meta.signal,
        priority:Array.isArray(options.quotaPriority)?options.quotaPriority:[],
        onSwitch:recordSwitch,
-       run:seatId=>ask(seatId,text,image,dir,{...meta,quota:store.quota,quotaClock:now})
+       run:runSeat
      })).value
    }
    if(image)throw Error('自动路由目前只处理文字')
@@ -966,6 +968,21 @@ export function service(initial,file=storagePath(),options={}){
  const commandAsks=new Map()
  const commandTrust=new Map()
  const mcpClients=new Map()
+ const connectBridge=createConnectBridge({
+   list:scope=>scope.specs.map(({name,description,parameters})=>({name,description,inputSchema:parameters})),
+   call:async(scope,name,args,{signal})=>{
+     const result=await scope.run(name,args,{signal})
+     return result.ok?result:{ok:false,text:'The connected tool call failed.'}
+   }
+ })
+ async function openConnectedTools(signal){
+   signal?.throwIfAborted()
+   const mcp=await mcpToolset()
+   signal?.throwIfAborted()
+   if(!mcp)return null
+   const bridge=await connectBridge.open(createReadTools({mcp}))
+   return {bridge,release:()=>connectBridge.release(bridge.token)}
+ }
  const internalToken=randomBytes(16).toString('hex')
  // 环境变量在本机加密保存；这里取的是密文引用，明文只在启动服务器前解一次。
  async function mcpEnv(name){
@@ -1382,8 +1399,10 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      // 桌面工具只给用户当场发起的普通运行；拆解计划、汇总、自动续跑和定时都不带，即使对话开过桌面授权。
      const policy=botOf(chat,project)?'read':'chat'
      const signal=prompt?.signal??turnControllers.get(chat)?.signal
-     const askLead=(message,more={})=>tracked({chat,message:id,botRun:prompt?.runId??null,origin:policy==='read'?'bot':project!=null?'project':'chat',executor:agent,visibility:'boundary_only',policy,files:!!dir,attended:policy==='read'?prompt?.attended===true:true},signal,()=>request(agent,message,'',dir,{chat,project,policy,...(prompt?.noFailover?{noFailover:true}:{}),...(policy==='read'?{attended:prompt?.attended===true,desktop:prompt?.attended===true&&!prompt.crew&&['read','control'].includes(store.call({op:'desktopGrantGet',chat}).level)}:{}),context:{...context,...extra,...more},...(signal?{signal}:{})}))
-     // 本机助手当主管：它没有宿主工具，用约定的代码块请宿主派活；宿主收齐结果后请它收尾，只来回一次。
+     const connect=!prompt?.unattended&&!prompt?.worker&&!prompt?.crew&&!prompt?.permanent&&
+       (!(policy==='read'||prompt?.bot||prompt?.isolated)||prompt?.attended===true)
+     const askLead=(message,more={})=>tracked({chat,message:id,botRun:prompt?.runId??null,origin:policy==='read'?'bot':project!=null?'project':'chat',executor:agent,visibility:'boundary_only',policy,files:!!dir,attended:policy==='read'?prompt?.attended===true:true},signal,()=>request(agent,message,'',dir,{chat,project,policy,connect,...(prompt?.noFailover?{noFailover:true}:{}),...(policy==='read'?{attended:prompt?.attended===true,desktop:prompt?.attended===true&&!prompt.crew&&['read','control'].includes(store.call({op:'desktopGrantGet',chat}).level)}:{}),context:{...context,...extra,...more},...(signal?{signal}:{})}))
+     // 本机主管用约定的代码块请宿主派活；宿主收齐结果后请它收尾，只来回一次。
      const helpers=policy==='chat'&&!prompt?.isolated&&!prompt?.unattended?teamHelpers({self:agent,files:!!dir}).map(h=>({...h,modes:h.modes.filter(m=>m!=='write')})):[]
      const canAssign=!prompt?.isolated&&!prompt?.unattended&&!prompt?.permanent&&(!prompt?.bot||prompt.attended===true)&&looksLikeWork(text)
      const assignGuide=canAssign?workBlockGuide({bot:!!botOf(chat,project),today:localDay(),existing:workSchedules(project,chat)}):''
@@ -3016,7 +3035,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    clearInterval(botTimer);clearImmediate(botImmediate)
    updater.close()
    // 桌面模块在返回前已同步取消待确认、写完审计并清理 IPC 文件；返回的 Promise 只等端口释放。
-   const done=Promise.all([desktopApi.close(),browser?.close?.(),Promise.resolve(browserActInstance?.close?.()).catch(()=>{}),imWebhookHost.stopAll().catch(()=>{}),Promise.resolve(runtimeBridges.close()).catch(()=>{})])
+   const done=Promise.all([connectBridge.close(),desktopApi.close(),browser?.close?.(),Promise.resolve(browserActInstance?.close?.()).catch(()=>{}),imWebhookHost.stopAll().catch(()=>{}),Promise.resolve(runtimeBridges.close()).catch(()=>{})])
    botCaches.clear()
    dispatchRoutes.clear()
    try{imTaskLoop.close()}catch{}
