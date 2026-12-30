@@ -196,11 +196,13 @@ function publicChannel(rec) {
 export function createImWebhookHost({
   createListener = createDefaultListener,
   secrets = null,
+  onEvent = null,
   now = Date.now,
   maxQueue = DEFAULT_MAX_QUEUE,
   overflow = 'drop-oldest',
 } = {}) {
   if (typeof createListener !== 'function' || typeof now !== 'function') throw makeError(IM_HOST_ERROR_CODES.bad_args)
+  if (onEvent !== null && typeof onEvent !== 'function') throw makeError(IM_HOST_ERROR_CODES.bad_args)
   if (!Number.isInteger(maxQueue) || maxQueue < 1 || maxQueue > 100000) throw makeError(IM_HOST_ERROR_CODES.bad_args)
   if (!OVERFLOW_POLICIES.includes(overflow)) throw makeError(IM_HOST_ERROR_CODES.bad_args)
 
@@ -225,7 +227,7 @@ export function createImWebhookHost({
       if (owner) owner.droppedCount += 1
     }
     // Only normalized, secret-free fields are kept.
-    queue.push(Object.freeze({
+    const entry = Object.freeze({
       channelId: rec.id,
       platform: rec.platform,
       id: String(task?.id ?? ''),
@@ -234,7 +236,11 @@ export function createImWebhookHost({
       channel: String(task?.channel ?? ''),
       text: String(task?.text ?? ''),
       receivedAt: typeof task?.receivedAt === 'number' ? task.receivedAt : rec.lastEventAt,
-    }))
+    })
+    queue.push(entry)
+    if (onEvent) {
+      try { onEvent(entry) } catch {}
+    }
   }
 
   async function startChannel({id, platform, host, port, secretKey, secret, path} = {}) {

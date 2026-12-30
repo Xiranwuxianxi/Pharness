@@ -10,6 +10,11 @@ import {openStore,storagePath,secretBox,memoryBox,dispatchHash} from './store.mj
 import {projectUsage} from './diskusage.mjs'
 import {checkAncestors} from './copykit.mjs'
 import {listTree,readCodeFile,writeCodeFile,classifyTerminalInput} from './workbench.mjs'
+import {searchWorkbench,createWorkbenchEntry,renameWorkbenchEntry,deleteWorkbenchEntry} from './workbench-ops.mjs'
+import {createEnterpriseHooks} from './enterprise-hooks.mjs'
+import {createImTaskLoop} from './im-loop.mjs'
+import {createOauthConnectorManager} from './oauth-connector.mjs'
+import {createInteractiveBrowser,createBrowserActTools} from './browser-act.mjs'
 import {AVATARS,memberKey,moderatorPrompt,speakerPrompt,parseModerator,nextByRoundRobin,normalizeBody} from './group.mjs'
 import {CONNECTORS,CONNECTOR_CATEGORIES,CONNECTOR_NAME_PREFIX,connectorBySlug,connectorName,installPlan,normalizeSlug} from './connectors.mjs'
 import {probeAgentVoice} from './localprobe.mjs'
@@ -73,7 +78,7 @@ import {resolve,dirname,join,relative,isAbsolute,parse,sep,extname} from 'node:p
 // 本进程启动时间（墙钟毫秒）：启动恢复只处理在此之前开始的运行。
 const PROCESS_START=Date.now()-Math.round(process.uptime()*1000)
 const WORKBENCH_ERRORS=new Set(['bad_root','bad_args','bad_limits','outside_root','sensitive','excluded','link',
- 'not_found','not_directory','not_file','too_large','binary','bad_content','bad_hash','conflict','changed','max_entries','spawn_failed'])
+ 'not_found','not_directory','not_file','too_large','binary','bad_content','bad_hash','conflict','changed','max_entries','spawn_failed','exists','not_empty'])
 const NOTIFY_PLATFORMS=Object.freeze({dingtalk:'a',feishu:'b',wecom:'c'})
 function freezeTemplate(value){
  if(value&&typeof value==='object'){for(const child of Object.values(value))freezeTemplate(child);Object.freeze(value)}
@@ -212,13 +217,45 @@ export function service(initial,file=storagePath(),options={}){
   save:entries=>store.call({op:'connectorSecretsSave',entries}),
   now:Date.now
  })
+ const enterpriseHooks=createEnterpriseHooks(options.enterpriseHooks||{})
+ const oauthMeta=options.oauthMeta||new Map()
+ const oauthConnectors=createOauthConnectorManager({
+  connectorSecrets,
+  metaStore:oauthMeta,
+  openExternal:options.openExternal||(async url=>{
+   const [cmd,args]=process.platform==='win32'?['rundll32.exe',['url.dll,FileProtocolHandler',url]]:process.platform==='darwin'?['open',[url]]:['xdg-open',[url]]
+   execFile(cmd,args,{windowsHide:true},()=>{})
+  }),
+  fetchImpl:options.fetch||fetch,
+  allowLoopbackForTests:options.allowLoopbackOauth===true,
+  now:Date.now
+ })
  const remoteToken=async name=>{
-  try{const entry=await connectorSecrets.get(name);return entry?.kind==='bearer'?entry.token:''}catch{return ''}
+  try{return (await oauthConnectors.resolveAccessToken(name))||''}catch{return ''}
  }
  const failoverLog=createFailoverLog({maxEntries:30})
  const recordSwitch=ev=>{failoverLog.record(ev);try{options.onQuotaSwitch?.(ev)}catch{}}
- const imWebhookHost=createImWebhookHost({secrets:connectorSecrets,now:()=>Date.now()})
- const runtimeBridges=createRuntimeBridges({secrets:connectorSecrets,fetchImpl:options.fetch||fetch,now:()=>Date.now()})
+ const imTaskLoop=createImTaskLoop({
+  dbPath:file===':memory:'?':memory:':join(dataDir,'im-loop.sqlite'),
+  runTask:options.imRunTask||(async task=>request(task.agent&&task.agent!=='default'?task.agent:'api-auto',task.text,null,'',{policy:'read'})),
+  sendReply:options.imSendReply||(async ({url,body})=>{
+   const fn=options.fetch||fetch
+   const r=await fn(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body),redirect:'manual'})
+   return {ok:!!r?.ok}
+  }),
+  resolveSecret:async key=>{
+   try{const entry=await connectorSecrets.get(key);return entry?.kind==='bearer'?entry.token:''}catch{return ''}
+  },
+  now:()=>Date.now()
+ })
+ const imWebhookHost=createImWebhookHost({
+  secrets:connectorSecrets,
+  onEvent:ev=>{
+   try{imTaskLoop.ingest({channelId:ev.channelId,platform:ev.platform,eventId:ev.id||undefined,sender:ev.sender||undefined,text:ev.text,receivedAt:ev.receivedAt})}catch{}
+  },
+  now:()=>Date.now()
+ })
+ const runtimeBridges=createRuntimeBridges({secrets:options.runtimeSecrets||connectorSecrets,fetchImpl:options.fetch||fetch,now:()=>Date.now()})
  const tokenDb=new DatabaseSync(file===':memory:'?':memory:':join(dataDir,'token-ledger.sqlite'))
  const tokenLedger=createTokenLedger({db:tokenDb,now:()=>Date.now()})
  const streamBuffers=new Map()
@@ -479,6 +516,7 @@ export function service(initial,file=storagePath(),options={}){
  const browserDir=join(dataDir,'browser')
  const builtin=options.browser??(options.fetch||options.webSearch?null:createBrowser({dir:browserDir}))
  const browser=options.browser||!builtin?builtin:pickBrowser({dir:browserDir,builtin})
+ const browserActInstance=options.browserAct!==undefined?options.browserAct:(options.fetch||options.webSearch?null:createInteractiveBrowser({dir:join(browserDir,'act')}))
  // 搜索：配置了 Key 的搜索服务优先（稳定、不受验证页影响）；失败或没有时用本机浏览器查 Bing 与 Google；都没有再用 Bing RSS。
   const searchService=()=>options.searchProvider!==undefined?options.searchProvider:activeProvider()
   const rssSearch=options.rssSearch??promptSearch
@@ -676,7 +714,8 @@ export function service(initial,file=storagePath(),options={}){
        return {ok:true,text:'Models:\n'+(r.models.map(line).join('\n')||'(none)')+'\nLocal assistants:\n'+(r.seats.map(line).join('\n')||'(none)')}
      }
    }:null
-   const tools=usable?createReadTools({root,authorized,edits,webAllowed,approveWeb,onMaterial,onLinks,search:web?findOnWeb:null,openPage:web?openPage:null,compact,shell,todo,skills,memory,mcp,group,recall:companion?recallFor:null,evidenceVersion:()=>evidenceVersions.get(chat)??'',limits:{timeoutMs:45000,webTimeoutMs:90000}}):{specs:[],run:async()=>({ok:false,code:'unknown_tool',text:''}),revokeWeb(){}}
+   const browserActTools=usable&&web&&!unattended&&!companion&&browserActInstance?createBrowserActTools({browser:browserActInstance}):null
+   const tools=usable?createReadTools({root,authorized,edits,webAllowed,approveWeb,onMaterial,onLinks,search:web?findOnWeb:null,openPage:web?openPage:null,browserAct:browserActTools,compact,shell,todo,skills,memory,mcp,group,recall:companion?recallFor:null,evidenceVersion:()=>evidenceVersions.get(chat)??'',limits:{timeoutMs:45000,webTimeoutMs:90000}}):{specs:[],run:async()=>({ok:false,code:'unknown_tool',text:''}),revokeWeb(){}}
     let out
    // Configure the pinned session before reading its messages or budget.
    if(usable)session.configureTools?.(tools.specs)
@@ -853,8 +892,24 @@ export function service(initial,file=storagePath(),options={}){
        return {ok:true,entries,truncated:entries.truncated}
      }
      if(op==='wbRead')return {ok:true,...await readCodeFile(root,a.path)}
-     if(op==='wbClassify')return classifyTerminalInput(a.line)
+     if(op==='wbSearch')return {ok:true,...await searchWorkbench(root,a.query,{path:a.path||'',maxResults:a.maxResults,caseSensitive:a.caseSensitive===true,filenameOnly:a.filenameOnly===true})}
+     if(op==='wbClassify')return classifyTerminalInput(a.line??a.command)
      if(options.readOnly===true)return {ok:false,code:'readonly'}
+     if(op==='wbCreate'){
+       const created=await createWorkbenchEntry(root,a.path,{kind:a.kind||'file',content:a.content??''})
+       try{enterpriseHooks.recordAudit({action:op,project,path:created.path,kind:created.kind})}catch{}
+       return {ok:true,...created}
+     }
+     if(op==='wbRename'){
+       const renamed=await renameWorkbenchEntry(root,a.from,a.to)
+       try{enterpriseHooks.recordAudit({action:op,project,from:renamed.from,to:renamed.to})}catch{}
+       return {ok:true,...renamed}
+     }
+     if(op==='wbDelete'){
+       const deleted=await deleteWorkbenchEntry(root,a.path)
+       try{enterpriseHooks.recordAudit({action:op,project,deleted:deleted.deleted,kind:deleted.kind})}catch{}
+       return {ok:true,...deleted}
+     }
      if(op==='wbWrite'){
        let before=a.expectedHash
        if(before==null){
@@ -2666,9 +2721,10 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    clearInterval(botTimer);clearImmediate(botImmediate)
    updater.close()
    // 桌面模块在返回前已同步取消待确认、写完审计并清理 IPC 文件；返回的 Promise 只等端口释放。
-   const done=Promise.all([desktopApi.close(),browser?.close?.(),imWebhookHost.stopAll().catch(()=>{}),Promise.resolve(runtimeBridges.close()).catch(()=>{})])
+   const done=Promise.all([desktopApi.close(),browser?.close?.(),Promise.resolve(browserActInstance?.close?.()).catch(()=>{}),imWebhookHost.stopAll().catch(()=>{}),Promise.resolve(runtimeBridges.close()).catch(()=>{})])
    botCaches.clear()
    dispatchRoutes.clear()
+   try{imTaskLoop.close()}catch{}
    library.close();store.close();try{tokenDb.close()}catch{}
    return done
  },resultText,startIpc:()=>desktopApi.startIpc(),callDesktop:(chat,op,args)=>desktopApi.call(chat,op,args),async handle(a){
@@ -3014,7 +3070,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      return {text:JSON.stringify(caseFromRun(run,store.runs.events(run.id)),null,1)}
    }
    if(['editsDiff','editsReview','editsApply','editsUndo','editsDiscard'].includes(a.op))return editsOp(a)
-   if(['wbList','wbRead','wbWrite','wbClassify','wbExec'].includes(a.op))return workbenchOp(a)
+   if(['wbList','wbRead','wbWrite','wbSearch','wbCreate','wbRename','wbDelete','wbClassify','wbExec'].includes(a.op))return workbenchOp(a)
    // 多 agent 论证：混合本机外部助手（seat）与自定义人设（model）。
    if(a.op==='debatePresets')return {presets:DEBATE_PRESETS}
    if(a.op==='debateRun'){
@@ -3042,10 +3098,37 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    if(a.op==='wtDiff')return diffWorktree(a.wtPath,{baseRef:a.baseRef||'HEAD'})
    if(a.op==='wtRemove')return removeWorktree({repoDir:a.repoDir,id:a.id,wtPath:a.wtPath,deleteBranch:a.deleteBranch!==false,force:a.force===true})
    // 入站 IM Webhook 主动听任务（纯回环 127.0.0.1）。
-   if(a.op==='imWebhookList')return {channels:imWebhookHost.listChannels(),queueSize:imWebhookHost.queueSize()}
+   if(a.op==='imWebhookList')return {channels:imWebhookHost.listChannels(),queueSize:imWebhookHost.queueSize(),routes:imTaskLoop.listRoutes(),tasks:imTaskLoop.listTasks({limit:30})}
    if(a.op==='imWebhookStart')return imWebhookHost.startChannel({id:a.id,platform:a.platform,host:a.host,port:a.port,secretKey:a.secretKey,secret:a.secret,path:a.path})
    if(a.op==='imWebhookStop')return {stopped:await imWebhookHost.stopChannel(a.id)}
    if(a.op==='imWebhookDrain')return {events:imWebhookHost.drainQueue(a.limit)}
+   if(a.op==='imRouteSet')return {route:imTaskLoop.setRoute({channelId:a.channelId,enabled:a.enabled,mode:a.mode,targetBot:a.targetBot,agent:a.agent,replyPlatform:a.replyPlatform,replyWebhook:a.replyWebhook,replySecretKey:a.replySecretKey})}
+   if(a.op==='imRouteList')return {routes:imTaskLoop.listRoutes()}
+   if(a.op==='imRouteRemove')return {removed:imTaskLoop.removeRoute(a.channelId)}
+   if(a.op==='imTaskList')return {tasks:imTaskLoop.listTasks({channelId:a.channelId,status:a.status,limit:a.limit})}
+   if(a.op==='imTaskIngest'){
+     const res=imTaskLoop.ingest(a.event||{})
+     return {duplicated:res.duplicated,task:res.task}
+   }
+   if(a.op==='imTaskApprove')return {task:await imTaskLoop.approveTask(a.id)}
+   if(a.op==='imTaskReject')return {task:imTaskLoop.rejectTask(a.id)}
+   if(a.op==='imTaskRetry')return {task:await imTaskLoop.retryTask(a.id)}
+   if(a.op==='imTaskAck')return {task:imTaskLoop.ackTask(a.id)}
+   // OAuth 2.1 PKCE 远程连接器授权闭环。
+   if(a.op==='oauthLogin')return oauthConnectors.login({slug:a.slug,authorizeUrl:a.authorizeUrl,tokenUrl:a.tokenUrl,revokeUrl:a.revokeUrl,clientId:a.clientId,scopes:a.scopes,resource:a.resource})
+   if(a.op==='oauthCancel')return {canceled:oauthConnectors.cancelLogin(a.slug)}
+   if(a.op==='oauthDisconnect')return oauthConnectors.disconnect(a.slug,{revokeRemote:a.revokeRemote!==false})
+   if(a.op==='oauthStatus')return a.slug?oauthConnectors.status(a.slug):{statuses:await oauthConnectors.listStatuses(a.slugs)}
+   // 按需受控系统浏览器交互。
+   if(['browserSnapshot','browserClick','browserFill','browserSelect','browserScroll'].includes(a.op)){
+     if(!browserActInstance)throw Error('no_browser')
+     if(a.op==='browserSnapshot')return browserActInstance.snapshot({url:a.url,timeoutMs:a.timeoutMs})
+     if(a.op==='browserClick')return browserActInstance.click({ref:a.ref,snapshotId:a.snapshotId,confirmSubmit:a.confirmSubmit===true,timeoutMs:a.timeoutMs})
+     if(a.op==='browserFill')return browserActInstance.fill({ref:a.ref,value:a.value,snapshotId:a.snapshotId,timeoutMs:a.timeoutMs})
+     if(a.op==='browserSelect')return browserActInstance.select({ref:a.ref,value:a.value,snapshotId:a.snapshotId,timeoutMs:a.timeoutMs})
+     return browserActInstance.scroll({direction:a.direction,amount:a.amount,timeoutMs:a.timeoutMs})
+   }
+   if(a.op==='enterpriseStatus')return {active:enterpriseHooks.isActive()}
    // 统一能力中心预设目录与状态聚合（无密钥）。
    if(a.op==='presetsCatalog'){
      const catalog=buildPresetsCatalog({localResults:Array.isArray(a.localResults)?a.localResults:[],configuredIds:Array.isArray(a.configuredIds)?a.configuredIds:[]})
@@ -3060,6 +3143,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    if(a.op==='voiceStart')return runtimeBridges.voiceStart()
    if(a.op==='voiceStop')return runtimeBridges.voiceStop()
    if(a.op==='outboundPrepare')return runtimeBridges.prepareOutbound({url:a.url,headers:a.headers,body:a.body,allowedSecrets:a.allowedSecrets})
+   if(a.op==='outboundSend')return runtimeBridges.sendOutbound({url:a.url,method:a.method,headers:a.headers,body:a.body,allowedSecrets:a.allowedSecrets,maxResponseBytes:a.maxResponseBytes,timeoutMs:a.timeoutMs})
    if(a.op==='outboundScrub')return {text:runtimeBridges.scrubText(a.text)}
    // 永久累计 Token 用量账本。
    if(a.op==='tokenStats')return tokenLedger.summary({days:a.days})
@@ -3182,7 +3266,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      for(const r of rows){
       // 只问“有没有令牌”，令牌本身不离开服务层。
       let hasToken=false
-      if(r.transport==='http'){try{hasToken=(await connectorSecrets.get(r.name))?.kind==='bearer'}catch{hasToken=false}}
+      if(r.transport==='http'){try{const st=await connectorSecrets.status(r.name);hasToken=st?.configured===true}catch{hasToken=false}}
       servers.push({name:r.name,command:r.command,transport:r.transport==='http'?'streamable-http':'stdio',url:r.url,
        enabled:!!r.enabled,hasEnv:!!r.hasEnv,hasToken})
      }

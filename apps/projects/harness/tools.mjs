@@ -41,10 +41,11 @@ function dataText(value){
 const placeOf=v=>{const h=urlOf(v);if(!h)return '';const u=new URL(h);return (u.origin+u.pathname).slice(0,290)}
 function freeze(v){if(v&&typeof v==='object'){for(const x of Object.values(v))freeze(x);Object.freeze(v)}return v}
 const WEB=new Set(['web_search','open_page']),PART=6500
+const BROWSER_ACT=new Set(['browser_snapshot','browser_click','browser_fill','browser_select','browser_scroll'])
 const MEMORY_TOOLS=new Set(['memory_list','memory_read','memory_write','memory_search'])
 const WRITES=new Set(['write_file','edit_file','move_file','delete_file'])
 // 全部工具名（不论本次是否注册）：缺某个工具时，模型常把工具名当文件名写出来。
-export const TOOL_NAMES=new Set(['list_files','search_files','read_file','write_file','edit_file','move_file','delete_file','web_search','open_page','search_notes','run_command','todo_write','companion_recall','list_skills','read_skill','memory_list','memory_read','memory_search','memory_write','group_roster','group_start','compact_context'])
+export const TOOL_NAMES=new Set(['list_files','search_files','read_file','write_file','edit_file','move_file','delete_file','web_search','open_page','browser_snapshot','browser_click','browser_fill','browser_select','browser_scroll','search_notes','run_command','todo_write','companion_recall','list_skills','read_skill','memory_list','memory_read','memory_search','memory_write','group_roster','group_start','compact_context'])
 const NO_RESULTS='No usable results for this query. Do not guess or make up an address, and do not give figures, dates or citations you cannot back with a page you opened or a search result in this conversation. If the question can be asked in English, search again with an English query before you give up. If that also finds nothing, tell the user plainly that the search found nothing, and that they can pass the search engine\'s human check with the button under your reply, or set up a search service key.'
 // 参数或路径不对时给模型一句能照着改的话：不给可恢复信息，模型只会原样重试。
 const HELP={
@@ -57,7 +58,7 @@ const list=(items,minItems=1,maxItems=8)=>({type:'array',items,minItems,maxItems
 const str=(maxLength=1024)=>({type:'string',minLength:1,maxLength})
 const integer=(minimum,maximum)=>({type:'integer',minimum,maximum})
 
-export function createReadTools({root='',search=null,notes=null,limits={},authorized=()=>true,webAllowed=()=>true,approveWeb=null,onMaterial=()=>{},edits=null,openPage=null,onLinks=()=>{},evidenceVersion=null,shell=null,todo=null,memory=null,skills=null,mcp=null,compact=null,group=null,recall=null}={}){
+export function createReadTools({root='',search=null,notes=null,limits={},authorized=()=>true,webAllowed=()=>true,approveWeb=null,onMaterial=()=>{},edits=null,openPage=null,browserAct=null,onLinks=()=>{},evidenceVersion=null,shell=null,todo=null,memory=null,skills=null,mcp=null,compact=null,group=null,recall=null}={}){
  const defaults={maxOutput:12000,maxFileBytes:256*1024,maxFiles:500,maxEntries:10000,maxDepth:8,maxLineLength:1000,maxResults:100,timeoutMs:5000,webTimeoutMs:60000,shellTimeoutMs:120000,mcpTimeoutMs:60000}
  const ceiling={...defaults,maxOutput:12000,maxFileBytes:4*1024*1024,maxEntries:20000,timeoutMs:30000,webTimeoutMs:120000,shellTimeoutMs:600000,mcpTimeoutMs:600000}
  const cap=Object.fromEntries(Object.entries(defaults).map(([k,v])=>[k,Number.isSafeInteger(limits[k])&&limits[k]>=0?Math.min(limits[k],ceiling[k]):v]))
@@ -114,6 +115,7 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
      members:list(obj({kind:str(16),ref:str(120),name:str(40),avatar:str(40)}),2,8)},['title','topic','members']))
  }
  if(compact)add('compact_context','Ask the host to compress the older part of this conversation after your reply. Use it when the conversation has grown long and earlier details are no longer needed. Finish the current answer first.',obj({}),{sideEffect:'plan'})
+ for(const spec of browserAct?.specs??[])if(spec&&BROWSER_ACT.has(spec.name))add(spec.name,spec.description,spec.parameters??obj({}),{sideEffect:spec.sideEffect||'browser',timeoutMs:spec.timeoutMs||cap.webTimeoutMs})
  for(const spec of mcp?.specs??[])if(spec&&typeof spec.name==='string'&&/^mcp__[a-z0-9_-]{1,64}__.+$/i.test(spec.name))add(spec.name,spec.description||'External tool from an MCP server the user configured.',spec.parameters??obj({}),{sideEffect:'external',timeoutMs:cap.mcpTimeoutMs})
  Object.freeze(specs)
  let count=0
@@ -366,6 +368,14 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
    if(compact)await compact({signal:ctx.signal})
    return output(true,'','Noted. The host compresses the older part of this conversation after your reply; finish the current answer first.')
   }
+  if(BROWSER_ACT.has(name)){
+   if(!browserAct||!webAllowed())fail('revoked_before_send')
+   const result=await browserAct.run(name,args,{signal:ctx.signal,timeoutMs:ctx.timeoutMs})
+   if(!result||typeof result!=='object')fail('failed')
+   if(Array.isArray(result.source)&&result.source.length)onLinks(result.source)
+   if(result.ok)onMaterial('web_page')
+   return output(!!result.ok,result.code??'',String(result.text??''),result.source??[],!!result.truncated)
+  }
   if(name.startsWith('mcp__')){
    const parsed=parseToolName(name)
    if(!parsed||!mcp)fail('not_authorized')
@@ -404,7 +414,7 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
  // 用户关闭联网：尝试中断正在进行的搜索。查询已经发出，只能丢弃结果。
  const flights=new Set()
  const revokeWeb=()=>{for(const stop of flights)stop();return flights.size}
- const available=()=>webAllowed()?specs:specs.filter(s=>!WEB.has(s.name))
+ const available=()=>webAllowed()?specs:specs.filter(s=>!WEB.has(s.name)&&!BROWSER_ACT.has(s.name))
  // 已知但本次没提供的工具：说清楚缺的是哪项能力，别让模型用写文件去顶替。
  // 纯说明，不执行任何工具；执行循环拒绝一个没提供的调用时也用它给出可恢复的反馈。
  const missingText=name=>TOOL_NAMES.has(name)
