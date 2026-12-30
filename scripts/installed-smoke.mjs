@@ -33,8 +33,9 @@ async function install(){
   const at=join(shots,'..','dmg-mount');run('hdiutil',['attach',file,'-nobrowse','-readonly','-mountpoint',at])
   const app=join('/Applications',readdirSync(at).find(n=>n.endsWith('.app')))
   run('ditto',[join(at,basename(app)),app]);run('hdiutil',['detach',at])
-  // 没有开发者签名，这里只记录系统怎么看，不当作失败。
-  for(const [c,a] of [['codesign',['--verify','--deep','--strict',app]],['spctl',['--assess','-vv',app]]])try{run(c,a);step(c+': ok')}catch{step(c+': not accepted')}
+  // 只有本地签名，没有开发者证书：签名结构必须完整，否则下载后会被说成“已损坏”；系统不信任它是预期的，只记录。
+  run('codesign',['--verify','--deep','--strict',app]);step('signature is intact')
+  try{run('spctl',['--assess','-vv',app]);step('Gatekeeper: accepted')}catch{step('Gatekeeper: asks the user first')}
   return {res:join(app,'Contents/Resources'),start:['open',app],async remove(){run('rm',['-rf',app])}}
  }
  if(appImage){

@@ -238,7 +238,7 @@ On supported platforms, the desktop app downloads updates in the background, ver
 | Platform / Mode | Automatic Exit Installation | Notes & Limitations |
 | --- | --- | --- |
 | **Windows (NSIS `.exe`)** | Supported | Runs the staged NSIS installer silently (`/S`, per-user by default) after Pharness exits, without requesting UAC elevation. Installers are currently **unsigned** and may trigger Windows SmartScreen warnings. |
-| **macOS (`.dmg`)** | Supported | Mounts the `.dmg` read-only after exit and replaces the `.app` bundle (staging in the same directory first so failures preserve the previous app). Builds are currently **unsigned and not notarized**, so Gatekeeper may block them. |
+| **macOS (`.dmg`)** | Supported | Mounts the `.dmg` read-only after exit and replaces the `.app` bundle (staging in the same directory first so failures preserve the previous app). Builds have only a local (ad-hoc) signature, with **no Apple Developer ID and no notarization**, so Gatekeeper may block them. |
 | **Linux (AppImage)** | Supported (conditional) | Replaces the AppImage atomically after exit **only when running as an AppImage with the `APPIMAGE` environment variable set**. No privilege escalation is performed. |
 | **Linux (`.deb` and other formats)** | Not supported (manual) | Does not invoke `sudo` or `pkexec`. In manual-install mode (`installMode === 'manual'`), Pharness only prompts you to download the new package from the GitHub Release page. |
 | **Browser Edition (`server.mjs`)** | Not supported (disabled) | The browser edition never checks for updates, makes no GitHub network requests, and hides all update controls. |

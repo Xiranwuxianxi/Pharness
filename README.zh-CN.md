@@ -238,7 +238,7 @@ v0.13 的自动更新功能没有引入新依赖，使用 GitHub Releases（`Xir
 | 平台 / 运行模式 | 退出自动安装 | 行为说明与限制 |
 | --- | --- | --- |
 | **Windows（NSIS `.exe`）** | 支持 | 退出后以静默参数 `/S` 运行暂存的 NSIS 安装包（默认 per-user 安装，不请求 UAC 提权）。当前安装包**未做代码签名**，可能触发 Windows SmartScreen 提示。 |
-| **macOS（`.dmg`）** | 支持 | 退出后只读挂载 `.dmg` 并替换目标 `.app` 应用包（先写同目录临时路径再替换，失败保留旧版）。当前构建**未签名且未公证**，可能被 Gatekeeper 拦截。 |
+| **macOS（`.dmg`）** | 支持 | 退出后只读挂载 `.dmg` 并替换目标 `.app` 应用包（先写同目录临时路径再替换，失败保留旧版）。当前构建只有本地（ad-hoc）签名，**没有苹果开发者证书，也未公证**，可能被 Gatekeeper 拦截。 |
 | **Linux（AppImage）** | 有条件支持 | 仅在以 AppImage 方式运行且进程存在 `APPIMAGE` 环境变量时支持退出后自动替换原 AppImage，不进行提权。 |
 | **Linux（`.deb` 等其他格式）** | 不支持（手动） | 不调用 `sudo`/`pkexec` 提权安装；在手动安装模式（`installMode === 'manual'`）下仅提示前往 GitHub Release 页面手动下载。 |
 | **浏览器版（`server.mjs`）** | 不支持（禁用） | 浏览器版不启动更新检查、不向 GitHub 发起任何请求，也不显示更新入口。 |
