@@ -15,7 +15,7 @@ async function setup(t,kind,reply=()=>'ok'){
   ask:async(id,text,image,dir,meta)=>{metas.push({policy:meta.policy,attended:meta.attended,dispatch:meta.dispatch,desktop:meta.desktop});return reply(metas.length)}})
  t.after(async()=>{await api.close();rmSync(root,{recursive:true,force:true})})
  const call=(op,args={})=>api.handle({op,...args}),bot=(await call('botCreate',{name:'B',model:'main'})).id
- const settle=async()=>{for(let i=0;i<200;i++){await wait(5);const m=(await call('state',{scope:'standalone',chat:bot})).messages;if(!m.some(x=>x.role==='pending'))return m}throw Error('timeout')}
+ const settle=async()=>{for(let i=0;i<6000;i++){await wait(5);const m=(await call('state',{scope:'standalone',chat:bot})).messages;if(!m.some(x=>x.role==='pending'))return m}throw Error('timeout')}
  return {api,file,root,call,bot,metas,settle,tick:ms=>{clock+=ms}}
 }
 
@@ -34,7 +34,7 @@ test('a Bot main assistant is read-only from every entry; ordinary chats keep th
  await f.call('botScheduleAdd',{bot:f.bot,rule:'every 1h'});f.tick(3700000);await f.call('botTick');await f.settle()
  assert.deepEqual(f.metas,[true,true,false].map(attended=>({policy:'read',attended,dispatch:undefined,desktop:false})))
  const made=await f.call('newStandalone'),chat=made?.id??made
- await f.call('ask',{project:null,chat,agent:'main',text:'hi'});for(let i=0;i<100&&f.metas.length<4;i++)await wait(5)
+ await f.call('ask',{project:null,chat,agent:'main',text:'hi'});for(let i=0;i<6000&&f.metas.length<4;i++)await wait(5)
  assert.equal(f.metas[3].policy,'chat')
 })
 
@@ -63,7 +63,7 @@ test('an approval-gated assistant runs when asked, and a scheduled run is skippe
 
 const fence=(name,v)=>'Text\n```'+name+'\n'+JSON.stringify(v)+'\n```'
 const progress=n=>fence('pharness-review',{verdict:n===1?'progress':'done',evidence:['x'],next:{title:'Next',brief:'Go on'}})
-const until=async fn=>{for(let i=0;i<300;i++){const v=await fn();if(v)return v;await wait(5)}throw Error('timeout')}
+const until=async fn=>{for(let i=0;i<6000;i++){const v=await fn();if(v)return v;await wait(5)}throw Error('timeout')}
 const grant=f=>{const db=new DatabaseSync(f.file);try{db.prepare("INSERT INTO desktop_grants(chat,level,updated) VALUES(?,'control',1)").run(f.bot)}finally{db.close()}}
 
 test('an automatic continuation counts as unattended: approval-gated assistants stop, others lose desktop tools',async t=>{

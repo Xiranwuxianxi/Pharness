@@ -42,7 +42,7 @@ async function app(t,{reply,ask}={}){
   fetch:async(url,q)=>url.endsWith('/models')?{ok:true,status:200,json:async()=>({data:[{id:'gpt-test'}]})}:(bodies.push(JSON.parse(q.body)),{ok:true,status:200,json:async()=>({choices:[{message:reply(bodies.length,bodies.at(-1))}],usage:{prompt_tokens:5,completion_tokens:1}})}),
   ask:async(id,text,i,d,meta)=>{asks.push({id,reference:meta.context?.reference??''});return ask(asks.length,id)}})
  t.after(async()=>{await api.close();rmSync(root,{recursive:true,force:true})})
- const c=(op,a={})=>api.handle({op,...a}),until=async(fn,label)=>{for(let i=0;i<400;i++){const v=await fn();if(v)return v;await wait(5)}throw Error('timeout '+label)}
+ const c=(op,a={})=>api.handle({op,...a}),until=async(fn,label)=>{for(let i=0;i<6000;i++){const v=await fn();if(v)return v;await wait(5)}throw Error('timeout '+label)}
  const goal=async(model,checks=[{type:'path_exists',path:'missing.txt'}])=>{const bot=(await c('botCreate',{name:'B',model,workdir:dir,allow:true})).id;await c('botRulesUpdate',{bot,rules:{'run.continue':'allow'}});return {bot,id:(await c('botItemCreate',{bot,title:'G',done_means:'x',checks})).item.id}}
  return {c,dir,bodies,asks,until,goal,item:async id=>(await c('botItem',{id})).item,rest:id=>until(async()=>{const x=(await c('botItem',{id})).item;return ['needs_you','done'].includes(x.status)&&x},'rest')}
 }

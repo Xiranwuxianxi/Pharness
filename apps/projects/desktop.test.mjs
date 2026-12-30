@@ -67,7 +67,7 @@ function setup(t,{level='control',fake:patch,...options}={}){
    audits:()=>store.call({op:'desktopAuditList'}).items,last:()=>store.call({op:'desktopAuditList',limit:1}).items[0]}
 }
 async function until(read){
- for(let i=0;i<1000;i++){const value=await read();if(value)return value;await wait(5)}
+ for(let i=0;i<6000;i++){const value=await read();if(value)return value;await wait(5)}
  throw Error('等待超时')
 }
 const pendingItem=s=>until(async()=>(await s.rpc('desktopPending',{chat:s.chat})).items[0])

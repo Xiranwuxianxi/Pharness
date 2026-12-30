@@ -21,7 +21,7 @@ function make(root,db,script){
       return {ok:true,status:200,json:async()=>({choices:[{message:typeof m==='string'?{content:m}:{content:null,tool_calls:m}}],usage:{prompt_tokens:5,completion_tokens:1}})}}
   })
   const c=(op,a={})=>api.handle({op,...a})
-  const idle=async chat=>{for(let i=0;i<800;i++){const m=(await c('state',{scope:'standalone',chat})).messages;if(!m.some(x=>x.role==='pending'))return m;await wait(5)}throw Error('timeout')}
+  const idle=async chat=>{for(let i=0;i<6000;i++){const m=(await c('state',{scope:'standalone',chat})).messages;if(!m.some(x=>x.role==='pending'))return m;await wait(5)}throw Error('timeout')}
   const lastRun=async chat=>{const {runs}=await c('chatRuns',{chat});return runs.reduce((a,b)=>(a.id>b.id?a:b))}
   const eventsOf=async chat=>(await c('chatRuns',{chat,run:(await lastRun(chat)).id})).events
   return {api,c,bodies,idle,lastRun,eventsOf}

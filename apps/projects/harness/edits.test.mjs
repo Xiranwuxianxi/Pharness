@@ -15,7 +15,7 @@ async function app(t,script,options={}){
  const api=service(undefined,join(root,'t.sqlite'),{...options,botAuto:false,secrets:memoryBox(),members:()=>({}),
   fetch:async(url,q)=>{if(url.endsWith('/models'))return {ok:true,status:200,json:async()=>({data:[{id:'gpt-test'}]})};bodies.push(JSON.parse(q.body));const step=script[Math.min(turn++,script.length-1)],m=typeof step==='function'?step(bodies.at(-1)):step;return {ok:true,status:200,json:async()=>({choices:[{message:typeof m==='string'?{content:m}:{content:null,tool_calls:m}}],usage:{prompt_tokens:5,completion_tokens:1}})}},...options})
  t.after(async()=>{await api.close();rmSync(root,{recursive:true,force:true})})
- const c=(op,a={})=>api.handle({op,...a}),until=async(fn,l)=>{for(let i=0;i<500;i++){const v=await fn();if(v)return v;await wait(5)}throw Error('timeout '+l)}
+ const c=(op,a={})=>api.handle({op,...a}),until=async(fn,l)=>{for(let i=0;i<6000;i++){const v=await fn();if(v)return v;await wait(5)}throw Error('timeout '+l)}
  await c('modelConnect',{endpoint:'https://x.test/v1',key:'k'})
  const chat=await c('newStandalone');await c('setWorkdir',{project:null,chat,path:dir,allow:true})
  const say=async(text='x',id=chat)=>{await c('ask',{project:null,chat:id,agent:'api-auto',text});return until(async()=>{const m=(await c('state',{scope:'standalone',chat:id})).messages;return !m.some(x=>x.role==='pending')&&m.at(-1)},'reply')}

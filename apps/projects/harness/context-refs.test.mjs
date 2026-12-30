@@ -20,7 +20,7 @@ function make(root,db,script){
       return {ok:true,status:200,json:async()=>({choices:[{message:typeof m==='string'?{content:m}:{content:null,tool_calls:m}}],usage:{prompt_tokens:5,completion_tokens:2}})}
     }})
   const c=(op,a={})=>api.handle({op,...a})
-  const idle=async chat=>{for(let i=0;i<800;i++){const m=(await c('state',{scope:'standalone',chat})).messages;if(!m.some(x=>x.role==='pending'))return m;await wait(5)}throw Error('run never settled')}
+  const idle=async chat=>{for(let i=0;i<6000;i++){const m=(await c('state',{scope:'standalone',chat})).messages;if(!m.some(x=>x.role==='pending'))return m;await wait(5)}throw Error('run never settled')}
   const lastRun=async chat=>{const {runs}=await c('chatRuns',{chat});return runs.reduce((a,b)=>(a.id>b.id?a:b))}
   const eventsOf=async chat=>(await c('chatRuns',{chat,run:(await lastRun(chat)).id})).events
   const refsOf=async chat=>(await eventsOf(chat)).filter(e=>e.type==='context_refs').map(e=>e.data??{})

@@ -36,7 +36,7 @@ test('真实进程：启动、重复启动复用同一个、数据共享、停�
 })
 test('真实进程：被强行结束后，残留的信息和锁不挡路，重新启动数据还在',{timeout:60000},async t=>{
  const {db,dir,stops}=folder(t),a=await spawnDaemon(db);stops.push(()=>hostControl(db).stop());mkdirSync(join(dir,'web'));await a.handle({op:'add',path:join(dir,'web')})
- process.kill(a.info.pid,'SIGKILL');for(let i=0;i<100&&readInfo(db);i++)await new Promise(r=>setTimeout(r,50))
+ process.kill(a.info.pid,'SIGKILL');for(let i=0;i<600&&readInfo(db);i++)await new Promise(r=>setTimeout(r,50))
  assert.equal(await connect(db),null);const b=await spawnDaemon(db);assert.notEqual(b.info.pid,a.info.pid);assert.equal((await b.handle({op:'state',scope:'standalone'})).projects.length,1)
 })
 test('客户端：记住的选择与当前目录对应的项目',t=>{

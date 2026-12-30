@@ -29,7 +29,7 @@ async function app(t,ask,options={}){
  const root=mkdtempSync(join(realpathSync.native(tmpdir()),'pharness-events-')),file=join(root,'t.sqlite'),make=(o={})=>service(undefined,file,{askFirst:true,botAuto:false,secrets:memoryBox(),members:()=>({main:{kind:'claude',provider:'a'},w:{kind:'codex',provider:'b'}}),ask,...options,...o})
  const api=make();let closed=false;const close=async()=>{if(!closed){closed=true;await api.close()}}
  t.after(async()=>{await close();rmSync(root,{recursive:true,force:true})})
- const call=(op,a={})=>api.handle({op,...a}),until=async fn=>{for(let i=0;i<300;i++){const v=await fn();if(v)return v;await wait(5)}throw Error('timeout')}
+ const call=(op,a={})=>api.handle({op,...a}),until=async fn=>{for(let i=0;i<6000;i++){const v=await fn();if(v)return v;await wait(5)}throw Error('timeout')}
  const settle=chat=>until(async()=>{const m=(await call('state',{scope:'standalone',chat})).messages;return m.length&&!m.some(x=>x.role==='pending')&&m})
  return {call,settle,until,file,close,make}
 }

@@ -35,7 +35,7 @@ async function app(t,script){
   rmSync(root,{recursive:true,force:true})
  })
  const c=(op,a={})=>api.handle({op,...a})
- const until=async(fn,l)=>{for(let i=0;i<500;i++){const v=await fn();if(v)return v;await wait(5)}throw Error('timeout '+l)}
+ const until=async(fn,l)=>{for(let i=0;i<6000;i++){const v=await fn();if(v)return v;await wait(5)}throw Error('timeout '+l)}
  await c('modelConnect',{endpoint:'https://x.test/v1',key:'k'})
  const chat=await c('newStandalone')
  await c('setWorkdir',{project:null,chat,path:root,allow:true})

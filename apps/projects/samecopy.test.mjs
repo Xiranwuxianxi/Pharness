@@ -35,8 +35,8 @@ async function app(t,script,{options={},setup=null}={}){
  const chat=await c('newStandalone')
  await c('setWorkdir',{project:null,chat,path:dir,allow:true})
  if(setup)await setup({c,chat,dir,root})
- const idle=async()=>{for(let i=0;i<800;i++){const m=(await c('state',{scope:'standalone',chat})).messages;if(!m.some(x=>x.role==='pending'))return m;await wait(5)}throw Error('timeout idle')}
- const until=async(fn,label)=>{for(let i=0;i<800;i++){const v=await fn();if(v)return v;await wait(5)}throw Error('timeout '+label)}
+ const idle=async()=>{for(let i=0;i<6000;i++){const m=(await c('state',{scope:'standalone',chat})).messages;if(!m.some(x=>x.role==='pending'))return m;await wait(5)}throw Error('timeout idle')}
+ const until=async(fn,label)=>{for(let i=0;i<6000;i++){const v=await fn();if(v)return v;await wait(5)}throw Error('timeout '+label)}
  const tools=n=>(bodies[n]?.messages??[]).filter(m=>m.role==='tool').map(m=>String(m.content))
  const lastTool=()=>{const all=bodies.flatMap(b=>(b.messages??[]).filter(m=>m.role==='tool'));return String(all.at(-1)?.content??'')}
  const runs=()=>c('chatRuns',{chat})

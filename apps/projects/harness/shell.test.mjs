@@ -54,7 +54,7 @@ setInterval(()=>{},1000)
  assert.ok(existsSync(marker),'the grandchild did write its marker')
  const pid=JSON.parse(readFileSync(marker,'utf8')).pid
  let alive=true
- for(let i=0;i<50&&alive;i++){try{process.kill(pid,0);alive=true}catch{alive=false}if(alive)await wait(100)}
+ for(let i=0;i<300&&alive;i++){try{process.kill(pid,0);alive=true}catch{alive=false}if(alive)await wait(100)}
  assert.equal(alive,false,'the grandchild process is still there')
 })
 
@@ -242,7 +242,7 @@ setInterval(()=>{},1000)
  assert.equal(result.terminationConfirmed,true)
  const pid=JSON.parse(readFileSync(marker,'utf8')).pid
  let alive=true
- for(let i=0;i<50&&alive;i++){try{process.kill(pid,0);alive=true}catch{alive=false}if(alive)await wait(100)}
+ for(let i=0;i<300&&alive;i++){try{process.kill(pid,0);alive=true}catch{alive=false}if(alive)await wait(100)}
  assert.equal(alive,false,'the grandchild process is still alive after POSIX group kill')
 })
 

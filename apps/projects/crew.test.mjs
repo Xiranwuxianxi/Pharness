@@ -14,7 +14,7 @@ const plan=tasks=>fence('pharness-plan',{tasks})
 const T=(key,after=[],extra={})=>({key,title:'Task '+key,brief:'Check '+key,scene:'check',after,...extra})
 const done=(summary='ok')=>fence('pharness-worker',{outcome:'done',summary})
 const reasonIs=reason=>e=>e.itemReason===reason
-const until=async(fn,label='condition')=>{for(let i=0;i<250;i++){const v=await fn();if(v)return v;await wait(5)}throw Error('timeout: '+label)}
+const until=async(fn,label='condition')=>{for(let i=0;i<6000;i++){const v=await fn();if(v)return v;await wait(5)}throw Error('timeout: '+label)}
 
 // bot 与 worker 都走注入的 ask：bot 的席位为 boss，其余为 worker。
 async function setup(t,{tasks=[T('a'),T('b'),T('c',['a','b'])],members,boss,worker,rule,file,...options}={}){

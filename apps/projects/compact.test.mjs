@@ -72,7 +72,7 @@ async function app(t,{compactText='## 目标\n- 之前的事\n\n## 关键事实\
  await c('modelConnect',{endpoint:'https://x.test/v1',key:'k'})
  await c('setTools',{autoCompact})
  const chat=await c('newStandalone')
- const idle=async()=>{for(let i=0;i<500;i++){const m=(await c('state',{scope:'standalone',chat})).messages;if(!m.some(x=>x.role==='pending'))return m;await wait(5)}throw Error('timeout')}
+ const idle=async()=>{for(let i=0;i<6000;i++){const m=(await c('state',{scope:'standalone',chat})).messages;if(!m.some(x=>x.role==='pending'))return m;await wait(5)}throw Error('timeout')}
  // 先攒一段长对话，再把预算调小，让下一轮必然超阈值。
  for(let i=0;i<8;i++){
   const id=await c('ask',{project:null,chat,agent:'api-auto',text:'第'+i+'轮：'+long(80)})

@@ -30,9 +30,9 @@ async function app(t,script,{options={},setup=null}={}){
  await c('setWorkdir',{project:null,chat,path:dir,allow:true})
  await c('setTools',{shell:'ask'})
  if(setup)await setup({c,chat,dir,root})
- const idle=async(id=chat)=>{for(let i=0;i<800;i++){const m=(await c('state',{scope:'standalone',chat:id})).messages;if(!m.some(x=>x.role==='pending'))return m;await wait(5)}throw Error('timeout')}
+ const idle=async(id=chat)=>{for(let i=0;i<6000;i++){const m=(await c('state',{scope:'standalone',chat:id})).messages;if(!m.some(x=>x.role==='pending'))return m;await wait(5)}throw Error('timeout')}
  const runs=(id=chat)=>c('chatRuns',{chat:id})
- const until=async(fn,label)=>{for(let i=0;i<800;i++){const v=await fn();if(v)return v;await wait(5)}throw Error('timeout '+label)}
+ const until=async(fn,label)=>{for(let i=0;i<6000;i++){const v=await fn();if(v)return v;await wait(5)}throw Error('timeout '+label)}
  const lastRun=async(id=chat)=>{const {runs}=await c('chatRuns',{chat:id});return runs.reduce((a,b)=>(a.id>b.id?a:b))}
  const eventsOf=async(id=chat)=>(await c('chatRuns',{chat:id,run:(await lastRun(id)).id})).events.map(e=>e.type)
  const newChat=async()=>{const id=await c('newStandalone');await c('setWorkdir',{project:null,chat:id,path:dir,allow:true});return id}

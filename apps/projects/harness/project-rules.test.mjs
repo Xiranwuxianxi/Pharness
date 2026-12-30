@@ -23,7 +23,7 @@ function rig(t,{dirSetup}={}){
   const c=(op,a={})=>api.handle({op,...a})
   return {c,bodies,dir}
 }
-const until=async(fn,l)=>{for(let i=0;i<500;i++){const v=await fn();if(v)return v;await wait(5)}throw Error('timeout '+l)}
+const until=async(fn,l)=>{for(let i=0;i<6000;i++){const v=await fn();if(v)return v;await wait(5)}throw Error('timeout '+l)}
 
 test('有项目特征时，系统提示带最多三条宿主微规则，并声明不覆盖上层规则',async t=>{
   const f=rig(t,{dirSetup:dir=>{

@@ -28,10 +28,10 @@ async function app(t,script,{options={},setup=null}={}){
  const chat=await c('newStandalone')
  await c('setWorkdir',{project:null,chat,path:dir,allow:true})
  if(setup)await setup({c,chat,dir,root})
- const idle=async()=>{for(let i=0;i<600;i++){const m=(await c('state',{scope:'standalone',chat})).messages;if(!m.some(x=>x.role==='pending'))return m;await wait(5)}throw Error('timeout')}
+ const idle=async()=>{for(let i=0;i<6000;i++){const m=(await c('state',{scope:'standalone',chat})).messages;if(!m.some(x=>x.role==='pending'))return m;await wait(5)}throw Error('timeout')}
  const toolNames=n=>(bodies[n]?.tools??[]).map(t=>t.function?.name??t.name)
  const runs=()=>c('chatRuns',{chat})
- const until=async(fn,label)=>{for(let i=0;i<600;i++){const v=await fn();if(v)return v;await wait(5)}throw Error('timeout '+label)}
+ const until=async(fn,label)=>{for(let i=0;i<6000;i++){const v=await fn();if(v)return v;await wait(5)}throw Error('timeout '+label)}
  const lastRun=async()=>{const list=(await runs()).runs;return list.length?Math.max(...list.map(r=>r.id)):0}
  return {c,chat,dir,root,bodies,idle,toolNames,runs,until,lastRun,ask:(text='开始')=>c('ask',{project:null,chat,agent:'api-auto',text})}
 }

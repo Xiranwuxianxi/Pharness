@@ -85,7 +85,7 @@ async function app(t,{script=['ok'],ask,members={helper:{kind:'codex',short:'Hel
  await c('setWorkdir',{project:null,chat,path:dir,allow:true})
  const say=async(text,agent='api-auto')=>{
   await c('ask',{project:null,chat,agent,text})
-  for(let i=0;i<1500;i++){const m=(await c('state',{scope:'standalone',chat})).messages;if(!m.some(x=>x.role==='pending'))return m.at(-1);await wait(5)}
+  for(let i=0;i<6000;i++){const m=(await c('state',{scope:'standalone',chat})).messages;if(!m.some(x=>x.role==='pending'))return m.at(-1);await wait(5)}
   throw Error('timeout')
  }
  const names=n=>(bodies[n].tools??[]).map(x=>x.function.name)

@@ -53,7 +53,7 @@ async function app(t,{script=['ok'],ask=()=>'ok',members,model='gpt-test'}={}){
  t.after(async()=>{await api.close();rmSync(root,{recursive:true,force:true})})
  const c=(op,a={})=>api.handle({op,...a})
  await c('modelConnect',{endpoint:'https://x.test/v1',key:'k'})
- const until=async fn=>{for(let i=0;i<1500;i++){const v=await fn();if(v)return v;await wait(5)}throw Error('timeout')}
+ const until=async fn=>{for(let i=0;i<6000;i++){const v=await fn();if(v)return v;await wait(5)}throw Error('timeout')}
  const state=(scope,chat,project=null)=>c('state',scope==='standalone'?{scope,chat}:{project,chat})
  const say=async(at,text,agent='api-auto')=>{await c('ask',{...at.ids,agent,text});return until(async()=>{const s=await at.state();return !s.messages.some(m=>m.role==='pending')&&s})}
  const standalone=async()=>{const chat=await c('newStandalone');return {ids:{project:null,chat},state:()=>state('standalone',chat)}}

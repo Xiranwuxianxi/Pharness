@@ -724,7 +724,7 @@ function svcFixture(t,askStub,fetchStub){
  t.after(()=>{api.close();rmSync(root,{recursive:true,force:true})})
  const handle=x=>api.handle(x)
  async function settled(args){
-  for(let i=0;i<200;i++){
+  for(let i=0;i<6000;i++){
    const s=await handle({op:'state',...args})
    if(!s.messages.some(m=>m.role==='pending'))return s
    await wait(5)

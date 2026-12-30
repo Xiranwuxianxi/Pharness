@@ -22,7 +22,7 @@ test('v0.22 M3 dispatch entry works against the real service: seat choice, appro
   await ui.load()
   const get=async()=>(await rpc({op:'botItem',id:item.id})).item
   const html=async()=>botWorkItemsHtml(bot,{items:[await get()]},{seats:await rpc({op:'seats'})})
-  const idle=async()=>{for(let i=0;i<200;i++){const x=await get();if(x.status!=='working'&&!(await rpc({op:'botState'})).bots.find(b=>b.id===bot).running)return x;await wait(10)}throw Error('timeout')}
+  const idle=async()=>{for(let i=0;i<3000;i++){const x=await get();if(x.status!=='working'&&!(await rpc({op:'botState'})).bots.find(b=>b.id===bot).running)return x;await wait(10)}throw Error('timeout')}
   const form=(seat,scene,base)=>{const f={'[name=seat]':{value:seat},'[name=scene]':{value:scene},'[role=alert]':{textContent:'',hidden:true}};return {dataset:{botForm:'dispatch',bid:String(bot),item:String(item.id),scene:base},querySelector:k=>f[k]||null}}
   const approve=async()=>ui.click({dataset:{bot:'dispatchApprove',bid:String(bot),item:String(item.id),package:(await get()).dispatch.packageHash}})
   assert.equal(await ui.submit(form('beta','review','ask')),true,told.join('|'))

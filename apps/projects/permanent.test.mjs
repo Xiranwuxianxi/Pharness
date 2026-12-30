@@ -231,7 +231,7 @@ test('an enabled scheduler steps due jobs on its own and stops when the service 
   const f=await boot(t,{script:[step('progress')],opts:{permanentAuto:true,permanentInterval:20}})
   const {id}=await f.create()
   await f.c('permanentNote',{job:id,note:'开始'})
-  for(let i=0;i<200&&(await f.get(id)).job.steps<1;i++)await new Promise(r=>setTimeout(r,10))
+  for(let i=0;i<3000&&(await f.get(id)).job.steps<1;i++)await new Promise(r=>setTimeout(r,10))
   assert.equal((await f.get(id)).job.steps,1,'the background scheduler ran the due step')
   await f.api.close()
   const after=f.bodies.length

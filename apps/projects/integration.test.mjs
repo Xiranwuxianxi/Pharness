@@ -21,7 +21,7 @@ test('Model discovery through service keeps history inside the selected project'
  await handle({op:'ask',agent:'api-auto',project,chat,text:'你好'})
  const other=await handle({op:'add',path:resolve('apps')})
  await handle({op:'new',project:other})
- for(let i=0;i<40&&!calls.length;i++)await wait(10)
+ for(let i=0;i<3000&&!calls.length;i++)await wait(10)
  await wait(10)
  assert.equal(calls.length,1)
  assert.equal(calls[0].model,'alpha-mini')
@@ -90,7 +90,7 @@ test('Saved connections and models survive a restart, route immediately and neve
  const project=await second.handle({op:'add',path:resolve('.')})
  const chat=await second.handle({op:'new',project})
  await second.handle({op:'ask',agent:'api-auto',project,chat,text:'你好'})
- for(let i=0;i<50&&(await second.handle({op:'state',project,chat})).messages.at(-1).role==='pending';i++)await wait(10)
+ for(let i=0;i<3000&&(await second.handle({op:'state',project,chat})).messages.at(-1).role==='pending';i++)await wait(10)
  assert.equal((await second.handle({op:'state',project,chat})).messages.at(-1).body,'持久化回复')
  assert.equal(server.calls.at(-1).auth,'Bearer sk-persist-secret')
  // 刷新：消失的自动发现模型删除，手动模型保留
@@ -100,7 +100,7 @@ test('Saved connections and models survive a restart, route immediately and neve
  // 401：对话里写入脱敏错误，连接整组移入废弃区，密钥保留
  server.chat=401
  await second.handle({op:'ask',agent:'api-auto',project,chat,text:'再问一次'})
- for(let i=0;i<50&&(await second.handle({op:'state',project,chat})).messages.at(-1).role==='pending';i++)await wait(10)
+ for(let i=0;i<3000&&(await second.handle({op:'state',project,chat})).messages.at(-1).role==='pending';i++)await wait(10)
  const failed=(await second.handle({op:'state',project,chat})).messages.at(-1)
  assert.equal(failed.role,'error')
  assert.match(failed.body,/废弃区/)

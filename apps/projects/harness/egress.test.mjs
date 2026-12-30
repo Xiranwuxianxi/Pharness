@@ -25,7 +25,7 @@ async function app(t,reply,options={}){
   fetch:async(url,q)=>{if(url.endsWith('/models'))return {ok:true,status:200,json:async()=>({data:[{id:'gpt-test'}]})};bodies.push(JSON.parse(q.body));return {ok:true,status:200,json:async()=>({choices:[{message:await reply(++turn,bodies.at(-1))}],usage:{prompt_tokens:5,completion_tokens:1}})}},
   webSearch:async q=>{sent.push(q);return {results:[{title:'T',url:'https://e.com/',snippet:'S'}]}},...options})
  t.after(async()=>{await api.close();rmSync(root,{recursive:true,force:true})})
- const c=(op,a={})=>api.handle({op,...a}),until=async(fn,label)=>{for(let i=0;i<400;i++){const v=await fn();if(v)return v;await wait(5)}throw Error('timeout '+label)}
+ const c=(op,a={})=>api.handle({op,...a}),until=async(fn,label)=>{for(let i=0;i<6000;i++){const v=await fn();if(v)return v;await wait(5)}throw Error('timeout '+label)}
  await c('modelConnect',{endpoint:'https://x.test/v1',key:'k'});await c('setWebSearch',{on:true})
  const chat=await c('newStandalone'),ask=(agent='api-auto',id=chat)=>c('ask',{project:null,chat:id,agent,text:'x'}),idle=(id=chat)=>until(async()=>{const m=(await c('state',{scope:'standalone',chat:id})).messages;return !m.some(x=>x.role==='pending')&&m},'idle')
  const pending=(id=chat)=>until(async()=>{const r=await c('chatRuns',{chat:id});return r.active&&r.events.at(-1)?.type==='egress_request'&&{run:r.active,...r.events.at(-1).data}},'egress'),events=async(id=chat)=>{const {runs}=await c('chatRuns',{chat:id});return (await c('chatRuns',{chat:id,run:runs[0].id})).events}

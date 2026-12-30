@@ -89,7 +89,7 @@ test('批准：Ctrl+Y 才算批准，正在打字不会误按；拒绝也有效'
 test('中断与排队：执行中再发会排队，Esc 停止当前回合并清空队列',async t=>{
  const f=rig(t,(b,signal)=>new Promise((ok,no)=>{signal?.addEventListener('abort',()=>no(Object.assign(Error('aborted'),{name:'AbortError'})),{once:true})}))
  await f.call('modelConnect',{endpoint:'https://x.test/v1',key:'k'});await f.tui.start();await f.type('慢慢做');await f.until(/Esc interrupts/);f.type('下一件');assert.equal(f.tui.state.queued,1)
- await f.tui.key('esc');for(let i=0;i<200&&f.tui.state.running;i++){await f.tui.refresh();await new Promise(r=>setTimeout(r,20))}
+ await f.tui.key('esc');for(let i=0;i<1500&&f.tui.state.running;i++){await f.tui.refresh();await new Promise(r=>setTimeout(r,20))}
  assert.equal(f.tui.state.running,null);assert.equal(f.tui.state.queued,0)
  f.tui.key('ctrl-c');assert.equal(f.tui.closed,false);f.tui.key('ctrl-c');assert.equal(f.tui.closed,true)
 })

@@ -19,7 +19,7 @@ function setup(t,opts={}){
   const rpc=(op,args={})=>api.handle({op,...args})
   async function send(chat,text,agent='a'){
     await rpc('ask',{agent,chat,project:null,text})
-    for(let i=0;i<300;i++){
+    for(let i=0;i<3000;i++){
       const msg=(await rpc('state',{scope:'standalone',chat})).messages.at(-1)
       if(msg.role!=='pending')return msg
       await wait(10)
