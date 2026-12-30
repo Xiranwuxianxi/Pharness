@@ -1,17 +1,18 @@
 // 无界面真实冒烟：在当前系统和芯片上，用真正的命令行进程和后台服务走完
 // 连接本机模型 → 建项目 → 后台任务 → 客户端离开 → 查进度 → 采用 → 撤销 → 停止。
 // 模型是本机的假服务，不联网、不消耗额度；文件、进程、数据库都是真的。
-// 用法：node scripts/headless-smoke.mjs [--json]
+// 用法：node scripts/headless-smoke.mjs [--json] [--app <装好的资源目录>]
+// 带 --app 时测的是安装包里的代码；用包里自带的 Node 来跑这个脚本，就连运行时一起测了。
 import {spawn} from 'node:child_process'
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs'
 import {createServer} from 'node:http'
 import {tmpdir} from 'node:os'
-import {join} from 'node:path'
-import {fileURLToPath} from 'node:url'
+import {join,resolve} from 'node:path'
+import {fileURLToPath,pathToFileURL} from 'node:url'
 import assert from 'node:assert/strict'
-import {connect} from '../apps/projects/daemon.mjs'
 
-const CLI=fileURLToPath(new URL('../apps/projects/cli.mjs',import.meta.url)),root=mkdtempSync(join(realpathSync.native(tmpdir()),'pharness-smoke-')),site=join(root,'site'),times={}
+const at=process.argv.indexOf('--app'),APP=at>0?resolve(process.argv[at+1]):fileURLToPath(new URL('..',import.meta.url))
+const CLI=join(APP,'apps/projects/cli.mjs'),{connect}=await import(pathToFileURL(join(APP,'apps/projects/daemon.mjs')).href),root=mkdtempSync(join(realpathSync.native(tmpdir()),'pharness-smoke-')),site=join(root,'site'),times={}
 mkdirSync(site);writeFileSync(join(site,'README.md'),'# site\n')
 const env={...process.env,PHARNESS_DB:join(root,'p.sqlite'),PHARNESS_API_KEY:'',PHARNESS_LANG:'en',NO_COLOR:'1'}
 

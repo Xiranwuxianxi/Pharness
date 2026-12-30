@@ -146,11 +146,93 @@ jobs:
           compression-level: 0
           retention-days: 14
 
-  # Runs only for a pushed v* tag, after the four released installers were built in this run.
+  # Installs each package on a fresh runner (not the one that built it, so a missing dependency shows up),
+  # opens the window, runs the packaged command line, kills the app and removes it again.
+  install:
+    name: install-${{ matrix.id }}
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    continue-on-error: ${{ matrix.preview == true }}
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { id: windows-x64, from: Pharness-windows-x64, runner: windows-2025, file: '*.exe' }
+          - { id: macos-arm64, from: Pharness-macos-arm64, runner: macos-15, file: '*.dmg' }
+          - { id: macos-x64, from: Pharness-macos-x64, runner: macos-15-intel, file: '*.dmg' }
+          - { id: linux-x64-deb, from: Pharness-linux-x64, runner: ubuntu-22.04, file: '*.deb' }
+          - { id: linux-x64-deb-24.04, from: Pharness-linux-x64, runner: ubuntu-24.04, file: '*.deb' }
+          - { id: linux-x64-appimage, from: Pharness-linux-x64, runner: ubuntu-24.04, file: '*.AppImage' }
+          - { id: windows-arm64, from: Preview-windows-arm64, runner: windows-11-arm, file: '*.exe', preview: true }
+          - { id: linux-arm64-deb, from: Preview-linux-arm64, runner: ubuntu-22.04-arm, file: '*.deb', preview: true }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Download the installer built in this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FROM: ${{ matrix.from }}
+          FILE: ${{ matrix.file }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --dir package \
+            --name "$FROM-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          cd package
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs'
+          import { createHash } from 'node:crypto'
+          import assert from 'node:assert/strict'
+          for (const line of readFileSync('SHA256SUMS', 'utf8').trim().split('\n')) {
+            const [sum, name] = line.split('  ')
+            assert.equal(createHash('sha256').update(readFileSync(name)).digest('hex'), sum, name)
+          }
+          JS
+          mkdir ../one
+          mv $FILE ../one/
+
+      - name: Install a virtual screen
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y xvfb xauth dbus xdotool imagemagick
+
+      - name: Install, open, use and remove
+        run: |
+          FILE=$(ls -d "$PWD"/one/*)
+          if [ "$RUNNER_OS" = Windows ]; then FILE=$(cygpath -w "$FILE"); fi
+          if [ "$RUNNER_OS" = Linux ]; then
+            dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24' node scripts/installed-smoke.mjs "$FILE" shots/images
+          else
+            node scripts/installed-smoke.mjs "$FILE" shots/images
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ !cancelled() }}
+        with:
+          name: Screens-${{ matrix.id }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: shots/images/
+          if-no-files-found: warn
+          retention-days: 7
+
+  # Runs only for a pushed v* tag, after the four released installers were built and installed in this run.
   # The build jobs above never create a Release themselves.
   release:
     name: release
-    needs: build
+    needs: [build, install]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-22.04
     timeout-minutes: 20
