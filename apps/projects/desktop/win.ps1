@@ -257,6 +257,7 @@ public static class Desk {
     }
     public static void Release() {
         if (!holding) return;
+        holding = false;
         // 等目标处理完刚收到的消息再解除。
         Thread.Sleep(200);
         LockSetForegroundWindow(2);
@@ -635,8 +636,10 @@ if ($daemon) { try { Import-Desk $true } catch { } }
 do {
 $line = [Console]::In.ReadLine()
 if ($null -eq $line) { break }
+$reqId = $null
 try {
     $request = $line | ConvertFrom-Json
+    $reqId = $request.id
     $id = if ($null -eq $request.windowId) { [long]0 } else { [long]$request.windowId }
     # C# 的 string 参数收到 $null 会变成空串，这里用 NullString 保留“未提供”。
     $none = [System.Management.Automation.Language.NullString]::Value
@@ -715,17 +718,20 @@ try {
     }
     if ('Desk' -as [type]) { [Desk]::Release() }
     # 调用方按 id 认领结果；没有带 id 的旧请求照旧只回一条。
-    if ($null -ne $request.id) { $reply.id = $request.id }
+    if ($null -ne $reqId) { $reply.id = $reqId }
     Write-Reply $reply
 }
 catch {
+    if ('Desk' -as [type]) { try { [Desk]::Release() } catch { } }
     # PowerShell 会把 C# 抛出的异常包一层，逐层找到带错误码的那个；其余错误不带原始内容。
     $cause = $_.Exception
     while ($null -ne $cause -and $cause.GetType().Name -ne 'DeskError') { $cause = $cause.InnerException }
-    if ($null -ne $cause) { Write-Reply @{ error = @{ code = $cause.Code; message = $cause.Message } } }
+    $errReply = if ($null -ne $cause) { @{ error = @{ code = $cause.Code; message = $cause.Message } } }
     else {
         if ($env:PHARNESS_DESKTOP_DEBUG) { [Console]::Error.WriteLine($_.Exception.ToString() + $_.InvocationInfo.PositionMessage) }
-        Write-Reply @{ error = @{ code = 'failed'; message = '桌面操作失败' } }
+        @{ error = @{ code = 'failed'; message = '桌面操作失败' } }
     }
+    if ($null -ne $reqId) { $errReply.id = $reqId }
+    Write-Reply $errReply
 }
 } while ($daemon)

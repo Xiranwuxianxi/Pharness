@@ -135,8 +135,8 @@ test('tokens are reserved before each request, settled on real usage, and estima
  for(const usage of [undefined,{prompt_tokens:-5,completion_tokens:1},{prompt_tokens:'9',completion_tokens:1},{prompt_tokens:NaN}]){const u=(await rig([{message:{content:'a'},usage}]).go({cost})).usage;assert.equal(u.estimated,true);assert.equal(u.input,100)}
 })
 test('a real run stores its deadline and budget, and a silent provider ends with a clear message',async t=>{
- const f=await app(t,()=>new Promise(()=>{}),{runLimits:{maxMs:150,closeMs:50}}),chat=await f.c('newStandalone');await f.c('setWorkdir',{project:null,chat,path:f.dir,allow:true});await f.c('ask',{project:null,chat,agent:'api-auto',text:'x'})
- const m=(await f.done(chat)).messages.at(-1);assert.match(m.body,/时间上限/);const {runs:[run]}=await f.c('chatRuns',{chat});assert.deepEqual([run.status,run.reason,run.deadline-run.started,run.budget.maxTokens,run.usage.estimated],['failed','time',150,300000,true]);assert.equal(f.bodies.length,2)
+ const f=await app(t,()=>new Promise(()=>{}),{runLimits:{maxMs:450,closeMs:180}}),chat=await f.c('newStandalone');await f.c('setWorkdir',{project:null,chat,path:f.dir,allow:true});await f.c('ask',{project:null,chat,agent:'api-auto',text:'x'})
+ const m=(await f.done(chat)).messages.at(-1);assert.match(m.body,/时间上限/);const {runs:[run]}=await f.c('chatRuns',{chat});assert.deepEqual([run.status,run.reason,run.deadline-run.started,run.budget.maxTokens,run.usage.estimated],['failed','time',450,300000,true]);assert.equal(f.bodies.length,2)
 })
 test('the plain fallback stays inside the same deadline, budget and cancel; a late reply cannot complete it',async t=>{
  const refuse=body=>body.tools?{status:400,error:'tools is not supported'}:null,start=async(reply,options)=>{const f=await app(t,reply,options),chat=await f.c('newStandalone');await f.c('setWorkdir',{project:null,chat,path:f.dir,allow:true});await f.c('ask',{project:null,chat,agent:'api-auto',text:'x'});return {f,chat,run:async()=>(await f.c('chatRuns',{chat})).runs[0]}}

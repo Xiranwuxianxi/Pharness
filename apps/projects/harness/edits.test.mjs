@@ -61,7 +61,10 @@ test('a worker that is out of credits is replaced automatically, and the reason 
 })
 test('a cut-off plan is never shown to the user; it is planned again in its own turn',async t=>{
  let n=0;const f=await app(t,['x'],{members:()=>({boss:{kind:'claude',provider:'a'},w1:{kind:'codex',provider:'b'}}),ask:async(id,text)=>/read-only worker/.test(text)?'ok\n'+done:++n===1?'我来分工。\n```pharness-plan\n{"tasks":[{"key":"a","ti':n===2?plan([{key:'a',title:'甲',brief:'查甲',scene:'check'}]):'汇总'}),bot=(await f.c('botCreate',{name:'B',model:'boss'})).id
- assert.equal((await f.say('分头查',bot)).body,'我来分工。');await f.until(async()=>(await f.c('botItems',{bot})).items[0]?.crew?.state==='reported','crew')
+ await f.say('分头查',bot);await f.until(async()=>(await f.c('botItems',{bot})).items[0]?.crew?.state==='reported','crew')
+ const bodies=(await f.c('state',{scope:'standalone',chat:bot})).messages.map(m=>m.body)
+ assert.equal(bodies.some(b=>b.includes('pharness-plan')),false)
+ assert.equal(bodies.includes('我来分工。'),true)
 })
 
 test('a staged change that touches CI, lock files or permission config is flagged, not blocked',async t=>{
