@@ -343,7 +343,7 @@ export function openStore(file,initial,options={}){
     CREATE INDEX IF NOT EXISTS message_images_message ON message_images(message);
     CREATE TABLE IF NOT EXISTS run_todos(run INTEGER PRIMARY KEY REFERENCES harness_runs ON DELETE CASCADE,chat INTEGER NOT NULL,items TEXT NOT NULL,updated INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS mcp_servers(name TEXT PRIMARY KEY,command TEXT NOT NULL,args TEXT NOT NULL DEFAULT '[]',env TEXT NOT NULL DEFAULT '',
-     transport TEXT NOT NULL DEFAULT 'stdio',url TEXT NOT NULL DEFAULT '',
+     transport TEXT NOT NULL DEFAULT 'stdio',url TEXT NOT NULL DEFAULT '',spec TEXT NOT NULL DEFAULT '',
      enabled INTEGER NOT NULL DEFAULT 1,created INTEGER NOT NULL,updated INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS connector_secrets(slug TEXT PRIMARY KEY,entry TEXT NOT NULL,updated INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS oauth_meta(slug TEXT PRIMARY KEY,config TEXT NOT NULL,updated INTEGER NOT NULL);
@@ -353,6 +353,10 @@ export function openStore(file,initial,options={}){
    const mcpColumns=db.prepare('PRAGMA table_info(mcp_servers)').all().map(x=>x.name)
    if(!mcpColumns.includes('transport'))db.exec("ALTER TABLE mcp_servers ADD COLUMN transport TEXT NOT NULL DEFAULT 'stdio'")
    if(!mcpColumns.includes('url'))db.exec("ALTER TABLE mcp_servers ADD COLUMN url TEXT NOT NULL DEFAULT ''")
+   // 一句话接入：spec 是带 ${变量} 的模板，真实值加密放在 env；请求单里同样没有真实值。
+   if(!mcpColumns.includes('spec'))db.exec("ALTER TABLE mcp_servers ADD COLUMN spec TEXT NOT NULL DEFAULT ''")
+   db.exec(`CREATE TABLE IF NOT EXISTS connect_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,chat INTEGER REFERENCES chats ON DELETE CASCADE,
+     spec TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'open',tools INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL,updated INTEGER NOT NULL)`)
    // v0.35 群聊：由主 agent 创建，成员、主持人与发言都落库；随对话一起删除。
    db.exec(`CREATE TABLE IF NOT EXISTS group_chats(id INTEGER PRIMARY KEY AUTOINCREMENT,project INTEGER REFERENCES projects ON DELETE CASCADE,
      chat INTEGER NOT NULL REFERENCES chats ON DELETE CASCADE,title TEXT NOT NULL,topic TEXT NOT NULL DEFAULT '',moderator TEXT NOT NULL DEFAULT 'host',
@@ -1570,7 +1574,7 @@ export function openStore(file,initial,options={}){
   // 只给服务层用：取出本机加密后的环境变量密文引用（明文永远不经过这里）。调用方必须自己把关。
   if(a.op==='mcpEnvRef')return one('SELECT env FROM mcp_servers WHERE name=?',String(a.name??''))?.env??''
   if(a.op==='mcpServers')
-   return all('SELECT name,command,args,env,transport,url,enabled,created,updated FROM mcp_servers ORDER BY name').map(r=>({name:r.name,command:r.command,args:jsonValue(r.args,[]),hasEnv:!!r.env,transport:r.transport==='http'?'http':'stdio',url:r.url||'',enabled:!!r.enabled,created:r.created,updated:r.updated}))
+   return all('SELECT name,command,args,env,transport,url,spec,enabled,created,updated FROM mcp_servers ORDER BY name').map(r=>({name:r.name,command:r.command,args:jsonValue(r.args,[]),hasEnv:!!r.env,transport:r.transport==='http'?'http':'stdio',url:r.url||'',spec:jsonValue(r.spec||'null',null),enabled:!!r.enabled,created:r.created,updated:r.updated}))
   if(a.op==='mcpSave'){
    const name=String(a.name??'').trim()
    if(!/^[a-z0-9][a-z0-9_-]{0,31}$/i.test(name))throw Error('服务器名称需为字母、数字、下划线或连字符')
@@ -1581,11 +1585,12 @@ export function openStore(file,initial,options={}){
    const args=Array.isArray(a.args)?a.args.map(x=>{if(typeof x!=='string'||x.length>2000)throw Error('启动参数无效');return x}):[]
    if(args.length>32)throw Error('启动参数过多')
    // env 由服务层加密后传入；留空表示沿用已保存的值。
-   const env=typeof a.env==='string'?a.env.slice(0,20000):''
-   run(`INSERT INTO mcp_servers(name,command,args,env,transport,url,enabled,created,updated) VALUES(?,?,?,?,?,?,?,?,?)
-     ON CONFLICT(name) DO UPDATE SET command=excluded.command,args=excluded.args,env=CASE WHEN excluded.env='' THEN mcp_servers.env ELSE excluded.env END,
-     transport=excluded.transport,url=excluded.url,updated=excluded.updated`,
-     name,command,JSON.stringify(args),env,transport,url,a.enabled===false?0:1,now,now)
+   const env=typeof a.env==='string'?a.env.slice(0,60000):''
+   const spec=a.spec&&typeof a.spec==='object'?JSON.stringify(a.spec).slice(0,40000):''
+   run(`INSERT INTO mcp_servers(name,command,args,env,transport,url,spec,enabled,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?)
+     ON CONFLICT(name) DO UPDATE SET command=excluded.command,args=excluded.args,env=CASE WHEN excluded.env='' AND excluded.spec=mcp_servers.spec THEN mcp_servers.env ELSE excluded.env END,
+     transport=excluded.transport,url=excluded.url,spec=excluded.spec,updated=excluded.updated`,
+     name,command,JSON.stringify(args),env,transport,url,spec,a.enabled===false?0:1,now,now)
    return
   }
   // 远程连接器的令牌：整张表读写，只给服务层用；密文与本机绑定，不进备份。
@@ -1635,6 +1640,11 @@ export function openStore(file,initial,options={}){
    if(!row)throw Error('项目不存在')
    return {root:row.path}
   }
+  if(a.op==='connectAdd')return {id:Number(run('INSERT INTO connect_requests(chat,spec,created,updated) VALUES(?,?,?,?)',a.chat??null,JSON.stringify(a.spec),now,now).lastInsertRowid)}
+  if(a.op==='connectGet'){const r=one('SELECT * FROM connect_requests WHERE id=?',a.id??null);return r?{...r,spec:jsonValue(r.spec,null)}:null}
+  if(a.op==='connectSet'){run('UPDATE connect_requests SET status=?,tools=?,updated=? WHERE id=?',a.status,a.tools||0,now,a.id);return}
+  // 没有对话归属的请求来自设置页，关掉就没用了；只留最近的。
+  if(a.op==='connectTidy'){run("DELETE FROM connect_requests WHERE chat IS NULL AND updated<?",now-86400000);return}
   if(a.op==='mcpRemove'){run('DELETE FROM mcp_servers WHERE name=?',String(a.name??''));return}
   if(typeof a.enabled!=='boolean')throw Error('开关设置无效')
   if(!run('UPDATE mcp_servers SET enabled=?,updated=? WHERE name=?',+a.enabled,now,String(a.name??'')).changes)throw Error('服务器不存在')
@@ -2079,7 +2089,7 @@ export function openStore(file,initial,options={}){
      scopedChat(p,c)
      run('DELETE FROM chat_grants WHERE chat=?',c);return
    }
-   if(['setTools','mcpServers','mcpEnvRef','mcpSave','mcpRemove','mcpToggle','connectorSecretsLoad','connectorSecretsSave','oauthMetaGet','oauthMetaSet','oauthMetaDelete','skillStateLoad','skillStateSave','skillProjectRoot'].includes(a.op))return toolOps(a)
+   if(['setTools','mcpServers','mcpEnvRef','mcpSave','mcpRemove','mcpToggle','connectAdd','connectGet','connectSet','connectTidy','connectorSecretsLoad','connectorSecretsSave','oauthMetaGet','oauthMetaSet','oauthMetaDelete','skillStateLoad','skillStateSave','skillProjectRoot'].includes(a.op))return toolOps(a)
    const t=scopedChat(p,c)
    switch(a.op){
      case 'open':show(p,c);break

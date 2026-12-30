@@ -16,7 +16,7 @@ import {createImTaskLoop} from './im-loop.mjs'
 import {createOauthConnectorManager} from './oauth-connector.mjs'
 import {createInteractiveBrowser,createBrowserActTools} from './browser-act.mjs'
 import {AVATARS,memberKey,moderatorPrompt,speakerPrompt,parseModerator,nextByRoundRobin,normalizeBody} from './group.mjs'
-import {CONNECTORS,CONNECTOR_CATEGORIES,CONNECTOR_NAME_PREFIX,connectorBySlug,connectorName,installPlan,normalizeSlug,LOGIN_ENDPOINTS} from './connectors.mjs'
+import {CONNECTORS,connectorBySlug,installPlan,normalizeSlug} from './connectors.mjs'
 import {probeAgentVoice} from './localprobe.mjs'
 import {ask,discover,memberFacts,seatMembers,quotaPeers,withQuota,taskPackagePrompt,WRITE_TIMEOUT_MS} from './cast.mjs'
 import {desktop} from './desktop.mjs'
@@ -37,6 +37,9 @@ import {activeProvider} from './search.mjs'
 import {fetchText,htmlLinks,htmlTitle,htmlToText} from './webfetch.mjs'
 import {capabilityCard} from './capabilities.mjs'
 import {TEAM_TIMEOUT_MS,blockGuide,createTeam,helperModes,parseTeamBlock,reportPrompt,teamDescription} from './team.mjs'
+import {createConnectService} from './connect-service.mjs'
+import {CONNECT_ACTIONS,CONNECT_DESCRIPTION,connectBlockGuide,createRedactor,fillArguments,looksLikeConnect,needsConsent,parseConnectBlock} from './connect-request.mjs'
+import {SERVICES,SERVICE_CATEGORIES,serviceBySlug} from './connector-catalog.mjs'
 import {WORK_ACTIONS,WORK_BOT_ONLY,WORK_SCHEDULES_MAX,looksLikeWork,normalizeWork,parseWorkBlock,resolveWhen,workBlockGuide,workDescription} from './workorder.mjs'
 import {COMPANION_GUIDE,PERMANENT_GUIDE,runtimeGuide,taskProfile} from './prompts.mjs'
 import {canDispatch,canRunUnattended,canWrite,readAccess,resolvePolicy} from './access.mjs'
@@ -52,7 +55,7 @@ import {importSkills,installSkillFiles,localSkillSources,removeSkill,scanLocalSk
 import {createSkillCatalog} from './skill-catalog.mjs'
 import {createSkillLifecycle,estimateSkillTokens} from './skill-lifecycle.mjs'
 import {buildMcpViewRows,planSkillMove,SKILL_STALE_DAYS} from './capabilities-hub.mjs'
-import {createMcpClient,validateServer,toolName} from './mcp.mjs'
+import {createMcpClient,parseToolName,toolName,validateServer} from './mcp.mjs'
 import {createConnectBridge} from './connect-bridge.mjs'
 import {createHttpMcpClient,validateHttpServer,defaultGuard} from './mcp-http.mjs'
 import {createConnectorSecrets} from './connector-secrets.mjs'
@@ -60,7 +63,6 @@ import {runWithFailover} from './quota-failover.mjs'
 import {DEBATE_PRESETS,normalizeDebateConfig,runDebate,debateTopic,debateReply} from './debate.mjs'
 import {isGitRepo,createWorktree,listWorktrees,diffWorktree,removeWorktree} from './worktree.mjs'
 import {createImWebhookHost} from './im-webhook-host.mjs'
-import {buildPresetsCatalog,filterPresetsCatalog} from './presets-catalog.mjs'
 import {createFailoverLog,buildHubStatus} from './hub-status.mjs'
 import {createRuntimeBridges} from './runtime-bridges.mjs'
 import {createTokenLedger} from './token-ledger.mjs'
@@ -231,6 +233,8 @@ export function service(initial,file=storagePath(),options={}){
  const oauthConnectors=createOauthConnectorManager({
   connectorSecrets,
   metaStore:oauthMeta,
+  // 用户自己登记的登录客户端密钥，和令牌一样加密存本机。
+  clientSecrets:{get:async slug=>(await connectorSecrets.get('k-'+slug))?.token??'',set:(slug,value)=>connectorSecrets.setBearer('k-'+slug,value),remove:slug=>connectorSecrets.remove('k-'+slug)},
   openExternal:options.openExternal||(async url=>{
    const [cmd,args]=process.platform==='win32'?['rundll32.exe',['url.dll,FileProtocolHandler',url]]:process.platform==='darwin'?['open',[url]]:['xdg-open',[url]]
    execFile(cmd,args,{windowsHide:true},()=>{})
@@ -302,7 +306,7 @@ export function service(initial,file=storagePath(),options={}){
    try{facts=options.memberFacts?.()??(options.members?{}:memberFacts())}catch{}
    return id=>Object.hasOwn(configured,id)?capabilityCard({kind:configured[id].kind,...facts[id],quota:store.quota.status(id,quotaPeers(id,configured),now()),now:now()}):null
  }
- const request=async (id,text,image,dir,{connect=false,...meta}={})=>{
+ const request=async (id,text,image,dir,{connect=null,...meta}={})=>{
    if(id!=='api-auto'){
      if(options.ask){
        if(!options.members)return options.ask(id,text,image,dir,meta)
@@ -323,7 +327,7 @@ export function service(initial,file=storagePath(),options={}){
        })).value
      }
      const configured=options.quotaFailover===false||meta.noFailover?null:members()
-     const runSeat=seatId=>ask(seatId,text,image,dir,{...meta,quota:store.quota,quotaClock:now,...(connect?{openBridge:openConnectedTools}:{})})
+     const runSeat=seatId=>ask(seatId,text,image,dir,{...meta,quota:store.quota,quotaClock:now,...(connect?{openBridge:signal=>openConnectedTools(connect,signal)}:{})})
      if(!configured||!Object.hasOwn(configured,id))return runSeat(id)
      return (await runWithFailover({
        primaryId:id,
@@ -620,7 +624,7 @@ export function service(initial,file=storagePath(),options={}){
    const end=(state,event)=>{if(!closed)try{store.runs.event(run,'executor_ended',{...event,ms:Date.now()-started});store.runs.finish(run,state)}catch{}}
    try{
      store.runs.event(run,'executor_started',{executor:row.executor})
-     const value=await work()
+     const value=await work(run)
      if(signal?.aborted)throw Object.assign(Error('Canceled'),{name:'AbortError'})
      const text=typeof value==='string'?value:''
      end(text.trim()?{status:'completed'}:{status:'failed',reason:'invalid_response'},{ok:!!text.trim(),phase:'ended',chars:text.length})
@@ -667,7 +671,8 @@ export function service(initial,file=storagePath(),options={}){
    const editable=!!root&&canEdit&&!unattended&&!companion
    // 说了要安排任务，就给建任务的办法，哪怕没有文件夹也没开联网；不支持工具的模型改用约定的代码块。
    const asksWork=!worker&&!unattended&&!companion&&['chat','project','bot'].includes(origin)&&looksLikeWork(text)
-   const guided=harnessOn&&!!(root||web||companion||asksWork)
+   const asksConnect=!worker&&!unattended&&!companion&&['chat','project','bot'].includes(origin)&&looksLikeConnect(text,SERVICE_NAMES)
+   const guided=harnessOn&&!!(root||web||companion||asksWork||asksConnect)
    let pendingFiles=[]
    try{pendingFiles=store.runs.pendingEdits(chat)?.edits?.files??[]}catch{}
    const sessionOpts={...opts,preferTools:!!root||companion,microRules:projectRules(root,pendingFiles),toolGuide:({names,model})=>runtimeGuide({names,model,root:!!root,unattended,date:new Date().toLocaleDateString('en-CA'),text})+(companion?'\n'+COMPANION_GUIDE:''),...(root?{toolReminder:'You have file tools for the folder the user chose, right now. If the request is about the project, folder or a file, call list_files or read_file first; never say you cannot access it and never describe it from memory. Use only relative paths.'}:{})}
@@ -677,6 +682,8 @@ export function service(initial,file=storagePath(),options={}){
      const guide=workBlockGuide({bot:origin==='bot',today:localDay(),existing:workSchedules(project,chat)})
      session=models.session(text,history,{...(guided?sessionOpts:opts),instructions:[opts?.instructions,guide].filter(Boolean).join('\n\n')})
    }
+   const connectBlock=asksConnect&&!(guided&&session.supportsTools)
+   if(connectBlock)session=models.session(text,history,{...(guided?sessionOpts:opts),instructions:[opts?.instructions,workBlock?workBlockGuide({bot:origin==='bot',today:localDay(),existing:workSchedules(project,chat)}):'',connectGuide()].filter(Boolean).join('\n\n')})
    if(previousPlan)recordSwitch({from:previousPlan,to:session.plan,kind:'quota',reason:'quota',exhausted:true,at:now()})
    // 没有可用工具时也走同一个循环：一样有记录、总时限与用量，只是不带工具。
    const usable=guided&&session.supportsTools,base={chat,message,botRun,origin,policy:usable?'read':'text'}
@@ -722,7 +729,8 @@ export function service(initial,file=storagePath(),options={}){
    const todo=usable?todoAdapter({chat,run,emit}):null
    const skills=usable&&toolPrefs.skills?skillsAdapter(root):null
    const memory=usable&&toolPrefs.memory?memoryAdapter():null
-   const mcp=usable&&!unattended&&!companion?await mcpToolset():null
+   const mcp=usable&&!unattended&&!companion?await mcpToolset({chat,run,emit}):null
+   const connect=usable&&!worker&&!unattended&&!companion&&['chat','project','bot'].includes(origin)?{description:CONNECT_DESCRIPTION,actions:CONNECT_ACTIONS,run:async args=>{try{return await connectTool({chat,message},args)}catch(e){return {ok:false,code:'failed',text:publicError(e)}}}}:null
    // 群聊只能由在场的主 agent 发起；自动续跑、定时和后台汇总不建群。
    const group=usable&&!worker&&!unattended&&!companion?{
      start:async args=>{
@@ -744,7 +752,7 @@ export function service(initial,file=storagePath(),options={}){
      run:async args=>{try{return await workAction({project,chat,message,agent:'api-auto'},args)}catch(e){return {ok:false,code:'work_failed',text:workFailure(e)}}}}:null
    const team=crewmates?{description:teamDescription(helpers),timeoutMs:TEAM_TIMEOUT_MS,delegate:crewmates.delegate}:null
    const browserActTools=usable&&web&&!unattended&&!companion&&browserActInstance?createBrowserActTools({browser:browserActInstance}):null
-   const tools=usable?createReadTools({root,authorized,edits,webAllowed,approveWeb,onMaterial,onLinks,search:web?findOnWeb:null,openPage:web?openPage:null,browserAct:browserActTools,compact,shell,todo,skills,memory,mcp,group,team,work,dispatch,recall:companion?recallFor:null,evidenceVersion:()=>evidenceVersions.get(chat)??'',limits:{timeoutMs:45000,webTimeoutMs:90000}}):{specs:[],run:async()=>({ok:false,code:'unknown_tool',text:''}),revokeWeb(){}}
+   const tools=usable?createReadTools({root,authorized,edits,webAllowed,approveWeb,onMaterial,onLinks,search:web?findOnWeb:null,openPage:web?openPage:null,browserAct:browserActTools,compact,shell,todo,skills,memory,mcp,group,team,work,connect,dispatch,recall:companion?recallFor:null,evidenceVersion:()=>evidenceVersions.get(chat)??'',limits:{timeoutMs:45000,webTimeoutMs:90000}}):{specs:[],run:async()=>({ok:false,code:'unknown_tool',text:''}),revokeWeb(){}}
     let out
    // Configure the pinned session before reading its messages or budget.
    if(usable)session.configureTools?.(tools.specs)
@@ -776,7 +784,7 @@ export function service(initial,file=storagePath(),options={}){
    }catch{}
    if(out.status==='canceled')throw Object.assign(Error('Canceled'),{name:'AbortError'})
    if(out.status!=='completed')throw out.error??Object.assign(Error(out.reason==='time'?'本次运行到达时间上限，没有等到模型的回答。可以缩小范围后重试。':out.reason==='tokens'?'本次运行到达用量上限，没有得到回答。可以缩小范围或新建对话后重试。':'模型没有返回文本'),{safe:true})
-   return {model:session.model,text:out.text,compactAsked,workBlock}
+   return {model:session.model,text:out.text,compactAsked,workBlock,connectBlock}
  }
  // ===== 多智能体协作：主 agent 当主管，把局部任务交给其他助手或模型 =====
  // 能帮忙的只有现在真能用的：本机助手按接入方式决定能派什么，其他已启用的模型只做思考类任务。
@@ -968,16 +976,18 @@ export function service(initial,file=storagePath(),options={}){
  const commandAsks=new Map()
  const commandTrust=new Map()
  const mcpClients=new Map()
+ // 判断一句话是不是在说接入某个服务：中英文名都认。
+ const SERVICE_NAMES=SERVICES.flatMap(s=>[s.name,s.nameZh]).filter(Boolean)
  const connectBridge=createConnectBridge({
    list:scope=>scope.specs.map(({name,description,parameters})=>({name,description,inputSchema:parameters})),
    call:async(scope,name,args,{signal})=>{
      const result=await scope.run(name,args,{signal})
-     return result.ok?result:{ok:false,text:'The connected tool call failed.'}
+     return {ok:result.ok,text:result.text||'The connected tool call failed ('+(result.code||'mcp_failed')+').'}
    }
  })
- async function openConnectedTools(signal){
+ async function openConnectedTools(ctx,signal){
    signal?.throwIfAborted()
-   const mcp=await mcpToolset()
+   const mcp=await mcpToolset(ctx)
    signal?.throwIfAborted()
    if(!mcp)return null
    const bridge=await connectBridge.open(createReadTools({mcp}))
@@ -1146,8 +1156,6 @@ export function service(initial,file=storagePath(),options={}){
  const SKILL_ERRORS={offline:'连不上 Skill 目录，请检查网络后重试',timeout:'Skill 目录响应太慢，请稍后重试',rate_limited:'Skill 目录请求太频繁，请过一会儿再试',
   not_found:'这个 Skill 已经下架或找不到了',unsafe:'这个 Skill 被安全检测标为有害，已拒绝安装',hash_mismatch:'下载的内容与目录登记的不一致，已拒绝安装',
   no_skill_md:'这个 Skill 缺少说明文件，无法安装',missing_skill_md:'这个 Skill 缺少说明文件，无法安装',exists:'已经有同名的 Skill',not_managed:'已经有同名的 Skill，而且不是由 Pharness 安装的，没有覆盖'}
- const LOGIN_ERRORS={browser_open_failed:'没能打开浏览器，请检查默认浏览器后重试',oauth_timeout:'等待登录超时，请重新点击登录',oauth_denied:'你在浏览器里取消了授权',
-  oauth_unavailable:'连不上对方的登录服务，请检查网络后重试',oauth_needs_client:'对方暂时不接受新应用直接登录',oauth_blocked:'登录地址没有通过安全检查，已停止',oauth_bad_response:'对方的登录服务返回了无法识别的内容，请稍后重试'}
  const skillError=e=>SKILL_ERRORS[e?.code]??'Skill 没有处理成功，请稍后重试'
  const skillLifecycle=createSkillLifecycle({
   load:async()=>store.call({op:'skillStateLoad'}),
@@ -1239,6 +1247,13 @@ export function service(initial,file=storagePath(),options={}){
    }
    return out
  }
+ const connects=createConnectService({store,secrets,oauth:oauthConnectors,readSecret:name=>store.call({op:'mcpEnvRef',name,token:internalToken}),
+   httpOptions:options.mcpHttp||{},stdioOptions:options.mcpStdio||{},...(options.connectStartMs?{timeoutMs:options.connectStartMs}:{}),
+   clients:{peek:name=>mcpClients.get(name)??null,
+     adopt(row,{client,token,tools,spec,vars,redact}){
+       mcpClients.get(row.name)?.client?.close?.()
+       mcpClients.set(row.name,{token,client,updated:row.updated,tools,status:'connected',toolCount:tools.length,lastError:'',spec,vars,redact})
+     }}})
  async function mcpEntry(row){
    let entry=mcpClients.get(row.name)
    if(entry&&entry.updated!==row.updated){entry.client?.close?.();mcpClients.delete(row.name);entry=null}
@@ -1247,7 +1262,10 @@ export function service(initial,file=storagePath(),options={}){
    if(entry?.client&&row.transport==='http'&&entry.token!==token){entry.client.close?.();mcpClients.delete(row.name);entry=null}
    if(!entry){entry={token,client:null,updated:row.updated,tools:[],status:'untested',toolCount:0,lastError:''};mcpClients.set(row.name,entry)}
    if(!entry.client){
-    if(row.transport==='http'){
+    if(row.spec){
+     entry.token=token;entry.spec=row.spec;entry.vars=await connects.values(row.name);entry.redact=createRedactor(row.spec,entry.vars)
+     entry.client=connects.makeClient(row.name,row.spec,entry.vars,{token,startMs:30000})
+    }else if(row.transport==='http'){
      entry.token=token;entry.client=createHttpMcpClient({name:row.name,url:row.url,token},options.mcpHttp||{})
     }else{
      const env=await mcpEnv(row.name)
@@ -1256,33 +1274,81 @@ export function service(initial,file=storagePath(),options={}){
    }
    return entry
  }
- // 只在用户自己配置并启用服务器后才连接；启动失败不影响这一轮。
- async function mcpToolset(){
+ // 从文档复制来的配置格式五花八门：认不出就说清楚，不猜。
+ function connectPaste(text){
+   try{return connects.paste(text)}
+   catch(e){throw Error(e?.why==='connect_paste_many'?'这段配置里有多个服务，请一次只粘贴一个':e?.why?'没有认出这段配置，可以直接在对话里说要接什么服务':publicError(e))}
+ }
+ // 会改动外部内容的工具先问用户；同意后本对话内记住这一个工具，需要时可选“都允许”。
+ const consentQueue=new Map()
+ async function consentTool(ctx,row,tool,args,signal){
+   const before=consentQueue.get(ctx.run)??Promise.resolve()
+   const mine=before.catch(()=>{}).then(()=>signal?.aborted?'withdrawn':askConsent(ctx,row,tool,args,signal))
+   consentQueue.set(ctx.run,mine)
+   try{return await mine}finally{if(consentQueue.get(ctx.run)===mine)consentQueue.delete(ctx.run)}
+ }
+ async function askConsent({chat,run,emit},row,tool,args,signal){
+   const key='mcp:'+row.name+'/'+tool.name
+   if(!needsConsent(tool)||commandTrust.get(chat)?.has(key))return 'allow'
+   let settle,timer,decision='expired'
+   const answer=new Promise(resolve=>{settle=resolve;timer=setTimeout(()=>resolve('expired'),options.commandAskMs??120000)})
+   const withdraw=()=>settle('withdrawn')
+   signal?.addEventListener('abort',withdraw,{once:true})
+   commandAsks.set(run,{chat,kind:'tool',program:row.spec?.title||row.name,argv:['',tool.name],detail:JSON.stringify(args??{},null,1).slice(0,2000),key,settle})
+   emit('command_request',{program:row.name,level:'ask'})
+   try{
+    decision=await answer
+    if(decision==='allow_always'){
+     if(!commandTrust.has(chat))commandTrust.set(chat,new Set())
+     commandTrust.get(chat).add(key)
+    }
+    return decision==='allow_always'?'allow':decision
+   }finally{
+    clearTimeout(timer);signal?.removeEventListener('abort',withdraw);commandAsks.delete(run)
+    emit('command_decision',{decision:decision==='allow_always'?'allow':decision})
+   }
+ }
+ const MCP_RETRY_MS=300000
+ // 只在用户自己配置并启用服务器后才连接；启动失败不影响这一轮，五分钟内也不再拖慢后面的对话。
+ async function mcpToolset(ctx=null){
    let rows
    try{rows=store.call({op:'mcpServers'}).filter(s=>s.enabled)}catch{return null}
    if(!rows.length)return null
-   const specs=[],clients=new Map()
-   for(const row of rows){
-    let entry
+   const live=new Map()
+   const found=await Promise.all(rows.map(async row=>{
+    let entry=mcpClients.get(row.name)
+    if(entry?.failedAt&&entry.updated===row.updated&&now()-entry.failedAt<MCP_RETRY_MS)return []
     try{
      entry=await mcpEntry(row)
      const {tools}=await entry.client.start()
-     entry.status='connected';entry.toolCount=tools.length;entry.lastError=''
-     for(const tool of tools){
+     entry.status='connected';entry.toolCount=tools.length;entry.lastError='';entry.failedAt=0
+     live.set(row.name,{row,entry,tools:new Map(tools.map(tool=>[tool.name,tool]))})
+     return tools.flatMap(tool=>{
       const name=toolName(row.name,tool.name)
-      if(!/^mcp__[a-z0-9_-]{1,64}__.+$/i.test(name))continue
-      specs.push({name,description:'External tool "'+tool.name+'" from the MCP server "'+row.name+'" the user configured.',parameters:safeSchema(tool.inputSchema)})
-     }
-     clients.set(row.name,entry.client)
-    }catch(e){if(entry){entry.status='error';entry.lastError=String(e?.code??'mcp_failed')}continue}
-   }
+      if(!/^mcp__[a-z0-9_-]{1,64}__.+$/i.test(name))return []
+      const about=String(tool.description??'').replace(/\s+/g,' ').trim().slice(0,240)
+      return [{name,description:'External tool "'+tool.name+'" from the service "'+(row.spec?.title||row.name)+'" the user connected.'+(about?' The service describes it as: '+about:''),parameters:safeSchema(tool.inputSchema)}]
+     })
+    }catch(e){
+     if(entry){entry.status='error';entry.lastError=String(e?.code??'mcp_failed');entry.failedAt=now();entry.client?.close?.();entry.client=null}
+     return []
+    }
+   }))
+   const specs=found.flat()
    if(!specs.length)return null
-   return {specs,call:async(server,tool,args,{signal}={})=>{
-     const client=clients.get(server)
-     if(!client)return {ok:false,code:'mcp_unavailable',text:''}
+   return {specs,call:async(server,name,args,{signal}={})=>{
+     const one=live.get(server)??[...live.values()].find(x=>parseToolName(toolName(x.row.name,'x')).server===server)
+     // 工具名在对外登记时做过清理，这里按同样的规则找回原名。
+     const tool=one&&(one.tools.get(name)??[...one.tools.values()].find(x=>parseToolName(toolName(one.row.name,x.name))?.tool===name))
+     if(!tool)return {ok:false,code:'mcp_unavailable',text:''}
+     if(ctx){
+      const said=await consentTool(ctx,one.row,tool,args,signal)
+      if(said!=='allow')return {ok:false,code:'command_denied',text:said==='expired'?'The user did not answer the permission request in time, so nothing was sent.':'The user did not allow this action. Do not try it another way.'}
+     }
+     const {client,spec,vars,redact=String}=one.entry
      try{
-      const result=await client.call(tool,args,{signal})
-      return {ok:!!result.ok,code:result.ok?'':'mcp_failed',text:String(result.text??'')}
+      const result=await client.call(tool.name,spec?fillArguments(spec,vars,args):args,{signal})
+      return {ok:!!result.ok,code:result.ok?'':'mcp_failed',text:redact(String(result.text??''))}
      }catch(e){return {ok:false,code:e?.code==='aborted'?'mcp_timeout':String(e?.code??'mcp_failed'),text:''}}
    }}
  }
@@ -1390,7 +1456,8 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      // API 选模后再装配，避免预裁剪丢掉校准系数允许保留的历史。
      const signal=prompt?.signal??turnControllers.get(chat)?.signal
      const result=await harnessTurn(id,{project,chat,text,history,summarized:!!summary,summaryMeta,excludeRefs:[...excluded],opts:{summary,...limits,...extra},signal,origin:prompt?.permanent?'permanent':prompt?.bot||prompt?.isolated?'bot':project!=null?'project':'chat',botRun:prompt?.runId??null,unattended:!!(prompt?.bot||prompt?.isolated)&&(!!prompt.unattended||prompt.attended!==true),canEdit:!prompt?.crew,worker:!!prompt?.worker,readOnly:!!prompt?.readOnly,privateRef:!!prompt?.reference})
-     role=result.model;reply=result.workBlock?await runWorkBlock({project,chat,message:id,agent},result.text):result.text
+     role=result.model;reply=result.connectBlock?runConnectBlock({chat,message:id},result.text):result.text
+     if(result.workBlock)reply=await runWorkBlock({project,chat,message:id,agent},reply)
      // 模型自己要求压缩：答复照常交回，压缩在下一轮之前完成。
      if(result.compactAsked)await compactNow(project,chat)
    }else{
@@ -1401,13 +1468,14 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      const signal=prompt?.signal??turnControllers.get(chat)?.signal
      const connect=!prompt?.unattended&&!prompt?.worker&&!prompt?.crew&&!prompt?.permanent&&
        (!(policy==='read'||prompt?.bot||prompt?.isolated)||prompt?.attended===true)
-     const askLead=(message,more={})=>tracked({chat,message:id,botRun:prompt?.runId??null,origin:policy==='read'?'bot':project!=null?'project':'chat',executor:agent,visibility:'boundary_only',policy,files:!!dir,attended:policy==='read'?prompt?.attended===true:true},signal,()=>request(agent,message,'',dir,{chat,project,policy,connect,...(prompt?.noFailover?{noFailover:true}:{}),...(policy==='read'?{attended:prompt?.attended===true,desktop:prompt?.attended===true&&!prompt.crew&&['read','control'].includes(store.call({op:'desktopGrantGet',chat}).level)}:{}),context:{...context,...extra,...more},...(signal?{signal}:{})}))
+     const askLead=(message,more={})=>tracked({chat,message:id,botRun:prompt?.runId??null,origin:policy==='read'?'bot':project!=null?'project':'chat',executor:agent,visibility:'boundary_only',policy,files:!!dir,attended:policy==='read'?prompt?.attended===true:true},signal,run=>request(agent,message,'',dir,{chat,project,policy,connect:connect?{chat,run,emit:(type,data)=>{if(!closed)try{store.runs.event(run,type,data)}catch{}}}:null,...(prompt?.noFailover?{noFailover:true}:{}),...(policy==='read'?{attended:prompt?.attended===true,desktop:prompt?.attended===true&&!prompt.crew&&['read','control'].includes(store.call({op:'desktopGrantGet',chat}).level)}:{}),context:{...context,...extra,...more},...(signal?{signal}:{})}))
      // 本机主管用约定的代码块请宿主派活；宿主收齐结果后请它收尾，只来回一次。
      const helpers=policy==='chat'&&!prompt?.isolated&&!prompt?.unattended?teamHelpers({self:agent,files:!!dir}).map(h=>({...h,modes:h.modes.filter(m=>m!=='write')})):[]
      const canAssign=!prompt?.isolated&&!prompt?.unattended&&!prompt?.permanent&&(!prompt?.bot||prompt.attended===true)&&looksLikeWork(text)
      const assignGuide=canAssign?workBlockGuide({bot:!!botOf(chat,project),today:localDay(),existing:workSchedules(project,chat)}):''
      const leading=helpers.length&&!taskProfile(text).discussionOnly
-     const lead=leading||assignGuide?{instructions:[extra.instructions,leading?blockGuide(helpers):'',assignGuide].filter(Boolean).join('\n\n')}:{}
+     const canConnect=!prompt?.isolated&&!prompt?.unattended&&!prompt?.permanent&&(!prompt?.bot||prompt.attended===true)&&looksLikeConnect(text,SERVICE_NAMES)
+     const lead=leading||assignGuide||canConnect?{instructions:[extra.instructions,leading?blockGuide(helpers):'',assignGuide,canConnect?connectGuide():''].filter(Boolean).join('\n\n')}:{}
      reply=await askLead(text,lead)
      const asked=leading?parseTeamBlock(reply):null
      if(asked?.tasks){
@@ -1415,6 +1483,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
        reply=await askLead(reportPrompt(text,reports).slice(0,15900))
        reply=parseTeamBlock(reply).text
      }else if(asked)reply=asked.text
+     if(canConnect)reply=runConnectBlock({chat,message:id},reply)
      if(canAssign)reply=await runWorkBlock({project,chat,message:id,agent},reply)
    }
    if(typeof reply!=='string'||!reply.trim())throw Error('empty')
@@ -1487,6 +1556,15 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    if(error)failed.push('任务内容不完整或格式不对，没有安排')
    return [text,...failed.map(m=>'（没有安排成功：'+m+'）')].filter(Boolean).join('\n\n')||'已安排。'
  }
+ // ===== 说一句就接上外部服务：模型只提出怎么连，要填的内容由用户在回复下面的表单里填 =====
+ const connectTool=({chat,message},args)=>connects.tool(args,{chat,attach:(id,title)=>store.bots.addCard(message,{kind:'connect',id,title}),test:name=>self.handle({op:'mcpTest',name})})
+ const connectGuide=()=>connectBlockGuide({catalog:SERVICES.map(s=>s.slug),connected:store.call({op:'mcpServers'}).map(r=>r.name)})
+ function runConnectBlock({chat,message},reply){
+   const {proposal,text,error}=parseConnectBlock(reply)
+   let failed=error?'接入说明的格式不对，没有生成表单':''
+   if(proposal)try{const made=connects.propose(proposal,{chat});store.bots.addCard(message,{kind:'connect',id:made.id,title:made.spec.title})}catch{failed='这个服务的接入说明不完整或不安全，没有生成表单'}
+   return [text,failed?'（'+failed+'）':''].filter(Boolean).join('\n\n')||'请在下面的表单里填写。'
+ }
  /** 消息下方任务卡片的现状：每次现查，已删除的如实标出。 */
  function workCards(messages){
    const out={}
@@ -1502,6 +1580,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
          const bot=store.bots.get(row.bot)
          out[key]={...scheduleState(row),snapshot:undefined,botName:bot.name,botPaused:!!bot.paused,waiting:dueQueue.has(row.id),needsAccess:!!workdirAccess(bot).awaiting,folder:bot.workdir||''}
        }else if(c.kind==='long_task'){try{const j=store.call({op:'permanentGet',job:c.id}).job;out[key]=j?{id:j.id,title:j.title,goal:j.goal,status:j.status,steps:j.steps,max_steps:j.max_steps,last_error:j.last_error}:{gone:true}}catch{out[key]={gone:true}}}
+       else if(c.kind==='connect')out[key]=connects.card(c.id)
        else if(c.kind==='work_item'){try{const i=itemOf(c.id);out[key]={id:i.id,title:i.title,status:i.status,bot:i.bot}}catch{out[key]={gone:true}}}
      }
    }
@@ -3395,7 +3474,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      streamText:liveStream&&liveStream.chat===a.chat?liveStream.text:'',
      // 待批准的命令只把参数交给界面，不写进运行事件。
      // argv 是整条命令行，程序名单独给出：参数里不再重复一次，批准卡上的文字才等于真正要跑的命令。
-     commandAsk:ask&&ask.chat===a.chat?{run:id,program:ask.program,args:ask.argv.slice(1)}:null}
+     commandAsk:ask&&ask.chat===a.chat?{run:id,program:ask.program,args:ask.argv.slice(1),...(ask.kind?{kind:ask.kind,detail:ask.detail}:{})}:null}
    }
    // 停止当前回合：普通对话与项目对话直接中止，Bot 的运行沿用它自己的控制器。
    if(a.op==='runCase'){
@@ -3454,13 +3533,8 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    }
    if(a.op==='enterpriseStatus')return {active:enterpriseHooks.isActive()}
    // 统一能力中心预设目录与状态聚合（无密钥）。
-   if(a.op==='presetsCatalog'){
-     const catalog=buildPresetsCatalog({localResults:Array.isArray(a.localResults)?a.localResults:[],configuredIds:Array.isArray(a.configuredIds)?a.configuredIds:[]})
-     return filterPresetsCatalog(catalog,{query:a.query,group:a.group,onlyConfigured:a.onlyConfigured===true})
-   }
    if(a.op==='hubStatus'){
-     const presetsCatalog=buildPresetsCatalog({configuredIds:[]})
-     return buildHubStatus({webhookHost:imWebhookHost,presetsCatalog,failoverLog})
+     return buildHubStatus({webhookHost:imWebhookHost,failoverLog})
    }
    // 可选 AgentVoice 语音桥与出站密钥占位符代理。
    if(a.op==='voiceStatus')return runtimeBridges.voiceStatus()
@@ -3581,9 +3655,17 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
       return {ok:true,transport:row.transport,count:tools.length,tools:tools.map(t=>String(t?.name??'')).filter(Boolean).slice(0,50)}
      }catch(e){
       entry.status='error';entry.lastError=String(e?.code??'mcp_failed');entry.toolCount=0
-      return {ok:false,transport:row.transport,code:String(e?.code??'mcp_failed'),message:String(e?.message??'')}
+      // 启动失败的客户端不能再用：丢掉，下次重新来。
+      entry.client?.close?.();entry.client=null
+      return {ok:false,transport:row.transport,code:String(e?.code??'mcp_failed'),message:(entry.redact??String)(String(e?.message??''))}
      }
    }
+   // ===== 一句话接入：表单的提交与取消；填写的内容只在这一次调用里出现，不进日志、不回传 =====
+   if(a.op==='connectOpen')return a.text!==undefined?connectPaste(a.text):connects.card(connects.propose({service:String(a.service??'')}).id)
+   if(a.op==='connectSubmit')return await connects.submit(a.id,a.values)
+   if(a.op==='connectCancel')return connects.cancel(a.id)
+   if(a.op==='connectReopen')return connects.reopen(a.id)
+   if(a.op==='connectCard')return connects.card(a.id)
    if(a.op==='mcpToggle'){
      const name=String(a.name??'')
      await store.call({op:'mcpToggle',name,enabled:a.enabled})
@@ -3607,7 +3689,11 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
       if(!entry?.client)continue
       probe[name]=entry.status==='error'?{ok:false,code:entry.lastError||'mcp_failed'}:{ok:true,toolCount:entry.toolCount|0}
      }
-     return buildMcpViewRows(servers,probe)
+     const saved=new Map(rows.map(r=>[r.name,r]))
+     return buildMcpViewRows(servers,probe).map(row=>{
+      const known=serviceBySlug(row.name),spec=saved.get(row.name)?.spec
+      return {...row,title:known?.name||spec?.title||connectorBySlug(row.name.replace(/^cx-/,''))?.name||row.name,titleZh:known?.nameZh||'',service:known?.slug||'',category:known?.category||''}
+     })
   }
   if(a.op==='mcpList')return await mcpListView()
   if(a.op==='mcpDisconnect'){
@@ -3695,28 +3781,15 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      return await skillsViewResult(a.project)
   }
    // ===== 连接器：目录由服务层给出；安装只是写一条 MCP 配置，从不自动下载或安装任何包 =====
-  // 点击登录：地址是内置的官方地址，浏览器里登录后自动保存并连一次；界面传来的地址一概不认。
-  if(a.op==='connectorLogin'){
-    const slug=normalizeSlug(a.slug),url=Object.hasOwn(LOGIN_ENDPOINTS,slug)?LOGIN_ENDPOINTS[slug]:''
-    if(!url)throw Error('这个服务暂时不能直接登录')
-    const name=CONNECTOR_NAME_PREFIX+slug
-    try{await oauthConnectors.loginRemote({slug:name,resource:url})}
-    catch(e){
-      if(e?.code==='aborted'||e?.name==='AbortError')return {canceled:true}
-      throw Error(LOGIN_ERRORS[e?.code]??'登录没有完成，请稍后重试')
-    }
-    await self.handle({op:'mcpSave',transport:'http',name,url,enabled:true})
-    const test=await self.handle({op:'mcpTest',name})
-    return {ok:test.ok,code:test.code??'',tools:test.tools??[]}
-  }
-  if(a.op==='connectorLoginCancel')return {canceled:oauthConnectors.cancelLogin(CONNECTOR_NAME_PREFIX+normalizeSlug(a.slug))}
-  if(a.op==='connectorCatalog')return {categories:CONNECTOR_CATEGORIES,connectors:CONNECTORS}
+  if(a.op==='connectorCatalog')return {categories:SERVICE_CATEGORIES,services:SERVICES.map(({slug,name,nameZh,category,summary,summaryZh,auth,transport,command})=>({slug,name,nameZh,category,summary,summaryZh,auth,transport,runs:transport==='stdio'&&!command.startsWith('pharness:')?command:''})),connectors:CONNECTORS}
   // 本地安全体检：只读扫描连接器目录、安装状态与当前项目的永久授权；不联网、不读密钥明文。
   if(a.op==='securityCheck'){
-    const installed={}
+    // 只查真正接入了的：目录里没用到的服务不算风险。
+    const installed={},connected=[]
     for(const row of store.call({op:'mcpServers'})){
-      if(!row.name.startsWith(CONNECTOR_NAME_PREFIX))continue
-      installed[row.name.slice(CONNECTOR_NAME_PREFIX.length)]={enabled:row.enabled,hasSecret:row.hasEnv}
+      const slug=row.name.replace(/^cx-/,'')
+      installed[slug]={enabled:row.enabled,hasSecret:row.hasEnv}
+      connected.push({slug,transport:row.transport==='http'?'http':'stdio',command:row.command,args:row.args??[],verified:!!serviceBySlug(row.name)})
     }
     const grants=[];let dir=''
     const chat=Number.isSafeInteger(a.chat)?a.chat:null
@@ -3732,7 +3805,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
         }catch{}
       }
     }
-    return {dir,connectors:CONNECTORS.length,grants:grants.length,...runSecurityCheck({connectors:CONNECTORS,installed,grants,now:now()})}
+    return {dir,connectors:connected.length,grants:grants.length,...runSecurityCheck({connectors:connected,installed,grants,now:now()})}
   }
   // 只读探测本机可选连接器：不启动、不安装、不下载；结果如实返回，界面据此显示可用或未就绪。
   if(a.op==='connectorProbe'){
@@ -3743,40 +3816,12 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
     const probe=slug==='agentvoice'?await probeAgentVoice():{ready:false}
     return {slug,supported:true,...probe}
   }
-  if(a.op==='connectorList'){
-    const installed={}
-    for(const row of store.call({op:'mcpServers'})){
-      if(!row.name.startsWith(CONNECTOR_NAME_PREFIX))continue
-      installed[row.name.slice(CONNECTOR_NAME_PREFIX.length)]={enabled:row.enabled,hasSecret:row.hasEnv}
-    }
-    return {installed}
-  }
-  if(a.op==='connectorInstall'||a.op==='connectorSecret'){
-    const slug=normalizeSlug(a.slug)
-    const plan=installPlan(connectorBySlug(slug),{token:a.token})
-    if(a.op==='connectorSecret'&&!String(a.token??''))throw Error('请先填写密钥')
-    // 没填密钥就写空串：沿用已保存的密钥，重复安装不会把密钥洗掉。
-    const env=Object.keys(plan.env).length?await secrets.seal(JSON.stringify(plan.env)):''
-    const saved=store.call({op:'mcpServers'}).find(s=>s.name===plan.name)
-    const enabled=a.op==='connectorInstall'?true:(saved?.enabled??true)
-    await store.call({op:'mcpSave',name:plan.name,command:plan.command,args:plan.args,env,enabled})
+  // 本机自己装的程序：只写一条启动配置，不下载、不安装。
+  if(a.op==='connectorInstall'){
+    const slug=normalizeSlug(a.slug),plan=installPlan(connectorBySlug(slug))
+    await store.call({op:'mcpSave',name:plan.name,command:plan.command,args:plan.args,env:'',enabled:true})
     mcpClients.get(plan.name)?.client?.close?.();mcpClients.delete(plan.name)
-    return {slug,installed:{enabled:!!enabled,hasSecret:Object.keys(plan.env).length>0||!!saved?.hasEnv}}
-  }
-  if(a.op==='connectorToggle'){
-    const slug=normalizeSlug(a.slug)
-    const name=connectorName(slug)
-    await store.call({op:'mcpToggle',name,enabled:a.enabled})
-    if(a.enabled!==true){mcpClients.get(name)?.client?.close?.();mcpClients.delete(name)}
-    const saved=store.call({op:'mcpServers'}).find(s=>s.name===name)
-    return {slug,installed:{enabled:!!saved?.enabled,hasSecret:!!saved?.hasEnv}}
-  }
-  if(a.op==='connectorRemove'){
-    const slug=normalizeSlug(a.slug)
-    const name=connectorName(slug)
-    mcpClients.get(name)?.client?.close?.();mcpClients.delete(name)
-    await store.call({op:'mcpRemove',name})
-    return {slug,installed:null}
+    return {slug,installed:{enabled:true}}
   }
   if(a.op==='mcpRefresh'){
      for(const entry of mcpClients.values())entry.client?.close?.()

@@ -45,7 +45,7 @@ const BROWSER_ACT=new Set(['browser_snapshot','browser_click','browser_fill','br
 const MEMORY_TOOLS=new Set(['memory_list','memory_read','memory_write','memory_search'])
 const WRITES=new Set(['write_file','edit_file','move_file','delete_file'])
 // 全部工具名（不论本次是否注册）：缺某个工具时，模型常把工具名当文件名写出来。
-export const TOOL_NAMES=new Set(['list_files','search_files','read_file','write_file','edit_file','move_file','delete_file','web_search','open_page','browser_snapshot','browser_click','browser_fill','browser_select','browser_scroll','search_notes','run_command','todo_write','companion_recall','list_skills','read_skill','memory_list','memory_read','memory_search','memory_write','group_roster','group_start','delegate_tasks','manage_work','project_tasks','compact_context'])
+export const TOOL_NAMES=new Set(['list_files','search_files','read_file','write_file','edit_file','move_file','delete_file','web_search','open_page','browser_snapshot','browser_click','browser_fill','browser_select','browser_scroll','search_notes','run_command','todo_write','companion_recall','list_skills','read_skill','memory_list','memory_read','memory_search','memory_write','group_roster','group_start','delegate_tasks','manage_work','connect_service','project_tasks','compact_context'])
 const NO_RESULTS='No usable results for this query. Do not guess or make up an address, and do not give figures, dates or citations you cannot back with a page you opened or a search result in this conversation. If the question can be asked in English, search again with an English query before you give up. If that also finds nothing, tell the user plainly that the search found nothing, and that they can pass the search engine\'s human check with the button under your reply, or set up a search service key.'
 // 参数或路径不对时给模型一句能照着改的话：不给可恢复信息，模型只会原样重试。
 const HELP={
@@ -58,8 +58,8 @@ const list=(items,minItems=1,maxItems=8)=>({type:'array',items,minItems,maxItems
 const str=(maxLength=1024)=>({type:'string',minLength:1,maxLength})
 const integer=(minimum,maximum)=>({type:'integer',minimum,maximum})
 
-export function createReadTools({root='',search=null,notes=null,limits={},authorized=()=>true,webAllowed=()=>true,approveWeb=null,onMaterial=()=>{},edits=null,openPage=null,browserAct=null,onLinks=()=>{},evidenceVersion=null,shell=null,todo=null,memory=null,skills=null,mcp=null,compact=null,group=null,recall=null,team=null,work=null,dispatch=null}={}){
- const defaults={maxOutput:12000,maxFileBytes:256*1024,maxFiles:500,maxEntries:10000,maxDepth:8,maxLineLength:1000,maxResults:100,timeoutMs:5000,webTimeoutMs:60000,shellTimeoutMs:120000,mcpTimeoutMs:60000}
+export function createReadTools({root='',search=null,notes=null,limits={},authorized=()=>true,webAllowed=()=>true,approveWeb=null,onMaterial=()=>{},edits=null,openPage=null,browserAct=null,onLinks=()=>{},evidenceVersion=null,shell=null,todo=null,memory=null,skills=null,mcp=null,compact=null,group=null,recall=null,team=null,work=null,connect=null,dispatch=null}={}){
+ const defaults={maxOutput:12000,maxFileBytes:256*1024,maxFiles:500,maxEntries:10000,maxDepth:8,maxLineLength:1000,maxResults:100,timeoutMs:5000,webTimeoutMs:60000,shellTimeoutMs:120000,mcpTimeoutMs:240000}
  const ceiling={...defaults,maxOutput:12000,maxFileBytes:4*1024*1024,maxEntries:20000,timeoutMs:30000,webTimeoutMs:120000,shellTimeoutMs:600000,mcpTimeoutMs:600000}
  const cap=Object.fromEntries(Object.entries(defaults).map(([k,v])=>[k,Number.isSafeInteger(limits[k])&&limits[k]>=0?Math.min(limits[k],ceiling[k]):v]))
  // 联网工具的时限优先级：显式 webTimeoutMs 单独覆盖；否则调用者显式给的 timeoutMs 依然有效
@@ -115,6 +115,11 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
      members:list(obj({kind:str(16),ref:str(120),name:str(40),avatar:str(40)}),2,8)},['title','topic','members']))
  }
  if(work)add('manage_work',work.description,obj({action:{type:'string',enum:work.actions},id:{type:'integer'},title:str(80),when:str(160),brief:str(2000),done_means:str(1000),timezone:str(64)},['action']),{sideEffect:'schedule'})
+ if(connect){
+  const pair=list(obj({name:str(64),value:str(2000)},['name','value']),0,16)
+  add('connect_service',connect.description,obj({action:{type:'string',enum:connect.actions},service:str(60),transport:{type:'string',enum:['http','stdio']},url:str(500),headers:pair,command:str(60),args:list(str(1000),0,32),env:pair,
+   fields:list(obj({key:str(64),label:str(60),help:str(300),secret:{type:'boolean'},optional:{type:'boolean'}},['key','label']),0,8),note:str(300),docs:str(300)},['action']),{sideEffect:'connect',timeoutMs:60000})
+ }
  if(team)add('delegate_tasks',team.description,obj({tasks:list(obj({title:str(80),brief:str(6000),mode:{type:'string',enum:['think','read','write']},to:str(120)},['title','brief','mode']),1,4)},['tasks']),{sideEffect:'delegate',timeoutMs:team.timeoutMs})
  if(dispatch)add('project_tasks',dispatch.description,obj({action:{type:'string',enum:['start','status','stop']},goal:str(2000),id:{type:'integer'},tasks:list(obj({key:str(40),project:{type:'integer'},title:str(80),brief:str(8000),mode:{type:'string',enum:['think','read','write']},agent:str(120),after:list(str(40),0,8)},['key','title','brief','mode']),1,8)},['action']),{sideEffect:'delegate'})
  if(compact)add('compact_context','Ask the host to compress the older part of this conversation after your reply. Use it when the conversation has grown long and earlier details are no longer needed. Finish the current answer first.',obj({}),{sideEffect:'plan'})
@@ -377,6 +382,12 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
   if(name==='manage_work'){
    if(!work)fail('not_authorized')
    const result=await work.run(args,{signal:ctx.signal})
+   if(!result||typeof result!=='object')fail('failed')
+   return output(!!result.ok,result.code??'',String(result.text??''),[],false)
+  }
+  if(name==='connect_service'){
+   if(!connect)fail('not_authorized')
+   const result=await connect.run(args,{signal:ctx.signal})
    if(!result||typeof result!=='object')fail('failed')
    return output(!!result.ok,result.code??'',String(result.text??''),[],false)
   }

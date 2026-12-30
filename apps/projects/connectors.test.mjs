@@ -36,69 +36,39 @@ test('目录：slug 唯一且合法，分类、厂商、传输方式都在允许
       assert.equal(c.command,undefined,'非 stdio 不该带启动配置 '+c.slug)
     }
   }
-  assert.ok(CONNECTORS.some(c=>c.vendor==='cn')&&CONNECTORS.some(c=>c.vendor==='global'))
-  assert.ok(CONNECTORS.some(c=>c.transport==='none'),'没有官方接口的也要如实列出')
 })
 
 test('installPlan：只接受目录里的 stdio 连接器，密钥为空就不带环境变量',()=>{
-  const github=connectorBySlug('github')
-  assert.deepEqual(installPlan(github,{token:'t'}),{name:'cx-github',command:'npx',args:['-y','@modelcontextprotocol/server-github'],env:{GITHUB_PERSONAL_ACCESS_TOKEN:'t'}})
-  assert.deepEqual(installPlan(github).env,{})
-  assert.throws(()=>installPlan(connectorBySlug('notion'),{}),/还不能安装/)
-  assert.throws(()=>installPlan(connectorBySlug('wechat'),{}),/还不能安装/)
+  const entry={slug:'x',transport:'stdio',command:'npx',args:['-y','pkg'],tokenEnv:'X_TOKEN'}
+  assert.deepEqual(installPlan(entry,{token:'t'}),{name:'cx-x',command:'npx',args:['-y','pkg'],env:{X_TOKEN:'t'}})
+  assert.deepEqual(installPlan(entry).env,{})
   assert.throws(()=>installPlan(connectorBySlug('web-search'),{}),/还不能安装/)
   assert.throws(()=>installPlan(null),/未知的连接器/)
-  assert.throws(()=>installPlan({...github,command:'bash'}),/启动器/)
-  assert.throws(()=>installPlan({...github,args:['a\nb']}),/启动参数/)
-  assert.throws(()=>installPlan({...github,tokenEnv:'bad name'}),/密钥变量名/)
-  assert.throws(()=>installPlan(github,{token:'a\nb'}),/密钥/)
+  assert.throws(()=>installPlan({...entry,command:'bash'}),/启动器/)
+  assert.throws(()=>installPlan({...entry,args:['a\nb']}),/启动参数/)
+  assert.throws(()=>installPlan({...entry,tokenEnv:'bad name'}),/密钥变量名/)
+  assert.throws(()=>installPlan(entry,{token:'a\nb'}),/密钥/)
 })
 
-test('安装、重复安装、换密钥、停用、移除',async t=>{
-  const f=rig(t)
-  const catalog=await f.call('connectorCatalog')
+test('本机程序：接入、停用、移除；目录同时给出全部外部服务，且不带启动细节',async t=>{
+  const f=rig(t),catalog=await f.call('connectorCatalog')
   assert.equal(catalog.connectors.length,CONNECTORS.length)
-  assert.deepEqual(catalog.categories,CONNECTOR_CATEGORIES)
-  assert.deepEqual((await f.call('connectorList')).installed,{})
-
-  const first=await f.call('connectorInstall',{slug:'github',token:'ghp_secret'})
-  assert.deepEqual(first.installed,{enabled:true,hasSecret:true})
-  const listed=await f.call('connectorList')
-  assert.deepEqual(listed.installed.github,{enabled:true,hasSecret:true})
-  // 界面拿到的任何返回都不含密钥明文或密文。
-  assert.doesNotMatch(JSON.stringify(listed),/ghp_secret|seal/)
-
-  // 重复安装不填密钥：保留已保存的密钥。
-  const again=await f.call('connectorInstall',{slug:'github'})
-  assert.deepEqual(again.installed,{enabled:true,hasSecret:true})
-  const servers=await f.call('mcpServers')
-  assert.deepEqual(servers.map(s=>s.name),['cx-github'])
-  assert.equal(servers[0].hasEnv,true)
-
-  // 换密钥。
-  const rotated=await f.call('connectorSecret',{slug:'github',token:'ghp_new'})
-  assert.deepEqual(rotated.installed,{enabled:true,hasSecret:true})
-  await assert.rejects(()=>f.call('connectorSecret',{slug:'github'}),/请先填写密钥/)
-
-  const off=await f.call('connectorToggle',{slug:'github',enabled:false})
-  assert.equal(off.installed.enabled,false)
-  const on=await f.call('connectorToggle',{slug:'github',enabled:true})
-  assert.equal(on.installed.enabled,true)
-
-  const removed=await f.call('connectorRemove',{slug:'github'})
-  assert.equal(removed.installed,null)
-  assert.deepEqual((await f.call('connectorList')).installed,{})
+  assert.ok(catalog.services.length>=130)
+  assert.ok(catalog.services.every(s=>!('url' in s)&&!('command' in s)&&!('fields' in s)))
+  await f.call('connectorInstall',{slug:'agentvoice'})
+  let rows=await f.call('mcpList')
+  assert.deepEqual(rows.map(r=>[r.name,r.title,r.enabled]),[['cx-agentvoice','AgentVoice',true]])
+  await f.call('mcpToggle',{name:'cx-agentvoice',enabled:false})
+  assert.equal((await f.call('mcpList'))[0].enabled,false)
+  await f.call('mcpRemove',{name:'cx-agentvoice'})
   assert.deepEqual(await f.call('mcpServers'),[])
 })
 
-test('拒绝：远程、内置、没有官方接口的连接器，以及非法 slug，都不会写进配置',async t=>{
+test('拒绝：自带能力、目录外与非法名称都不会写进配置',async t=>{
   const f=rig(t)
-  for(const slug of ['notion','web-search','wechat','meituan']){
-    await assert.rejects(()=>f.call('connectorInstall',{slug}),/还不能安装/)
-  }
-  await assert.rejects(()=>f.call('connectorInstall',{slug:'nope'}),/未知的连接器/)
+  await assert.rejects(()=>f.call('connectorInstall',{slug:'web-search'}),/还不能安装/)
+  await assert.rejects(()=>f.call('connectorInstall',{slug:'notion'}),/未知的连接器/)
   await assert.rejects(()=>f.call('connectorInstall',{slug:'../evil'}),/连接器名称不合法/)
-  await assert.rejects(()=>f.call('connectorToggle',{slug:'github',enabled:true}),/服务器不存在|不存在/)
   assert.deepEqual(await f.call('mcpServers'),[])
 })
 
@@ -121,13 +91,13 @@ test('本机可选连接器：只在目录点名的范围内放宽启动器，�
 
 test('本机探测走服务层：非本机连接器不探测，本机连接器如实返回就绪状态',async t=>{
   const f=rig(t)
-  const unsupported=await f.call('connectorProbe',{slug:'github'})
-  assert.deepEqual(unsupported,{slug:'github',supported:false,ready:false})
+  const unsupported=await f.call('connectorProbe',{slug:'web-search'})
+  assert.deepEqual(unsupported,{slug:'web-search',supported:false,ready:false})
   const local=await f.call('connectorProbe',{slug:'agentvoice'})
   assert.equal(local.supported,true)
   assert.equal(local.slug,'agentvoice')
   assert.equal(typeof local.ready,'boolean')
   // 探测只读：不写任何 MCP 配置。
-  assert.deepEqual((await f.call('connectorList')).installed,{})
+  assert.deepEqual(await f.call('mcpServers'),[])
   await assert.rejects(f.call('connectorProbe',{slug:'nope'}),/未知的连接器|连接器名称不合法/)
 })

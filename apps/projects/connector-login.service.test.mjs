@@ -5,7 +5,6 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {service} from './service.mjs'
 import {memoryBox} from './store.mjs'
-import {CONNECTORS,LOGIN_ENDPOINTS} from './connectors.mjs'
 
 const json=(v,status=200,headers={})=>new Response(JSON.stringify(v),{status,headers:{'content-type':'application/json',...headers}})
 // 假的登录服务与 MCP 服务：不联网，走完整的发现、登记、换令牌、续期与连接。
@@ -35,18 +34,16 @@ function world(t,{deny=false,expires=3600}={}){
  return {seen,opened,start(){const a=service(undefined,join(root,'t.sqlite'),options());live.push(a);return {c:(op,x={})=>a.handle({op,...x}),close:async()=>{live.splice(live.indexOf(a),1);await a.close()}}}}
 }
 
-test('只有内置官方地址能点击登录；目录如实标出哪些可以',()=>{
- for(const [slug,url] of Object.entries(LOGIN_ENDPOINTS)){assert.match(url,/^https:\/\/mcp\.[a-z]+\.(com|app)\//);assert.equal(CONNECTORS.find(c=>c.slug===slug).login,true)}
- assert.ok(CONNECTORS.filter(c=>c.login).every(c=>LOGIN_ENDPOINTS[c.slug]))
-})
-test('点一下登录：自动发现、登记、授权、连接；令牌不出现在任何返回里；重启后还能续期；退出会作废',async t=>{
- const w=world(t,{expires:30}),a=w.start()
- const r=await a.c('connectorLogin',{slug:'notion',url:'https://evil.example/mcp'})
- assert.deepEqual([r.ok,r.tools],[true,['search']])
+const open=async(a,service)=>(await a.c('connectOpen',{service})).id
+test('浏览器登录：自动发现、登记、授权、连接；令牌不出现在任何返回里；重启后还能续期；移除会作废',async t=>{
+ const w=world(t,{expires:30}),a=w.start(),card=await a.c('connectOpen',{service:'notion',url:'https://evil.example/mcp'})
+ assert.deepEqual([card.auth,card.fields.length,card.known],['login',0,true])
+ const r=await a.c('connectSubmit',{id:card.id,values:{}})
+ assert.deepEqual([r.ok,r.tools],[true,1])
  assert.ok(w.seen.every(x=>!x.u.includes('evil')),'界面传来的地址不认')
  assert.match(w.opened[0],/code_challenge_method=S256/)
  const list=await a.c('mcpServers');assert.equal(list[0].name,'cx-notion')
- assert.doesNotMatch(JSON.stringify([r,list,await a.c('mcpList')]),/at-\d|rt-\d/)
+ assert.doesNotMatch(JSON.stringify([r,list,await a.c('mcpList'),await a.c('connectCard',{id:card.id})]),/at-\d|rt-\d/)
  await a.close()
  const b=w.start(),before=w.seen.filter(x=>x.u.endsWith('/token')).length
  assert.equal((await b.c('mcpTest',{name:'cx-notion'})).ok,true)
@@ -56,10 +53,11 @@ test('点一下登录：自动发现、登记、授权、连接；令牌不出�
  assert.ok(w.seen.some(x=>x.u.endsWith('/revoke')))
  assert.deepEqual(await b.c('mcpServers'),[])
 })
-test('在浏览器里拒绝：说清原因，什么都不保存；不支持的服务直接拒绝',async t=>{
- const w=world(t,{deny:true}),a=w.start()
- await assert.rejects(a.c('connectorLogin',{slug:'notion'}),/取消了授权/)
+test('在浏览器里拒绝：说清原因，什么都不保存，表单还在可以再试；目录外的名称直接拒绝',async t=>{
+ const w=world(t,{deny:true}),a=w.start(),id=await open(a,'notion')
+ assert.deepEqual((({ok,code})=>({ok,code}))(await a.c('connectSubmit',{id,values:{}})),{ok:false,code:'oauth_denied'})
  assert.deepEqual(await a.c('mcpServers'),[])
- await assert.rejects(a.c('connectorLogin',{slug:'gmail'}),/不能直接登录/)
+ assert.equal((await a.c('connectCard',{id})).status,'open')
+ await assert.rejects(a.c('connectOpen',{service:'no-such-service'}))
  assert.equal(w.opened.length,1)
 })

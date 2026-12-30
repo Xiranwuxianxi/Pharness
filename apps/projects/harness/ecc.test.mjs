@@ -42,7 +42,7 @@ test('micro-rules cap at 3 concise cards and respect disabled IDs',()=>{
 test('security check flags npx -y implicit downloads, unverified connectors and stale/broad grants',()=>{
   const now=Date.now()
   const report=runSecurityCheck({
-    connectors:CONNECTORS,
+    connectors:[{slug:'github',transport:'stdio',command:'npx',args:['-y','pkg'],verified:false},{slug:'slack',transport:'stdio',command:'npx',args:['-y','pkg'],verified:false},{slug:'far',transport:'remote',verified:true}],
     installed:{github:{enabled:true}},
     grants:[
       {program:'node',firstArg:'',lastUsedAt:now},
@@ -52,7 +52,7 @@ test('security check flags npx -y implicit downloads, unverified connectors and 
     staleDays:30,
   })
   assert.equal(report.ok,true)
-  assert.ok(report.remoteMissingTransport>=50)
+  assert.ok(report.remoteMissingTransport>=1)
   assert.ok(report.findings.some(f=>f.kind==='implicit_download'&&f.subject==='github'&&f.severity==='warn'))
   assert.ok(report.findings.some(f=>f.kind==='unverified'&&f.subject==='slack'&&f.severity==='info'))
   assert.ok(report.findings.some(f=>f.kind==='broad_grant'&&f.subject==='node'))
