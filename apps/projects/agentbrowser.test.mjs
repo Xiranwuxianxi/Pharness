@@ -111,6 +111,7 @@ function fakeCli(script){
   }
   return {spawn,calls}
 }
+// 测试不依赖这台机器装没装 Chrome：has:()=>true 当作已装，命令由 fakeCli 代答。
 const envFor=dir=>{
   const chrome=join(dir,'Google','Chrome','Application','chrome.exe')
   mkdirSync(join(dir,'Google','Chrome','Application'),{recursive:true})
@@ -132,7 +133,7 @@ test('agent-browser：自检通过才启用，读网页只做导航和读取',as
       if(command==='eval')return page()
       return {body:{success:true,data:{}}}
     })
-    const ab=createAgentBrowser({dir,env:envFor(dir),spawn,resolve:PUBLIC,idleMs:0})
+    const ab=createAgentBrowser({dir,env:envFor(dir),spawn,resolve:PUBLIC,idleMs:0,has:()=>true})
     assert.equal(ab.available(),true)
     assert.equal(await ab.start(),true)
     const r=await ab.read('https://example.com/page')
@@ -165,7 +166,7 @@ test('agent-browser：正文太薄时再取一次它自己的正文',async()=>{
       if(command==='read')return {body:{success:true,data:{content:'  '+'y'.repeat(900)+'  '}}}
       return {body:{success:true,data:{}}}
     })
-    const ab=createAgentBrowser({dir,env:envFor(dir),spawn,resolve:PUBLIC,idleMs:0})
+    const ab=createAgentBrowser({dir,env:envFor(dir),spawn,resolve:PUBLIC,idleMs:0,has:()=>true})
     const r=await ab.read('https://example.com/page')
     assert.equal(r.text,'y'.repeat(900))
     await ab.close()
@@ -182,7 +183,7 @@ test('agent-browser：验证页交给用户，跳到内网地址直接拒绝',as
       if(command==='eval')return page({title:'安全验证',text:'请完成人机验证后继续',links:[]})
       return {body:{success:true,data:{}}}
     })
-    const ab=createAgentBrowser({dir,env:envFor(dir),spawn,resolve:PUBLIC,idleMs:0})
+    const ab=createAgentBrowser({dir,env:envFor(dir),spawn,resolve:PUBLIC,idleMs:0,has:()=>true})
     await assert.rejects(ab.read('https://example.com/walled'),e=>e.code==='needs_person'&&e.url==='https://example.com/page')
     // 公开地址跳到内网：请求已经发出，但内容一律不读。
     await assert.rejects(ab.read('https://example.com/jump'),e=>e.code==='bad_url')
@@ -199,7 +200,7 @@ test('agent-browser：浏览器绕过守卫时整个不用',async()=>{
       if(command==='eval')return {body:{success:true,data:{result:JSON.stringify('page says '+MARKER)}}}
       return {body:{success:true,data:{}}}
     })
-    const ab=createAgentBrowser({dir,env:envFor(dir),spawn,resolve:PUBLIC,idleMs:0})
+    const ab=createAgentBrowser({dir,env:envFor(dir),spawn,resolve:PUBLIC,idleMs:0,has:()=>true})
     assert.equal(await ab.start(),false)
     await assert.rejects(ab.read('https://example.com/page'),e=>e.code==='unavailable')
   }finally{rmSync(dir,{recursive:true,force:true})}
@@ -273,7 +274,7 @@ test('agent-browser：search 直接执行，返回命中结果和尝试记录',a
   const dir=temp()
   try{
     const {spawn,calls}=searchCli([{title:'Tauri 2.0 release notes',url:'https://tauri.app/blog',snippet:'tauri release notes'}])
-    const ab=createAgentBrowser({dir,env:envFor(dir),spawn,resolve:PUBLIC,idleMs:0})
+    const ab=createAgentBrowser({dir,env:envFor(dir),spawn,resolve:PUBLIC,idleMs:0,has:()=>true})
     const r=await ab.search('tauri release',{timeoutMs:20000})
     assert.equal(r.results.length,1)
     assert.equal(r.results[0].url,'https://tauri.app/blog')
@@ -286,7 +287,7 @@ test('agent-browser：search 关键词全不命中时给出 weak 候选，不谎
   const dir=temp()
   try{
     const {spawn}=searchCli([{title:'完全无关的页面',url:'https://example.org/other',snippet:'nothing here'}])
-    const ab=createAgentBrowser({dir,env:envFor(dir),spawn,resolve:PUBLIC,idleMs:0})
+    const ab=createAgentBrowser({dir,env:envFor(dir),spawn,resolve:PUBLIC,idleMs:0,has:()=>true})
     const r=await ab.search('tauri release',{timeoutMs:20000})
     assert.equal(r.results.length,1)
     assert.equal(r.results[0].weak,true)
@@ -298,7 +299,7 @@ test('agent-browser：search 时限已用完就不启动浏览器',async()=>{
   const dir=temp()
   try{
     const {spawn,calls}=fakeCli(()=>({body:{success:true,data:{}}}))
-    const ab=createAgentBrowser({dir,env:envFor(dir),spawn,resolve:PUBLIC,idleMs:0})
+    const ab=createAgentBrowser({dir,env:envFor(dir),spawn,resolve:PUBLIC,idleMs:0,has:()=>true})
     await assert.rejects(ab.search('tauri',{deadline:Date.now()-1000}),/timeout/)
     assert.equal(calls.length,0)
   }finally{rmSync(dir,{recursive:true,force:true})}
@@ -307,7 +308,7 @@ test('agent-browser：search 被取消时不发任何请求',async()=>{
   const dir=temp()
   try{
     const {spawn,calls}=fakeCli(()=>({body:{success:true,data:{}}}))
-    const ab=createAgentBrowser({dir,env:envFor(dir),spawn,resolve:PUBLIC,idleMs:0})
+    const ab=createAgentBrowser({dir,env:envFor(dir),spawn,resolve:PUBLIC,idleMs:0,has:()=>true})
     const ac=new AbortController();ac.abort()
     await assert.rejects(ab.search('tauri',{signal:ac.signal}))
     assert.equal(calls.length,0)

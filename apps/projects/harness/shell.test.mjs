@@ -17,8 +17,8 @@ function fakeChild(pid){
 
 // 取消一条命令必须终止整棵进程树：宿主包了一层 shell 时，真正的进程是它的子进程，
 // 只杀直接子进程会留下继续运行的孤儿。孙进程继承 stdio 管道，所以“等 close 再结算”会一直等不到。
-// 整树终止目前只在 Windows 上实测验证。
-test('cancelling a command stops the whole process tree, not just the shell wrapper',{timeout:60000,skip:process.platform!=='win32'?'process-tree termination is only verified on Windows':false},async t=>{
+// 三个系统都真的跑：Windows 用 taskkill，Linux 和 macOS 用独立进程组。
+test('cancelling a command stops the whole process tree, not just the shell wrapper',{timeout:60000},async t=>{
  const dir=mkdtempSync(join(realpathSync.native(tmpdir()),'pharness-killtree-'))
  const marker=join(dir,'child.json'),parent=join(dir,'parent.mjs'),child=join(dir,'child.mjs')
  t.after(()=>{

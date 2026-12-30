@@ -41,8 +41,8 @@ export function findAgentBrowser(env=process.env,platform=process.platform,has=e
  return null
 }
 
-export function createAgentBrowser({dir,env=process.env,spawn:spawnFn=spawn,resolve=lookup,idleMs=180000}={}){
- const spec=findAgentBrowser(env),chrome=findBrowser(env,process.platform,existsSync)
+export function createAgentBrowser({dir,env=process.env,spawn:spawnFn=spawn,resolve=lookup,idleMs=180000,has=existsSync}={}){
+ const spec=findAgentBrowser(env),chrome=findBrowser(env,process.platform,has)
  const file=()=>join(dir,'signed-hosts.json'),visited=new Set()
  try{for(const h of JSON.parse(readFileSync(file(),'utf8')))if(typeof h==='string')visited.add(h)}catch{}
  const remember=h=>{if(visited.has(h))return;visited.add(h);try{writeFileSync(file(),JSON.stringify([...visited].slice(-300)))}catch{}}
