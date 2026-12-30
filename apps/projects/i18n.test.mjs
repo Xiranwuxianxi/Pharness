@@ -11,7 +11,7 @@ import {openStore} from './store.mjs'
 // v0.21 M2b：长对话采用「尾部渲染上限 200 条 + 顶部『加载更早』分页 prepend」（非固定行高虚拟化，故 window.mjs 只做测试输入、不入 app.js），
 // app.js 不新增 import（「no new imports」断言保持原样）；新增导出的窗口/分页/定位纯函数及断言见下方 M2b 测试块。
 import {stableHash as dkStableHash, appendOnly as dkAppendOnly} from './diffkit.mjs'
-import {BOT_RULE_ACTIONS, CHAT_PAGE_SIZE, CHAT_RENDER_LIMIT, QUEUE_DELAY_MS, anchoredScrollTop, appendLog, appendLogWindow, appendMessages, appendOnly, earlierBarHtml, chatWindowRange, chatWindowState, focusMessage, loadEarlierMessages, loadEarlierPage, loadEarlierStart, locateMessageWindow, locateScrollDelta, logInnerHtml, prependLogDom, renderWindowOf, runCardHtml, renderedMessages, resetRenderWindow, setRenderWindow, getRenderWindow, syncEarlierBar, windowedLogHtml, afterLogAppend, queueListHtml, langChoiceHtml, agentsButtonHtml, anyDialogOpen, archivedSectionHtml, backupActions, backupSectionHtml, botActions, botAvatarSrc, botAvatarValue, botDutyBarHtml, botEntryHtml, botHeaderHtml, botLessonsHtml, botLiveHtml, botNeeds, botMemoryHistoryHtml, botDispatchCardsHtml, botOverviewHtml, botPageHtml, botPageSchedulesHtml, botProposalCardsHtml, botQuotaState, botRelTime, botRulesFormHtml, botSeatsHtml, botSettingsHtml, botSettingsPaneHtml, botSidebarHtml, botTime, botWatchHtml, botWorkItemsHtml, chatSearchHtml, chatSearchResultsHtml, contextActions, contextPanelHtml, ctxLevel, ctxRingSvg, folderChip, folderDialogHtml, folderState, highlightSnippet, historyHtml, historyToolsHtml, chatSearchOrigin, closeChatSearch, projectHistoryHtml, sidebarMenuHtml, messages, moveFolderHtml, moveFolders, msgMenuHtml, navigationHtml, normalizeQuestions, optAnswers, optPick, optQuestionsHtml, optResultHtml, parseArchivedId, restoreView, sameJson, saveBackupFile, settingsButtonHtml, settingsHtml, sidebarHtml, stableHash, standaloneMain, submitContextLimits, thread} from './public/app.js'
+import {BOT_RULE_ACTIONS, CHAT_PAGE_SIZE, CHAT_RENDER_LIMIT, QUEUE_DELAY_MS, anchoredScrollTop, appendLog, appendLogWindow, appendMessages, appendOnly, earlierBarHtml, chatWindowRange, chatWindowState, focusMessage, loadEarlierMessages, loadEarlierPage, loadEarlierStart, locateMessageWindow, locateScrollDelta, logInnerHtml, prependLogDom, renderWindowOf, runCardHtml, renderedMessages, resetRenderWindow, setRenderWindow, getRenderWindow, syncEarlierBar, windowedLogHtml, afterLogAppend, queueListHtml, langChoiceHtml, agentsButtonHtml, anyDialogOpen, archivedSectionHtml, backupActions, backupSectionHtml, botActions, botAvatarSrc, botAvatarValue, botDutyBarHtml, botEntryHtml, botHeaderHtml, botLessonsHtml, botLiveHtml, botNeeds, botMemoryHistoryHtml, botDispatchCardsHtml, botOverviewHtml, botPageHtml, botPageSchedulesHtml, botProposalCardsHtml, botQuotaState, botRelTime, botRulesFormHtml, botSeatsHtml, botSettingsHtml, botSettingsPaneHtml, botSidebarHtml, botTime, botWatchHtml, botWorkItemsHtml, chatSearchHtml, chatSearchResultsHtml, contextActions, contextPanelHtml, ctxLevel, ctxRingSvg, folderChip, folderDialogHtml, folderState, highlightSnippet, historyHtml, historyToolsHtml, chatSearchOrigin, closeChatSearch, projectHistoryHtml, sidebarMenuHtml, messages, moveFolderHtml, moveFolders, msgMenuHtml, navigationHtml, normalizeQuestions, optAnswers, optPick, optQuestionsHtml, optResultHtml, parseArchivedId, restoreView, sameJson, saveBackupFile, settingsButtonHtml, settingsHtml, sidebarHtml, stableHash, standaloneMain, submitContextLimits, thread, toggleBotList, botSidebarMenuHtml} from './public/app.js'
 import {knowledgeView} from './public/knowledge.js'
 import {
   DICT, LANGS, applyDocumentLang, getLang, isUnknownOp,
@@ -2873,6 +2873,7 @@ function botHarness(handlers = {}, opts = {}) {
     refresh: async (id, o) => { refreshed.push(o ? [id, o] : [id]) },
     openChat: async id => { opened.push(id) },
     openSettings: id => { settingsOpened.push(id) },
+    now: opts.now || (() => BOT_NOW),
     active: opts.active || (() => false),
     pageBot: () => { const p = ui._page ?? page; return p == null || p === false ? null : Number(p) },
     timer: {set: (fn, ms) => { const x = {ms, cleared: false, fired: false}; x.fn = () => { x.fired = true; return fn() }; timers.push(x); return timers.length - 1 }, clear: i => { timers[i].cleared = true }},
@@ -2918,7 +2919,7 @@ test('settings Bot tab lists Bots with badges, model, schedules, last result, ru
   }
   setLangValue('zh')
   const zh = botSettingsHtml(botFixtures(), {agents})
-  for (const text of ['常驻 Bot', '新建 Bot', '已暂停', '运行中', '自动路由', '下次运行', '启用']) assert.ok(zh.includes(text), text)
+  for (const text of ['新建 Bot', '已暂停', '运行中', '自动路由', '下次运行', '启用']) assert.ok(zh.includes(text), text)
   setLangValue('en')
   const en = botSettingsHtml(botFixtures(), {agents})
   for (const text of ['New Bot', 'Paused', 'Running', 'Auto Routing', 'Next run', 'Enable']) assert.ok(en.includes(text), text)
@@ -3187,7 +3188,8 @@ test('sidebar shows a Bot entry above the lists and the overview dialog lists Bo
     assert.equal((html.match(/data-go="openBots"/g) || []).length, 1)
     const entry = html.indexOf('data-go="openBots"')
     assert.ok(entry > html.indexOf('</nav>') && entry < html.indexOf('toggle-list') && entry < html.indexOf('class="history"'), 'entry sits above the lists')
-    assert.match(html, /<button type="button" data-go="openBots" class="bot-entry live" aria-haspopup="dialog"[^>]*><svg [^>]*>.*<\/svg><span>[^<]+<\/span><i class="bot-live" aria-hidden="true"><\/i><\/button>/)
+    assert.match(html, /<button type="button" data-go="toggleBotList" aria-controls="bot-nav-list" aria-expanded="true"[^>]*><svg [^>]*>.*?<\/svg><span>[^<]+<\/span>.*?<i class="bot-live"/, 'the title row folds the list and still shows a running Bot')
+    assert.match(html, /<div id="bot-nav-list"><div class="bot-nav-clip"><div class="bot-nav-list">/)
     assert.ok(html.includes('<span>' + htmlEscape(t('bot.entry')) + '</span>'))
     assert.match(sidebarHtml(st, 'projects', 'board', botFixtures()), /data-go="openBots"/)
     assert.doesNotMatch(sidebarHtml(st, 'knowledge', 'chat', botFixtures()), /openBots/)
@@ -3207,7 +3209,7 @@ test('sidebar shows a Bot entry above the lists and the overview dialog lists Bo
   assert.match(list, /class="bot-nav-item is-paused"/)
   assert.equal(botSidebarHtml([], null), '')
   const withBots = sidebarHtml({...st, thread: {id: 2, kind: 'bot', title: 'Watcher'}}, 'conversations', 'chat', bots)
-  assert.match(withBots, /<div class="bot-nav" data-bot-nav><button type="button" data-go="openBots"/)
+  assert.match(withBots, /<div class="bot-nav" data-bot-nav><div class="bot-entry"><button type="button" data-go="toggleBotList"/)
   assert.match(withBots, /class="bot-nav-list">.*data-bot="open" data-bid="1".*data-bot="open" data-bid="2"[^>]*aria-current="true"/)
   assert.match(sidebarHtml({...st, view: 'project'}, 'projects', 'board', bots), /class="bot-nav-list">/)
   assert.doesNotMatch(sidebarHtml(st, 'knowledge', 'chat', bots), /bot-nav-list/)
@@ -4078,7 +4080,7 @@ test('v0.21 polling stops while document.hidden (chat schedulePoll and Bot syncP
   assert.equal(/log\.innerHTML=messages\(\)/.test(sp), false, 'pending poll never does a full messages() innerHTML rewrite')
   const sp2 = raw.slice(raw.indexOf('function syncPoll(){'), raw.indexOf('function invalidate(){', raw.indexOf('function syncPoll(){')))
   assert.match(sp2, /if\(pollId!=null\)\{timer\.clear\(pollId\);pollId=null\}\s*\n\s*\/\/[^\n]*\n\s*if\(typeof document!=='undefined'&&document\.hidden\)return/)
-  assert.ok(sp2.includes("pollId=null\n   if(typeof document!=='undefined'&&document.hidden)return\n   try{await load()}catch{}"), 'scheduled Bot poll returns early while hidden')
+  assert.ok(sp2.includes("pollId=null\n   if(typeof document!=='undefined'&&document.hidden)return\n   if(polling"), 'scheduled Bot poll returns early while hidden')
   // 行为：Bot 轮询在隐藏时立即停（已排程的定时器也被清掉），可见时重新排程。
   let active = true
   const h = botHarness({}, {active: () => active})
@@ -5248,4 +5250,28 @@ test('chat search grows from its entry, shrinks back before closing, and skips t
   assert.deepEqual([frames[0][0].opacity, frames[0][1].opacity], [1, 0])
   finish[0](); await closing
   assert.equal(d.open, false)
+
+test('a failed Bot run fades from the overview after a day or once acknowledged, and the sidebar list folds', async ctx => {
+  ctx.after(() => setLangValue('en'))
+  const now = Date.parse('2026-12-30T10:00:00Z'), hour = 3600000
+  const bot = (over = {}) => ({id: 11, name: 'Watcher', schedules: [], lastRun: {id: 5, status: 'failed', kind: 'manual', ended: now - hour, error: 'no text', ...over}})
+  const show = (b, seen = null) => botOverviewHtml([b], {now, loaded: true, seenRun: () => seen})
+  for (const {id} of LANGS) {
+    setLangValue(id)
+    assert.match(show(bot()), /class="bot-last bad".*data-bot="dismissRun"[^>]*data-run="id:5"/, 'a fresh failure is shown and can be dismissed')
+    assert.doesNotMatch(show(bot({ended: now - 25 * hour})), /bot-last|no text/, 'an old failure is gone')
+    assert.doesNotMatch(show(bot(), 'id:5'), /bot-last|no text/, 'an acknowledged failure is gone')
+    assert.match(show(bot({id: 6}), 'id:5'), /bot-last bad/, 'a newer failure shows again')
+    assert.doesNotMatch(show(bot({status: 'done', error: null, summary: 'fine'})), /bot-last/, 'finished runs stay in the history only')
+    assert.match(show(bot({status: 'awaiting_human', ended: now - 90 * hour, error: null, summary: 'approve?'})), /bot-last warn/, 'a waiting approval never expires')
+  }
+  const button = {attrs: {}, setAttribute(k, v) { this.attrs[k] = v }}, list = {inert: false}
+  toggleBotList(button, list)
+  assert.deepEqual([button.attrs['aria-expanded'], list.inert], ['false', true])
+  assert.match(botEntryHtml([]), /aria-expanded="false"/)
+  toggleBotList(button, list)
+  assert.deepEqual([button.attrs['aria-expanded'], list.inert], ['true', false])
+  const menu = botSidebarMenuHtml({id: 11, name: 'W <b>', paused: true})
+  assert.deepEqual([...menu.matchAll(/data-bot="(\w+)"/g)].map(m => m[1]), ['open', 'edit', 'pause', 'settings', 'delete'])
+  assert.match(menu, /aria-label="W &lt;b&gt;"/)
 })

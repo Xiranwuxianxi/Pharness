@@ -1897,11 +1897,14 @@ export function folderDialogHtml(st=state){
  const folders=moveFolders(st).filter(x=>folderKey(x.path)!==folderKey(f.dir))
  return status+moveFolderHtml(folders,f.dir)
 }
-// ===== 常驻 Bot：设置「Bot」标签、侧栏入口与概览弹窗、Bot 会话头部 =====
+// ===== 常驻 Bot：设置标签、侧栏入口与概览弹窗、Bot 会话头部 =====
 // 所有来自后端或用户输入的文本（名称、指令、路径、规则、错误、summary、description）都经 escape() 输出。
 const BOT_POLL_MS=2500
 const BOT_RUNS_LIMIT=20
 const BOT_CACHE_MS=15000
+const BOT_FAILURE_MS=24*60*60*1000
+const BOT_LIST_KEY='pharness.botListCollapsed'
+let botListCollapsed
 const BOT_STATUS_CLASS={running:'run',done:'ok',failed:'bad',skipped:'warn',awaiting_human:'warn'}
 const botLabel=(prefix,v)=>{const k=prefix+v,s=t(k);return s===k?String(v??''):s}
 const botStatusLabel=s=>botLabel('bot.status.',s)
@@ -1910,6 +1913,21 @@ const botIdOf=v=>{const s=String(v??'');return /^\d+$/.test(s)?Number(s):s}
 const botMs=v=>{
  if(v==null||v==='')return NaN
  return new Date(typeof v==='string'&&/^\d+$/.test(v)?Number(v):v).getTime()
+}
+function botStored(key){
+ try{return globalThis.localStorage.getItem(key)}catch{return null}
+}
+const botSeenKey=id=>'pharness.botSeenRun:'+id
+function botRunKey(run){
+ if(run?.id!=null&&run.id!=='')return 'id:'+run.id
+ const end=botMs(run?.ended)
+ return Number.isFinite(end)?'end:'+end:''
+}
+function botFailureUntil(b,now,seenRun){
+ const run=b.lastRun
+ if(run?.status!=='failed')return 0
+ const ended=botMs(run.ended),age=now-ended
+ return age>=0&&age<BOT_FAILURE_MS&&seenRun(b.id)!==botRunKey(run)?ended+BOT_FAILURE_MS:0
 }
 // 后端时间可能是毫秒数或 ISO 字符串；无法解析时原样显示。
 export function botTime(v){
@@ -1942,18 +1960,21 @@ function botAvatarHtml(b,cls='',size=24){
 }
 const botWorkers=b=>Array.isArray(b?.workers)?b.workers:[]
 const botWorkersHtml=b=>botWorkers(b).length?'<small class="bot-workers-count">'+escape(t('bot.crew.working',{count:botWorkers(b).length}))+'</small>':''
+const botIsRunning=b=>b?.running||b?.lastRun?.status==='running'||botWorkers(b).length>0
+const botAttentionCount=b=>botNeeds(b)||(b?.lastRun?.status==='awaiting_human'?1:0)
 // 侧栏里直接列出的 Bot 列表：一行一个，点击打开该 Bot 的对话。
 export function botSidebarHtml(bots=[],activeId=null){
  if(!Array.isArray(bots)||!bots.length)return ''
  return '<div class="bot-nav-list">'+bots.map(b=>{
   const on=activeId!=null&&String(b?.id)===String(activeId)
   const name=String(b?.name??'')
-  const tip=[name,b?.running?t('bot.running'):'',b?.paused?t('bot.paused'):''].filter(Boolean).join(' · ')
-  return '<button type="button" class="bot-nav-item'+(on?' active':'')+(b?.running||botWorkers(b).length?' is-running':'')+(b?.paused?' is-paused':'')+'" data-bot="open" data-bid="'+escape(b?.id)+'" title="'+escape(tip)+'"'+(on?' aria-current="true"':'')+'>'+
+  const running=botIsRunning(b),needs=botAttentionCount(b)
+  const tip=[name,running?t('bot.running'):'',b?.paused?t('bot.paused'):''].filter(Boolean).join(' · ')
+  return '<button type="button" class="bot-nav-item'+(on?' active':'')+(running?' is-running':'')+(b?.paused?' is-paused':'')+'" data-bot="open" data-bid="'+escape(b?.id)+'" aria-haspopup="menu" title="'+escape(tip)+'"'+(on?' aria-current="true"':'')+'>'+
    botAvatarHtml(b,'bot-nav-avatar',22)+
    '<span class="bot-nav-name">'+escape(name)+'</span>'+
-   (botNeeds(b)?'<b class="bot-count warn" title="'+escape(t('bot.live.needs',{count:botNeeds(b)}))+'">'+botNeeds(b)+'</b>':'')+
-   (b?.running||botWorkers(b).length?'<i class="bot-live" aria-hidden="true"></i>':'')+
+   (needs?'<b class="bot-count warn" title="'+escape(t('bot.live.needs',{count:needs}))+'">'+needs+'</b>':'')+
+   (running?'<i class="bot-live" aria-hidden="true"></i>':'')+
    (b?.paused?'<i class="bot-paused" aria-hidden="true"></i>':'')+'</button>'
  }).join('')+'</div>'
 }
@@ -1974,20 +1995,22 @@ const botBtn=(act,label,id='',cls='',o={})=>{
 function botBadges(b){
  const out=[]
  if(b?.paused)out.push('<b class="bot-badge paused">'+escape(t('bot.paused'))+'</b>')
- if(b?.running)out.push('<b class="bot-badge run">'+escape(t('bot.running'))+'</b>')
- if(botNeeds(b))out.push('<b class="bot-badge unread">'+escape(t('bot.needsYou'))+'</b>')
+ if(b?.running||b?.lastRun?.status==='running')out.push('<b class="bot-badge run">'+escape(t('bot.running'))+'</b>')
+ if(botAttentionCount(b))out.push('<b class="bot-badge unread">'+escape(t('bot.needsYou'))+'</b>')
  if(!out.length)out.push('<b class="bot-badge ok">'+escape(t('bot.idle'))+'</b>')
  return out.join('')
 }
-function botLastHtml(run,max=220){
- if(!run)return '<p class="bot-last none">'+escape(t('bot.noRuns'))+'</p>'
+function botLastHtml(b,now,seenRun){
+ const run=b.lastRun,max=140
+ if(!run||!['running','awaiting_human'].includes(run.status)&&!botFailureUntil(b,now,seenRun))return ''
  const st=String(run.status||''),cls=BOT_STATUS_CLASS[st]||''
  const meta=[botKindLabel(run.kind),botTime(run.ended||run.started)].filter(Boolean).join(' · ')
  const error=run.error?oneLine(localize(String(run.error)),max):''
  const summary=run.summary?oneLine(run.summary,max):''
  const detail=(st==='failed'||st==='skipped')&&error?'<span class="bot-detail danger">'+escape(error)+'</span>':
   summary?'<span class="bot-detail">'+escape(summary)+'</span>':error?'<span class="bot-detail danger">'+escape(error)+'</span>':''
- return '<p class="bot-last '+cls+'"><b class="bot-status '+cls+'">'+escape(botStatusLabel(st))+'</b><small>'+escape(meta)+'</small>'+detail+'</p>'
+ const dismiss=st==='failed'?botBtn('dismissRun',t('bot.dismissRun'),b.id,'small',{attrs:' data-run="'+escape(botRunKey(run))+'"'}):''
+ return '<div class="bot-last '+cls+'"><b class="bot-status '+cls+'">'+escape(botStatusLabel(st))+'</b><small>'+escape(meta)+'</small>'+dismiss+detail+'</div>'
 }
 function botScheduleHtml(s,busy){
  const on=!!s.enabled,desc=s.description||s.rule||'',key='sched:'+s.id
@@ -2031,19 +2054,34 @@ export function botSettingsHtml(bots=[],o={}){
  }
  return intro+'<div class="bot-list">'+bots.map(b=>botCardHtml(b,o)).join('')+'</div>'
 }
-// 侧栏 Bot 入口：有 Bot 运行时附带运行提示点。
+// 折叠列表时保留标题行的状态与概览入口。
 export function botEntryHtml(bots=[]){
- const running=bots.some(b=>b?.running)
- const hint=t('bot.entryHint')+(running?' · '+t('bot.runningDot'):'')
- return '<button type="button" data-go="openBots" class="bot-entry'+(running?' live':'')+'" aria-haspopup="dialog" title="'+escape(hint)+'" aria-label="'+escape(hint)+'">'+icon('bot')+'<span>'+escape(t('bot.entry'))+'</span>'+(running?'<i class="bot-live" aria-hidden="true"></i>':'')+'</button>'
+ const running=bots.some(botIsRunning),needs=bots.reduce((n,b)=>n+botAttentionCount(b),0)
+ const label=t('bot.entry'),attention=needs?t('bot.live.needs',{count:needs}):''
+ const hint=escape(t('bot.entryHint'))
+ return '<div class="bot-entry"><button type="button" data-go="toggleBotList" aria-controls="bot-nav-list" aria-expanded="'+!botListIsCollapsed()+'" aria-label="'+escape([label,running?t('bot.runningDot'):'',attention].filter(Boolean).join(' · '))+'">'+
+  icon('chevron')+'<span>'+escape(label)+'</span>'+(needs?'<b class="bot-count warn" aria-hidden="true" title="'+escape(attention)+'">'+needs+'</b>':'')+
+  (running?'<i class="bot-live" aria-hidden="true" title="'+escape(t('bot.runningDot'))+'"></i>':'')+'</button>'+
+  '<button type="button" class="bot-overview-entry" data-go="openBots" aria-haspopup="dialog" title="'+hint+'" aria-label="'+hint+'">'+icon('bot')+'</button></div>'
+}
+const botListIsCollapsed=()=>botListCollapsed??(botStored(BOT_LIST_KEY)==='1')
+export function toggleBotList(button,list){
+ botListCollapsed=!botListIsCollapsed()
+ button.setAttribute('aria-expanded',String(!botListCollapsed))
+ list.inert=botListCollapsed
+ try{globalThis.localStorage.setItem(BOT_LIST_KEY,botListCollapsed?'1':'0')}catch{}
+}
+function botNavHtml(bots,activeId){
+ return '<div class="bot-nav" data-bot-nav>'+botEntryHtml(bots)+
+  '<div id="bot-nav-list"'+(botListIsCollapsed()?' inert':'')+'><div class="bot-nav-clip">'+botSidebarHtml(bots,activeId)+'</div></div></div>'
 }
 // 概览弹窗内容。o: {busy, error, loaded}
 export function botOverviewHtml(bots=[],o={}){
- const busy=o.busy||new Set()
+ const busy=o.busy||new Set(),now=o.now??Date.now(),seenRun=o.seenRun??(id=>botStored(botSeenKey(id)))
  const items=bots.map(b=>{
   const id=b.id,has=k=>busy.has(k+':'+id),running=!!b.running
   return '<li class="bot-mini'+(b.paused?' is-paused':'')+(running?' is-running':'')+'" data-bot-card="'+escape(id)+'"><div class="bot-mini-head">'+botAvatarHtml(b,'bot-mini-avatar',24)+'<strong>'+escape(b.name)+'</strong>'+botBadges(b)+'</div>'+
-   botWorkersHtml(b)+(botNextSchedule(b)?'<small class="bot-mini-next">'+escape(t('bot.nextRunAt',{time:botNextText(b)}))+'</small>':'')+(b.lastRun?botLastHtml(b.lastRun,140):'')+
+   botWorkersHtml(b)+(botNextSchedule(b)?'<small class="bot-mini-next">'+escape(t('bot.nextRunAt',{time:botNextText(b)}))+'</small>':'')+botLastHtml(b,now,seenRun)+
    '<div class="bot-actions">'+
    botBtn('open',t('bot.open'),id,'primary small',{busy:has('open')})+
    botBtn('settings',t('bot.settings'),id,'small',{title:t('bot.settingsHint')})+'</div></li>'
@@ -3129,6 +3167,8 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
  // 预设命名走页内 <dialog>（bot-prompt），不使用原生 prompt；无 DOM 时 askPrompt 立即返回 null。
  const promptName=label=>askPrompt(label)
  const busy=new Set()
+ const seenRuns=new Map()
+ const seenRun=id=>seenRuns.get(String(id))??botStored(botSeenKey(id))
  // 单页状态：每个 Bot 的标签、任务列表、已加载的证据、展开的证据、内联笔记框、笔记历史、工作项、事件记录与巡检建议。
  const tabs=new Map(),tasks=new Map(),evidence=new Map(),evidenceOpen=new Set(),noteOpen=new Set(),history=new Map(),workItems=new Map(),itemEvents=new Map(),watchState=new Map()
  let bots=[],models=[],modelsLoaded=false,modelsError='',loaded=false,error='',lastTry=-Infinity,ticket=0,pollId=null,slot=null,overviewDialog=null
@@ -3145,7 +3185,7 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
  let lastVersion=null,paintedKey='',lastPending=0
  const find=id=>bots.find(b=>String(b?.id)===String(id))
  const findSchedule=id=>{for(const b of bots)for(const s of b?.schedules||[])if(String(s?.id)===String(id))return s;return null}
- const view=()=>({agents:models,busy,error,loaded})
+ const view=()=>({agents:models,busy,error,loaded,now:now(),seenRun})
  // 渲染跳过键：覆盖全部展示字段（busy/error/loaded/模型列表/Bot 全量/时间取整边界/locale/当前页/概览）。
  // 显示的时间只精确到分钟，键里带当前分钟与下一个整分钟边界（跨分钟即重画）；宁可多画不可漏画。
  const minuteBoundary=t=>{
@@ -3176,7 +3216,8 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
   if(seats)for(const m of Array.isArray(seats.members)?seats.members:[]){each(botMs(m?.quota?.resetAt));each(botMs(m?.quota?.cooldownUntil))}
   // 消息区日志节点存在与否会改变 Bot 单页上由 render() 决定的内容，计入键。
   const hasLog=typeof document!=='undefined'&&document.getElementById?.('log')?1:0
-  return [stableHash({bots,agents:models,busy:[...busy].sort(),error,loaded,locale:localeTag(),page:pageBot(),overview:!!overviewDialog?.open,hasLog,seats:seatsView(),seatsError,dispatch:pageBot()==null?null:dispatchList(pageBot()),dispatchErrors:pageBot()==null?null:dispatchErrList(pageBot()),view:pageKey()}),
+  const failures=overviewDialog?.open?bots.filter(b=>botFailureUntil(b,nowMs,seenRun)).map(b=>b.id):null
+  return [stableHash({bots,agents:models,busy:[...busy].sort(),error,loaded,locale:localeTag(),page:pageBot(),failures,hasLog,seats:seatsView(),seatsError,dispatch:pageBot()==null?null:dispatchList(pageBot()),dispatchErrors:pageBot()==null?null:dispatchErrList(pageBot()),view:pageKey()}),
    minuteBoundary(nowMs),minuteBoundary(next)].join('|')
  }
  function paint(force=false){
@@ -3204,20 +3245,28 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
   // v0.21：页面隐藏时停轮询；可见时由 visibilitychange 钩子调用 syncPoll 恢复。
   if(typeof document!=='undefined'&&document.hidden)return
   const page=pageBot()
-  const runningAny=bots.some(b=>b?.running||b?.lastRun?.status==='running'||botWorkers(b).length)
+  const runningAny=bots.some(botIsRunning)
   const visible=typeof document==='undefined'||document.visibilityState==='visible'
   // 单页任务/对话可见时：有运行中或等待授权的任务（或进行中的工作项）也轮询；否则沿用原条件（设置 Bot 标签或概览可见且有 Bot 在运行）。
   const pageBusy=page!=null&&visible&&(runningAny||Number(find(page)?.awaiting)>0||Number(find(page)?.items?.working)>0||
    (tasks.get(String(page))?.runs||[]).some(r=>r?.status==='running')||
    Number(find(page)?.dispatchPending)>0||dispatchPendingOf(page)>0||
    (workItems.get(String(page))?.items||[]).some(x=>x?.status==='working'||botCrewActive(botCrew(x))))
-  if(!(active()&&runningAny)&&!pageBusy)return
+  const polling=active()&&runningAny||pageBusy
+  const at=now()
+  let delay=polling?BOT_POLL_MS:Infinity
+  if(overviewDialog?.open)for(const b of bots){
+   const expires=botFailureUntil(b,at,seenRun)
+   if(expires)delay=Math.min(delay,expires-at)
+  }
+  if(!Number.isFinite(delay))return
   pollId=timer.set(async()=>{
    pollId=null
    if(typeof document!=='undefined'&&document.hidden)return
-   try{await load()}catch{}
+   if(polling&&delay===BOT_POLL_MS){try{await load()}catch{paint()}}
+   else paint()
    syncPoll()
-  },BOT_POLL_MS)
+  },delay)
  }
  // 显式刷新/操作后使本地版本失效，保证下一次 load 全量取数（含 Bot 单页轮询）。
  function invalidate(){lastVersion=null}
@@ -3335,10 +3384,22 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
   if(!await ask(t('bot.deleteTitle'),t('bot.deleteConfirm',{name:b.name}),t('common.delete')))return false
   return op('delete:'+b.id,async()=>{
    await rpc({op:'botDelete',id:b.id})
+   seenRuns.delete(String(b.id))
+   try{globalThis.localStorage.removeItem(botSeenKey(b.id))}catch{}
    tell(t('bot.deleted'))
    await reload()
    await refresh(b.id,{deleted:true})
   })
+ }
+ function dismissRun(id,key){
+  const b=find(id)
+  if(!b||!botFailureUntil(b,now(),seenRun))return false
+  const current=botRunKey(b.lastRun)
+  if(key!=null&&key!==current)return false
+  seenRuns.set(String(b.id),current)
+  try{globalThis.localStorage.setItem(botSeenKey(b.id),current)}catch{}
+  paint();syncPoll()
+  return true
  }
  function open(id){
   const b=find(id),bid=b?.id??botIdOf(id)
@@ -3346,6 +3407,7 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
    if(overviewDialog?.open)overviewDialog.close()
    await rpc({op:'open',chat:bid})
    await openChat(bid)
+   dismissRun(bid)
   })
  }
  function botEditDetail(bot){
@@ -3514,6 +3576,7 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
   d.showModal()
   await reload()
   paint()
+  syncPoll()
   return d
  }
  // ---- Bot 单页动作 ----
@@ -3521,6 +3584,7 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
  async function setTab(bid,tab){
   if(!BOT_TABS.includes(tab))return false
   tabs.set(String(bid),tab)
+  if(tab==='chat'&&String(pageBot())===String(bid))dismissRun(bid)
   if(tab==='settings'&&!history.has(String(bid)))ensureHistory(bid)
   paint();syncPoll()
   if(tab==='tasks'&&(!tasks.get(String(bid))?.runs||!workItems.get(String(bid))?.items)){await reload();await onTab(bid,tab);return true}
@@ -4297,6 +4361,7 @@ function reportToggle(bid,opened=true){
   case 'create':return editor(null)
   case 'edit':{const b=find(id);return b?editor(b):Promise.resolve(null)}
   case 'open':return open(id)
+  case 'dismissRun':return Promise.resolve(run!=null&&dismissRun(id,run))
   case 'taskCrew':return taskCrew(form)
   case 'workerOpen':return open(id).then(()=>setTab(id,'chat'))
   case 'crewPlan':return crewAction(act,id,el.dataset.item)
@@ -4454,8 +4519,7 @@ function renderBotViews(){
  if(typeof document==='undefined')return
  const activeId=state.thread?.kind==='bot'?state.thread.id:null
  const nav=document.querySelector('[data-bot-nav]')
- if(nav)swapBotNode(nav,'<div class="bot-nav" data-bot-nav>'+botEntryHtml(botUi.bots)+botSidebarHtml(botUi.bots,activeId)+'</div>')
- else swapBotNode(document.querySelector('.bot-entry'),botEntryHtml(botUi.bots))
+ if(nav)swapBotNode(nav,botNavHtml(botUi.bots,activeId))
  if(activeId==null)return
  // Bot 单页可见：原地重绘整页（保留表单草稿、输入框与滚动位置），再补回会话操作。
  const pageEl=document.querySelector('.bot-page')
@@ -5153,9 +5217,8 @@ export function sidebarHtml(st=state,sec=section,md=mode,bots=botUi.bots){
  const projects='<div class="section">'+escape(t('nav.projects'))+'<div class="group">'+btn('add','','folder','small','',t('nav.addFolder'))+plus('newProject',t('project.newTitle'))+(p?btn('projectUsage','','board','small','',t('usage.title')):'')+'</div>'+'</div><div class="projects">'+
   st.projects.map(x=>'<button class="project '+(x.id===p?.id?'active':'')+'" title="'+escape(x.path)+'" data-go="select" data-id="'+x.id+'">'+icon('folder')+'<span>'+escape(x.name)+'</span>'+(x.pending?'<b>'+x.pending+'</b>':'')+'</button>').join('')+'</div>'
  const toggle=btn('toggleList',project?(md==='board'?t('nav.projects'):t('nav.projectHistory')):t('nav.history'),'down','toggle-list')
- // Bot 入口下直接列出所有 Bot，点击即可打开对话；入口本身仍打开概览弹窗。
  const cmpSlot='<div id="companion-slot">'+companionButtonHtml(companionUi.info,st)+'</div>'
- const botNav='<div class="bot-nav" data-bot-nav>'+botEntryHtml(bots)+botSidebarHtml(bots,st.thread?.kind==='bot'?st.thread.id:null)+'</div>'
+ const botNav=botNavHtml(bots,st.thread?.kind==='bot'?st.thread.id:null)
  if(!project){
   // 侧栏对话板块只放独立对话；项目内对话仍在项目板块里。当前若停在项目视图，列表来自 standaloneChats。
   // Aevra 是独立常驻智能体，不混入普通对话历史列表。
@@ -6060,6 +6123,7 @@ async function perform(action,id,source){
    return
  }
  switch(action){
+ case 'toggleBotList':toggleBotList(document.querySelector('[data-go=toggleBotList]'),$('bot-nav-list'));break
  case 'toggleHistory':{
    historyCollapsed=!historyCollapsed
    $('project-history').hidden=historyCollapsed
@@ -6763,6 +6827,24 @@ function openSidebarMenu(row,x,y){
   const b=e.target.closest('[data-action]')
   if(b)sidebarAction(b.dataset.action,folder,item,project).catch(fail)
  }
+ bindSidebarMenuKeys(menu,origin)
+}
+export function botSidebarMenuHtml(b){
+ const entry=(action,label,glyph,attrs='')=>'<button type="button" role="menuitem" tabindex="-1" data-bot="'+action+'" data-bid="'+escape(b.id)+'"'+attrs+'>'+icon(glyph)+escape(t(label))+'</button>'
+ return '<div class="msg-menu sidebar-menu" id="msg-menu" role="menu" aria-label="'+escape(b.name)+'">'+
+  entry('open','bot.open','chat')+entry('edit','bot.edit','edit')+
+  entry('pause',b.paused?'bot.toggleEnable':'bot.togglePause','clock',' data-paused="'+(b.paused?1:0)+'"')+
+  entry('settings','bot.settings','gear')+'<hr>'+entry('delete','common.delete','trash',' class="danger"')+'</div>'
+}
+function openBotSidebarMenu(row,x,y){
+ const b=botUi.bots.find(b=>String(b.id)===row.dataset.bid)
+ if(!b)return
+ if(!x&&!y){const r=row.getBoundingClientRect();x=r.left+16;y=r.bottom}
+ const menu=placeMenu(botSidebarMenuHtml(b),x,y)
+ bindSidebarMenuKeys(menu,row)
+ menu.onclick=e=>{if(e.target.closest('[data-bot]'))row.focus({preventScroll:true})}
+}
+function bindSidebarMenuKeys(menu,origin){
  menu.onkeydown=e=>{
   if(e.key==='Escape'){closeMsgMenu();origin.focus({preventScroll:true});return}
   const entries=[...menu.querySelectorAll('[role=menuitem]')]
@@ -6802,6 +6884,8 @@ document.addEventListener('keydown',e=>{
  if(e.key==='Escape'&&$('settings').open&&!document.querySelector('dialog:modal'))closeSettings()
 })
 document.addEventListener('contextmenu',e=>{
+ const bot=e.target.closest?.('aside .bot-nav-item')
+ if(bot){e.preventDefault();openBotSidebarMenu(bot,e.clientX,e.clientY);return}
  const row=e.target.closest?.('aside .chat-row,aside .project[data-go=select]')
  if(row){e.preventDefault();openSidebarMenu(row,e.clientX,e.clientY);return}
  closeMsgMenu()
@@ -6815,6 +6899,11 @@ document.addEventListener('contextmenu',e=>{
  let x=e.clientX,y=e.clientY
  if(!x&&!y){const r=a.getBoundingClientRect();x=r.left+12;y=r.top+12}
  openMsgMenu(a.dataset.msg,x,y)
+})
+document.addEventListener('keydown',e=>{
+ if(e.key!=='ContextMenu'&&!(e.shiftKey&&e.key==='F10'))return
+ const bot=e.target.closest?.('aside .bot-nav-item')
+ if(bot){e.preventDefault();openBotSidebarMenu(bot)}
 })
 // 点别处、按 Esc、滚动或窗口变化都关闭消息菜单；点菜单项时先由 data-go 分发再关闭。
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('msg-menu')){e.preventDefault();closeMsgMenu()}})
