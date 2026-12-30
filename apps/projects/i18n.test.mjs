@@ -20,9 +20,10 @@ import {
 } from './public/i18n.js'
 import {BACKEND_EN, BACKEND_PATTERNS} from './public/backend-en.js'
 import {createSlashUi} from './public/slash-ui.js'
+import {connectAddHtml,connectCardHtml,connectTitle,createConnectUi} from './public/connect-ui.js'
 import {replyHtml} from './public/reply.js'
 // 这几个文件的中文都写成 t('中文','English') 成对出现，由 commands.test.mjs 逐处核对，不再重复收进译文表。
-const BILINGUAL=new Set(['commands.mjs','client.mjs','tui.mjs','tui-view.mjs','cli-text.mjs'])
+const BILINGUAL=new Set(['commands.mjs','client.mjs','tui.mjs','tui-view.mjs','cli-text.mjs', 'connector-catalog.mjs'])
 
 const crewFixture = (state = 'proposed', patch = {}) => ({state, reason: null, hash: 'plan-<hash>"', summary: 'Crew <summary>', budget: {used: 2, limit: 12}, tasks: [
   {key: 'a', title: 'Inspect <files>', brief: 'Read <only>\nall files', seat: 'codex', scene: 'check', after: [], state: 'waiting', attempt: 0},
@@ -605,7 +606,7 @@ function frontHarness({langChosen = true, language = 'en-GB', rpc: handler, ask 
     async ask(...args) { confirms.push(args); return ask(...args) },
   }
   const sandbox = {document, navigator: {language}, __hooks: hooks, __initial: initial,
-    createSlashUi, replyHtml, LANGS, getLang, setLangValue, t, localize, isUnknownOp, localizeRouteReason, localizeReplyNotice,
+    createSlashUi, replyHtml, connectAddHtml, connectCardHtml, connectTitle, createConnectUi, LANGS, getLang, setLangValue, t, localize, isUnknownOp, localizeRouteReason, localizeReplyNotice,
     applyDocumentLang: () => { document.documentElement.lang = getLang() === 'zh' ? 'zh-CN' : 'en' },
     Date: class extends Date { static now() { return now } },
     setTimeout(fn, ms) { const id = ++timerId; timers.set(id, {fn, at: now + ms}); return id },
@@ -1640,6 +1641,7 @@ const DYNAMIC_FRAGMENTS = new Map([
 
 // Non-UI / internal / MCP schema / LLM prompt / exported note / data / Rust test literals with explicit reasons.
 const ALLOW = new Map([
+  ...['草稿', '草稿箱', '草稿匣', '下書き'].map(s => [s, 'mail-mcp.mjs: drafts folder names used by mail servers, matched and never shown']),
   ...['模型服务额度已用完', '，预计 ', ' 月 ', ' 日恢复', '。请换用本机助手，或连接其他模型服务。'].map(s => [s, 'gateway.mjs: assembled quota message, covered by two BACKEND_PATTERNS']),
   ...[' 只能思考，碰不到文件夹，做不了「', '」。改用 ', '，还是让它不看文件只给意见？'].map(s => [s, 'planner.mjs: question in the language of the request, both languages covered by taskhost.test.mjs']),
   ['[已隐藏]', 'cast-output.mjs: internal CLI stderr redaction token'],
@@ -2779,7 +2781,7 @@ test('backup UI keeps native dialogs out, registers its dialogs and adds no exte
   assert.match(app, /function anyDialogOpen\(\)\{return \[[^\]]*'backup-dialog','backup-result'[^\]]*\]/)
   for (const op of ['backupExport', 'backupPreview', 'backupApply']) assert.ok(app.includes(`op:'${op}'`), op)
   assert.ok(app.includes("'export_backup'"))
-  assert.equal(/^\s*import\s/m.test(app.replace(/^import \{knowledgeView\} from '\.\/knowledge\.js'\nimport \{createWorkbenchController\} from '\.\/workbench-ui\.js'\nimport \{createOpsController,renderFailoverPillHtml\} from '\.\/ops-ui\.js'\nimport \{createSlashUi\} from '\.\/slash-ui\.js'\nimport \{replyHtml\} from '\.\/reply\.js'\nimport \{[^}]*\} from '\.\/skill-hub\.js'\nimport \{[^}]*\} from '\.\/i18n\.js'\n/, '')), false, 'no new imports')
+  assert.equal(/^\s*import\s/m.test(app.replace(/^import \{knowledgeView\} from '\.\/knowledge\.js'\nimport \{createWorkbenchController\} from '\.\/workbench-ui\.js'\nimport \{createOpsController,renderFailoverPillHtml\} from '\.\/ops-ui\.js'\nimport \{createSlashUi\} from '\.\/slash-ui\.js'\nimport \{replyHtml\} from '\.\/reply\.js'\nimport \{[^}]*\} from '\.\/connect-ui\.js'\nimport \{[^}]*\} from '\.\/skill-hub\.js'\nimport \{[^}]*\} from '\.\/i18n\.js'\n/, '')), false, 'no new imports')
   const css = readFileSync(join(here, 'public/style.css'), 'utf8')
   assert.doesNotMatch(css, /@import|url\(\s*['"]?https?:/i)
   const block = app.slice(app.indexOf('const BACKUP_CHOICES'), app.indexOf('const LEVEL_KEYS'))
@@ -5250,6 +5252,7 @@ test('chat search grows from its entry, shrinks back before closing, and skips t
   assert.deepEqual([frames[0][0].opacity, frames[0][1].opacity], [1, 0])
   finish[0](); await closing
   assert.equal(d.open, false)
+})
 
 test('a failed Bot run fades from the overview after a day or once acknowledged, and the sidebar list folds', async ctx => {
   ctx.after(() => setLangValue('en'))

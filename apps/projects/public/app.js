@@ -3,6 +3,7 @@ import {createWorkbenchController} from './workbench-ui.js'
 import {createOpsController,renderFailoverPillHtml} from './ops-ui.js'
 import {createSlashUi} from './slash-ui.js'
 import {replyHtml} from './reply.js'
+import {connectAddHtml,connectCardHtml,connectTitle,createConnectUi} from './connect-ui.js'
 import {createSkillHub,filterMine,hub,hubNavHtml,hubNoteHtml,localHtml,mineMoreHtml,mineToolsHtml,onlineHtml,originText} from './skill-hub.js'
 import {LANGS,getLang,setLangValue,t,localize,applyDocumentLang,isUnknownOp,needsOtherAssistant,internalRequest,localeTag,localizeRouteReason,localizeReplyNotice} from './i18n.js'
 // diffkit（stableHash/appendOnly）内联于本文件（与 apps/projects/diffkit.mjs 同算法，i18n.test 校验一致）。
@@ -369,6 +370,8 @@ export function runCardHtml(run,events=[],{live=false,commandAsk=null,todo=[]}={
 }
 // 待批准的命令：程序和参数原样列出，由用户决定只允许一次还是永久允许。
 export function commandAskHtml(ask,run){
+ // 已连接服务里会改动外部内容的动作：写明哪个服务、什么动作、带什么内容。
+ if(ask?.kind==='tool')return '<div class="run-ask" role="alertdialog" aria-label="'+escape(t('connect.consent.title',{name:ask.program}))+'"><strong>'+escape(t('connect.consent.title',{name:ask.program}))+'</strong><blockquote><code>'+escape((ask.args||[]).join(' '))+'</code><pre>'+escape(ask.detail||'')+'</pre></blockquote><small>'+escape(t('connect.consent.why'))+'</small><div>'+btn('commandAllow',t('cmd.ask.allow'),'','primary small',run?.id)+btn('commandAlways',t('connect.consent.always'),'','small',run?.id)+btn('commandDeny',t('cmd.ask.deny'),'','small',run?.id)+'</div></div>'
  const line=[ask?.program,...(Array.isArray(ask?.args)?ask.args:[])].filter(x=>x!=null&&x!=='').join(' ')
  return '<div class="run-ask" role="alertdialog" aria-label="'+escape(t('cmd.ask.title'))+'"><strong>'+escape(t('cmd.ask.title'))+'</strong><blockquote><code>'+escape(line)+'</code></blockquote><small>'+escape(t('cmd.ask.why'))+'</small><div>'+btn('commandAllow',t('cmd.ask.allow'),'','primary small',run?.id)+btn('commandAlways',t('cmd.ask.always'),'','small',run?.id)+btn('commandDeny',t('cmd.ask.deny'),'','small',run?.id)+'</div></div>'
 }
@@ -441,6 +444,7 @@ export function messageCards(m){
 }
 const workBtn=(act,card,label,cls='')=>'<button type="button" class="small '+cls+'" data-work="'+act+'" data-kind="'+escape(card.kind)+'" data-id="'+escape(card.id)+'">'+escape(label)+'</button>'
 export function workCardHtml(card,live){
+ if(card.kind==='connect')return connectCardHtml(live)
  const gone=!live||live.gone,title=String(live?.label||live?.title||card.title||'')
  const kind=['schedule','long_task','work_item'].includes(card.kind)?card.kind:'schedule'
  const head=state=>'<header>'+icon(kind==='work_item'?'board':'clock')+'<div><small>'+escape(t('work.kind.'+kind))+'</small><strong>'+escape(title)+'</strong></div><b class="work-state '+state[0]+'">'+escape(state[1])+'</b></header>'
@@ -471,9 +475,29 @@ function decorateWork(){
   if(!html){old?.remove();continue}
   if(old?._html===html)continue
   const slot=document.createElement('div');slot.className='work-slot';slot.innerHTML=html;slot._html=html
+  bindConnectForms(slot)
   if(old)old.replaceWith(slot);else el.append(slot)
  }
 }
+// ===== 接入外部服务：表单提交直达本机后端；接通后替用户说一句“接好了”，让助手接着做 =====
+const cardOf=id=>state.cards?.['connect:'+id]??(capsUi.card?.id===id?capsUi.card:null)
+function bindConnectForms(root){for(const f of root.querySelectorAll?.('[data-connect-form]')??[])f._card=cardOf(Number(f.dataset.connectForm))}
+const connectUi=createConnectUi({rpc,
+ refresh:async id=>{
+  if(capsUi.card?.id===id){capsUi.card=await rpc({op:'connectCard',id});if(capsUi.card.status==='canceled')capsUi.card=null;if(capsUi.tab!=='skills')await capsLoadTab(capsUi.tab).catch(()=>{});capsPaint();return}
+  const update=await rpc({op:'connectCard',id});if(state.cards)state.cards['connect:'+id]=update
+  decorateWork()
+ },
+ onDone:async(r,id)=>{
+  const card=cardOf(id),name=connectTitle(card)||r.title
+  tell(t('connect.doneToast',{name,count:r.tools}))
+  if(capsUi.card?.id===id){capsUi.card=null;capsPaint();return}
+  // 只有停在同一个对话、助手空闲时才继续；否则留给用户自己决定。
+  const draft=$('draft')
+  if(!state.cards?.['connect:'+id]||pending()||busy||!draft||draft.value.trim())return
+  draft.value=t('connect.continue',{name});draft.dispatchEvent(new Event('input',{bubbles:true}))
+  await perform('save')
+ }})
 async function workAct(el){
  const {work:act,kind}=el.dataset,id=Number(el.dataset.id),live=state.cards?.[kind+':'+id]
  if(!live||live.gone)return
@@ -1080,109 +1104,82 @@ export function thread(st=state,embedded=false,dock=''){
  return '<div class="thread'+(bot?' bot-thread':cmp?' companion-thread':'')+'">'+(embedded?'':head)+overview+'<div id="log" role="log">'+logHtml+'</div><div class="to-bottom"><button type="button" id="to-bottom" data-go="toBottom" hidden title="'+escape(t('chat.toBottom'))+'" aria-label="'+escape(t('chat.toBottom'))+'">'+icon('down')+'</button></div>'+
  dock+'<div id="group-panels">'+groupPanelsHtml()+'</div>'+(th.archived?'':('<div class="compose"><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="slash-box" class="slash-box" hidden></div><div id="slash-chip"></div><div id="refs-pill-slot" class="refs-pill"></div><div id="message-queue" aria-live="polite"></div><header>'+chip+picker+btn('optimize','','wand','icon-only','',t('chat.optimizeHint'))+'<small id="saving"></small>'+(ctxOpen||st.summary||st.context?.status?.shouldWarn||st.context?.status?.overBudget?contextPanelHtml(st,ctxOpen):'')+btn('save',t('chat.ask'),'send','primary')+'</header></div>'))+'</div>'
 }
-// ===== 连接器面板：侧栏一个小入口，点开才展开；目录来自服务层，安装只写本机配置 =====
-export const connUi={catalog:null,installed:{},q:'',probes:{},remote:{},login:''}
+// ===== 连接器面板：已接入的在最前，其余按类别排；点“连接”就在面板里填私密表单 =====
+export const connUi={catalog:null,servers:[],q:'',cat:'',probes:{}}
+const inZh=()=>getLang()==='zh'
 function connText(entry,suffix){
- const k='conn.'+entry.slug+'.'+suffix
- const v=t(k)
- return v===k?String(entry[suffix==='name'?'name':'summary']??''):v
+ if(inZh()&&entry[suffix+'Zh'])return String(entry[suffix+'Zh'])
+ const k='conn.'+entry.slug+'.'+suffix,v=t(k)
+ return v===k?String(entry[suffix]??''):v
 }
-function connState(entry){
- if(entry.transport==='builtin')return 'builtin'
- // 远程连接器没有“安装”这回事：填过地址就是配置好了，没填就还在待接入。
- if(entry.transport==='remote')return connUi.remote[entry.slug]?'configured':'remote'
- const inst=connUi.installed[entry.slug]
- if(inst)return inst.enabled?'installed':'off'
- if(entry.transport==='stdio')return 'available'
- return 'none'
-}
-// 按“现在能做什么”分组：已接入的在最前，其次点一下就能登录或安装的，自带能力压成一小块放最后。
-export const CONN_GROUPS=['mine','remote','available','builtin']
-// 还不能用的（没有官方接口、不能直接登录）不占地方；自己配置过的始终保留。
-export const connVisible=entry=>entry.transport==='remote'?!!entry.login||!!connUi.remote[entry.slug]:entry.transport!=='none'
-const connGroup=entry=>{const s=connState(entry);return ['installed','off','configured'].includes(s)?'mine':s}
-function connBtn(action,slug,label,cls=''){
- return '<button type="button" class="cn-btn '+cls+'" data-conn="'+action+'" data-slug="'+escape(slug)+'">'+escape(label)+'</button>'
-}
-// 本机连接器（local）的探测结果：只显示事实，不代用户安装或启动任何东西。
+const connBtn=(action,slug,label,cls='')=>'<button type="button" class="cn-btn '+cls+'" data-conn="'+action+'" data-slug="'+escape(slug)+'">'+escape(label)+'</button>'
+const connAvatar=(name,slug)=>'<span class="cn-avatar" aria-hidden="true">'+escape((/^[a-z0-9]/i.test(name)?name:slug.replace(/^cx-/,'')).slice(0,1).toUpperCase())+'</span>'
+// 本机程序的探测结果：只显示事实，不代用户安装或启动任何东西。
 function connProbeHtml(entry){
  const p=connUi.probes[entry.slug]
  if(!entry.local||!p)return ''
- const missing=[p.http?'':'conn.probe.http',p.command?'':'conn.probe.command'].filter(Boolean).map(k=>t(k)).join('、')
- const text=p.ready?t('conn.probe.ready'):t('conn.probe.missing',{reason:missing})
- return '<small class="cn-probe'+(p.ready?' ok':' warn')+'" role="status">'+escape(text)+'</small>'
+ const missing=[p.http?'':'conn.probe.http',p.command?'':'conn.probe.command'].filter(Boolean).map(k=>t(k)).join(t('conn.sep'))
+ return '<small class="cn-probe'+(p.ready?' ok':' warn')+'" role="status">'+escape(p.ready?t('conn.probe.ready'):t('conn.probe.missing',{reason:missing}))+'</small>'
 }
-// 远程连接器的真实状态：连通就报工具数，失败就把服务器给的错误码原样带出来；令牌从不显示。
-export function connRemoteHtml(entry){
- if(connUi.login===entry.slug)return '<small class="cn-remote" role="status">'+escape(t('conn.login.waiting'))+'</small>'
- const r=connUi.remote[entry.slug]
- if(!r)return ''
- const text=r.state==='ok'?t('conn.remote.ok',{count:r.tools.length})
-  :r.state==='failed'?t('conn.remote.failed',{code:r.code||'mcp_failed'})
-  :t('conn.remote.untested')
- const tools=r.state==='ok'&&r.tools.length?'<span class="cn-tools">'+escape(r.tools.slice(0,4).join(', '))+(r.tools.length>4?'…':'')+'</span>':''
- return '<small class="cn-remote'+(r.state==='ok'?' ok':r.state==='failed'?' warn':'')+'" role="status">'+escape(text)+'</small>'+tools
-}
+/** 目录里的一项：名称、能做什么、要不要填东西，外加一个按钮。 */
 export function connCardHtml(entry){
- const state=connState(entry)
- const name=connText(entry,'name')
- let actions=''
- if(entry.local)actions=connBtn('probe',entry.slug,t('conn.btn.probe'))
- else if(entry.transport==='remote'){
-  // 只留点一下就能登录的：不再让用户填地址。以前自己配置过的仍可检查和移除。
-  const r=connUi.remote[entry.slug],busy=connUi.login===entry.slug
-  actions=busy?connBtn('loginCancel',entry.slug,t('common.cancel')):
-   r?(entry.login&&r.state==='failed'?connBtn('login',entry.slug,t('conn.btn.relogin'),'primary'):connBtn('remoteTest',entry.slug,t('conn.btn.check')))+connBtn('remoteRemove',entry.slug,t(entry.login?'conn.btn.logout':'conn.btn.remove')):
-   entry.login?connBtn('login',entry.slug,t('conn.btn.login'),'primary'):''
- }
- else if(entry.transport==='stdio'){
-  const inst=connUi.installed[entry.slug]
-  if(!inst)actions=connBtn('install',entry.slug,t('conn.btn.install'),'primary')
-  else actions=connBtn('secret',entry.slug,t('conn.btn.secret'))+connBtn(inst.enabled?'disable':'enable',entry.slug,t(inst.enabled?'conn.btn.disable':'conn.btn.enable'))+connBtn('remove',entry.slug,t('conn.btn.remove'),'danger')
- }
- const warn=entry.transport==='stdio'&&!entry.verified?'<small class="cn-warn">'+escape(t('conn.unverified'))+'</small>':''
- return '<article class="cn-card" data-state="'+state+'"><header><span class="cn-avatar">'+escape((/^[a-z0-9]/i.test(name)?name:entry.slug).slice(0,1).toUpperCase())+'</span>'+
-  '<div class="cn-head"><h4>'+escape(name)+'</h4><span class="cn-badge cn-'+entry.vendor+'">'+escape(t('conn.vendor.'+entry.vendor))+'</span></div></header>'+
-  '<p>'+escape(connText(entry,'summary'))+'</p>'+warn+connProbeHtml(entry)+connRemoteHtml(entry)+
-  '<footer><span class="cn-state">'+escape(t('conn.state.'+state))+'</span><span class="cn-actions">'+actions+'</span></footer></article>'
+ const name=connText(entry,'name'),local=entry.local===true
+ return '<article class="cn-card"><header>'+connAvatar(name,entry.slug)+'<div class="cn-head"><h4>'+escape(name)+'</h4></div></header>'+
+  '<p>'+escape(connText(entry,'summary'))+'</p>'+connProbeHtml(entry)+
+  '<footer><span class="cn-state">'+escape(t(local?'conn.auth.local':'conn.auth.'+entry.auth))+'</span><span class="cn-actions">'+
+  (local?connBtn('probe',entry.slug,t('conn.btn.probe'))+connBtn('install',entry.slug,t('conn.btn.connect'),'primary'):connBtn('connect',entry.slug,t('conn.btn.connect'),'primary'))+'</span></footer></article>'
+}
+/** 已接入的一项：连没连上照实写，失败把原因带出来；地址与密钥从不显示。 */
+export function connMineHtml(row){
+ const name=(inZh()&&row.titleZh)||row.title||row.name,bad=row.status==='error'||row.status==='auth_expired'
+ return '<article class="cn-card" data-state="'+escape(row.status)+'"><header>'+connAvatar(name,row.name)+'<div class="cn-head"><h4>'+escape(name)+'</h4></div></header>'+
+  '<small class="cn-remote'+(row.status==='connected'?' ok':bad?' warn':'')+'" role="status">'+escape(t('caps.mcp.status.'+row.status))+(row.status==='connected'?' · '+escape(t('conn.tools',{count:row.toolCount??0})):'')+'</small>'+
+  '<footer><span class="cn-actions">'+(bad&&row.service?connBtn('connect',row.service,t('conn.btn.reconnect'),'primary'):connBtn('test',row.name,t('conn.btn.check')))+
+  connBtn(row.enabled?'off':'on',row.name,t(row.enabled?'conn.btn.disable':'conn.btn.enable'))+connBtn('remove',row.name,t('conn.btn.remove'),'danger')+'</span></footer></article>'
 }
 export function connPanelHtml(){
- const q=connUi.q.trim().toLowerCase()
- const list=(connUi.catalog?.connectors||[]).filter(e=>!q||e.slug.includes(q)||e.name.toLowerCase().includes(q)||connText(e,'name').toLowerCase().includes(q)||connText(e,'summary').toLowerCase().includes(q))
- return CONN_GROUPS.map(g=>{
-  const rows=list.filter(e=>connGroup(e)===g)
-  if(!rows.length)return ''
-  const body=g==='builtin'
-   ?'<ul class="cn-mini">'+rows.map(e=>'<li title="'+escape(connText(e,'summary'))+'">'+escape(connText(e,'name'))+'</li>').join('')+'</ul>'
-   :'<div class="cn-grid">'+rows.map(connCardHtml).join('')+'</div>'
-  return '<section class="cn-group" data-conn-group="'+g+'"><h3>'+escape(t('conn.group.'+g))+'</h3>'+body+'</section>'
- }).join('')||'<p class="cn-empty">'+escape(t('conn.empty'))+'</p>'
+ if(capsUi.card)return '<div class="cn-open">'+connBtn('back','',t('conn.btn.back'))+connectCardHtml(capsUi.card,{chat:false})+'</div>'
+ const words=connUi.q.trim().toLowerCase().split(/\s+/).filter(Boolean)
+ const hit=(...texts)=>{const all=texts.join(' ').toLowerCase();return words.every(x=>all.includes(x))}
+ const cats=connUi.catalog?.categories||[],used=new Set(connUi.servers.map(r=>r.service||r.name.replace(/^cx-/,'')))
+ const mine=connUi.servers.filter(r=>(!connUi.cat||r.category===connUi.cat)&&hit(r.name,r.title,r.titleZh||''))
+ const rest=(connUi.catalog?.services||[]).filter(e=>!used.has(e.slug)&&(!connUi.cat||e.category===connUi.cat)&&hit(e.slug,e.name,e.nameZh||'',e.summary,e.summaryZh||''))
+ const own=(connUi.catalog?.connectors||[]).filter(e=>(!connUi.cat||e.category===connUi.cat)&&hit(e.slug,connText(e,'name'),connText(e,'summary')))
+ const section=(id,title,body)=>body?'<section class="cn-group" data-conn-group="'+id+'"><h3>'+escape(title)+'</h3>'+body+'</section>':''
+ const grid=html=>html?'<div class="cn-grid">'+html+'</div>':''
+ const chips='<div class="cn-cats" role="group" aria-label="'+escape(t('conn.cats'))+'">'+['',...cats].map(c=>'<button type="button" class="cn-cat'+(connUi.cat===c?' on':'')+'" data-conn-cat="'+c+'" aria-pressed="'+(connUi.cat===c)+'">'+escape(t('conn.cat.'+(c||'all')))+'</button>').join('')+'</div>'
+ const body=section('mine',t('conn.group.mine'),grid(mine.map(connMineHtml).join('')))+
+  cats.map(c=>section(c,t('conn.cat.'+c),grid(rest.filter(e=>e.category===c).map(connCardHtml).join('')+own.filter(e=>e.local&&e.category===c&&!used.has(e.slug)).map(connCardHtml).join('')))).join('')+
+  section('builtin',t('conn.group.builtin'),own.some(e=>e.transport==='builtin')?'<ul class="cn-mini">'+own.filter(e=>e.transport==='builtin').map(e=>'<li title="'+escape(connText(e,'summary'))+'">'+escape(connText(e,'name'))+'</li>').join('')+'</ul>':'')
+ // 目录里没有的，一句话交给助手去查官方文档。
+ const ask=words.length?'<p class="cn-ask">'+escape(t(body?'conn.askMore':'conn.empty'))+' <button type="button" class="cn-btn'+(body?'':' primary')+'" data-conn="ask" data-slug="">'+escape(t('conn.btn.ask',{name:connUi.q.trim()}))+'</button></p>':''
+ return chips+body+ask
 }
 function connPaint(){
- const body=$('conn-body')
- if(body)body.innerHTML=connPanelHtml()
+ const body=$('conn-body'),tools=$('conn-q')?.closest('.cn-tools')
+ if(tools)tools.hidden=!!capsUi.card
+ if(!body)return
+ body.innerHTML=connPanelHtml()
+ bindConnectForms(body)
 }
 async function connLoad(){
- const [catalog,list]=await Promise.all([rpc({op:'connectorCatalog'}),rpc({op:'connectorList'})])
- connUi.catalog=catalog
- connUi.installed=list.installed||{}
- // 已配置过的远程连接器从后端读回；连通结论只在本次会话里保留，刷新后如实回到“未测试”。
- const servers=await rpc({op:'mcpServers'}).catch(()=>[])
- const remote={}
- for(const s of servers||[]){
-  if(s.transport!=='http')continue
-  const slug=String(s.name).startsWith('cx-')?String(s.name).slice(3):String(s.name)
-  const prev=connUi.remote[slug]
-  remote[slug]={name:s.name,url:s.url,state:prev?.state==='ok'||prev?.state==='failed'?prev.state:'untested',tools:prev?.tools||[],code:prev?.code||'',message:prev?.message||''}
- }
- connUi.remote=remote
- connUi.catalog={...catalog,connectors:(catalog?.connectors||[]).filter(connVisible)}
+ const [catalog,servers]=await Promise.all([connUi.catalog??rpc({op:'connectorCatalog'}),rpc({op:'mcpList'})])
+ connUi.catalog=catalog;connUi.servers=servers||[]
+}
+/** 把一句话交给助手：当前对话正忙或已归档时另开一个。 */
+async function askAssistant(text){
+ $('caps-dialog')?.close()
+ if(!$('draft')||pending()||busy||$('draft').value.trim())await perform('newStandalone')
+ const draft=$('draft');if(!draft)return
+ draft.value=text;draft.dispatchEvent(new Event('input',{bubbles:true}))
+ await perform('save')
 }
 // ===== 能力中心：一个对话框三个标签——连接器目录、Skill 三列看板、MCP 服务器表 =====
 // 状态只由用户点击、拖拽或 Alt+方向键改变；磁盘上的 SKILL.md 永远不被移动、删除或改写。
 export const CAPS_TABS=['connectors','skills','mcp']
 export const CAPS_SKILL_COLS=['active','staged','discarded']
-export const capsUi={tab:'connectors',skills:null,mcp:[]}
+// card 是正在填写的连接表单；填的内容只在输入框里。
+export const capsUi={tab:'connectors',skills:null,mcp:[],card:null}
 let skillHubCtl=null
 const skillHub=()=>skillHubCtl??=createSkillHub({rpc,project:()=>capsProject(),paint:()=>{if(capsUi.tab==='skills')capsPaint()},
  confirm:(title,html,ok)=>askConfirm(title,'',ok,html),setView:v=>{if(v)capsUi.skills=v}})
@@ -1230,11 +1227,12 @@ function capsBoardHtml(){
 }
 export function capsMcpHtml(){
  const rows=capsUi.mcp||[]
- if(!rows.length)return '<p class="cn-empty">'+escape(t('caps.mcp.none'))+'</p>'
+ if(capsUi.card)return '<div class="cn-open">'+connBtn('back','',t('conn.btn.back'))+connectCardHtml(capsUi.card,{chat:false})+'</div>'
+ if(!rows.length)return connectAddHtml()+'<p class="cn-empty">'+escape(t('caps.mcp.none'))+'</p>'
  const head=['name','transport','enabled','status','auth','tools','actions'].map(k=>'<th scope="col">'+escape(t('caps.mcp.th.'+k))+'</th>').join('')
  const body=rows.map(r=>{
-  const name=escape(String(r.name??''))
-  return '<tr data-mcp="'+name+'"><th scope="row">'+name+'</th>'+
+  const name=escape(String(r.name??'')),title=(inZh()&&r.titleZh)||r.title
+  return '<tr data-mcp="'+name+'"><th scope="row">'+(title&&title!==r.name?escape(title)+'<small>'+name+'</small>':name)+'</th>'+
    '<td>'+escape(t('caps.mcp.transport.'+r.transport))+'</td>'+
    '<td>'+escape(r.enabled?t('caps.mcp.on'):t('caps.mcp.off'))+'</td>'+
    '<td><span class="caps-status '+escape(String(r.status??''))+'" role="status">'+escape(t('caps.mcp.status.'+r.status))+'</span>'+
@@ -1245,9 +1243,10 @@ export function capsMcpHtml(){
     '<button type="button" data-mcp-act="test" data-mcp="'+name+'">'+escape(t('caps.mcp.test'))+'</button>'+
     '<button type="button" data-mcp-act="disconnect" data-mcp="'+name+'">'+escape(t('caps.mcp.disconnect'))+'</button>'+
     '<button type="button" data-mcp-act="toggle" data-mcp="'+name+'">'+escape(t(r.enabled?'caps.mcp.disable':'caps.mcp.enable'))+'</button>'+
+    '<button type="button" class="danger" data-mcp-act="remove" data-mcp="'+name+'">'+escape(t('conn.btn.remove'))+'</button>'+
    '</span></td></tr>'
  }).join('')
- return '<table class="caps-table"><thead><tr>'+head+'</tr></thead><tbody>'+body+'</tbody></table><small class="cn-note">'+escape(t('caps.mcp.note'))+'</small>'
+ return connectAddHtml()+'<table class="caps-table"><thead><tr>'+head+'</tr></thead><tbody>'+body+'</tbody></table><small class="cn-note">'+escape(t('caps.mcp.note'))+'</small>'
 }
 // 重画时保住正在输入的搜索框：焦点、光标和滚动位置都不能丢。
 function capsPaintSkills(){
@@ -1266,7 +1265,7 @@ function capsPaint(){
  for(const id of CAPS_TABS){const p=$('caps-panel-'+id);if(p)p.hidden=id!==capsUi.tab}
  if(capsUi.tab==='connectors')connPaint()
  else if(capsUi.tab==='skills')capsPaintSkills()
- else{const b=$('caps-mcp');if(b)b.innerHTML=capsMcpHtml()}
+ else{const b=$('caps-mcp');if(b){b.innerHTML=capsMcpHtml();bindConnectForms(b)}}
 }
 async function capsLoadTab(id){
  if(id==='connectors'){await connLoad();return}
@@ -1275,7 +1274,7 @@ async function capsLoadTab(id){
 }
 async function capsSelectTab(id){
  if(!CAPS_TABS.includes(id))return
- capsUi.tab=id
+ capsUi.tab=id;capsUi.card=null
  capsPaint()
  try{await capsLoadTab(id)}catch(e){tell(String(e?.message??e))}
  capsPaint()
@@ -1286,6 +1285,16 @@ async function capsSkillMove(name,to){
  const from=CAPS_SKILL_COLS.find(col=>(v?.[col]||[]).some(s=>s.name===name))||'active'
  capsUi.skills=await rpc({op:'skillMove',name,from,to,project:capsProject()})
  capsPaint()
+}
+async function mcpCheck(name){
+ const res=await rpc({op:'mcpTest',name})
+ tell(res?.ok?t('caps.mcp.connected',{count:String(res.count)}):t('caps.mcp.failed',{code:String(res?.code||'mcp_failed')}))
+}
+// 移除会连同保存的密钥和登录一起删掉，先问一句。
+async function mcpDrop(name,rows){
+ const row=(rows||[]).find(r=>r.name===name)
+ if(!await askConfirm(t('conn.remove.title',{name:(inZh()&&row?.titleZh)||row?.title||name}),t('conn.remove.text'),t('conn.btn.remove')))return false
+ await rpc({op:'mcpRemove',name});return true
 }
 async function openCaps(){
  const d=$('caps-dialog')
@@ -1299,6 +1308,7 @@ async function openCaps(){
   '<div id="caps-panel-skills" class="caps-panel" role="tabpanel" aria-labelledby="caps-tab-skills" hidden><div id="caps-skills"></div></div>'+
   '<div id="caps-panel-mcp" class="caps-panel" role="tabpanel" aria-labelledby="caps-tab-mcp" hidden><div id="caps-mcp"></div></div>'
  d.showModal()
+ capsUi.card=null
  $('caps-close').onclick=()=>d.close()
  $('conn-q').value=connUi.q
  $('conn-q').oninput=e=>{connUi.q=e.target.value||'';connPaint()}
@@ -1337,7 +1347,16 @@ async function openCaps(){
  }
  d.oninput=e=>{skillHub().input(e.target)}
  d.onchange=e=>{skillHub().change(e.target)}
- d.onsubmit=e=>{if(e.target.id==='hub-search'){e.preventDefault();skillHub().submit().catch(err=>tell(String(err?.message??err)))}}
+ d.onsubmit=e=>{
+  const id=e.target.id
+  if(id==='connect-ask'){e.preventDefault();const text=$('connect-say').value.trim();if(text)askAssistant(t('connect.add.say',{text})).catch(fail);return}
+  if(id==='connect-paste'){
+   e.preventDefault()
+   rpc({op:'connectOpen',text:$('connect-config').value}).then(card=>{capsUi.card=card;capsPaint();d.querySelector('[data-connect-form] input,[data-connect-form] button')?.focus()}).catch(err=>tell(localize(String(err?.message??err))))
+   return
+  }
+  if(id==='hub-search'){e.preventDefault();skillHub().submit().catch(err=>tell(String(err?.message??err)))}
+ }
  d.onclick=async e=>{
   const hb=e.target.closest('[data-hub]')
   if(hb){await skillHub().click(hb);return}
@@ -1364,53 +1383,28 @@ async function openCaps(){
   if(ma){
    const name=ma.dataset.mcp,row=(capsUi.mcp||[]).find(r=>r.name===name)
    if(!row)return
-   if(ma.dataset.mcpAct==='test'){
-    const res=await rpc({op:'mcpTest',name})
-    tell(res?.ok?t('caps.mcp.connected',{count:String(res.count)}):t('caps.mcp.failed',{code:String(res?.code||'mcp_failed')}))
-   }else if(ma.dataset.mcpAct==='disconnect')await rpc({op:'mcpDisconnect',name})
+   if(ma.dataset.mcpAct==='test')await mcpCheck(name)
+   else if(ma.dataset.mcpAct==='remove'){if(!await mcpDrop(name,capsUi.mcp))return}
+   else if(ma.dataset.mcpAct==='disconnect')await rpc({op:'mcpDisconnect',name})
    else if(ma.dataset.mcpAct==='toggle')await rpc({op:'mcpToggle',name,enabled:!row.enabled})
    capsUi.mcp=await rpc({op:'mcpList'})
    capsPaint()
    return
   }
-  const f=e.target.closest('[data-conn-filter]')
-  if(f){connUi.filter=f.dataset.connFilter;connPaint();return}
+  const f=e.target.closest('[data-conn-cat]')
+  if(f){connUi.cat=f.dataset.connCat;connPaint();document.querySelector('[data-conn-cat="'+connUi.cat+'"]')?.focus();return}
   const b=e.target.closest('[data-conn]')
   if(!b)return
   const slug=b.dataset.slug,action=b.dataset.conn
   try{
-   if(action==='install'||action==='secret'){
-    const entry=(connUi.catalog?.connectors||[]).find(c=>c.slug===slug)
-    modal(t('conn.secret.title'),'<label>'+escape(t('conn.secret.field'))+'<input name="token" type="password" autocomplete="off" maxlength="4000"></label>'+
-     '<small>'+escape(t('conn.secret.note'))+'</small>'+
-     (entry&&entry.command==='npx'&&(entry.args||[]).includes('-y')?'<small class="cn-warn">'+escape(t('conn.secret.npx'))+'</small>':'')+
-     '<small>'+escape(connText(entry,'name'))+' · '+escape(entry.tokenEnv||'')+'</small>',
-     async v=>{await rpc({op:action==='install'?'connectorInstall':'connectorSecret',slug,token:String(v.token||'')});await connLoad();connPaint()},
-     t('conn.btn.install'))
-    return
-   }
+   if(action==='back'){capsUi.card=null;await capsLoadTab(capsUi.tab);capsPaint();return}
+   if(action==='ask'){await askAssistant(t('connect.add.say',{text:connUi.q.trim()}));return}
+   if(action==='connect'){capsUi.card=await rpc({op:'connectOpen',service:slug});capsPaint();d.querySelector('[data-connect-form] input,[data-connect-form] button')?.focus();return}
    if(action==='probe'){connUi.probes[slug]=await rpc({op:'connectorProbe',slug});connPaint();return}
-   if(action==='remoteRemove'){
-    const cur=connUi.remote[slug]
-    if(!cur)return
-    await rpc({op:'mcpRemove',name:cur.name})
-    delete connUi.remote[slug]
-    await connLoad();connPaint()
-    return
-   }
-   if(action==='loginCancel'){await rpc({op:'connectorLoginCancel',slug});return}
-   if(action==='remoteTest'||action==='login'){
-    if(action==='login'&&connUi.login)return
-    const cur=connUi.remote[slug]||{name:'cx-'+slug,url:''}
-    if(action==='login'){connUi.login=slug;connPaint()}
-    try{
-     const res=await rpc(action==='login'?{op:'connectorLogin',slug}:{op:'mcpTest',name:cur.name})
-     if(!res?.canceled)connUi.remote[slug]={...cur,state:res?.ok?'ok':'failed',tools:Array.isArray(res?.tools)?res.tools:[],code:String(res?.code||''),message:''}
-    }finally{if(action==='login')connUi.login='';await connLoad().catch(()=>{});connPaint()}
-    return
-   }
-   if(action==='enable'||action==='disable')await rpc({op:'connectorToggle',slug,enabled:action==='enable'})
-   else if(action==='remove')await rpc({op:'connectorRemove',slug})
+   if(action==='install')await rpc({op:'connectorInstall',slug})
+   else if(action==='test')await mcpCheck(slug)
+   else if(action==='on'||action==='off')await rpc({op:'mcpToggle',name:slug,enabled:action==='on'})
+   else if(action==='remove'&&!await mcpDrop(slug,connUi.servers))return
    await connLoad();connPaint()
   }catch(err){tell(String(err?.message??err))}
  }
@@ -6914,6 +6908,7 @@ window.addEventListener('resize',()=>closeMsgMenu())
 window.addEventListener('blur',()=>closeMsgMenu())
 document.addEventListener('click',e=>{
  const w=e.target.closest('[data-work]');if(w){workAct(w).catch(fail);return}
+ const cn=e.target.closest('[data-connect]');if(cn){connectUi.click(cn).catch(fail);return}
  const b=e.target.closest('[data-go]');if(!b)return
  const raw=b.dataset.id,keepRaw=['previewArchive','webSignIn','pickAgent','archivedRestore','archivedDelete','openSearchResult','permissionRevoke','permissionClear','todoToggle','refsDrop','refsKeep'].includes(b.dataset.go)
  const action=perform(b.dataset.go,raw?(keepRaw?raw:Number(raw)):undefined,b)
@@ -6934,6 +6929,7 @@ document.addEventListener('click',e=>{
  botUi.click(b,b.closest?.('[data-bot-form]')).catch(fail)
 })
 document.addEventListener('submit',e=>{
+ const c=e.target.closest?.('[data-connect-form]');if(c){e.preventDefault();connectUi.submit(c).catch(fail);return}
  const f=e.target.closest?.('[data-bot-form]');if(!f)return
  e.preventDefault()
  botUi.submit(f).catch(fail)

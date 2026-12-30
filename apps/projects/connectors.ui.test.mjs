@@ -1,14 +1,15 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {connCardHtml,connPanelHtml,connUi,CONN_GROUPS,connVisible} from './public/app.js'
+import {capsUi,connCardHtml,connMineHtml,connPanelHtml,connUi} from './public/app.js'
+import {connectAddHtml,connectCardHtml,connectErrorText} from './public/connect-ui.js'
 import {setLangValue,t} from './public/i18n.js'
 
 const local={slug:'agentvoice',name:'AgentVoice',vendor:'local',category:'life',transport:'stdio',local:true,verified:false,tokenEnv:''}
-const remote={slug:'github',name:'GitHub',vendor:'github',category:'dev',transport:'stdio',local:false,verified:false,tokenEnv:'GITHUB_TOKEN'}
+const remote={slug:'github',name:'GitHub',category:'dev',auth:'form',summary:'s',summaryZh:'仓库'}
 
 test('只有本机连接器才出现检测入口，普通连接器不受影响',()=>{
   setLangValue('en')
-  connUi.installed={};connUi.probes={}
+  connUi.probes={}
   assert.match(connCardHtml(local),/data-conn="probe"/)
   assert.doesNotMatch(connCardHtml(remote),/data-conn="probe"/)
   // 没检测过就不显示任何结论。
@@ -17,7 +18,6 @@ test('只有本机连接器才出现检测入口，普通连接器不受影响',
 
 test('检测结果如实显示，就绪与未就绪都写清楚原因',()=>{
   setLangValue('en')
-  connUi.installed={}
   connUi.probes={agentvoice:{slug:'agentvoice',supported:true,ready:true,http:true,command:true,commandPath:'C:/x/av.cmd'}}
   const ok=connCardHtml(local)
   assert.match(ok,/Ready on this machine/)
@@ -39,7 +39,7 @@ test('检测结果如实显示，就绪与未就绪都写清楚原因',()=>{
 
 test('卡片不展示任何密钥内容，异常文本按文本渲染',()=>{
   setLangValue('en')
-  connUi.installed={};connUi.probes={}
+  connUi.probes={}
   const hostile={...local,slug:'<img src=x onerror=1>',name:'<script>alert(1)</script>'}
   const html=connCardHtml(hostile)
   assert.doesNotMatch(html,/<script>|<img/)
@@ -47,129 +47,52 @@ test('卡片不展示任何密钥内容，异常文本按文本渲染',()=>{
   assert.doesNotMatch(html,/token|password|secret/i)
 })
 
-// —— v0.48 B1：文案区分、筛选标签、npx -y 如实说明 ——
-
-const catalog={categories:['chat','docs'],connectors:[
- {slug:'web-search',name:'Web search',vendor:'pharness',category:'chat',transport:'builtin',verified:true,summary:'s'},
- {slug:'slack',name:'Slack',vendor:'global',category:'chat',transport:'stdio',command:'npx',args:['-y','@x/server-slack'],tokenEnv:'SLACK_BOT_TOKEN',verified:false,summary:'s'},
- {slug:'agentvoice',name:'AgentVoice',vendor:'local',category:'chat',transport:'stdio',local:true,verified:false,tokenEnv:'',summary:'s'},
- {slug:'notion',name:'Notion',vendor:'global',category:'docs',transport:'remote',login:true,verified:false,summary:'s'},
- {slug:'wechat',name:'WeChat',vendor:'cn',category:'chat',transport:'none',verified:false,summary:'s'}
-]}
-
-test('remote 与 none 是两种不同事实，文案不再混用',()=>{
- for(const lang of ['en','zh']){
-  setLangValue(lang)
-  connUi.installed={};connUi.probes={}
-  const remote=t('conn.state.remote'),none=t('conn.state.none')
-  assert.notEqual(remote,none)
-  // remote 说的是"登录就能用"，不能写成没有接口。
-  assert.match(remote,/登录后就能用|Sign in to use/)
-  assert.doesNotMatch(remote,/无官方|No official/)
-  // none 说的是没有官方个人开放接口，不能暗示"等我们接上就行"。
-  assert.match(none,/无官方个人开放接口|No official interface for personal accounts/)
-  assert.doesNotMatch(none,/传输层|transport/)
-  const card=connCardHtml(catalog.connectors.find(c=>c.slug==='notion'))
-  assert.match(card,/data-state="remote"/)
-  assert.ok(card.includes(remote))
- }
- setLangValue('en')
-})
-
+const catalog={categories:['mail','dev','life'],services:[
+ {slug:'gmail',name:'Gmail',nameZh:'谷歌邮箱',category:'mail',auth:'form',summary:'Mail',summaryZh:'邮件'},
+ {slug:'github',name:'GitHub',nameZh:'',category:'dev',auth:'login',summary:'Code',summaryZh:'代码'}
+],connectors:[{slug:'web-search',name:'Web search',category:'builtin',transport:'builtin',summary:'s'},{...local,summary:'s'}]}
+const row={name:'cx-github',title:'GitHub',titleZh:'',service:'github',category:'dev',enabled:true,status:'connected',toolCount:3}
+const reset=()=>{connUi.catalog=catalog;connUi.servers=[];connUi.probes={};connUi.q='';connUi.cat='';capsUi.card=null}
 const groupsOf=html=>Object.fromEntries([...html.matchAll(/data-conn-group="([a-z]+)">(.*?)<\/section>/gs)].map(m=>[m[1],m[2]]))
 
-test('按现在能做什么分组：已接入最前（含已停用），自带能力压成一小块，空组不出现',()=>{
+test('已接入的在最前且不再重复出现在目录里；其余按类别排，自带能力压成一小块',()=>{
+ setLangValue('en');reset()
+ assert.deepEqual(Object.keys(groupsOf(connPanelHtml())),['mail','dev','life','builtin'])
+ connUi.servers=[row]
+ const g=groupsOf(connPanelHtml())
+ assert.deepEqual(Object.keys(g),['mine','mail','life','builtin'])
+ assert.match(g.mine,/3 tools/);assert.doesNotMatch(g.builtin,/cn-card/)
+ connUi.cat='mail';assert.deepEqual(Object.keys(groupsOf(connPanelHtml())),['mail']);reset()
+})
+test('中英文都能搜到；目录里没有的交给助手去接',()=>{
+ setLangValue('en');reset()
+ connUi.q='谷歌';assert.match(connPanelHtml(),/Gmail/)
+ connUi.q='<b>zzz';const none=connPanelHtml()
+ assert.match(none,/data-conn="ask"/);assert.doesNotMatch(none,/<b>zzz/);assert.deepEqual(groupsOf(none),{});reset()
+})
+test('已接入的一项：出错时给重新连接，停用后给启用，外部文字一律转义',()=>{
  setLangValue('en')
- connUi.catalog=catalog;connUi.probes={};connUi.installed={};connUi.remote={};connUi.q=''
- const fresh=groupsOf(connPanelHtml())
- assert.deepEqual(Object.keys(fresh),['remote','available','builtin','none'].filter(g=>CONN_GROUPS.includes(g)))
- assert.match(fresh.remote,/Notion/);assert.match(fresh.available,/Slack/)
- assert.match(fresh.builtin,/Web search/);assert.doesNotMatch(fresh.builtin,/cn-card/)
- connUi.installed={slack:{enabled:true},agentvoice:{enabled:false}}
- const after=groupsOf(connPanelHtml())
- assert.equal(Object.keys(after)[0],'mine')
- assert.match(after.mine,/Slack/);assert.match(after.mine,/AgentVoice/,'已停用仍然算已接入')
- assert.equal(after.available,undefined)
- connUi.q='notion';assert.deepEqual(Object.keys(groupsOf(connPanelHtml())),['remote'])
- connUi.q='zzz';assert.match(connPanelHtml(),/cn-empty/);connUi.q='';connUi.installed={}
- // 还不能用的不占地方；自己接过的始终保留。
- assert.deepEqual(catalog.connectors.filter(connVisible).map(c=>c.slug),['web-search','slack','agentvoice','notion'])
- const gmail={slug:'gmail',transport:'remote',login:false}
- assert.equal(connVisible(gmail),false)
- connUi.remote={gmail:{name:'cx-gmail'}};assert.equal(connVisible(gmail),true);connUi.remote={}
+ assert.match(connMineHtml(row),/data-conn="test"/)
+ assert.match(connMineHtml({...row,status:'error'}),/data-conn="connect" data-slug="github"/)
+ assert.match(connMineHtml({...row,enabled:false,status:'disabled'}),/data-conn="on"/)
+ assert.doesNotMatch(connMineHtml({...row,title:'<img src=x>'}),/<img/)
 })
 
-test('图标不用汉字',()=>{
- setLangValue('zh')
- for(const e of catalog.connectors)assert.doesNotMatch(connCardHtml(e).match(/cn-avatar">([^<]*)</)[1],/[\u4e00-\u9fff]/)
+const card={id:7,title:'Demo',titleZh:'演示',status:'open',auth:'form',transport:'http',target:'${HOST}',known:false,note:'',docs:'javascript:alert(1)',filled:['HOST'],
+ fields:[{key:'HOST',label:'Address',labelZh:'地址',secret:false,help:'<b>x</b>'},{key:'API_KEY',label:'Key',labelZh:'密钥',secret:true,help:''}]}
+test('私密表单：密钥用密码框，不回填真实值，陌生地址有提醒，危险链接不出现',()=>{
+ setLangValue('en');const html=connectCardHtml(card)
+ assert.match(html,/name="API_KEY" type="password" autocomplete="new-password"/)
+ assert.match(html,/name="HOST" type="text"/);assert.doesNotMatch(html,/ value="/)
+ assert.match(html,/not in the built-in list/);assert.doesNotMatch(html,/javascript:|<b>x/)
+ assert.match(html,/Connect and continue/);assert.doesNotMatch(connectCardHtml(card,{chat:false}),/and continue/)
+ assert.doesNotMatch(connectCardHtml({...card,known:true}),/not in the built-in list/)
+ setLangValue('zh');assert.match(connectCardHtml(card),/地址/);assert.match(connectAddHtml(),/粘贴现成的配置/);setLangValue('en')
+ assert.match(connectCardHtml({...card,status:'done',connected:true,tools:4}),/4 tools/);assert.match(connectCardHtml({gone:true}),/no longer exists/)
+})
+test('失败说人话：缺哪项、登录被拒、没见过的错误码都有着落',()=>{
  setLangValue('en')
-})
-
-test('npx -y 的下载行为在面板说明和安装弹窗里都说清楚',()=>{
- setLangValue('en')
- connUi.catalog=catalog;connUi.installed={};connUi.probes={}
- const note=t('conn.note')
- assert.match(note,/npx -y/)
- assert.match(note,/download/i)
- assert.match(t('conn.secret.npx'),/download/i)
- setLangValue('zh')
- assert.match(t('conn.note'),/npx -y/)
- assert.match(t('conn.note'),/下载/)
- assert.match(t('conn.secret.npx'),/下载/)
- setLangValue('en')
-})
-
-const remoteEntry={slug:'notion',name:'Notion',vendor:'global',category:'docs',transport:'remote',login:true,verified:false}
-
-test('远程连接器给出接入入口，状态如实显示且永远不显示令牌',()=>{
-  setLangValue('en')
-  connUi.installed={};connUi.probes={};connUi.remote={}
-  const idle=connCardHtml(remoteEntry)
-  assert.match(idle,/data-conn="login"/)
-  assert.match(idle,/>Sign in</)
-  assert.doesNotMatch(connCardHtml({...remoteEntry,login:false}),/data-conn=/,'不能登录的不给按钮')
-  connUi.login='notion';assert.match(connCardHtml(remoteEntry),/data-conn="loginCancel"/);assert.match(connCardHtml(remoteEntry),/Finish signing in/);connUi.login=''
-  assert.doesNotMatch(idle,/cn-remote/,'没配置过就不显示任何结论')
-
-  connUi.remote={notion:{name:'cx-notion',url:'https://example.com/mcp',state:'ok',tools:['search','<img src=x onerror=1>'],code:'',message:''}}
-  const ok=connCardHtml(remoteEntry)
-  assert.match(ok,/Connected · 2 tools/)
-  assert.match(ok,/Sign out/)
-  assert.match(ok,/data-state="configured"/)
-  assert.doesNotMatch(ok,/<img/,'工具名是外部文本，必须转义')
-  assert.match(ok,/&lt;img/)
-
-  connUi.remote={notion:{name:'cx-notion',url:'https://example.com/mcp',state:'failed',tools:[],code:'mcp_timeout',message:'x'}}
-  assert.match(connCardHtml(remoteEntry),/Not connected · mcp_timeout/)
-  assert.match(connCardHtml(remoteEntry),/Sign in again/)
-
-  connUi.remote={notion:{name:'cx-notion',url:'https://example.com/mcp',state:'untested',tools:[],code:'',message:''}}
-  const saved=connCardHtml(remoteEntry)
-  assert.match(saved,/Saved · not tested yet/)
-  assert.doesNotMatch(saved,/tok-|token/i,'卡片上不出现任何令牌字样')
-  connUi.remote={}
-})
-
-test('配置过地址的远程连接器归入“已安装”，未配置的仍在“待接入远程”',()=>{
-  setLangValue('en')
-  connUi.installed={};connUi.probes={};connUi.remote={}
-  connUi.catalog={connectors:[remoteEntry],categories:['docs']}
-  assert.deepEqual(Object.keys(groupsOf(connPanelHtml())),['remote'])
-  connUi.remote={notion:{name:'cx-notion',url:'https://example.com/mcp',state:'untested',tools:[],code:'',message:''}}
-  assert.deepEqual(Object.keys(groupsOf(connPanelHtml())),['mine'])
-  connUi.remote={};connUi.catalog=null
-})
-
-test('远程连接器已配置时显示“已配置远程地址”并可移除，即使后端把它算作已安装',()=>{
-  setLangValue('en')
-  connUi.installed={notion:{enabled:true}};connUi.probes={}
-  connUi.remote={notion:{name:'cx-notion',url:'https://example.com/mcp',state:'untested',tools:[],code:'',message:''}}
-  const card=connCardHtml(remoteEntry)
-  assert.match(card,/data-state="configured"/)
-  assert.match(card,/Connected account/)
-  assert.match(card,/data-conn="remoteRemove"/)
-  // 没配置过就没有移除入口。
-  connUi.remote={}
-  assert.doesNotMatch(connCardHtml(remoteEntry),/data-conn="remoteRemove"/)
-  connUi.installed={}
+ assert.match(connectErrorText({code:'connect_missing',field:'API_KEY'},card),/Fill in “Key”/)
+ assert.match(connectErrorText({code:'oauth_denied'},card),/declined/)
+ assert.match(connectErrorText({code:'weird',detail:'boom'},card),/weird.*boom/)
 })
