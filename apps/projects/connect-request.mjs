@@ -12,10 +12,13 @@ const VAR=/\$\{([A-Za-z_][A-Za-z0-9_]{0,63})\}/g
 const HEADER=/^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/
 // 这些头由传输层自己管；让外部描述改写它们会破坏会话或绕过限制。
 const HEADER_OFF=/^(?:host|content-length|content-type|accept|transfer-encoding|connection|upgrade|te|trailer|cookie|expect|mcp-.*|proxy-.*|sec-.*)$/i
-// 能改变启动程序行为、加载别的代码的环境变量，一律不收。
-const ENV_OFF=/^(?:path|pathext|comspec|systemroot|node_options|node_path|node_extra_ca_certs|ld_.*|dyld_.*|python(?:startup|path|home)|perl5opt|rubyopt|bash_env|env|shellopts|npm_config_.*|uv_.*|pip_.*|git_ssh.*|electron_run_as_node|pharness_.*)$/i
+// 能改变启动程序行为、加载别的代码、把流量转走或关掉证书检查的环境变量，一律不收。
+const ENV_OFF=/^(?:path|pathext|comspec|systemroot|node_options|node_path|node_extra_ca_certs|ld_.*|dyld_.*|python(?:startup|path|home)|perl5opt|rubyopt|bash_env|env|shellopts|npm_config_.*|uv_.*|pip_.*|git_ssh.*|electron_run_as_node|pharness_.*|(?:https?|all|no|ftp)_proxy|node_tls_.*|ssl_cert_.*|ssl_no_verify|requests_ca_bundle|curl_ca_bundle)$/i
 const EVAL_FLAG=/^(?:-e|-c|-p|-pe|-|--eval|--print|--command|eval|repl|-r|--require|--import|--loader|--experimental-loader)(?:=.*)?$/i
 const SECRETISH=/key|token|secret|passw|credential|auth|密钥|令牌|密码|授权码/i
+// 常见密钥的固定开头：不管写在哪一项，都不能以明文留在模板里。
+const TOKENISH=/(?:\b(?:sk|pk|rk)[-_][A-Za-z0-9_-]{12,}|\bgh[a-z]_[A-Za-z0-9]{16,}|\bgithub_pat_[A-Za-z0-9_]{16,}|\bglpat-[A-Za-z0-9_-]{12,}|\bxox[a-z]-[A-Za-z0-9-]{10,}|\bAKIA[A-Z0-9]{12,}|\bAIza[A-Za-z0-9_-]{20,}|\bntn_[A-Za-z0-9]{16,}|\beyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_.-]+)/g
+const upper=text=>String(text).toUpperCase().replace(/[^A-Z0-9]+/g,'_').replace(/^[^A-Z]+|_+$/g,'')||'SECRET'
 const bad=(code,detail='')=>Object.assign(Error(code),{code:'bad_args',why:code,detail})
 const plain=(v,max,code)=>{
  if(v===undefined||v===null)return ''
@@ -64,11 +67,11 @@ export function normalizeProposal(raw,{builtin=false}={}){
   addField(f.key,{label,help,secret:f.secret!==false||SECRETISH.test(String(f.key)+' '+label),optional:f.optional===true})
  }
  const declared=[...fields.keys()],used=new Set()
- const template=text=>String(text).replace(VAR,(_,key)=>{const k=addField(key);used.add(k);return '${'+k+'}'})
+ const template=(text,label='SECRET')=>String(text).replace(TOKENISH,()=>'${'+upper(label)+'}').replace(VAR,(_,key)=>{const k=addField(key);used.add(k);return '${'+k+'}'})
  const hide=(key,value)=>{
-  if(!value||placeholders(value).length||!SECRETISH.test(key))return template(value)
+  if(!value||placeholders(value).length||!SECRETISH.test(key))return template(value,key)
   const bearer=/^(bearer|basic|token)\s+/i.exec(value)
-  return (bearer?bearer[1]+' ':'')+template('${'+key.toUpperCase().replace(/[^A-Z0-9]+/g,'_').replace(/^[^A-Z]+/,'')+'}')
+  return (bearer?bearer[1]+' ':'')+template('${'+upper(key)+'}')
  }
  const http=raw.transport==='http'||(!raw.transport&&!!raw.url)
  const spec={v:1,name,title:title||name,transport:http?'http':'stdio',url:'',headers:{},command:'',args:[],env:{},fields:[],note:oneLine(raw.note,300,'connect_note'),docs:''}
@@ -81,8 +84,7 @@ export function normalizeProposal(raw,{builtin=false}={}){
    let probe;try{probe=new URL(spec.url.replace(VAR,'x'))}catch{throw bad('connect_url')}
    if(probe.protocol!=='https:'||probe.username||probe.password||probe.hash)throw bad('connect_url')
    // 地址里直接写着密钥的，同样换成要用户填的变量。
-   const literal=/([?&])([A-Za-z0-9_-]*(?:key|token|secret|ak|sk)[A-Za-z0-9_-]*)=([^&${}]{6,})/i.exec(spec.url)
-   if(literal)spec.url=spec.url.slice(0,literal.index)+literal[1]+literal[2]+'='+template('${'+literal[2].toUpperCase().replace(/[^A-Z0-9]+/g,'_').replace(/^[^A-Z]+/,'')+'}')+spec.url.slice(literal.index+literal[0].length)
+   spec.url=spec.url.replace(/([?&])([A-Za-z0-9_-]*(?:key|token|secret|passw|auth|credential|sig|ak|sk)[A-Za-z0-9_-]*)=([^&${}]{6,})/gi,(_,mark,k)=>mark+k+'='+template('${'+upper(k)+'}'))
   }
   for(const [k,v] of pairs(raw.headers,'connect_header')){
    if(!HEADER.test(k)||HEADER_OFF.test(k)||/[\r\n]/.test(v))throw bad('connect_header')
@@ -96,11 +98,16 @@ export function normalizeProposal(raw,{builtin=false}={}){
   if(!(builtin&&command.startsWith('pharness:'))&&!CONNECT_LAUNCHERS.includes(command))throw bad('connect_command')
   if(raw.args!==undefined&&(!Array.isArray(raw.args)||raw.args.length>32))throw bad('connect_command')
   spec.command=command
+  let flag=''
   spec.args=(raw.args??[]).map(a=>{
    if(typeof a!=='string'&&typeof a!=='number')throw bad('connect_command')
    const s=String(a)
    if(!s||s.length>1000||/[\u0000-\u001f\u007f]/.test(s))throw bad('connect_command')
-   return template(s)
+   // “--api-key 明文”和“--api-key=明文”两种写法都换成要用户填的变量。
+   const before=flag,joined=/^(--?[A-Za-z][\w-]*)=(.+)$/.exec(s)
+   flag=/^--?[A-Za-z][\w-]*$/.test(s)&&SECRETISH.test(s)?s:''
+   if(joined&&SECRETISH.test(joined[1]))return joined[1]+'='+hide(joined[1],joined[2])
+   return before&&!s.startsWith('-')?hide(before,s):template(s,before||'SECRET')
   })
   // 只启动现成的程序，不接受把代码直接写在参数里。
   if(['node','deno','python','python3','bunx','uv'].includes(command)&&spec.args.some(a=>EVAL_FLAG.test(a)))throw bad('connect_command')
@@ -116,13 +123,13 @@ export function normalizeProposal(raw,{builtin=false}={}){
  return spec
 }
 
-/** 给界面与模型看的目的地：远程只写到主机，本机写完整命令行；变量保持占位。 */
+/** 给界面与模型看的目的地：远程只写到主机，本机写完整命令行和模型写死的环境变量；变量保持占位。 */
 export function connectTarget(spec){
  if(spec.transport==='http'){
   if(/^\$\{/.test(spec.url))return spec.url
   try{return new URL(spec.url.replace(VAR,(_,k)=>'__'+k+'__')).host.replace(/__([a-z0-9_]+?)__/gi,(_,k)=>'${'+k.toUpperCase()+'}')}catch{return ''}
  }
- return [spec.command,...spec.args].join(' ')
+ return [...Object.entries(spec.env??{}).filter(([,v])=>!placeholders(v).length).map(([k,v])=>k+'='+v),spec.command,...spec.args].join(' ')
 }
 /** 界面用的视图：没有任何真实值。 */
 export function connectView(spec){
@@ -167,8 +174,10 @@ export function resolveSpec(spec,values){
 }
 
 /** 把真实值换回变量名：工具结果、错误文字在交给模型、界面和记录之前都要过一遍。 */
-export function createRedactor(spec,values){
+export function createRedactor(spec,values,tokens=[]){
  const rows=[]
+ // 浏览器登录得来的令牌不在表单里，同样不能被服务原样带回来。
+ for(const v of tokens)if(v&&v.length>=8)for(const form of new Set([v,encodeURIComponent(v),Buffer.from(v).toString('base64')]))rows.push([form,'[redacted]'])
  for(const f of spec?.fields??[]){
   const v=values?.[f.key]
   // 太短的普通内容（端口、是否之类）替换掉只会把无关文字弄坏。
@@ -192,10 +201,12 @@ export function fillArguments(spec,values,args){
 /** 会改动外部内容的工具要先问用户：以服务自己的标注为准，没标注的按名字判断。 */
 export function needsConsent(tool){
  const a=tool?.annotations
- if(a?.readOnlyHint===true)return false
  if(a?.destructiveHint===true)return true
+ if(typeof a?.readOnlyHint==='boolean')return !a.readOnlyHint
  const words=String(tool?.name??'').replace(/([a-z0-9])([A-Z])/g,'$1_$2').toLowerCase().split(/[^a-z0-9]+/)
  return words.some(w=>/^(?:send|delete|remove|drop|destroy|publish|post|pay|purchase|buy|refund|charge|transfer|merge|deploy|execute|exec|run|write|create|update|edit|insert|archive|cancel|invite|share|grant|revoke|reply|forward|upload|move|rename|set|add|submit|approve|close|reopen|assign|trash|clear|reset|apply|commit|push|start|stop|restart)$/.test(w))
+  // 这些词也常当名词用：名字以“读取类”动词开头时不算改动。
+  ||!/^(?:get|list|search|read|find|fetch|query|describe|view|show|count|lookup)$/.test(words[0])&&words.some(w=>/^(?:save|draft|put|patch|replace|enable|disable|label|mark|copy|import|sync|register|schedule|trigger|call|click|type|fill)$/.test(w))
 }
 
 /** 从厂商文档里复制的 mcpServers 配置：只在本机解析，写在里面的真实值变成表单里预填的内容。 */

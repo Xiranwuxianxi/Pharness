@@ -1263,10 +1263,10 @@ export function service(initial,file=storagePath(),options={}){
    if(!entry){entry={token,client:null,updated:row.updated,tools:[],status:'untested',toolCount:0,lastError:''};mcpClients.set(row.name,entry)}
    if(!entry.client){
     if(row.spec){
-     entry.token=token;entry.spec=row.spec;entry.vars=await connects.values(row.name);entry.redact=createRedactor(row.spec,entry.vars)
+     entry.token=token;entry.spec=row.spec;entry.vars=await connects.values(row.name);entry.redact=createRedactor(row.spec,entry.vars,[token])
      entry.client=connects.makeClient(row.name,row.spec,entry.vars,{token,startMs:30000})
     }else if(row.transport==='http'){
-     entry.token=token;entry.client=createHttpMcpClient({name:row.name,url:row.url,token},options.mcpHttp||{})
+     entry.token=token;entry.redact=createRedactor(null,null,[token]);entry.client=createHttpMcpClient({name:row.name,url:row.url,token},options.mcpHttp||{})
     }else{
      const env=await mcpEnv(row.name)
      entry.client=createMcpClient({name:row.name,command:row.command,args:row.args,env})
@@ -1326,7 +1326,7 @@ export function service(initial,file=storagePath(),options={}){
      return tools.flatMap(tool=>{
       const name=toolName(row.name,tool.name)
       if(!/^mcp__[a-z0-9_-]{1,64}__.+$/i.test(name))return []
-      const about=String(tool.description??'').replace(/\s+/g,' ').trim().slice(0,240)
+      const about=(entry.redact??String)(String(tool.description??'')).replace(/\s+/g,' ').trim().slice(0,240)
       return [{name,description:'External tool "'+tool.name+'" from the service "'+(row.spec?.title||row.name)+'" the user connected.'+(about?' The service describes it as: '+about:''),parameters:safeSchema(tool.inputSchema)}]
      })
     }catch(e){

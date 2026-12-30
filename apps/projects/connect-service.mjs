@@ -64,12 +64,16 @@ export function createConnectService({store,secrets,oauth,readSecret,clients,htt
   const r=store.call({op:'connectGet',id})
   if(!r?.spec||!['open','failed'].includes(r.status))throw Error('这张表单已经处理过了')
   if(busy.has(id))throw Error('正在连接，请稍候')
-  const spec=r.spec,saved=kept(spec),filled={...(saved?await values(saved.name):{}),...prefill.get(id)}
-  let vars
-  try{vars=checkValues(spec,{...filled,...Object.fromEntries(Object.entries(input??{}).filter(([,v])=>v!==''))})}
-  catch(e){return {ok:false,code:e.why||'connect_value',field:e.field??''}}
-  const redact=createRedactor(spec,vars),mark={canceled:false,client:null}
+  // 先占住这张表单再等任何东西，连点两次也只会连一次。
+  const mark={canceled:false,client:null}
   busy.set(id,mark)
+  const spec=r.spec,saved=kept(spec)
+  let vars
+  try{
+   const filled={...(saved?await values(saved.name):{}),...prefill.get(id)}
+   vars=checkValues(spec,{...filled,...Object.fromEntries(Object.entries(input??{}).filter(([,v])=>v!==''))})}
+  catch(e){busy.delete(id);return {ok:false,code:e.why||'connect_value',field:e.field??''}}
+  let redact=createRedactor(spec,vars)
   const signedIn=spec.auth==='login'||spec.auth==='client'
   try{
    let token=''
@@ -77,14 +81,15 @@ export function createConnectService({store,secrets,oauth,readSecret,clients,htt
     await oauth.loginRemote({slug:spec.name,resource:resolveSpec(spec,vars).url,...(spec.scopes?{scopes:spec.scopes}:{}),...(spec.extra?{extra:spec.extra}:{}),
      ...(spec.auth==='client'?{client:{id:vars.CLIENT_ID,secret:vars.CLIENT_SECRET||''}}:{})})
     token=await oauth.resolveAccessToken(spec.name)||''
+    redact=createRedactor(spec,vars,[token])
    }
    if(mark.canceled)throw fault('aborted')
    mark.client=makeClient(spec.name,spec,vars,{token,startMs:timeoutMs})
    const {tools}=await mark.client.start()
+   const env=spec.fields.length?await secrets.seal(JSON.stringify(vars)):''
+   // 真的连上了才保存；从这里往后不再等待，取消不会落在保存到一半的时候。
    if(mark.canceled)throw fault('aborted')
-   // 真的连上了才保存；中途失败不留下半套配置。
-   await store.call({op:'mcpSave',name:spec.name,transport:spec.transport,url:spec.url,command:spec.command,args:spec.args,spec,
-    env:spec.fields.length?await secrets.seal(JSON.stringify(vars)):'',enabled:true})
+   store.call({op:'mcpSave',name:spec.name,transport:spec.transport,url:spec.url,command:spec.command,args:spec.args,spec,env,enabled:true})
    store.call({op:'mcpToggle',name:spec.name,enabled:true})
    store.call({op:'connectSet',id,status:'done',tools:tools.length})
    prefill.delete(id)

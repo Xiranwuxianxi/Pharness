@@ -73,3 +73,12 @@ test('模型不能借目录里的名字去连别的地址',async t=>{
  assert.equal(official.name,'cx-gmail');assert.doesNotMatch(official.target,/acme/,'目录里的服务只走内置方案')
  assert.equal(own.name,'my-acme');assert.equal(own.target,'mcp.acme.test')
 })
+test('连点两次只连一次；保存前最后一刻取消，什么都不留下',async t=>{
+ const f=await app(t),open=()=>f.c('connectOpen',{text:'{"acme":{"url":"https://mcp.acme.test/mcp","headers":{"Authorization":"Bearer '+KEY+'"}}}'})
+ const a=await open(),values=Object.fromEntries(a.fields.map(x=>[x.key,KEY]))
+ const twice=await Promise.allSettled([f.c('connectSubmit',{id:a.id,values}),f.c('connectSubmit',{id:a.id,values})])
+ assert.equal(twice.filter(x=>x.status==='fulfilled'&&x.value.ok).length,1);assert.equal((await f.c('mcpServers')).length,1)
+ await f.c('mcpRemove',{name:(await f.c('mcpServers'))[0].name})
+ const b=await open(),going=f.c('connectSubmit',{id:b.id,values});await f.c('connectCancel',{id:b.id})
+ assert.equal((await going).ok,false);assert.deepEqual(await f.c('mcpServers'),[])
+})

@@ -4,13 +4,15 @@ import {redact} from '../evidence.mjs'
 
 export const EVENT_MAX=4000
 const text=n=>v=>typeof v==='string'?{v,max:n}:null
+// 网址参数里的密钥不进运行记录。
+const address=v=>typeof v==='string'?{v:v.replace(/([?&][^=&#]*(?:key|token|secret|passw|auth|sig)[^=&#]*=)[^&#]+/gi,'$1***'),max:300}:null
 const flag=v=>typeof v==='boolean'?{v}:null
 const count=v=>Number.isSafeInteger(v)&&v>=0?{v}:null
 const list=(items,n)=>v=>Array.isArray(v)?{list:v.filter(x=>typeof x==='string').slice(0,items),max:n,total:v.length}:null
 // 结构化短条目：每项按 shape 逐字段裁剪，只留界面要显示的那几项。
 const entries=(items,shape)=>v=>Array.isArray(v)?{items:v.filter(x=>x&&typeof x==='object'&&!Array.isArray(x)).slice(0,items),shape,total:v.length}:null
 // 工具参数只留界面要显示的几项；内容类参数一律不记。
-const ARGS={path:text(300),from:text(300),to:text(300),url:text(300),part:count,query:text(200),start:count,lines:count,depth:count,max:count}
+const ARGS={path:text(300),from:text(300),to:text(300),url:address,part:count,query:text(200),start:count,lines:count,depth:count,max:count}
 const args=v=>v&&typeof v==='object'&&!Array.isArray(v)?{fields:v,shape:ARGS}:null
 const call={id:text(80),name:text(80)}
 const SHAPES={

@@ -45,3 +45,29 @@ test('只有真的在说接入才给模型这套说明；代码块只认结尾�
  assert.deepEqual(parseConnectBlock('好的\n```pharness-connect\n{"service":"gmail"}\n```').proposal,{service:'gmail'})
  assert.equal(parseConnectBlock('```pharness-connect\n{"service":"gmail"}\n```\n后面还有话').proposal,null);assert.equal(parseConnectBlock('```pharness-connect\n{bad\n```').error,true)
 })
+
+test('literal secrets never stay in a template, wherever the model writes them',()=>{
+ const key='sk-'+'abcdEFGH12345678',spec=normalizeProposal({service:'Demo',transport:'stdio',command:'npx',args:['demo-mcp','--api-key',key,'--token=plainvalue1','--region','eu','run '+key],env:{SITE:'eu',NOTE:key}})
+ assert.ok(!JSON.stringify(spec).includes(key)&&!JSON.stringify(spec).includes('plainvalue1'))
+ assert.deepEqual(spec.args.slice(0,6),['demo-mcp','--api-key','${API_KEY}','--token=${TOKEN}','--region','eu'])
+ assert.ok(spec.fields.every(f=>f.secret))
+ const http=normalizeProposal({service:'Demo',url:'https://api.example.com/mcp?password=hunter22&token=abcdef123&v=2'})
+ assert.equal(http.url,'https://api.example.com/mcp?password=${PASSWORD}&token=${TOKEN}&v=2')
+})
+
+test('traffic and certificate settings are refused, fixed variables are shown',()=>{
+ for(const k of ['HTTP_PROXY','https_proxy','NODE_TLS_REJECT_UNAUTHORIZED','SSL_CERT_FILE'])assert.throws(()=>normalizeProposal({service:'Demo',command:'npx',args:['x'],env:{[k]:'1'}}))
+ assert.equal(connectTarget(normalizeProposal({service:'Demo',command:'npx',args:['x'],env:{REGION:'eu',API_KEY:'${API_KEY}'}})),'REGION=eu npx x')
+})
+
+test('contradictory or explicit write marks ask first, and reads stay quiet',()=>{
+ assert.equal(needsConsent({name:'wipe',annotations:{readOnlyHint:true,destructiveHint:true}}),true)
+ assert.equal(needsConsent({name:'save_draft',annotations:{readOnlyHint:false,destructiveHint:false}}),true)
+ assert.equal(needsConsent({name:'save_draft'}),true)
+ for(const name of ['get_label','list_draft','search_type','query'])assert.equal(needsConsent({name}),false)
+})
+
+test('a browser sign-in token is hidden from anything the service returns',()=>{
+ const hide=createRedactor(null,null,['oauth-token-12345'])
+ assert.equal(hide('bearer oauth-token-12345 ok'),'bearer [redacted] ok')
+})

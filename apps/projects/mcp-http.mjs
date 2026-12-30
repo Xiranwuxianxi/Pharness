@@ -254,7 +254,7 @@ export function createHttpMcpClient(config,{fetchImpl=fetch,guard=defaultGuard,t
     description:String(t.description??'').slice(0,1000),
     inputSchema:t.inputSchema&&typeof t.inputSchema==='object'?t.inputSchema:undefined,
     // 只认只读与破坏性两个标注，用来决定要不要先问用户。
-    ...(t.annotations&&typeof t.annotations==='object'?{annotations:{readOnlyHint:t.annotations.readOnlyHint===true,destructiveHint:t.annotations.destructiveHint===true}}:{})
+    ...(t.annotations&&typeof t.annotations==='object'?{annotations:{...(typeof t.annotations.readOnlyHint==='boolean'?{readOnlyHint:t.annotations.readOnlyHint}:{}),destructiveHint:t.annotations.destructiveHint===true}}:{})
    }))
    return {tools}
   })().catch(e=>{lastError=String(e?.code??e?.message??e);starting=null;throw e})

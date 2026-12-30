@@ -77,6 +77,17 @@ export function contentText(result){
  return parts.join('\n').slice(0,MCP_TEXT_MAX)
 }
 
+// npx、uvx 会再开一层子进程：Windows 上只结束外层，里面的服务会一直留着。
+function stopTree(child){
+ if(!child)return
+ const direct=()=>{try{child.kill()}catch{}}
+ if(process.platform!=='win32'||!child.pid||child.exitCode!==null){direct();return}
+ try{
+  const killer=spawnChild(join(process.env.SystemRoot||'C:/Windows','System32/taskkill.exe'),['/T','/F','/PID',String(child.pid)],{windowsHide:true,stdio:'ignore'})
+  killer.once('error',direct);killer.once('close',direct);killer.unref?.()
+ }catch{direct()}
+}
+
 /**
  * 启动一个 stdio MCP 服务器并保持连接。
  * start() 幂等，返回 {tools:[{name,description,inputSchema}]}；close() 立即结束子进程。
@@ -93,7 +104,7 @@ export function createMcpClient(config,{spawn=spawnChild,platform=process.platfo
   closed=true
   for(const entry of pending.values()){clearTimeout(entry.timer);entry.reject(Object.assign(Error(reason),{code:reason}))}
   pending.clear()
-  try{child?.kill()}catch{}
+  stopTree(child)
   child=null
  }
  function send(message){
@@ -166,7 +177,7 @@ export function createMcpClient(config,{spawn=spawnChild,platform=process.platfo
     description:String(t.description??'').slice(0,1000),
     inputSchema:t.inputSchema&&typeof t.inputSchema==='object'?t.inputSchema:undefined,
     // 只认只读与破坏性两个标注，用来决定要不要先问用户。
-    ...(t.annotations&&typeof t.annotations==='object'?{annotations:{readOnlyHint:t.annotations.readOnlyHint===true,destructiveHint:t.annotations.destructiveHint===true}}:{})
+    ...(t.annotations&&typeof t.annotations==='object'?{annotations:{...(typeof t.annotations.readOnlyHint==='boolean'?{readOnlyHint:t.annotations.readOnlyHint}:{}),destructiveHint:t.annotations.destructiveHint===true}}:{})
    }))
    return {tools}
   })().catch(e=>{cleanup(e?.code||'mcp_unavailable');starting=null;throw e})
