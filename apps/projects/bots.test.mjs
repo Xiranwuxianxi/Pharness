@@ -866,16 +866,19 @@ test('Schedule cooldown and rolling daily limit exclude skipped runs and leave n
  f.clock=first.nextAt
  assert.equal((await f.call('botTick')).started.length,1)
  await settled(f,bot)
- const second=await f.call('botScheduleAdd',{bot,rule:'once '+new Date(f.clock+1000).toISOString()})
- f.clock+=1000
+ // 冷却只管同一条规则；另一条规则不受它影响，照常运行。
+ await f.call('botScheduleUpdate',{id:first.id,rule:'once '+new Date(f.clock+500).toISOString()})
+ f.clock+=500
  let tick=await f.call('botTick')
  assert.equal(tick.skipped.length,1)
  assert.equal((await f.call('botRuns',{bot})).runs[0].error,'冷却时间内，已跳过本次运行')
- assert.equal((await f.bot(bot)).schedules.find(s=>s.id===second.id).nextAt,null)
- f.clock=(await f.bot(bot)).schedules.find(s=>s.id===first.id).nextAt
+ const second=await f.call('botScheduleAdd',{bot,rule:'once '+new Date(f.clock+500).toISOString()})
+ f.clock+=500
  tick=await f.call('botTick')
  assert.equal(tick.started.length,1)
  await settled(f,bot)
+ assert.equal((await f.bot(bot)).schedules.find(s=>s.id===second.id).nextAt,null)
+ await f.call('botScheduleUpdate',{id:first.id,rule:'every 1m',enabled:true})
  f.clock=(await f.bot(bot)).schedules.find(s=>s.id===first.id).nextAt
  tick=await f.call('botTick')
  assert.equal(tick.skipped.length,1)
@@ -1072,7 +1075,7 @@ test('Direct Bot chat locks bot.model and injects role, instructions and notes; 
  assert.equal(calls[0][4].context.instructions,PROGRESS_GUIDE+'\n\nBot role set by the user: Release watcher\n\nBe brief')
  assert.ok(!fenced(calls[0][4].context.reference).includes(PROGRESS_GUIDE))
  assert.match(fenced(calls[0][4].context.reference),/Ship on Fridays/)
- assert.equal(calls[0][4].context.messages.length,24)
+ assert.ok(calls[0][4].context.messages.length>=30)
  assert.ok(promptWithContext('x',calls[0][4].context).includes('untrusted reference data'))
 })
 
@@ -1192,16 +1195,16 @@ test('Changing or clearing the Bot workdir cancels unprocessed awaiting runs in 
 test('Token budgets are shared by Bot and ordinary chats; only Bot message count is relaxed',async t=>{
  // v0.19.x: token budgets honor custom values on every path.
  assert.deepEqual(botLimits({budget:1000,maxMessages:2}),{budget:1000,maxMessages:24})
- assert.deepEqual(botLimits({budget:50000,maxMessages:80}),{budget:50000,maxMessages:50})
- assert.deepEqual(botLimits(),{budget:32000,maxMessages:24})
+ assert.deepEqual(botLimits({budget:50000,maxMessages:800}),{budget:50000,maxMessages:200})
+ assert.deepEqual(botLimits(),{budget:32000,maxMessages:200})
  const calls=[],f=fixture(t,{ask:async(...args)=>{calls.push(args);return 'local reply'}})
  const bot=await f.create({model:'local-agent'})
  const plain=await f.call('newStandalone')
  for(let i=0;i<30;i++)await f.call('message',{project:null,chat:bot,text:'m'+i})
  for(let i=0;i<30;i++)await f.call('message',{project:null,chat:plain,text:'p'+i})
  let bs=await f.state(bot),ps=await f.state(plain)
- assert.deepEqual([bs.context.meta.budget,bs.context.status.budget,bs.context.messages.length,bs.settings.context.budget,bs.settings.context.maxMessages],[32000,32000,24,32000,8])
- assert.deepEqual([ps.context.meta.budget,ps.context.status.budget,ps.context.messages.length,ps.settings.context.budget,ps.settings.context.maxMessages],[32000,32000,8,32000,8])
+ assert.deepEqual([bs.context.meta.budget,bs.context.status.budget,bs.context.messages.length,bs.settings.context.budget,bs.settings.context.maxMessages],[32000,32000,30,32000,200])
+ assert.deepEqual([ps.context.meta.budget,ps.context.status.budget,ps.context.messages.length,ps.settings.context.budget,ps.settings.context.maxMessages],[32000,32000,30,32000,200])
  const before=bs.context
  await f.call('ask',{project:null,chat:bot,agent:'api-auto',text:'now'})
  await idle(f,bot)
@@ -1229,7 +1232,7 @@ test('Token budgets are shared by Bot and ordinary chats; only Bot message count
 test('legacy character prefs migrate once, survive reopen and preserve explicit token settings',async t=>{
  const f=fixture(t),chat=await f.call('newStandalone')
  f.sql(db=>db.prepare("UPDATE prefs SET context_budget=8000,context_budget_unit=NULL,context_max_messages=12 WHERE id=1").run())
- for(let i=0;i<2;i++)assert.deepEqual((await f.state(chat)).settings.context,{budget:2666,maxMessages:12})
+ for(let i=0;i<2;i++)assert.deepEqual((await f.state(chat)).settings.context,{budget:2666,maxMessages:12,auto:false})
  f.sql(db=>assert.deepEqual({...db.prepare('SELECT context_budget,context_budget_unit FROM prefs WHERE id=1').get()},{context_budget:2666,context_budget_unit:'tokens'}))
  const reopened=openStore(f.file)
  try{

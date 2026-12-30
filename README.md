@@ -1,10 +1,10 @@
 <h1 align="center">Pharness</h1>
 
 <p align="center">
-  <img src="docs/assets/banner.svg" width="100%" alt="Pharness — Your local-first agent workspace">
+  <img src="docs/assets/banner.svg" width="100%" alt="Pharness — Your personal agent companion">
 </p>
 
-<p align="center"><strong>Manage projects and chats, route prompts to models and call local CLI assistants from one desktop app.</strong></p>
+<p align="center"><strong>Your personal agent companion. Simple, efficient and built to last: say what you need, and it gets done with your data on your own computer.</strong></p>
 
 <p align="center"><strong>English</strong> &nbsp; | &nbsp; <a href="README.zh-CN.md">简体中文</a></p>
 
@@ -34,6 +34,9 @@
 | **Projects** | Keep tasks, drafts and chats together. Route a prompt to a model or choose an installed CLI assistant. |
 | **Knowledge** | Review sources before saving Markdown notes to the local notes folder. Search AgentsMemory in read-only mode. |
 | **Privacy** | Keep history in local SQLite with no telemetry. [See what leaves your machine](#network-and-outbound-requests). |
+| **Teamwork** | The main agent splits work, hands parts to other local assistants and checks the results. On by default; switch it off in Settings. |
+| **Scheduled work** | Say "summarise the changes every Monday morning" in a chat. Pharness creates the task and shows a card to change, pause or delete it. |
+| **Skills** | Use the built-in Skills, import the ones other tools already have on this computer, or search SkillHub and ClawHub inside the app. |
 | **Desktop control** | Work in the foreground while an assistant operates a supported window in the background, leaving your mouse and keyboard free. |
 | **Desktop app** | The app uses the system WebView. The bilingual UI and auto-updater add no npm or Rust dependencies. |
 | **Verification** | Run offline tests and trace decisions in the [design history](docs/design/README.md). |
@@ -395,7 +398,7 @@ claude mcp add pharness-desktop -- node "<install-dir>/apps/projects/desktop-mcp
 - Pharness makes outbound requests only in these cases.
   1. Model API endpoints you explicitly configure and invoke;
   2. Bing RSS queries when triggered inside the Prompt Optimizer (title/link/snippet only);
-  3. With "Web" on, an API model searches (Bing, then Google; never 360 Search) and opens public pages to read their text and links — by a plain HTTP request first, then the local Chrome or Edge, then a search service you configured with an environment-variable key; the query and the address go to the search site and to the site being opened. every request the page makes is checked before it is sent; the browser only navigates and reads, never clicks, fills in forms or downloads. If agent-browser is installed (`PHARNESS_AGENT_BROWSER` or on `PATH`) and its self-check passes, it drives the local Chrome through a local guard proxy that checks every address; otherwise the built-in browser is used. When a Chinese search finds nothing usable, the model searches again in English;
+  3. Looking things up online is a built-in ability the model uses when it needs to (`/config websearch off` disables it). It searches (Bing, then Google; never 360 Search) and opens public pages to read their text and links — by a plain HTTP request first, then the local Chrome or Edge, then a search service you configured with an environment-variable key; the query and the address go to the search site and to the site being opened. every request the page makes is checked before it is sent; the browser only navigates and reads, never clicks, fills in forms or downloads. If agent-browser is installed (`PHARNESS_AGENT_BROWSER` or on `PATH`) and its self-check passes, it drives the local Chrome through a local guard proxy that checks every address; otherwise the built-in browser is used. When a Chinese search finds nothing usable, the model searches again in English;
   4. Local CLI assistants you explicitly dispatch (which use their own network/model settings);
   5. GitHub Releases update checks and package downloads with integrity verification in the desktop edition when auto-update is enabled or triggered manually.
 - The browser edition (`npm start`) has no model connections or routing, local assistant dispatch, desktop IPC or update checks.
@@ -533,20 +536,28 @@ The comparison also discusses planned work. The [feature overview](#features-ove
 
 ## Command line (CLI)
 
-Talk to models and assistants from a terminal, using exactly the same conversations, runs and memory as the desktop app.
+The desktop app, terminal, scripts and servers without a screen all use the same conversations, tasks, models and memory. Requires Node.js 24.
+
+Run `npm link` once in the repository root to use `pharness` from any folder, or run `node apps/projects/cli.mjs` without installing anything.
 
 ```bash
-pharness status [--json]
-pharness chats [--project <id>] [--json]
-pharness new [--project <id>] [--json]
-pharness ask --chat <id> [--agent <id>] [--timeout <seconds>] [--json] <text>
-pharness permissions --chat <id>            # show permanent grants for the selected folder
-pharness permissions grant|revoke <cap> <key> --chat <id>
+pharness                                 # terminal interface; type / for commands
+pharness provider add https://api.example.com/v1   # connect a model; the key is typed hidden, leave empty for a local server
+pharness project add .                   # add this folder as a project
+pharness exec "add the missing unit tests and run them"
+pharness dispatch "write docs for A and check B for security problems"   # several projects and agents in parallel
+pharness exec --background "tidy the dependencies"   # keeps running after you close the terminal
+pharness task list                       # progress; then task diff|merge|undo <id>
+pharness server status                   # background service: start, stop, restart
 ```
 
-- Exit codes: 0 success, 1 run failure, 2 usage error or unknown command.
-- Runs started from a terminal are attended; pipes and scripts deny every approval.
-- `--db <path>` or `PHARNESS_DB` selects the database.
+- No external agent is needed. Installed ones such as Claude Code and Codex are detected; choose one with `--agent <id>`.
+- Changes stay in an isolated copy until you confirm `pharness task merge <id>`. Nothing is committed to Git for you.
+- Output follows the app language. Use `--lang en|zh` to override it.
+- `--json` prints one JSON object per line. Exit codes: 0 success, 1 failure, 2 usage, 3 waiting for approval, 4 not found, 5 canceled, 6 timeout, 7 unavailable.
+- Pipes and scripts never approve anything for you. `--db <path>` or `PHARNESS_DB` selects the database.
+
+See the [command reference](docs/commands.md), and the [v0.59 design record](docs/design/v0.59-one-core-four-faces.md) (Chinese) for platform support and test results.
 
 ## Connectors
 

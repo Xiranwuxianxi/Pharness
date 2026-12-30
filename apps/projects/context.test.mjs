@@ -74,8 +74,8 @@ describe('伙伴型人格准则', () => {
 describe('常量', () => {
   test('默认值与小标题', () => {
     assert.equal(DEFAULT_BUDGET, 32000)
-    assert.equal(DEFAULT_MAX_MESSAGES, 8)
-    assert.equal(DEFAULT_SUMMARY_MAX_CHARS, 2000)
+    assert.equal(DEFAULT_MAX_MESSAGES, 200)
+    assert.equal(DEFAULT_SUMMARY_MAX_CHARS, 8000)
     assert.equal(DEFAULT_WARN_RATIO, 0.8)
     assert.deepEqual(SUMMARY_SECTIONS.map(s => s.key), ['goal', 'decisions', 'facts', 'todos', 'preferences'])
     assert.deepEqual(SUMMARY_SECTIONS.map(s => s.zh), ['目标', '已定决定', '关键事实', '待办', '用户偏好'])
@@ -183,8 +183,8 @@ describe('assembleContext', () => {
     assert.deepEqual(r.meta.includedIds, [1])
   })
 
-  test('默认摘要上限 2000', () => {
-    const r = assembleContext({summary: 'y'.repeat(3000)})
+  test('默认摘要上限 8000', () => {
+    const r = assembleContext({summary: 'y'.repeat(9000)})
     assert.equal(r.summary.length, DEFAULT_SUMMARY_MAX_CHARS)
     assert.equal(r.meta.summaryTruncated, true)
   })
@@ -279,8 +279,8 @@ describe('assembleContext', () => {
   test('maxMessages 限制', () => {
     const messages = Array.from({length: 12}, (_, i) => msg(i + 1, `m${i + 1}`))
     const r = assembleContext({messages})
-    assert.deepEqual(r.meta.includedIds, [5, 6, 7, 8, 9, 10, 11, 12])
-    assert.equal(r.meta.droppedCount, 4)
+    assert.equal(r.meta.includedIds.length, 12, '短消息全部带上，不再只留最近 8 条')
+    assert.equal(r.meta.droppedCount, 0)
     const r2 = assembleContext({messages, maxMessages: 3})
     assert.deepEqual(r2.meta.includedIds, [10, 11, 12])
     assert.equal(r2.meta.droppedCount, 9)
@@ -376,13 +376,13 @@ describe('contextStatus', () => {
     assert.equal(contextStatus({warnRatio: 0}).shouldWarn, true)
   })
 
-  test('因条数限制丢弃：即使比例很低也提醒', () => {
+  test('因条数限制省略：token 还很空就不报接近上限', () => {
     const messages = Array.from({length: 10}, (_, i) => msg(i, 'x'))
-    const s = contextStatus({messages})
+    const s = contextStatus({messages, maxMessages: 8})
     assert.equal(s.droppedCount, 2)
     assert.ok(s.ratio < 0.01)
-    assert.equal(s.shouldWarn, true)
-    assert.equal(s.overBudget, true)
+    assert.equal(s.shouldWarn, false)
+    assert.equal(s.overBudget, false)
   })
 
   test('因预算丢弃或截断：overBudget 为 true', () => {
@@ -396,8 +396,12 @@ describe('contextStatus', () => {
     assert.equal(t.ratio, 1)
     assert.equal(t.shouldWarn, true)
     assert.equal(t.overBudget, true)
+    // 摘要只是超过字符上限，token 还很空：不算吃紧。
     const u = contextStatus({summary: '#'.repeat(30), summaryMaxChars: 10})
-    assert.equal(u.overBudget, true)
+    assert.equal(u.overBudget, false)
+    assert.equal(u.shouldWarn, false)
+    const v = contextStatus({summary: '#'.repeat(300), budget: 100})
+    assert.equal(v.overBudget, true)
   })
 
   test('与 assembleContext 结果一致', () => {

@@ -157,6 +157,9 @@ function callbackPage(ok,message){
  * Returns {redirectUri, waitForCode(), close()}.
  * Ignores wrong paths and mismatched state requests without resolving, so a stray tab or CSRF attempt cannot hijack the flow.
  */
+// 浏览器和 fetch 都拒绝访问的端口（1024 以上的部分）。
+export const BLOCKED_PORTS=new Set([1719,1720,1723,2049,3659,4045,4190,5060,5061,6000,6566,6665,6666,6667,6668,6669,6679,6697,10080])
+
 export async function startLoopbackCallback({expectedState,timeoutMs=180000,signal,path=CALLBACK_PATH}={}){
  const state=cleanText(expectedState,256)
  if(!path.startsWith('/')||path.includes('..')||path.includes('?'))fail('bad_args')
@@ -224,7 +227,12 @@ export async function startLoopbackCallback({expectedState,timeoutMs=180000,sign
  if(signal?.aborted)fail('aborted')
  await new Promise((resolve,reject)=>{
   server.once('error',reject)
-  server.listen(0,'127.0.0.1',()=>{server.removeListener('error',reject);resolve()})
+  // 系统随机给的端口偶尔落在浏览器禁止访问的名单里（如 6000、10080），那样登录完会打不开回调页：换一个。
+  const open=()=>server.listen(0,'127.0.0.1',()=>{
+   if(BLOCKED_PORTS.has(server.address().port))return server.close(open)
+   server.removeListener('error',reject);resolve()
+  })
+  open()
  })
  const addr=server.address()
  const redirectUri='http://127.0.0.1:'+addr.port+path

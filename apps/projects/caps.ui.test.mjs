@@ -30,8 +30,8 @@ test('Skill 看板是三列，卡片可拖拽也有按钮等价操作',()=>{
   assert.match(html,/data-skill-move="left" data-skill="gamma"/)
   assert.doesNotMatch(html,/data-skill-move="right" data-skill="gamma"/)
   assert.match(html,/data-skill-preview="alpha"/)
-  assert.match(html,/data-skill-snooze="alpha"/)
-  assert.equal(/data-skill-snooze="beta"/.test(html),false,'只有启用中的技能能推迟提醒')
+  assert.match(html,/>Set aside<\/button>/);assert.match(html,/>Enable<\/button>/);assert.match(html,/>Restore<\/button>/)
+  assert.equal(/data-skill-snooze=/.test(html),false,'没到提醒的时候不摆推迟按钮')
   // 没有闲置技能就不出现横幅。
   assert.equal(/data-caps-stale/.test(html),false)
 })

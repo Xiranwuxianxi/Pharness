@@ -52,6 +52,11 @@ export const WB_TEXT_EN = Object.freeze({
   'wb.term.exit': 'exit {code} · {ms} ms',
   'wb.term.stdout': 'Output',
   'wb.term.stderr': 'Errors',
+  'wb.err.not_authorized': 'Allow folder access in project permissions to use the workbench.',
+  'wb.editor.imageError': 'Cannot display this image. It may be damaged or unsupported.',
+  'wb.editor.imageLarge': 'Preview supports images up to 8 MiB.',
+  'wb.editor.source': 'Source',
+  'wb.editor.preview': 'Preview',
   'wb.err.generic': 'Something went wrong: {code}',
   'wb.err.bad_root': 'The project folder is not usable.',
   'wb.err.bad_args': 'Invalid request.',
@@ -123,6 +128,11 @@ export const WB_TEXT_ZH = Object.freeze({
   'wb.term.exit': '退出码 {code} · {ms} 毫秒',
   'wb.term.stdout': '输出',
   'wb.term.stderr': '错误',
+  'wb.err.not_authorized': '请在项目的目录权限中允许访问，再打开工作台。',
+  'wb.editor.imageError': '图片无法显示，请检查文件是否损坏或格式是否受支持。',
+  'wb.editor.imageLarge': '图片预览支持最大 8 MiB 的文件。',
+  'wb.editor.source': '源码',
+  'wb.editor.preview': '预览',
   'wb.err.generic': '出错了：{code}',
   'wb.err.bad_root': '项目目录不可用。',
   'wb.err.bad_args': '请求参数无效。',
@@ -311,6 +321,14 @@ export function wbEditorHtml(state, tr, esc = wbEscape) {
       '<button type="button" class="danger" data-wb="overwrite">' + esc(tr('wb.editor.overwrite')) + '</button></div>'
   }
   if (tab.notice) body += '<div class="wb-banner wb-readonly" role="note">' + esc(tab.notice) + '</div>'
+  const svg = /\.svg$/i.test(tab.path) && !tab.readOnly
+  if (svg) body += '<button class="wb-source" type="button" data-wb="source">' + esc(tr(tab.source ? 'wb.editor.preview' : 'wb.editor.source')) + '</button>'
+  if (tab.image || (svg && !tab.source)) {
+    // SVG is decoded in image mode only. Never insert project markup into the DOM.
+    const src = tab.image || 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(tab.content.toWellFormed())
+    return bar + body + '<div class="wb-preview"><img data-wb-preview alt="' + esc(tab.path) + '" src="' + esc(src) + '"></div>' +
+      '<footer class="wb-status"><span class="wb-path">' + esc(tab.path) + '</span><small>' + esc(Math.ceil((tab.size || 0) / 1024)) + ' KiB</small></footer>'
+  }
   const lines = wbLineCount(tab.content)
   body += '<div class="wb-code">' +
     '<pre class="wb-gutter" aria-hidden="true">' + wbGutterText(lines) + '</pre>' +
@@ -363,7 +381,8 @@ export function wbLogEntryHtml(entry, tr, esc = wbEscape) {
 export function wbTerminalHtml(state, tr, esc = wbEscape) {
   const term = state.term
   const blocked = !state.project || !term.input.trim() || term.classification?.action === 'deny'
-  return '<header class="wb-pane-head"><strong>' + esc(tr('wb.term.title')) + '</strong>' +
+  return '<header class="wb-pane-head"><button type="button" data-wb="terminal" aria-expanded="' + !!term.expanded + '">' +
+    '<span aria-hidden="true">' + (term.expanded ? '▾' : '▸') + '</span>' + esc(tr('wb.term.title')) + '</button>' +
     '<button type="button" class="wb-icon-btn" data-wb="clear"' + (term.log.length ? '' : ' disabled') + '>' + esc(tr('wb.term.clear')) + '</button></header>' +
     '<div class="wb-log" data-wb-log aria-live="polite">' + (term.log.length ? term.log.map(x => wbLogEntryHtml(x, tr, esc)).join('') : '<p class="wb-empty">' + esc(tr('wb.term.empty')) + '</p>') + '</div>' +
     '<form class="wb-cmdline" data-wb-form><span class="wb-prompt" aria-hidden="true">$</span>' +
@@ -399,14 +418,21 @@ export function createWorkbenchController({rpc, t, escapeHtml, onStatus, lang, c
     newPath: '',
     searchQuery: '',
     searchHits: null,
-    term: {input: '', classification: null, log: [], seq: 0},
+    term: {expanded: false, input: '', classification: null, log: [], seq: 0},
   }
   let root = null, serial = 0, classifyTimer = null, classifySeq = 0, runSeq = 0, disposed = false
   const handlers = {}
 
   const tabOf = path => state.tabs.find(x => x.path === path)
   const activeTab = () => tabOf(state.active)
-  const call = req => rpc({...req, project: state.project})
+  const call = async req => {
+    const res = await rpc({...req, project: state.project})
+    // Execution can legitimately return a non-zero exit code or need approval.
+    if (res?.ok === false && !res.needsApproval && res.action !== 'deny' && typeof res.code !== 'number') {
+      throw Object.assign(new Error(res.code || 'unknown'), {code: res.code})
+    }
+    return res
+  }
   const q = sel => root?.querySelector(sel)
 
   // ----- painting -----
@@ -430,6 +456,8 @@ export function createWorkbenchController({rpc, t, escapeHtml, onStatus, lang, c
     }
   }
   function afterEditorPaint(keep) {
+    const img = q('[data-wb-preview]')
+    if (img) img.onerror = () => { img.parentElement.textContent = tr('wb.editor.imageError') }
     const ta = q('[data-wb-text]')
     const tab = activeTab()
     if (!ta || !tab) return
@@ -525,7 +553,8 @@ export function createWorkbenchController({rpc, t, escapeHtml, onStatus, lang, c
 
   // ----- editor -----
   function tabFromRead(path, res) {
-    return {path, content: String(res.content ?? ''), saved: String(res.content ?? ''), hash: res.hash ?? null, readOnly: !!res.binary || !!res.truncated, notice: res.binary ? tr('wb.editor.binary') : res.truncated ? tr('wb.editor.tooLarge') : '', conflict: false, language: res.language || '', saving: false}
+    const image = typeof res.image === 'string' && /^data:image\/(?:png|jpeg|gif|webp|avif|bmp|x-icon);base64,/.test(res.image) ? res.image : ''
+    return {path, image, size: res.size, source: false, content: String(res.content ?? ''), saved: String(res.content ?? ''), hash: res.hash ?? null, readOnly: !!image || !!res.binary || !!res.truncated, notice: res.binary ? tr('wb.editor.binary') : res.truncated ? tr('wb.editor.tooLarge') : '', conflict: false, language: res.language || '', saving: false}
   }
   async function openFile(path) {
     path = String(path)
@@ -537,7 +566,7 @@ export function createWorkbenchController({rpc, t, escapeHtml, onStatus, lang, c
     } catch (err) {
       const code = wbErrorCode(err)
       if (code !== 'binary' && code !== 'too_large') { if (token === serial) status(wbErrorText(tr, err), 'error'); return null }
-      tab = {path, content: '', saved: '', hash: null, readOnly: true, notice: tr(code === 'binary' ? 'wb.editor.binary' : 'wb.editor.tooLarge'), conflict: false, language: '', saving: false}
+      tab = {path, content: '', saved: '', hash: null, readOnly: true, notice: tr(code === 'binary' ? 'wb.editor.binary' : /\.(png|jpe?g|gif|webp|bmp|avif|ico)$/i.test(path) ? 'wb.editor.imageLarge' : 'wb.editor.tooLarge'), conflict: false, language: '', saving: false}
     }
     if (token !== serial) return null
     if (tabOf(path)) return tabOf(path)
@@ -681,6 +710,15 @@ export function createWorkbenchController({rpc, t, escapeHtml, onStatus, lang, c
     const b = ev.target.closest?.('[data-wb]'); if (!b || b.disabled) return
     const path = b.dataset.path, kind = b.dataset.wb
     if (kind === 'toggle') toggleDir(path)
+    else if (kind === 'terminal') {
+      state.term.expanded = !state.term.expanded
+      paint('term')
+      q(state.term.expanded ? '[data-wb-input]' : '[data-wb="terminal"]')?.focus()
+    }
+    else if (kind === 'source' && activeTab()) {
+      activeTab().source = !activeTab().source
+      paint('editor')
+    }
     else if (kind === 'open') openFile(path)
     else if (kind === 'tab') { rememberScroll(); state.active = path; paint('editor'); paint('tree') }
     else if (kind === 'close') closeTab(path)
@@ -748,7 +786,7 @@ export function createWorkbenchController({rpc, t, escapeHtml, onStatus, lang, c
       state.project = project ?? null
       state.tree = new Map(); state.expanded = new Set(); state.tabs = []; state.active = null
       state.creating = false; state.newPath = ''; state.searchQuery = ''; state.searchHits = null
-      state.term = {input: '', classification: null, log: [], seq: 0}
+      state.term = {expanded: false, input: '', classification: null, log: [], seq: 0}
       paint()
       if (state.project) await loadDir('')
     },

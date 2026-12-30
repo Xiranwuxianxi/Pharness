@@ -151,3 +151,33 @@
   .ops-form label, .ops-form button, .ops-detail { flex-basis: 100%; }
   .ops-row time { margin-inline-start: 0; }
 }
+
+#ops-dialog{width:min(960px,95vw);height:min(640px,88dvh);padding:0;overflow:hidden}
+#ops-dialog[open]{display:grid;grid-template-rows:auto minmax(0,1fr)}
+#ops-mount{min-height:0;border-top:1px solid var(--line)}
+.ops-panel{display:grid;grid-template-columns:180px minmax(0,1fr);max-width:none;width:100%;height:100%;padding:0}
+.ops-tabs{display:flex;flex-direction:column;align-items:stretch;flex-wrap:nowrap;background:#f7f8fc;padding:18px 12px;border-right:1px solid var(--ops-line);border-bottom:none}
+.ops-tabs button{justify-content:flex-start;background:transparent;padding:10px 12px;font-weight:500}
+.ops-tabs button[aria-pressed=true]{background:#e9ebff}
+.ops-content{min-width:0;overflow:auto;padding:0 22px}
+.ops-toolbar{display:flex;align-items:center;gap:12px;position:sticky;top:0;background:#fff;padding:16px 0 12px;z-index:1}
+.ops-toolbar strong{margin-right:auto;font-size:16px}
+.ops-toolbar small,.ops-metrics dt{color:var(--ops-muted);font-size:12px}
+.ops-toolbar span{font-size:17px;line-height:1;color:var(--ops-accent)}
+.ops-body{padding:4px 0 20px}
+.ops-metrics{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);margin:0 0 18px;padding:16px 0;background:#f5f6fe;border-radius:12px}
+.ops-metrics div{padding:0 14px}
+.ops-metrics div+div{border-left:1px solid #dfe3f6}
+.ops-metrics dd{font-size:clamp(16px,1.65vw,22px);font-weight:600;font-variant-numeric:tabular-nums;margin:5px 0 0;color:#31398b}
+.ops-detail progress{display:block;width:100%;height:7px;accent-color:var(--ops-accent);margin:8px 0}
+.ops-empty{padding:24px 12px;border:1px dashed var(--ops-line);border-radius:12px;text-align:center}
+.ops-empty p{margin:0}
+.ops-form{flex-direction:row;margin-bottom:12px}
+.ops-form button{flex:none}
+@media(max-width:760px){
+ .ops-panel{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+ .ops-tabs{flex-direction:row;overflow:auto;padding:6px}
+ .ops-tabs button{flex:none;padding:6px 9px}
+ .ops-content{padding:0 12px}
+ .ops-metrics{grid-auto-flow:row;grid-template-columns:repeat(2,minmax(0,1fr));row-gap:10px}
+}

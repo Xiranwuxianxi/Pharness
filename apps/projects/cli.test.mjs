@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdirSync,mkdtempSync,realpathSync,rmSync,writeFileSync} from 'node:fs'
+import {mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {execFile} from 'node:child_process'
@@ -9,7 +9,8 @@ import {fileURLToPath} from 'node:url'
 import {existsSync} from 'node:fs'
 import {service} from './service.mjs'
 import {memoryBox,openStore} from './store.mjs'
-import {runCli,makeAsker} from './cli.mjs'
+import {langOf,runCli,makeAsker} from './cli.mjs'
+import {USAGE_EN,USAGE_ZH,inLang} from './cli-text.mjs'
 import {permits,readPermissions} from './permissions.mjs'
 
 const call=(id,name,args)=>({id,type:'function',function:{name,arguments:JSON.stringify(args)}})
@@ -82,9 +83,12 @@ test('ask：终端发消息，答案写回同一份对话数据',async t=>{
   assert.equal(st.messages[0].body,'你好')
 })
 
-test('ask：缺少 --chat 或正文时按用法错误退出',async t=>{
+test('ask：缺少正文按用法错误退出；没有模型时说明怎么办，不建空对话',async t=>{
   const f=rig(t)
-  assert.equal((await f.run(['ask','你好'])).code,2)
+  assert.equal((await f.run(['ask'])).code,2)
+  const none=await f.run(['ask','你好'])
+  assert.equal(none.code,7);assert.match(none.err,/provider add/)
+  assert.equal((await f.call('state',{scope:'standalone'})).chats?.length??0,0)
   assert.equal((await f.run(['ask','--chat','1'])).code,2)
 })
 
@@ -142,7 +146,8 @@ test('参数解析：--json 不吞掉后面的正文，用法错误返回 2',asy
   const messages=await f.call('state',{scope:'standalone'})
   assert.ok(messages.messages.some(m=>m.role==='user'&&m.body==='你好'))
   // 用法错误是 2，运行失败是 1，未知命令也是 2。
-  assert.equal((await f.run(['ask','--chat',String(chat),'--project','abc','你好'])).code,2)
+  // 项目可以写名称：没有叫这个名字的项目是「未找到」。
+  assert.equal((await f.run(['ask','--chat',String(chat),'--project','abc','你好'])).code,4)
   assert.equal((await f.run(['chats','--project','0'])).code,2)
   assert.equal((await f.run(['nope'])).code,2)
   assert.equal((await f.run(['ask','--chat',String(chat)])).code,2)
@@ -210,4 +215,75 @@ test('输入在等待批准时结束：这次批准按拒绝处理，不会一�
   assert.equal(await ask('two? '),false)
   ask.close()
   ask.close()
+})
+
+test('语言：--lang 与环境变量切换；帮助、提示和服务层报错都跟着变',async t=>{
+  const f=rig(t),HAN=/[\u3400-\u9fff]/
+  assert.equal(HAN.test(USAGE_EN),false)
+  // 两种语言的帮助列出同样的命令与选项。
+  const words=s=>[...new Set(s.match(/--[a-z-]+|pharness [a-z]+/g))].sort()
+  assert.deepEqual(words(USAGE_ZH),words(USAGE_EN))
+  assert.match((await f.run(['help','--lang','zh'])).out,/用法/);assert.match((await f.run(['help','--lang','en'])).out,/Usage/)
+  assert.equal((await f.run(['help','--lang','fr'])).code,2)
+  const add=['task','show','99'],zh=await f.run([...add,'--lang','zh']),en=await f.run([...add,'--lang','en'])
+  assert.match(zh.err,/没有找到这个任务/);assert.equal(HAN.test(en.err),false);assert.equal(en.code,4)
+  assert.match((await f.run(['ask','--lang','zh'])).err,/要写问题/)
+  assert.match((await f.run(['task','list','--lang=zh'])).out,/没有任务/);assert.match((await f.run(['task','list'])).out,/No tasks/)
+  await f.run(['config','set','language','zh']);assert.match((await f.run(['task','list'])).out,/没有任务/)
+  assert.equal(langOf(['x'],{PHARNESS_LANG:'zh'}),'zh');assert.equal(langOf(['x','--lang','en'],{PHARNESS_LANG:'zh'}),'en')
+  // 命令行自己写的英文提示都有中文。
+  const src=readFileSync(new URL('./cli.mjs',import.meta.url),'utf8')
+  for(const [,m] of src.matchAll(/(?:failure|fail)\('([^']+)'[,)]/g))assert.ok(inLang(m,'zh')!==m||/^server /.test(m),m)
+})
+
+// ---- 新命令：exec / dispatch / task / 审批 / JSON 事件 / 退出码 ----
+const events=out=>out.trim().split('\n').map(l=>JSON.parse(l))
+async function withProject(f){await f.call('modelConnect',{endpoint:'https://x.test/v1',key:'k'});const dir=join(f.root,'web');mkdirSync(dir);writeFileSync(join(dir,'a.txt'),'1');const {out,code}=await f.run(['project','add',dir,'--json']);assert.equal(code,0);return {dir,id:events(out)[0].data.id}}
+test('exec：做完一件事，JSON 事件带版本号，改动只在副本，合并后落盘',async t=>{
+  const f=rig(t,[[call('1','write_file',{path:'b.txt',content:'新'})],'写好了']),p=await withProject(f)
+  const r=await f.run(['exec','--project','web','--json','--stream','写一个文件'])
+  const list=events(r.out);assert.equal(r.code,0,r.out+r.err);assert.ok(list.every(x=>x.v===1));assert.ok(list.some(x=>x.type==='task'&&x.status==='running'))
+  const last=list.at(-1);assert.deepEqual([last.type,last.command,last.ok,last.data.status],['result','exec',true,'ok']);const task=last.data.tasks[0];assert.equal(task.status,'review');assert.equal(existsSync(join(p.dir,'b.txt')),false)
+  assert.match((await f.run(['task','diff',String(task.id)])).out,/b\.txt/)
+  const no=await f.run(['task','merge',String(task.id)]);assert.equal(no.code,3,'非交互时合并要批准');assert.equal(existsSync(join(p.dir,'b.txt')),false)
+})
+test('exec：需要文件夹授权时非交互停下，退出码 3，不替用户放行',async t=>{
+  const f=rig(t),p=await withProject(f);await f.call('projectPermission',{project:p.id,permission:'ask'})
+  const r=await f.run(['exec','--project','web','--json','看看']);assert.equal(r.code,3);assert.equal(events(r.out).at(-1).data.tasks[0].reason,'folder_access');assert.equal((await f.call('approvals')).length,1)
+  assert.equal((await f.run(['approve','--json'])).code,0);assert.equal((await f.call('approvals')).length,0)
+})
+test('退出码与校验：未知项目 4、参数错误 2、不可用 7；JSON 出错时标准输出仍是一行 JSON',async t=>{
+  const f=rig(t);await withProject(f)
+  for(const [argv,code] of [[['exec','--project','nope','x'],4],[['task','show','99'],4],[['task','show','abc'],2],[['exec'],2],[['task','list','--timeout','x'],2],[['config','set','nope','1'],2],[['project','archive','1'],7],[['theme'],7],[['attach','1'],4],[['frobnicate'],2],[['task','list','--concurrency','0'],2]]){
+    const r=await f.run([...argv,'--json']);assert.equal(r.code,code,argv.join(' ')+' '+r.out+r.err);const e=events(r.out);assert.equal(e.length,1,argv.join(' '));assert.deepEqual([e[0].v,e[0].type,e[0].ok],[1,'error',false]);assert.ok(e[0].error.code&&e[0].error.message)
+  }
+  // -- 之后的内容原样当正文，横线开头也不当选项。
+  assert.equal((await f.run(['exec','--project','web','--read-only','--','--help','是什么意思'])).code,0)
+})
+test('ask：不带 --chat 时新建会话并回答；同一会话可以接着问',async t=>{
+  const f=rig(t);await withProject(f);const a=events((await f.run(['ask','--project','web','你好','--json'])).out).at(-1);assert.equal(a.data.text,'终端里的回答')
+  const b=await f.run(['ask','--chat',String(a.data.chat),'--project','1','再问','--json']);assert.equal(JSON.parse(b.out).chat,a.data.chat)
+  assert.equal((await f.run(['session','show',String(a.data.chat)])).code,0);assert.match((await f.run(['session','export','--chat',String(a.data.chat),'md',join(f.root,'x.md')])).out,/x\.md/)
+})
+
+test('exec 超时：退出码 6，不是等待批准',async t=>{
+  const f=rig(t);await withProject(f);const handle=f.api.handle,api={...f.api,handle:async a=>{const r=await handle.call(f.api,a);const fix=x=>({...x,status:'interrupted',reason:'timeout'});if(a.op==='taskList')return r.map(fix);if(a.op==='taskGet')return {...r,task:fix(r.task)};return r}}
+  assert.equal((await f.run(['exec','--project','web','--json','慢任务'],{api})).code,6)
+})
+
+test('usage --project 只算这个项目，不把别处的用量算进来',async t=>{
+  const f=rig(t);await withProject(f);await f.run(['ask','--project','web','你好']);await f.run(['project','add',f.root,'--name','other','--json'])
+  const web=events((await f.run(['usage','--project','web','--json'])).out).at(-1).data;assert.equal(web.totals.calls,1);assert.equal(web.totals.inputTokens,5);assert.equal(web.totals.outputTokens,1)
+  const list=events((await f.run(['project','list','--json'])).out).at(-1).data,other=list.find(p=>p.name!=='web');if(other){const o=events((await f.run(['usage','--project',other.name,'--json'])).out).at(-1).data;assert.equal(o.totals.calls,0)}
+  assert.ok(other,'需要第二个项目才能证明没有串')
+  assert.match((await f.run(['usage','--project','web','--lang','en'])).out,/Last 7 days/)
+})
+
+test('命令行写法：帮助和需求里列出的每一种都有对应执行，或明确说明不可用',async t=>{
+  const f=rig(t);await withProject(f)
+  const id=events((await f.run(['task','create','--project','web','--json','写点东西'])).out).at(-1).data.tasks[0].id;const r=await f.run(['task','handoff',String(id),'--agent','native','--json']);assert.equal(r.code,0,r.out)
+  const out=join(f.root,'mem.md');await f.run(['memory','search','x']);assert.equal((await f.run(['memory','export',out])).code,0);assert.ok(existsSync(out));assert.equal((await f.run(['memory','export',out])).code,1)
+  for(const line of ['doctor','project list','project show 1','project switch 1','session list','session archive 1','agent list','agent detect','agent show native','task list','task logs '+id,'task undo','models list','provider list','provider refresh 1','quota','usage','usage --project web','memory search x','memory show','checkpoint list','mcp list','skills list','plugins list','permissions list','hooks list','config get language','config set language en','approvals','commands','server status']){
+    const x=await f.run([...line.split(' '),'--json']),e=events(x.out).at(-1);assert.ok(x.code===0||e.error&&!/Unknown command|unknown command/.test(e.error.message)&&e.error.code!=='usage'||x.code===7,line+' '+x.out)
+  }
 })

@@ -171,6 +171,19 @@ export async function listTree(root, relDir = '', {maxEntries = WORKBENCH_LIMITS
   return result;
 }
 
+// Preview raster files only through the same path, link and concurrent-change
+// checks as the editor. The renderer never receives a filesystem URL.
+const imageTypes = new Map(Object.entries({
+  png:'png', jpg:'jpeg', jpeg:'jpeg', gif:'gif', webp:'webp', bmp:'bmp', avif:'avif', ico:'x-icon'
+}));
+export async function readWorkbenchFile(root, relPath) {
+  const rel = relOf(relPath), type = imageTypes.get(extOf(rel));
+  if (!type) return readCodeFile(root, rel);
+  const record = await locate(await baseOf(root), rel);
+  const bytes = await readBytes(record, 8 * 1024 * 1024);
+  return {path: rel, size: bytes.length, image: 'data:image/' + type + ';base64,' + bytes.toString('base64')};
+}
+
 /** Read a UTF-8 text file for the editor. Hash is sha256 of the exact on-disk bytes. */
 export async function readCodeFile(root, relPath, {maxBytes = WORKBENCH_LIMITS.maxBytes} = {}) {
   const max = limit(maxBytes, WORKBENCH_LIMITS.maxBytes), base = await baseOf(root), rel = relOf(relPath);

@@ -10,14 +10,16 @@ const here=dirname(fileURLToPath(import.meta.url))
 const source=readFileSync(join(here,'public','app.js'),'utf8')
 const strip=s=>s.replace(/\/\*[\s\S]*?\*\//g,'').replace(/(^|[^:])\/\/.*$/gm,'$1')
 
-test('the permanent entry is a quiet icon in the sidebar bottom area',ctx=>{
+test('the permanent entry shows an icon and a short label in the sidebar bottom area',ctx=>{
  ctx.after(()=>setLangValue('en'))
  for(const lang of ['en','zh']){
   setLangValue(lang)
   const html=permanentButtonHtml()
   assert.ok(html.includes('data-go="permanent"'))
-  assert.ok(html.includes(DICT[lang]['perm.title']))
-  assert.equal(html.replace(/<[^>]+>/g,''),'','icon only, no visible text')
+  assert.ok(html.includes('title="'+DICT[lang]['perm.entry']+'"'))
+  assert.ok(html.includes('aria-label="'+DICT[lang]['perm.entry']+'"'))
+  assert.ok(html.includes('<span>'+DICT[lang]['perm.entry']+'</span>'))
+  assert.equal(html.replace(/<[^>]+>/g,''),DICT[lang]['perm.entry'])
  }
 })
 
@@ -52,11 +54,12 @@ test('the panel acts only through real service calls',()=>{
  assert.match(code,/op:'permanentCreate'[\s\S]{0,200}attended:true/,'creating a job is an attended action')
  assert.match(code,/rpc\(\{op:'permanentTick',job\}\)/,'a manual step goes through the service')
  assert.match(code,/permanentPause[\s\S]{0,120}permanentResume[\s\S]{0,120}permanentStop/,'pause, resume and stop go through the service')
- assert.match(code,/data-go="permanent"/,'the sidebar renders the entry')
+ assert.match(code,/sidebarActionHtml\('permanent'/,'the sidebar renders the entry')
+ assert.match(code,/permanentButtonHtml\(\)/,'the sidebar still mounts the permanent entry')
 })
 
 test('every permanent label exists in both languages',()=>{
- for(const key of ['perm.title','perm.jobTitle','perm.goal','perm.budget','perm.maxSteps','perm.create','perm.step','perm.pause','perm.resume','perm.stop','perm.close','perm.none','perm.needChat','perm.steps','perm.note','perm.status.active','perm.status.paused','perm.status.blocked','perm.status.done','perm.status.stopped']){
+ for(const key of ['perm.title','perm.entry','perm.jobTitle','perm.goal','perm.goalPlaceholder','perm.budget','perm.budgetUnit','perm.maxSteps','perm.advanced','perm.create','perm.start','perm.step','perm.pause','perm.resume','perm.stop','perm.close','perm.none','perm.needChat','perm.steps','perm.note','perm.status.active','perm.status.paused','perm.status.blocked','perm.status.done','perm.status.stopped']){
   assert.ok(DICT.en[key]?.trim(),'en '+key)
   assert.ok(DICT.zh[key]?.trim(),'zh '+key)
  }

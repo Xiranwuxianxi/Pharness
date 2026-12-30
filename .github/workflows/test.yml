@@ -27,6 +27,8 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - run: npm test
+      - name: Run the command line and background service without a desktop
+        run: node scripts/headless-smoke.mjs
 
   windows:
     runs-on: windows-2025
@@ -40,6 +42,8 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - run: npm test
+      - name: Run the command line and background service without a desktop
+        run: node scripts/headless-smoke.mjs
 
   macos:
     runs-on: macos-15
@@ -55,3 +59,38 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - run: npm test
+      - name: Run the command line and background service without a desktop
+        run: node scripts/headless-smoke.mjs
+
+  # Native runs on the other three phase-one targets. node -p guards against an emulated runtime.
+  more-native:
+    name: ${{ matrix.id }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: linux-arm64
+            runner: ubuntu-22.04-arm
+            arch: arm64
+          - id: windows-arm64
+            runner: windows-11-arm
+            arch: arm64
+          - id: macos-x64
+            runner: macos-15-intel
+            arch: x64
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          architecture: ${{ matrix.arch }}
+          package-manager-cache: false
+      - name: Check the native architecture
+        run: node -e "require('node:assert').equal(process.arch, '${{ matrix.arch }}')"
+      - run: npm test
+      - name: Run the command line and background service without a desktop
+        run: node scripts/headless-smoke.mjs

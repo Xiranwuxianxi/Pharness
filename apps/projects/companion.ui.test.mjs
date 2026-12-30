@@ -111,7 +111,7 @@ test('Aevra is its own category: Conversations never lights up and Aevra stays o
  assert.ok(!nav.includes('class="nav on"'),'neither Conversations nor Projects is highlighted for Aevra')
  assert.ok(!nav.includes('aria-current="page"'),'no nav tab claims current page for Aevra')
  const code=strip(source)
- assert.match(code,/navigationHtml\(cmpActive\?'companion':sec\)/,'sidebar clears nav highlight when viewing Aevra')
+ assert.match(code,/navigationHtml\(cmpActive\?'companion':st\.thread\?\.kind==='bot'\?'bot':sec\)/,'sidebar clears nav highlight when viewing Aevra')
  assert.match(code,/raw\.filter\(c=>String\(c\.id\)!==String\(cmpId\)\)/,'Aevra chat is excluded from ordinary history list')
  assert.match(code,/section=isCmp\?'companion':'conversations'/,'opening Aevra selects the companion section instead of conversations')
  assert.match(code,/const inCompanion=isCompanionThread\(state,companionUi\.info\)/,'Conversations knows when it is inside Aevra')

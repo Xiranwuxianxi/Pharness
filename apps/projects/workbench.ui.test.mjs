@@ -568,3 +568,35 @@ test('searchFiles and createFile invoke wbSearch and wbCreate and escape results
   assert.ok(f.ops().includes('wbSearch'))
   assert.ok(f.ops().includes('wbCreate'))
 })
+
+test('terminal starts collapsed, toggles without losing input, resets on project change', async () => {
+  const root = fakeRoot(), c = createWorkbenchController({rpc: async () => ({entries:[]})})
+  c.mount(root)
+  await c.openProject(1)
+  assert.match(c.render(), /data-wb="terminal" aria-expanded="false"/)
+  const toggle = () => root.listeners.click({target:{closest:()=>({dataset:{wb:'terminal'}})}})
+  toggle()
+  c.state.term.input = 'node -v'
+  assert.match(c.render(), /data-wb="terminal" aria-expanded="true"/)
+  toggle()
+  assert.equal(c.state.term.input,'node -v')
+  await c.openProject(2)
+  assert.equal(c.state.term.expanded,false)
+  assert.equal(c.state.term.input,'')
+})
+
+test('images are read-only and failed reads and writes are never treated as empty or saved', async () => {
+  const f = fakeRpc({wbList: {entries:[]},wbRead: ({path}) =>
+    path==='photo.png'?{ok:true,image:'data:image/png;base64,YQ==',size:1}:
+    path==='private'?{ok:false,code:'not_authorized'}:{ok:true,content:'abc'},
+    wbWrite:{ok:false,code:'conflict'}})
+  const c = createWorkbenchController({rpc:f.rpc,lang:'en'})
+  await c.openProject(1)
+  assert.equal((await c.openFile('photo.png')).readOnly,true)
+  assert.match(c.render(),/<img data-wb-preview/)
+  assert.equal(await c.openFile('private'),null)
+  await c.openFile('x.txt')
+  c.setContent('new')
+  assert.equal(await c.save(),false)
+  assert.equal(c.hasUnsaved(),true)
+})

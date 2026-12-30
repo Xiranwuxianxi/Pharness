@@ -5,6 +5,9 @@
 //   every <n><m|h|d>   固定间隔，n 为不带前导零的正整数，范围 1 分钟 ~ 30 天
 //   daily HH:MM        每天指定本地时间（24 小时制，两位数）
 //   weekdays HH:MM     周一至周五指定本地时间
+//   weekly <days> HH:MM  按周几重复，days 为逗号分隔的英文缩写
+//                      （mon,tue,wed,thu,fri,sat,sun，不区分大小写，去重后按
+//                      周一至周日排序），例如 weekly mon,thu 09:00
 //   once <ISO 时间>    一次性，形如 2026-03-08T09:00、2026-03-08T09:00:00Z、
 //                      2026-03-08T09:00:00.000+08:00；日期与时间之间必须用 T
 //
@@ -12,11 +15,13 @@
 //   { type: 'every', value, unit: 'm'|'h'|'d', intervalMs, text[, anchor] }
 //   { type: 'daily', hour, minute, text }
 //   { type: 'weekdays', hour, minute, text }
+//   { type: 'weekly', days, hour, minute, text }
+//     days 是冻结的数组，0=周日…6=周六，按周一至周日的顺序排列
 //   { type: 'once', at, text }
 // text 是规范化文本，parseSchedule(s.text) 会得到等价对象（anchor 除外）。
 //
 // 时区与夏令时（DST）语义，以及已知限制：
-// - 日历类规则（daily/weekdays）按 nextRun 传入的 IANA 时区（缺省为系统时区）的
+// - 日历类规则（daily/weekdays/weekly）按 nextRun 传入的 IANA 时区（缺省为系统时区）的
 //   墙上时间计算；周末判断看该时区的本地日期，而不是 UTC 日期。
 // - 本地时间不存在（春季拨快的空档，例如纽约 02:30）：按空档长度顺延，
 //   即使用切换前的 UTC 偏移换算（纽约 02:30 → 当天 03:30 EDT），与 Temporal
@@ -47,12 +52,12 @@ export const MIN_TIME_MS = Date.UTC(1900, 0, 1, 0, 0, 0, 0);
 export const MAX_TIME_MS = Date.UTC(9999, 11, 31, 23, 59, 59, 999);
 
 const UNIT_MS = Object.freeze({ m: MINUTE_MS, h: HOUR_MS, d: DAY_MS });
-// 日历搜索窗口：从前一天开始最多看 18 天，足以覆盖周末与任何夏令时偏移。
+// 日历搜索窗口：从前一天开始最多看 18 天，足以覆盖周末、每周只选一天（最多跨 7 天）与任何夏令时偏移。
 const CALENDAR_SEARCH_START = -1;
 const CALENDAR_SEARCH_END = 16;
 const FORMATTER_CACHE_LIMIT = 64;
 
-const SUPPORTED_HINT = '支持的格式：every <n>m|h|d、daily HH:MM、weekdays HH:MM、once <ISO 时间>';
+const SUPPORTED_HINT = '支持的格式：every <n>m|h|d、daily HH:MM、weekdays HH:MM、weekly <days> HH:MM、once <ISO 时间>';
 
 const produced = new WeakSet();
 const formatterCache = new Map();
@@ -189,7 +194,11 @@ function parseEvery(arg) {
   return freezeSchedule({ type: 'every', value, unit, intervalMs, text: `every ${value}${unit}` });
 }
 
-function parseClock(arg, keyword) {
+const WEEKDAY_NAMES = Object.freeze(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat']);
+const WEEKDAY_INDEX = Object.freeze(Object.fromEntries(WEEKDAY_NAMES.map((name, day) => [name, day])));
+const WEEKDAY_ORDER = Object.freeze([1, 2, 3, 4, 5, 6, 0]);
+
+function parseClockParts(arg, keyword) {
   const match = /^(\d{2}):(\d{2})$/.exec(arg);
   if (!match) {
     throw new Error(`时间格式无效：“${preview(arg)}”，${keyword} 需要两位数的 24 小时制 HH:MM，例如 09:05`);
@@ -199,7 +208,37 @@ function parseClock(arg, keyword) {
   if (hour > 23 || minute > 59) {
     throw new Error(`时间超出范围：“${preview(arg)}”，小时应为 00-23，分钟应为 00-59`);
   }
+  return { hour, minute };
+}
+
+function parseClock(arg, keyword) {
+  const { hour, minute } = parseClockParts(arg, keyword);
   return freezeSchedule({ type: keyword, hour, minute, text: `${keyword} ${pad2(hour)}:${pad2(minute)}` });
+}
+
+function parseDays(arg) {
+  const selected = new Set();
+  for (const part of arg.split(',')) {
+    if (!part) {
+      throw new Error(`周几列表格式无效：“${preview(arg)}”，不能有空项或多余的逗号`);
+    }
+    const key = part.toLowerCase();
+    if (!Object.hasOwn(WEEKDAY_INDEX, key)) {
+      throw new Error(`未知的星期缩写：“${preview(part)}”，可用 mon,tue,wed,thu,fri,sat,sun`);
+    }
+    selected.add(WEEKDAY_INDEX[key]);
+  }
+  return Object.freeze(WEEKDAY_ORDER.filter((day) => selected.has(day)));
+}
+
+function parseWeekly(daysArg, clockArg) {
+  const days = parseDays(daysArg);
+  const { hour, minute } = parseClockParts(clockArg, 'weekly');
+  const dayText = days.map((day) => WEEKDAY_NAMES[day]).join(',');
+  return freezeSchedule({
+    type: 'weekly', days, hour, minute,
+    text: `weekly ${dayText} ${pad2(hour)}:${pad2(minute)}`,
+  });
 }
 
 const ISO_PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-]\d{2}:\d{2})?$/i;
@@ -268,10 +307,14 @@ export function parseSchedule(text, options = {}) {
   const trimmed = text.trim();
   if (!trimmed) throw new Error('时间表不能为空');
   const tokens = trimmed.split(/\s+/);
-  if (tokens.length !== 2) {
+  const keyword = tokens[0].toLowerCase();
+  if (keyword === 'weekly') {
+    if (tokens.length !== 3) {
+      throw new Error(`无法识别的时间表：“${preview(trimmed)}”。weekly 应为 weekly <days> HH:MM，例如 weekly mon,thu 09:00`);
+    }
+  } else if (tokens.length !== 2) {
     throw new Error(`无法识别的时间表：“${preview(trimmed)}”。${SUPPORTED_HINT}`);
   }
-  const keyword = tokens[0].toLowerCase();
   const arg = tokens[1];
   let schedule;
   switch (keyword) {
@@ -281,6 +324,9 @@ export function parseSchedule(text, options = {}) {
     case 'daily':
     case 'weekdays':
       schedule = parseClock(arg, keyword);
+      break;
+    case 'weekly':
+      schedule = parseWeekly(arg, tokens[2]);
       break;
     case 'once':
       schedule = parseOnce(arg, options);
@@ -318,6 +364,25 @@ function normalizeSchedule(input) {
       }
       return parseClock(`${pad2(hour)}:${pad2(minute)}`, input.type);
     }
+    case 'weekly': {
+      if (!Array.isArray(input.days) || input.days.length === 0) {
+        throw new Error('weekly 时间表需要非空的 days 数组，元素为 0-6 的整数（0=周日…6=周六）');
+      }
+      const selected = new Set();
+      for (const day of input.days) {
+        if (!Number.isInteger(day) || day < 0 || day > 6) {
+          throw new Error('weekly 时间表的 days 必须由 0-6 的整数组成（0=周日…6=周六）');
+        }
+        selected.add(day);
+      }
+      const { hour, minute } = input;
+      if (!Number.isInteger(hour) || !Number.isInteger(minute) || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+        throw new Error('weekly 时间表需要 0-23 的整数 hour 与 0-59 的整数 minute');
+      }
+      const dayText = WEEKDAY_ORDER.filter((day) => selected.has(day))
+        .map((day) => WEEKDAY_NAMES[day]).join(',');
+      return parseWeekly(dayText, `${pad2(hour)}:${pad2(minute)}`);
+    }
     case 'once': {
       const at = normalizeTimestamp(input.at, 'once 时间表的 at');
       return freezeSchedule({ type: 'once', at, text: `once ${new Date(at).toISOString()}` });
@@ -352,6 +417,7 @@ function nextCalendar(schedule, afterMs, timeZone) {
     const date = new Date(Date.UTC(local.year, local.month - 1, local.day + k));
     const weekday = date.getUTCDay();
     if (schedule.type === 'weekdays' && (weekday === 0 || weekday === 6)) continue;
+    if (schedule.type === 'weekly' && !schedule.days.includes(weekday)) continue;
     const candidate = wallTimeToUtc(
       date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate(),
       schedule.hour, schedule.minute, 0, 0, timeZone,
@@ -389,6 +455,7 @@ export function nextRun(schedule, afterMs, timezoneOrOptions) {
       return nextEvery(normalized, after, anchor);
     case 'daily':
     case 'weekdays':
+    case 'weekly':
       return nextCalendar(normalized, after, timeZone);
     case 'once':
       return normalized.at > after ? normalized.at : null;
@@ -404,6 +471,11 @@ const UNIT_LABELS = Object.freeze({
   en: Object.freeze({ m: 'minute', h: 'hour', d: 'day' }),
 });
 
+const WEEKDAY_LABELS = Object.freeze({
+  zh: Object.freeze(['周日', '周一', '周二', '周三', '周四', '周五', '周六']),
+  en: Object.freeze(['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']),
+});
+
 function resolveLang(lang) {
   if (lang === undefined || lang === null) return 'zh';
   if (typeof lang !== 'string') throw new Error('语言参数必须是字符串，例如 zh 或 en');
@@ -414,7 +486,7 @@ function resolveLang(lang) {
 }
 
 /**
- * 生成简短描述。daily/weekdays 的钟点为 nextRun 所用时区的本地时间；once 以 UTC ISO 表示。
+ * 生成简短描述。daily/weekdays/weekly 的钟点为 nextRun 所用时区的本地时间；once 以 UTC ISO 表示。
  * @param {string|object} schedule
  * @param {'zh'|'en'|string} [lang='zh']
  */
@@ -435,6 +507,12 @@ export function describeSchedule(schedule, lang) {
     case 'weekdays': {
       const clock = `${pad2(normalized.hour)}:${pad2(normalized.minute)}`;
       return zh ? `工作日（周一至周五）${clock}` : `Weekdays (Mon-Fri) at ${clock}`;
+    }
+    case 'weekly': {
+      const clock = `${pad2(normalized.hour)}:${pad2(normalized.minute)}`;
+      const labels = WEEKDAY_LABELS[language];
+      const names = normalized.days.map((day) => labels[day]);
+      return zh ? `每${names.join('、')} ${clock}` : `Every ${names.join(', ')} at ${clock}`;
     }
     case 'once': {
       const iso = new Date(normalized.at).toISOString();

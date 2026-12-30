@@ -232,7 +232,11 @@ test('界面接线：目标路径预览与磁盘占用入口都在',async()=>{
   assert.ok(app.includes('data-role="target"'),'新建项目弹窗要有目标路径')
   assert.ok(app.includes('bindProjectTarget('),'输入名称时要实时更新目标路径')
   assert.ok(app.includes("op:'projectSize'"),'磁盘占用要走真实的 projectSize')
-  assert.ok(app.includes("plus('projectUsage'"),'项目区要有磁盘占用入口')
+  const {sidebarHtml}=await import('./public/app.js')
+  const current={id:7,name:'Sample',path:'sample'}
+  const side=sidebarHtml({current,projects:[current],chats:[]},'projects','chat',[])
+  assert.match(side,/data-go="projectUsage"/,'项目区要有磁盘占用入口')
+  assert.doesNotMatch(side,/data-go="debate"/,'论证由对话发起')
   assert.ok(app.includes("case 'projectUsage':"),'入口要接到打开面板')
   for(const key of ['project.nameInvalid','usage.title','usage.total','usage.sources','usage.cleanable','usage.none','usage.truncated','usage.note','usage.close']){
     assert.equal(i18n.split("'"+key+"'").length-1,2,key+' 需要英文和中文各一条')

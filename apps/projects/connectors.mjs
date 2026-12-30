@@ -21,9 +21,14 @@ export const LOCAL_COMMANDS={agentvoice:['av.cmd','av']}
 const B=(slug,name,summary)=>({slug,name,vendor:'pharness',category:'builtin',transport:'builtin',summary,verified:true})
 const S=(slug,name,vendor,category,command,args,tokenEnv,summary,docs='')=>
   ({slug,name,vendor,category,transport:'stdio',command,args,tokenEnv,summary,docs,verified:false})
-const R=(slug,name,vendor,category,summary,docs='')=>({slug,name,vendor,category,transport:'remote',summary,docs,verified:false})
+const R=(slug,name,vendor,category,summary,docs='')=>({slug,name,vendor,category,transport:'remote',login:Object.hasOwn(LOGIN_ENDPOINTS,slug),summary,docs,verified:false})
 const N=(slug,name,vendor,category,summary)=>({slug,name,vendor,category,transport:'none',summary,docs:'',verified:false})
 
+// 可以直接点击登录的官方 MCP 服务：地址由厂商公布，支持浏览器登录并自动登记本机，用户不需要地址或令牌。
+export const LOGIN_ENDPOINTS=Object.freeze({
+  notion:'https://mcp.notion.com/mcp',linear:'https://mcp.linear.app/mcp',figma:'https://mcp.figma.com/mcp',
+  airtable:'https://mcp.airtable.com/mcp',jira:'https://mcp.atlassian.com/v1/mcp',confluence:'https://mcp.atlassian.com/v1/mcp'
+})
 export const CONNECTORS=[
   // —— 自带能力 ——
   B('web-search','Web search','Search Bing or Google and read the results. On by default for attended runs.'),
@@ -48,8 +53,8 @@ export const CONNECTORS=[
   R('wps','WPS Office','cn','docs','WPS cloud documents. Needs a remote connector.'),
   R('shimo','Shimo Docs','cn','docs','Shimo documents and sheets. Needs a remote connector.'),
   R('yuque','Yuque','cn','docs','Yuque knowledge base. Needs a remote connector with a token.'),
-  R('notion','Notion','global','docs','Notion pages and databases. Needs a remote connector with OAuth.'),
-  R('confluence','Confluence','global','docs','Confluence spaces and pages. Needs a remote connector.'),
+  R('notion','Notion','global','docs','Notion pages and databases.'),
+  R('confluence','Confluence','global','docs','Confluence spaces and pages.'),
   R('google-docs','Google Docs','global','docs','Google Docs through the Drive API. Needs a remote connector with OAuth.'),
   R('m365','Microsoft 365','global','docs','Word and OneDrive through Microsoft Graph. Needs a remote connector with OAuth.'),
 
@@ -57,7 +62,7 @@ export const CONNECTORS=[
   R('feishu-sheets','Feishu Sheets / Bitable','cn','sheets','Feishu spreadsheets and multidimensional tables. Needs a remote connector.'),
   R('tencent-sheets','Tencent Docs Sheets','cn','sheets','Tencent Docs spreadsheets. Needs a remote connector.'),
   R('google-sheets','Google Sheets','global','sheets','Google Sheets through the Sheets API. Needs a remote connector with OAuth.'),
-  R('airtable','Airtable','global','sheets','Airtable bases and tables. Needs a remote connector with a token.'),
+  R('airtable','Airtable','global','sheets','Airtable bases and tables.'),
   R('excel','Excel Online','global','sheets','Excel workbooks through Microsoft Graph. Needs a remote connector with OAuth.'),
 
   // —— 网盘与文件 ——
@@ -93,8 +98,8 @@ export const CONNECTORS=[
   R('dida','Dida365','cn','tasks','Dida365 tasks. Needs a remote connector with an account token.'),
   R('teambition','Teambition','cn','tasks','Teambition projects. Needs a remote connector with OAuth.'),
   R('feishu-project','Feishu Project','cn','tasks','Feishu Project work items. Needs a remote connector.'),
-  R('linear','Linear','global','tasks','Linear issues. Needs a remote connector with OAuth.'),
-  R('jira','Jira','global','tasks','Jira issues through the REST API. Needs a remote connector with a token.'),
+  R('linear','Linear','global','tasks','Linear issues and projects.'),
+  R('jira','Jira','global','tasks','Jira issues and projects.'),
   R('asana','Asana','global','tasks','Asana tasks. Needs a remote connector with a token.'),
   R('trello','Trello','global','tasks','Trello boards. Needs a remote connector with a token.'),
 
@@ -109,7 +114,7 @@ export const CONNECTORS=[
   N('zhihu','Zhihu','cn','search','Requires a signed-in browser session and has no open search API. Use the built-in browser instead.'),
 
   // —— 设计 ——
-  R('figma','Figma','global','design','Figma files and comments. Needs a remote connector with a token.'),
+  R('figma','Figma','global','design','Figma designs and design context.'),
   R('mastergo','MasterGo','cn','design','MasterGo design files. Needs a remote connector with a token.'),
   R('jsdesign','JS Design','cn','design','JS Design files. Needs a remote connector with a token.'),
 

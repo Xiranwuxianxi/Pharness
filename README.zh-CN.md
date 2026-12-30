@@ -1,10 +1,10 @@
 <h1 align="center">Pharness</h1>
 
 <p align="center">
-  <img src="docs/assets/banner.svg" width="100%" alt="Pharness — 本地优先的个人 Agent 工作台">
+  <img src="docs/assets/banner.svg" width="100%" alt="Pharness — 你的个人 Agent 助理与伙伴">
 </p>
 
-<p align="center"><strong>Pharness 是本地优先的个人 Agent 工作台，帮你按项目管理对话与任务、选择模型、调用本机 CLI 助手。</strong></p>
+<p align="center"><strong>Pharness 是你的个人 Agent 助理与伙伴。简洁、高效、耐用，说一句就去办，数据留在你的电脑上。</strong></p>
 
 <p align="center"><a href="README.md">English</a> &nbsp; | &nbsp; <strong>简体中文</strong></p>
 
@@ -34,6 +34,9 @@
 | **项目与对话** | 按项目管理任务、草稿和对话，让系统自动选模型，或将请求交给指定的本机 CLI 助手。 |
 | **知识与记忆** | 核验来源后将笔记以 Markdown 格式写入本地笔记目录，按需只读查询 AgentsMemory。 |
 | **数据与隐私** | 历史记录保存在本机 SQLite，无遥测。[查看哪些请求会联网](#网络与外发边界)。 |
+| **多智能体协作** | 主智能体拆活，分给本机其他助手，再检查合并。默认开启，可在设置里关闭。 |
+| **定时任务** | 在对话里说“每周一早上总结改动”，就会建好任务并给出卡片，可随时修改、暂停或删除。 |
+| **Skill** | 自带常用 Skill，可一键导入本机其他工具已有的，也能在应用内搜索 SkillHub 和 ClawHub。 |
 | **桌面操控** | 助手在后台操作支持的窗口，不占用你的键鼠，也不抢前台。 |
 | **轻量桌面端** | 复用系统 WebView。中英双语界面与自动更新均未新增 npm 或 Rust 依赖。 |
 | **验证与追溯** | 在本机运行离线测试，按版本查阅[设计取舍与实测记录](docs/design/README.md)。 |
@@ -395,7 +398,7 @@ claude mcp add pharness-desktop -- node "<安装目录>/apps/projects/desktop-mc
 - 应用没有任何统计上报，仅在以下明确场景产生外发网络请求：
   1. 你主动配置并调用的模型 API 服务；
   2. 在「优化提示词」中触发事实核查时，向 Bing 发送 RSS 搜索查询（仅读标题、链接与摘要）；
-  3. 「联网」开启时，API 模型会搜索网页（先 Bing、再 Google，不使用 360 搜索），并打开公开网页读取正文与链接——先直接发请求读，读不到再用本机 Chrome 或 Edge，再不行用你用环境变量配置的搜索服务；查询词和网址会发给搜索站点和被打开的网站。本机地址、局域网地址和带账号密码的地址一律拒绝，页面发出的每个请求发出前都核对；浏览器只导航和读取，不点击、不填表、不下载。装了 agent-browser（`PHARNESS_AGENT_BROWSER` 或在 `PATH` 里）且自检通过时，由它经本机守卫代理驱动 Chrome，逐请求核对地址；否则用内置浏览器。中文搜索没有可用结果时，模型会换英文再搜一次；
+  3. 联网查找是基础能力，由模型自己判断要不要用（可用 `/config websearch off` 关闭）。它会搜索网页（先 Bing、再 Google，不使用 360 搜索），并打开公开网页读取正文与链接——先直接发请求读，读不到再用本机 Chrome 或 Edge，再不行用你用环境变量配置的搜索服务；查询词和网址会发给搜索站点和被打开的网站。本机地址、局域网地址和带账号密码的地址一律拒绝，页面发出的每个请求发出前都核对；浏览器只导航和读取，不点击、不填表、不下载。装了 agent-browser（`PHARNESS_AGENT_BROWSER` 或在 `PATH` 里）且自检通过时，由它经本机守卫代理驱动 Chrome，逐请求核对地址；否则用内置浏览器。中文搜索没有可用结果时，模型会换英文再搜一次；
   4. 你主动派发的本机 CLI 助手（按各助手自身的网络与模型配置运行）；
   5. 桌面版在启用自动更新或手动检查更新时，访问 GitHub Releases 获取清单并下载经校验的安装包。
 - 浏览器版（`npm start`）只开放本机项目、记录和知识管理，不开放模型连接、模型路由、本机助手派发、桌面操控或自动更新。
@@ -533,20 +536,28 @@ GitHub Actions 的 [.github/workflows/desktop-smoke.yml](.github/workflows/deskt
 
 ## 命令行（CLI）
 
-终端里和模型、助手说话，用的是与桌面版完全相同的对话、运行状态与记忆。
+同一份对话、任务、模型和记忆，桌面、终端、脚本和没有图形界面的服务器都能用。需要 Node.js 24。
+
+在仓库根目录运行一次 `npm link`，之后任何文件夹都能用 `pharness`；不想安装就写 `node apps/projects/cli.mjs`。
 
 ```bash
-pharness status [--json]
-pharness chats [--project <id>] [--json]
-pharness new [--project <id>] [--json]
-pharness ask --chat <id> [--agent <id>] [--timeout <秒>] [--json] <正文>
-pharness permissions --chat <id>            # 查看当前文件夹的永久授权
-pharness permissions grant|revoke <cap> <key> --chat <id>
+pharness                                 # 终端界面，输入 / 看命令
+pharness provider add https://api.example.com/v1   # 连接模型，Key 隐藏输入；本地推理服务可留空
+pharness project add .                   # 把当前文件夹加为项目
+pharness exec "补上单元测试并运行"          # 在当前项目里做一件事
+pharness dispatch "给 A 写文档，同时检查 B 的安全问题"   # 多项目、多 Agent 并行，最后汇总
+pharness exec --background "整理依赖"      # 交给后台，关掉终端也继续
+pharness task list                       # 查看进度；task diff|merge|undo <编号>
+pharness server status                   # 后台服务：start、stop、restart
 ```
 
-- 退出码：成功 0，运行失败 1，用法错误或未知命令 2。
-- 终端里直接发起的运行按有人值守处理；管道、脚本等非交互环境一律拒绝批准。
-- `--db <路径>` 或 `PHARNESS_DB` 可指定数据库。
+- 不装任何外部 Agent 也能干活。装了 Claude Code、Codex 等会自动识别，用 `--agent <id>` 指定。
+- 改动先留在隔离副本，`pharness task merge <编号>` 确认后才写进项目，不会自动提交 Git。
+- 界面语言跟随应用设置，也可以用 `--lang en|zh`。
+- 加 `--json` 得到逐行 JSON。退出码：0 成功，1 失败，2 用法错误，3 等待批准，4 未找到，5 已取消，6 超时，7 不可用。
+- 管道和脚本里不会替你批准任何事。`--db <路径>` 或 `PHARNESS_DB` 可以指定数据库。
+
+完整命令见[命令参考](docs/commands.md)，平台支持与实测结果见 [v0.59 设计记录](docs/design/v0.59-one-core-four-faces.md)。
 
 ## 连接器
 

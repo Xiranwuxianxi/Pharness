@@ -2,6 +2,7 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import {getEventListeners} from 'node:events'
+import {BLOCKED_PORTS} from './oauth-pkce.mjs'
 import {createHttpMcpClient,validateHttpServer,MCP_HTTP_MAX_REDIRECTS} from './mcp-http.mjs'
 
 const codeOf=async fn=>{try{await fn();return null}catch(e){return e?.code??String(e?.message??e)}}
@@ -131,7 +132,8 @@ async function serve(handler){
    handler({req,res,body,seen})
   })
  })
- await new Promise(done=>server.listen(0,'127.0.0.1',done))
+ // fetch 拒绝访问一小批固定端口，随机端口偶尔会撞上：换一个再测。
+ do{if(server.listening)await new Promise(done=>server.close(done));await new Promise(done=>server.listen(0,'127.0.0.1',done))}while(BLOCKED_PORTS.has(server.address().port))
  const port=server.address().port
  return {url:'http://127.0.0.1:'+port+'/mcp',seen,close:()=>new Promise(done=>{server.closeAllConnections?.();server.close(done)})}
 }

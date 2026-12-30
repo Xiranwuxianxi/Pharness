@@ -99,9 +99,10 @@ createInterface({input:process.stdin}).on('line',line=>{
   send({id:m.id,result:{protocolVersion:1}})
  }else if(m.method==='session/new'){
   send({id:m.id,result:{sessionId:'s1',...(process.env.FIXTURE_MODE==='legacy'?{models:{availableModels:[{modelId:'model-1',name:'Fixture'}]}}:{configOptions:[{id:'model',category:'model',options:[{group:'models',options:[{value:'model-1',name:'Fixture'}]}]},{id:'depth',category:'thought_level',options:[{value:'high'}]}]})}})
- }else if(m.method==='session/set_config_option'||m.method==='session/set_model')send({id:m.id,result:{}})
+ }else if(m.method==='session/set_config_option'||m.method==='session/set_model'){globalThis.picked=true;send({id:m.id,result:{}})}
  else if(m.method==='session/prompt'){
   promptId=m.id
+  if(process.env.FIXTURE_MODE==='stale-key'&&!globalThis.picked)return send({id:m.id,error:{code:-32603,message:'Invalid API-key provided.'}})
   if(process.env.FIXTURE_MODE==='exit')return process.exit(7)
   if(process.env.FIXTURE_MODE==='hang'){
    const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'})
@@ -452,6 +453,21 @@ for(const mode of ['deny','legacy','incomplete'])test('ACP handles '+mode+' comp
     await assert.rejects(f.api.ask('kimi','q'),/只读运行检查/)
   }
   await reaped([f.events()[0].pid])
+})
+
+test('OpenCode 默认模型的密钥失效时，改用用户自己配置的模型并记住；其他助手不受影响',async t=>{
+  const f=await fixture(t,{opencode:'acp',kimi:'acp'})
+  process.env.FIXTURE_MODE='stale-key'
+  const dir=join(f.root,'.config','opencode');mkdirSync(dir,{recursive:true})
+  writeFileSync(join(dir,'opencode.json'),JSON.stringify({provider:{fixture:{options:{apiKey:'fixture-secret-value'},models:{'gone':{},'model-1':{}}}}}))
+
+  writeFileSync(f.acp,readFileSync(f.acp,'utf8').replace("value:'model-1'","value:'fixture/model-1'"))
+  assert.equal(await f.api.ask('opencode','q'),'ACP answer')
+  const before=f.events().filter(e=>e.method==='initialize').length
+  assert.equal(await f.api.ask('opencode','q'),'ACP answer')
+  assert.equal(f.events().filter(e=>e.method==='initialize').length,before+1,'记住了，不再先失败一次')
+  assert.ok(!JSON.stringify(f.events()).includes('fixture-secret-value'),'密钥不外传')
+  await assert.rejects(f.api.ask('kimi','q'),/API-key|登录/,'没有可换的模型就如实报错')
 })
 
 for(const mode of ['auth','exit','init-hang','overflow'])test('ACP cleans up on '+mode,async t=>{

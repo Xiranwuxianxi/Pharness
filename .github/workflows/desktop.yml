@@ -13,6 +13,7 @@ jobs:
     name: ${{ matrix.id }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 75
+    continue-on-error: ${{ matrix.preview == true }}
     strategy:
       fail-fast: false
       matrix:
@@ -33,6 +34,18 @@ jobs:
             runner: ubuntu-22.04
             arch: x64
             bundles: deb,appimage
+          # Preview targets: built, tested and uploaded, but kept out of the Release and latest.json
+          # until someone has installed them on a real device. A failure here does not block a release.
+          - id: windows-arm64
+            runner: windows-11-arm
+            arch: arm64
+            bundles: nsis
+            preview: true
+          - id: linux-arm64
+            runner: ubuntu-22.04-arm
+            arch: arm64
+            bundles: deb
+            preview: true
     defaults:
       run:
         shell: bash
@@ -76,6 +89,7 @@ jobs:
       - name: Test storage and stage the platform runtime
         run: |
           npm test
+          node scripts/headless-smoke.mjs
           node scripts/prepare.mjs
           node --input-type=module <<'JS'
           import { existsSync, writeFileSync } from 'node:fs'
@@ -126,13 +140,13 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: Pharness-${{ matrix.id }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ matrix.preview && 'Preview' || 'Pharness' }}-${{ matrix.id }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: installers/
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
 
-  # Runs only for a pushed v* tag, after all four installers were built in this run.
+  # Runs only for a pushed v* tag, after the four released installers were built in this run.
   # The build jobs above never create a Release themselves.
   release:
     name: release

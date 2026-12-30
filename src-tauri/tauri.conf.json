@@ -57,6 +57,11 @@
       "../apps/projects/evidence.mjs": "apps/projects/evidence.mjs",
       "../apps/projects/gateway.mjs": "apps/projects/gateway.mjs",
       "../apps/projects/group.mjs": "apps/projects/group.mjs",
+      "../apps/projects/team.mjs": "apps/projects/team.mjs",
+      "../apps/projects/workorder.mjs": "apps/projects/workorder.mjs",
+      "../apps/projects/skill-catalog.mjs": "apps/projects/skill-catalog.mjs",
+      "../apps/projects/skill-import.mjs": "apps/projects/skill-import.mjs",
+      "../apps/projects/skills-builtin/": "apps/projects/skills-builtin/",
       "../apps/projects/guardproxy.mjs": "apps/projects/guardproxy.mjs",
       "../apps/projects/harness/casefile.mjs": "apps/projects/harness/casefile.mjs",
       "../apps/projects/harness/contracts.mjs": "apps/projects/harness/contracts.mjs",
@@ -75,6 +80,7 @@
       "../apps/projects/connector-secrets.mjs": "apps/projects/connector-secrets.mjs",
       "../apps/projects/oauth-pkce.mjs": "apps/projects/oauth-pkce.mjs",
       "../apps/projects/oauth-connector.mjs": "apps/projects/oauth-connector.mjs",
+      "../apps/projects/oauth-discovery.mjs": "apps/projects/oauth-discovery.mjs",
       "../apps/projects/im-loop.mjs": "apps/projects/im-loop.mjs",
       "../apps/projects/workbench-ops.mjs": "apps/projects/workbench-ops.mjs",
       "../apps/projects/enterprise-hooks.mjs": "apps/projects/enterprise-hooks.mjs",
@@ -122,7 +128,18 @@
       "../apps/projects/harness/shield.mjs": "apps/projects/harness/shield.mjs",
       "../apps/projects/localprobe.mjs": "apps/projects/localprobe.mjs",
       "../apps/projects/skill-lifecycle.mjs": "apps/projects/skill-lifecycle.mjs",
-      "../apps/projects/capabilities-hub.mjs": "apps/projects/capabilities-hub.mjs"
+      "../apps/projects/capabilities-hub.mjs": "apps/projects/capabilities-hub.mjs",
+      "../apps/projects/tasks.mjs": "apps/projects/tasks.mjs",
+      "../apps/projects/planner.mjs": "apps/projects/planner.mjs",
+      "../apps/projects/taskhost.mjs": "apps/projects/taskhost.mjs",
+      "../apps/projects/daemon.mjs": "apps/projects/daemon.mjs",
+      "../apps/projects/commands.mjs": "apps/projects/commands.mjs",
+      "../apps/projects/client.mjs": "apps/projects/client.mjs",
+      "../apps/projects/slashhost.mjs": "apps/projects/slashhost.mjs",
+      "../apps/projects/cli-text.mjs": "apps/projects/cli-text.mjs",
+      "../apps/projects/public/backend-en.js": "apps/projects/public/backend-en.js",
+      "../apps/projects/tui.mjs": "apps/projects/tui.mjs",
+      "../apps/projects/tui-view.mjs": "apps/projects/tui-view.mjs"
     }
   }
 }

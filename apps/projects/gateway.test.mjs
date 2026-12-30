@@ -120,7 +120,7 @@ test('model discovery, bounded context, cache accounting and no key in info',asy
  assert.equal(s.calls[1].url,'https://example.org/v1/chat/completions')
  assert.equal(s.calls[1].req.redirect,'error')
  assert.equal(s.calls[1].req.headers.Authorization,'Bearer test-secret')
- assert.equal(s.calls[1].body.messages.length,10)
+ assert.equal(s.calls[1].body.messages.length,32,'token 够用时 30 条历史全部带上')
  assert.equal(api.info().last.cached,32)
  assert.ok(!JSON.stringify(api.info()).includes('test-secret'))
  await api.disconnect()

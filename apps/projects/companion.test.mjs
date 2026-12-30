@@ -17,6 +17,7 @@ function make(root,db,script){
       if(url.endsWith('/models'))return {ok:true,status:200,json:async()=>({data:[{id:'gpt-test'}]})}
       bodies.push(JSON.parse(q.body))
       const m=script[turn++%script.length]
+      if(m===402)return {ok:false,status:402,json:async()=>({error:{code:'insufficient_quota'}})}
       return {ok:true,status:200,json:async()=>({choices:[{message:typeof m==='string'?{content:m}:{content:null,tool_calls:m}}],usage:{prompt_tokens:5,completion_tokens:1}})}}
   })
   const c=(op,a={})=>api.handle({op,...a})
@@ -174,4 +175,31 @@ test('the name travels with a backup, and a backup without one falls back to the
   for(const row of withoutName.data.companion_state)delete row.name
   await old.c('backupApply',{text:JSON.stringify(withoutName)})
   assert.equal((await old.c('companionState')).name,'Aevra','a backup from before names existed still opens')
+})
+
+test('quota fallback keeps both runs but never raises a false alert, including legacy reports',async t=>{
+  const f=await boot(t,{script:[402,'已完成']})
+  f.cleanup([f.api])
+  await f.c('modelConnect',{endpoint:'https://y.test/v1',key:'k2'})
+  await f.ask('测试切换')
+  assert.equal((await f.idle(f.chat)).at(-1).body,'已完成')
+  const {runs}=await f.c('chatRuns',{chat:f.chat})
+  assert.equal(runs.length,2)
+  const [event]=(await f.c('hubStatus')).failoverEvents
+  assert.match(event.from,/^api-\d+$/)
+  assert.notEqual(event.from,event.to)
+  assert.equal((await f.c('companionReports')).reports.length,0)
+  await f.c('companionReport',{title:'运行失败',body:'quota',ref:'run:'+runs.find(r=>r.status==='failed').id})
+  assert.equal((await f.c('companionState')).unseen,0)
+  assert.deepEqual((await f.c('companionReports',{unseen:true})).reports,[])
+  assert.equal((await f.c('companionReports')).reports.length,1)
+})
+
+test('quota without an available backup remains visible',async t=>{
+  const f=await boot(t,{script:[402]})
+  f.cleanup([f.api])
+  await f.ask('测试额度')
+  await f.idle(f.chat)
+  assert.equal((await f.c('companionState')).unseen,1)
+  assert.equal((await f.c('companionReports',{unseen:true})).reports[0].body,'quota')
 })

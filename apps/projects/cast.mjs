@@ -10,9 +10,36 @@ import {fingerprint} from './capabilities.mjs'
 import {validatePackage} from './dispatch.mjs'
 import {PARTNER_GUIDE,REFERENCE_NOTE} from './context.mjs'
 import {PROGRESS_GUIDE} from './gateway.mjs'
-import {which,newest,win,resolveCommand,runProcess,memberEnv,callCli} from './assistants-process.mjs'
+import {which,newest,win,resolveCommand,runProcess,memberEnv,callCli,AUTH_RE} from './assistants-process.mjs'
 import {callAcp} from './assistants-acp.mjs'
 import {callHttp,chatEndpoint} from './assistants-http.mjs'
+// OpenCode 没指定模型时沿用上一次用过的那个，密钥失效就会一直失败。这时改用用户在它的配置里自己填的模型。
+// 只读模型名，不读也不传密钥；试通的记住，这次运行期间直接用。
+const rescued=new Map()
+function configuredModels(id){
+ if(id!=='opencode')return []
+ try{
+   const own=JSON.parse(readFileSync(join(homedir(),'.config','opencode','opencode.json'),'utf8'))
+   const list=Object.entries(own.provider??{}).flatMap(([p,v])=>Object.keys(v?.models??{}).map(m=>p+'/'+m))
+   return [...new Set([own.model,...list].filter(m=>typeof m==='string'&&m))].slice(0,3)
+ }catch{return []}
+}
+async function acpWithRescue(id,options){
+ if(options.model)return callAcp(options)
+ const known=rescued.get(id)
+ try{return await callAcp({...options,model:known??''})}
+ catch(first){
+   rescued.delete(id)
+   const auth=e=>AUTH_RE.test(String(e?.message??''))
+   if(!auth(first)||options.signal?.aborted)throw first
+   for(const model of configuredModels(id)){
+     if(model===known)continue
+     try{const got=await callAcp({...options,model});rescued.set(id,model);return got}
+     catch(e){if(options.signal?.aborted)throw e}
+   }
+   throw first
+ }
+}
 export const config=join(dirname(storagePath()),'agents','config.json')
 // M2 delegates through ask only. Host acceptance paths and configuration never enter the prompt.
 export function taskPackagePrompt(pkg){
@@ -357,7 +384,7 @@ async function askOnce(id,text,image='',dir='',meta={}){
    const got=http
      ?await callHttp({member,env:childEnv,prompt,timeoutMs,signal:meta.signal})
      :member.kind==='acp'
-     ?await callAcp({cmd:member.cmd,model:member.model,effort:member.effort,firm:member.firm,env:childEnv,cwd:job.workspace,prompt,timeoutMs,signal:meta.signal,strict})
+     ?await acpWithRescue(id,{cmd:member.cmd,model:member.model,effort:member.effort,firm:member.firm,env:childEnv,cwd:job.workspace,prompt,timeoutMs,signal:meta.signal,strict})
      :await callCli({member,strict,write,desktop,env:childEnv,cwd:job.workspace,prompt,timeoutMs,signal:meta.signal,scratch:dirname(job.task),quotaClock:meta.quotaClock||Date.now})
    const answer=cleanAnswer(got.answer)
    if(!answer)throw Error('助手未返回有效结果，请检查本机助手状态。')

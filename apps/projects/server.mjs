@@ -3,13 +3,14 @@ import {readFileSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
 import {execFile} from 'node:child_process'
 import {service} from './service.mjs'
+import {TASK_WRITES} from './taskhost.mjs'
 const initial=fileURLToPath(new URL('../../',import.meta.url))
 // Backend resources are required at startup, and are never added to the HTTP page whitelist.
 for(const name of ['assistants-process.mjs','assistants-acp.mjs','assistants-http.mjs','evidence.mjs','vcache.mjs','workbench.mjs'])readFileSync(new URL('./'+name,import.meta.url))
 // 浏览器版不跑 Bot 15 秒调度循环，也不跑长期任务的后台调度，避免与桌面版重复执行同一条规则、调用本机助手，或在桌面版没开时自行推进无人值守任务。
-const api=service(initial,process.env.PHARNESS_TEST_DB||undefined,{botAuto:false,permanentAuto:false})
+const api=service(initial,process.env.PHARNESS_TEST_DB||process.env.PHARNESS_DB||undefined,{botAuto:false,permanentAuto:false,taskAuto:false})
 // 会运行 Bot、读写本机目录或修改 Bot 的命令只在桌面版可用；只读的 botState / botDetail / botRuns / botRun 保留。
-const DESKTOP_ONLY=new Set(['ask','groupStart','groupTurn','permissionGet','permissionGrant','permissionRevoke','permissionClear','kbSuggest','kbPoll','botCreate','botUpdate','botDelete','botPause','botScheduleAdd','botScheduleUpdate',
+const DESKTOP_ONLY=new Set([...TASK_WRITES,'commandRun','ask','connectorLogin','botScheduleRun','groupStart','groupTurn','permissionGet','permissionGrant','permissionRevoke','permissionClear','kbSuggest','kbPoll','botCreate','botUpdate','botDelete','botPause','botScheduleAdd','botScheduleUpdate',
  'botScheduleRemove','botRunNow','botTask','botRetry','botRunReview','botMemoryAppend','botMemoryHistory','botMemoryRestore',
  'botCheckNow','botProposalStart','botProposalDismiss','botTick',
  'botItemCreate','botItemUpdate','botItemRun','botItemAnswer','botItemAccept','botItemClose','botItemReopen','botItemPause',
@@ -20,10 +21,10 @@ const DESKTOP_ONLY=new Set(['ask','groupStart','groupTurn','permissionGet','perm
  'companionOpen','companionIndexAdd','companionReport','companionSeen',
  // 授权、备份、外部服务器与连接器：批准命令、导入导出本机数据、写 MCP 配置和保存密钥都只能在桌面版发生。
  'commandDecision','backupExport','backupApply','mcpSave','mcpRemove','mcpRefresh','mcpTest','connectorInstall','connectorSecret','connectorRemove',
- 'skillMove','skillSnooze','mcpDisconnect','wbWrite','wbCreate','wbRename','wbDelete','wbExec','debateRun','wtCreate','wtRemove','imWebhookStart','imWebhookStop','imWebhookDrain','imRouteSet','imRouteRemove','imTaskIngest','imTaskApprove','imTaskReject','imTaskRetry','imTaskAck','oauthLogin','oauthCancel','oauthDisconnect','voiceStart','voiceStop','outboundPrepare','outboundSend','browserSnapshot','browserClick','browserFill','browserSelect','browserScroll','tokenReset',
+ 'skillMove','skillSnooze','skillsLocal','skillsImport','skillInstall','skillRemove','mcpDisconnect','wbWrite','wbCreate','wbRename','wbDelete','wbExec','debateRun','wtCreate','wtRemove','imWebhookStart','imWebhookStop','imWebhookDrain','imRouteSet','imRouteRemove','imTaskIngest','imTaskApprove','imTaskReject','imTaskRetry','imTaskAck','oauthLogin','oauthCancel','oauthDisconnect','voiceStart','voiceStop','outboundPrepare','outboundSend','browserSnapshot','browserClick','browserFill','browserSelect','browserScroll','tokenReset',
  'dispatchApprove','dispatchDeny','dispatchResume','dispatchRun','crewPlan','crewApprove','crewStop','stopTurn','webDecision','webSignIn','editsDiff','editsReview','editsApply','editsUndo','editsDiscard','crewRetry','crewDiff','crewMerge','crewUndo','crewDiscard','crewAccept','crewAnswer'])
 // The page set is fixed and small, so read it once. Restart to pick up edits.
-const pages=new Map([['/','index.html','text/html'],['/style.css','style.css','text/css'],['/workbench-ui.css','workbench-ui.css','text/css'],['/debate-ui.css','debate-ui.css','text/css'],['/ops-ui.css','ops-ui.css','text/css'],['/app.js','app.js','text/javascript'],['/workbench-ui.js','workbench-ui.js','text/javascript'],['/debate-ui.js','debate-ui.js','text/javascript'],['/ops-ui.js','ops-ui.js','text/javascript'],
+const pages=new Map([['/','index.html','text/html'],['/style.css','style.css','text/css'],['/workbench-ui.css','workbench-ui.css','text/css'],['/debate-ui.css','debate-ui.css','text/css'],['/ops-ui.css','ops-ui.css','text/css'],['/app.js','app.js','text/javascript'],['/workbench-ui.js','workbench-ui.js','text/javascript'],['/debate-ui.js','debate-ui.js','text/javascript'],['/ops-ui.js','ops-ui.js','text/javascript'],['/slash-ui.js','slash-ui.js','text/javascript'],['/reply.js','reply.js','text/javascript'],['/skill-hub.js','skill-hub.js','text/javascript'],
  ['/knowledge.js','knowledge.js','text/javascript'],['/i18n.js','i18n.js','text/javascript'],['/backend-en.js','backend-en.js','text/javascript'],
  ...[1,2,3,4,5,6].map(n=>['/avatars/bot-'+n+'.svg','avatars/bot-'+n+'.svg','image/svg+xml'])].map(([url,name,type])=>[url,{type:type+'; charset=utf-8',body:readFileSync(new URL('./public/'+name,import.meta.url))}]))
 const server=createServer(async(req,res)=>{

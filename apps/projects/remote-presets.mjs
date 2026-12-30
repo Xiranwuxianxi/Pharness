@@ -3,7 +3,8 @@
 //
 // Honesty rules for this table:
 // - endpoint stays '' unless it is an official, documented URL that Pharness has confirmed.
-//   No endpoint has been confirmed yet, so every endpoint is ''.
+//   No endpoint here has been confirmed, so every endpoint is ''. The official
+//   addresses that support click-to-login live in connectors.mjs (LOGIN_ENDPOINTS).
 // - verified stays false on every entry until Pharness has live-tested the connector
 //   (see docs/design/v0.48-remote-connectors.md, batch B4).
 // - docsUrl points at the vendor's public API documentation, not at an MCP endpoint.

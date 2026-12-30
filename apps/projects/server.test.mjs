@@ -72,7 +72,7 @@ test('The browser server keeps its pages, headers and request checks',async t=>{
 
 test('The browser server never starts the Bot or permanent scheduler and requires the evidence module at startup',()=>{
  const source=readFileSync(new URL('./server.mjs',import.meta.url),'utf8')
- assert.match(source,/service\(initial,process\.env\.PHARNESS_TEST_DB\|\|undefined,\{botAuto:false,permanentAuto:false\}\)/)
+ assert.match(source,/service\(initial,process\.env\.PHARNESS_TEST_DB\|\|process\.env\.PHARNESS_DB\|\|undefined,\{botAuto:false,permanentAuto:false,taskAuto:false\}\)/)
  assert.match(source,/for\(const name of \[[^\]]*'evidence\.mjs'[^\]]*\]\)readFileSync/)
  assert.doesNotMatch(source,/\['\/evidence\.mjs'/,'backend modules are never served as pages')
 })

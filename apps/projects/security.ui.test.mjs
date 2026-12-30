@@ -12,7 +12,7 @@ test('体检卡按状态渲染，并把发现项当文本处理',()=>{
 
   const ok=securityCheckHtml({ok:true,warnings:0,remoteMissingTransport:21,findings:[]})
   assert.match(ok,/No warnings/)
-  assert.match(ok,/21 remote connector/)
+  assert.doesNotMatch(ok,/transport/,'不说用户管不了的内部情况')
   assert.match(ok,/data-go="securityCheck"/)
 
   const warn=securityCheckHtml({ok:true,warnings:2,remoteMissingTransport:21,

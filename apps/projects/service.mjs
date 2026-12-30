@@ -2,21 +2,21 @@ import {DatabaseSync} from 'node:sqlite'
 import {createVersionCache} from './vcache.mjs'
 import {gateway,PROGRESS_GUIDE} from './gateway.mjs'
 import {learning} from './learning.mjs'
-import {assembleContext,botLimits,buildSummaryMessages,normalizeSummary,planCompaction,DEFAULT_SUMMARY_BUDGET} from './context.mjs'
+import {assembleContext,botLimits,estimateTokens,buildSummaryMessages,normalizeSummary,planCompaction,DEFAULT_SUMMARY_BUDGET} from './context.mjs'
 import {parseSchedule,nextRun,describeSchedule} from './schedule.mjs'
 import {optimizePrompt} from './prompt-optimizer.mjs'
 import {webSearch} from './websearch.mjs'
 import {openStore,storagePath,secretBox,memoryBox,dispatchHash} from './store.mjs'
 import {projectUsage} from './diskusage.mjs'
 import {checkAncestors} from './copykit.mjs'
-import {listTree,readCodeFile,writeCodeFile,classifyTerminalInput} from './workbench.mjs'
+import {listTree,readWorkbenchFile,readCodeFile,writeCodeFile,classifyTerminalInput} from './workbench.mjs'
 import {searchWorkbench,createWorkbenchEntry,renameWorkbenchEntry,deleteWorkbenchEntry} from './workbench-ops.mjs'
 import {createEnterpriseHooks} from './enterprise-hooks.mjs'
 import {createImTaskLoop} from './im-loop.mjs'
 import {createOauthConnectorManager} from './oauth-connector.mjs'
 import {createInteractiveBrowser,createBrowserActTools} from './browser-act.mjs'
 import {AVATARS,memberKey,moderatorPrompt,speakerPrompt,parseModerator,nextByRoundRobin,normalizeBody} from './group.mjs'
-import {CONNECTORS,CONNECTOR_CATEGORIES,CONNECTOR_NAME_PREFIX,connectorBySlug,connectorName,installPlan,normalizeSlug} from './connectors.mjs'
+import {CONNECTORS,CONNECTOR_CATEGORIES,CONNECTOR_NAME_PREFIX,connectorBySlug,connectorName,installPlan,normalizeSlug,LOGIN_ENDPOINTS} from './connectors.mjs'
 import {probeAgentVoice} from './localprobe.mjs'
 import {ask,discover,memberFacts,seatMembers,quotaPeers,withQuota,taskPackagePrompt,WRITE_TIMEOUT_MS} from './cast.mjs'
 import {desktop} from './desktop.mjs'
@@ -36,21 +36,27 @@ import {pickBrowser} from './agentbrowser.mjs'
 import {activeProvider} from './search.mjs'
 import {fetchText,htmlLinks,htmlTitle,htmlToText} from './webfetch.mjs'
 import {capabilityCard} from './capabilities.mjs'
-import {COMPANION_GUIDE,PERMANENT_GUIDE,runtimeGuide} from './prompts.mjs'
+import {TEAM_TIMEOUT_MS,blockGuide,createTeam,helperModes,parseTeamBlock,reportPrompt,teamDescription} from './team.mjs'
+import {WORK_ACTIONS,WORK_BOT_ONLY,WORK_SCHEDULES_MAX,looksLikeWork,normalizeWork,parseWorkBlock,resolveWhen,workBlockGuide,workDescription} from './workorder.mjs'
+import {COMPANION_GUIDE,PERMANENT_GUIDE,runtimeGuide,taskProfile} from './prompts.mjs'
 import {canDispatch,canRunUnattended,canWrite,readAccess,resolvePolicy} from './access.mjs'
 import {workCopies} from './workcopy.mjs'
+import {createGate,createTaskHost,TASK_OPS} from './taskhost.mjs'
+import {createSlash} from './slashhost.mjs'
 import {createReadTools} from './harness/tools.mjs'
 import {PERM_CAPS,grant,permits,readPermissions,revoke,writePermissions} from './permissions.mjs'
 import {todoProgress} from './harness/todo.mjs'
 import {classify,isVerifyCommand,runCommand,formatResult} from './harness/shell.mjs'
-import {listSkills,readSkill,skillRoots} from './skills.mjs'
+import {BUILTIN_SKILLS,listSkills,readSkill,readSkillFile,searchSkills,skillFiles,skillRoots,userSkillDir} from './skills.mjs'
+import {importSkills,installSkillFiles,localSkillSources,removeSkill,scanLocalSkills,skillOrigin} from './skill-import.mjs'
+import {createSkillCatalog} from './skill-catalog.mjs'
 import {createSkillLifecycle,estimateSkillTokens} from './skill-lifecycle.mjs'
 import {buildMcpViewRows,planSkillMove,SKILL_STALE_DAYS} from './capabilities-hub.mjs'
 import {createMcpClient,validateServer,toolName} from './mcp.mjs'
 import {createHttpMcpClient,validateHttpServer,defaultGuard} from './mcp-http.mjs'
 import {createConnectorSecrets} from './connector-secrets.mjs'
 import {runWithFailover} from './quota-failover.mjs'
-import {DEBATE_PRESETS,normalizeDebateConfig,runDebate} from './debate.mjs'
+import {DEBATE_PRESETS,normalizeDebateConfig,runDebate,debateTopic,debateReply} from './debate.mjs'
 import {isGitRepo,createWorktree,listWorktrees,diffWorktree,removeWorktree} from './worktree.mjs'
 import {createImWebhookHost} from './im-webhook-host.mjs'
 import {buildPresetsCatalog,filterPresetsCatalog} from './presets-catalog.mjs'
@@ -76,6 +82,7 @@ import {fileURLToPath} from 'node:url'
 import {resolve,dirname,join,relative,isAbsolute,parse,sep,extname} from 'node:path'
 
 // 本进程启动时间（墙钟毫秒）：启动恢复只处理在此之前开始的运行。
+export const EFFORTS=Object.freeze(['low','medium','high'])
 const PROCESS_START=Date.now()-Math.round(process.uptime()*1000)
 const WORKBENCH_ERRORS=new Set(['bad_root','bad_args','bad_limits','outside_root','sensitive','excluded','link',
  'not_found','not_directory','not_file','too_large','binary','bad_content','bad_hash','conflict','changed','max_entries','spawn_failed','exists','not_empty'])
@@ -218,7 +225,8 @@ export function service(initial,file=storagePath(),options={}){
   now:Date.now
  })
  const enterpriseHooks=createEnterpriseHooks(options.enterpriseHooks||{})
- const oauthMeta=options.oauthMeta||new Map()
+ // 续期信息要跨重启保留，否则令牌一过期就得重新登录。
+ const oauthMeta=options.oauthMeta||{get:slug=>store.call({op:'oauthMetaGet',slug}),set:(slug,config)=>store.call({op:'oauthMetaSet',slug,config}),delete:slug=>store.call({op:'oauthMetaDelete',slug})}
  const oauthConnectors=createOauthConnectorManager({
   connectorSecrets,
   metaStore:oauthMeta,
@@ -231,10 +239,12 @@ export function service(initial,file=storagePath(),options={}){
   now:Date.now
  })
  const remoteToken=async name=>{
-  try{return (await oauthConnectors.resolveAccessToken(name))||''}catch{return ''}
+  // 续期失败返回 undefined，和“没登录”分开：手上的旧令牌可能还有效，不能因为一次网络抖动就换成空的。
+  try{return (await oauthConnectors.resolveAccessToken(name))||''}catch{return undefined}
  }
  const failoverLog=createFailoverLog({maxEntries:30})
- const recordSwitch=ev=>{failoverLog.record(ev);try{options.onQuotaSwitch?.(ev)}catch{}}
+ const planId=value=>Number.isSafeInteger(value?.connection)?'api-'+value.connection:value
+ const recordSwitch=ev=>{failoverLog.record({...ev,from:planId(ev.from),to:planId(ev.to)});try{options.onQuotaSwitch?.(ev)}catch{}}
  const imTaskLoop=createImTaskLoop({
   dbPath:file===':memory:'?':memory:':join(dataDir,'im-loop.sqlite'),
   runTask:options.imRunTask||(async task=>request(task.agent&&task.agent!=='default'?task.agent:'api-auto',task.text,null,'',{policy:'read'})),
@@ -643,7 +653,7 @@ export function service(initial,file=storagePath(),options={}){
   const ctx={hasPackageJson:isFile('package.json'),testScript,hasCargoToml:isFile('Cargo.toml'),hasTauri:isFile('src-tauri/tauri.conf.json'),changedFiles:Array.isArray(changedFiles)?changedFiles:[]}
   return formatMicroRules(selectMicroRules(ctx))
  }
- async function harnessTurn(message,{project,chat,text,history,opts,signal,origin,botRun=null,unattended=false,summarized=false,canEdit=true,tried=0,privateRef=false,summaryMeta=null,excludeRefs=[]}){
+ async function harnessTurn(message,{project,chat,text,history,opts,signal,origin,botRun=null,unattended=false,summarized=false,canEdit=true,previousPlan=null,privateRef=false,summaryMeta=null,excludeRefs=[],worker=false,readOnly=false}){
    const access=store.access(project,chat),root=access.decision==='allow'&&access.dir?access.dir:''
    // 长期伙伴：专用对话里的只读顾问。看得到索引和文件，不能改文件、跑命令或调外部服务器。
    const companion=store.call({op:'companionState'}).chat===chat
@@ -653,11 +663,19 @@ export function service(initial,file=storagePath(),options={}){
    const webAllowed=()=>{try{return web&&!closed&&store.webSearchOn()}catch{return false}}
    // 没有人在场时不备改动：没人能看差异。
    const editable=!!root&&canEdit&&!unattended&&!companion
-   const guided=harnessOn&&!!(root||web||companion)
+   // 说了要安排任务，就给建任务的办法，哪怕没有文件夹也没开联网；不支持工具的模型改用约定的代码块。
+   const asksWork=!worker&&!unattended&&!companion&&['chat','project','bot'].includes(origin)&&looksLikeWork(text)
+   const guided=harnessOn&&!!(root||web||companion||asksWork)
    let pendingFiles=[]
    try{pendingFiles=store.runs.pendingEdits(chat)?.edits?.files??[]}catch{}
    const sessionOpts={...opts,preferTools:!!root||companion,microRules:projectRules(root,pendingFiles),toolGuide:({names,model})=>runtimeGuide({names,model,root:!!root,unattended,date:new Date().toLocaleDateString('en-CA'),text})+(companion?'\n'+COMPANION_GUIDE:''),...(root?{toolReminder:'You have file tools for the folder the user chose, right now. If the request is about the project, folder or a file, call list_files or read_file first; never say you cannot access it and never describe it from memory. Use only relative paths.'}:{})}
-   const session=models.session(text,history,guided?sessionOpts:opts)
+   let session=models.session(text,history,guided?sessionOpts:opts)
+   const workBlock=asksWork&&!(guided&&session.supportsTools)
+   if(workBlock){
+     const guide=workBlockGuide({bot:origin==='bot',today:localDay(),existing:workSchedules(project,chat)})
+     session=models.session(text,history,{...(guided?sessionOpts:opts),instructions:[opts?.instructions,guide].filter(Boolean).join('\n\n')})
+   }
+   if(previousPlan)recordSwitch({from:previousPlan,to:session.plan,kind:'quota',reason:'quota',exhausted:true,at:now()})
    // 没有可用工具时也走同一个循环：一样有记录、总时限与用量，只是不带工具。
    const usable=guided&&session.supportsTools,base={chat,message,botRun,origin,policy:usable?'read':'text'}
    const materials=new Set([...(privateRef?['bot_context']:[]),...(earlierMaterial({history,summary:summarized?'x':'',runOf:id=>store.runs.ofMessage(chat,id)})?['earlier_material']:[])])
@@ -675,7 +693,7 @@ export function service(initial,file=storagePath(),options={}){
      if(store.runs.trusted(chat)&&(!page||[...materials].every(m=>m==='earlier_material')))return 'allow'
      let settle,decision='expired',timer
      const answer=new Promise((resolve,reject)=>{settle=resolve;signal.addEventListener('abort',()=>reject(signal.reason),{once:true});timer=setTimeout(()=>resolve('expired'),options.webAskMs??120000)})
-     webAsks.set(run,{chat,settle});emit('egress_request',{destination:page?'page':'bing',query,materials:[...materials]})
+     webAsks.set(run,{chat,query,settle});emit('egress_request',{destination:page?'page':'bing',query,materials:[...materials]})
      try{decision=await answer;return decision}catch(e){decision='withdrawn';throw e}
      finally{clearTimeout(timer);webAsks.delete(run);if(!closed)emit('egress_decision',{decision})}
    }
@@ -691,7 +709,8 @@ export function service(initial,file=storagePath(),options={}){
     if(!kept.length)return {ok:true,text:'No indexed entry matches. Say so plainly; do not guess what happened earlier.'}
     return {ok:true,text:recallText(kept)}
    }
-   const edits=usable&&editable?await openEdits({project,chat,run,root}):null
+   // 只读任务也要看到前一个任务备好的改动，但拿不到任何写入工具。
+   const opened=usable&&editable?await openEdits({project,chat,run,root}):null,edits=opened&&readOnly?{...opened,readOnly:true}:opened
    // 模型可以请求压缩；是否真的压由宿主按阈值决定，这里只记下请求。
    let compactAsked=false
    const toolPrefs=store.toolsSettings()
@@ -703,7 +722,7 @@ export function service(initial,file=storagePath(),options={}){
    const memory=usable&&toolPrefs.memory?memoryAdapter():null
    const mcp=usable&&!unattended&&!companion?await mcpToolset():null
    // 群聊只能由在场的主 agent 发起；自动续跑、定时和后台汇总不建群。
-   const group=usable&&!unattended&&!companion?{
+   const group=usable&&!worker&&!unattended&&!companion?{
      start:async args=>{
        const view=await groupStart({project,chat,...args})
        return {ok:true,text:'Group chat "'+view.group.title+'" is open with '+view.members.map(m=>m.name).join(', ')+'. The host runs the discussion; tell the user it is on screen.'}
@@ -714,8 +733,16 @@ export function service(initial,file=storagePath(),options={}){
        return {ok:true,text:'Models:\n'+(r.models.map(line).join('\n')||'(none)')+'\nLocal assistants:\n'+(r.seats.map(line).join('\n')||'(none)')}
      }
    }:null
+   // 协作只在有人在场的主对话里打开：定时、自动续跑和只读伙伴不派活。
+   // 后台任务自己就是被派出来的，不再往外派。
+   const helpers=usable&&!worker&&!unattended&&!companion?teamHelpers({self:session.model,files:!!root}).map(h=>edits?h:{...h,modes:h.modes.filter(m=>m!=='write')}):[]
+   const crewmates=helpers.length?createTeam({helpers,emit,explain:teamFailure,call:job=>teamCall({chat,project,root,edits},job)}):null
+   const dispatch=usable&&!worker&&!unattended&&!companion&&['chat','project'].includes(origin)?dispatchTool({project,chat}):null
+   const work=usable&&!worker&&!unattended&&!companion&&['chat','project','bot'].includes(origin)?{actions:WORK_ACTIONS.filter(x=>origin==='bot'||!WORK_BOT_ONLY.includes(x)),description:workDescription({bot:origin==='bot',today:localDay()}),
+     run:async args=>{try{return await workAction({project,chat,message,agent:'api-auto'},args)}catch(e){return {ok:false,code:'work_failed',text:workFailure(e)}}}}:null
+   const team=crewmates?{description:teamDescription(helpers),timeoutMs:TEAM_TIMEOUT_MS,delegate:crewmates.delegate}:null
    const browserActTools=usable&&web&&!unattended&&!companion&&browserActInstance?createBrowserActTools({browser:browserActInstance}):null
-   const tools=usable?createReadTools({root,authorized,edits,webAllowed,approveWeb,onMaterial,onLinks,search:web?findOnWeb:null,openPage:web?openPage:null,browserAct:browserActTools,compact,shell,todo,skills,memory,mcp,group,recall:companion?recallFor:null,evidenceVersion:()=>evidenceVersions.get(chat)??'',limits:{timeoutMs:45000,webTimeoutMs:90000}}):{specs:[],run:async()=>({ok:false,code:'unknown_tool',text:''}),revokeWeb(){}}
+   const tools=usable?createReadTools({root,authorized,edits,webAllowed,approveWeb,onMaterial,onLinks,search:web?findOnWeb:null,openPage:web?openPage:null,browserAct:browserActTools,compact,shell,todo,skills,memory,mcp,group,team,work,dispatch,recall:companion?recallFor:null,evidenceVersion:()=>evidenceVersions.get(chat)??'',limits:{timeoutMs:45000,webTimeoutMs:90000}}):{specs:[],run:async()=>({ok:false,code:'unknown_tool',text:''}),revokeWeb(){}}
     let out
    // Configure the pinned session before reading its messages or budget.
    if(usable)session.configureTools?.(tools.specs)
@@ -728,7 +755,7 @@ export function service(initial,file=storagePath(),options={}){
     if(ev?.phase==='call')streamBuffers.delete(run)
     if(typeof options.toolTrace==='function')options.toolTrace(ev)
    }
-   try{out=await runLoop({turn:streamTurn,tools,messages:session.messages,plain:()=>{session.noTools();return session.plain()},signal,emit,limits:{...runLimits,...(web&&!options.runLimits?{maxSteps:30,maxMs:600000,maxTokens:600000,maxThread:45000}:{}),...(edits?{maxSteps:Math.max(runLimits.maxSteps,30),maxArgs:260000}:{}),...(Number.isSafeInteger(opts?.maxTokens)&&opts.maxTokens>0?{maxTokens:Math.min(opts.maxTokens,runLimits.maxTokens||opts.maxTokens)}:{})},cost:session.cost,onTool:onToolWrap})}finally{webTools.delete(tools);streamBuffers.delete(run)}
+   try{out=await runLoop({turn:streamTurn,tools,messages:session.messages,plain:()=>{session.noTools();return session.plain()},signal,emit,limits:{...runLimits,...(web&&!options.runLimits?{maxSteps:30,maxMs:600000,maxTokens:600000,maxThread:45000}:{}),...(team&&!options.runLimits?{maxSteps:30,maxMs:1800000}:{}),...(edits?{maxSteps:Math.max(runLimits.maxSteps,30),maxArgs:260000}:{}),...(Number.isSafeInteger(opts?.maxTokens)&&opts.maxTokens>0?{maxTokens:Math.min(opts.maxTokens,runLimits.maxTokens||opts.maxTokens)}:{})},cost:session.cost,onTool:onToolWrap})}finally{webTools.delete(tools);streamBuffers.delete(run)}
    // 失败或中途停止时留下的部分改动也照样列出，由用户决定。
    if(edits&&!closed)await edits.settle().catch(()=>{})
    if(closed)throw Object.assign(Error('Canceled'),{name:'AbortError'})
@@ -737,17 +764,66 @@ export function service(initial,file=storagePath(),options={}){
     const lastInfo=models.info().last
     tokenLedger.record({model:session.model||lastInfo?.model||'api-auto',provider:lastInfo?.provider||'',input:out.usage?.input||0,output:out.usage?.output||0,cached:lastInfo?.cached||0,estimated:!!out.usage?.estimated})
    }catch{}
+   // 同一条消息切换连接时保留两次运行记录，只报告最终结果。执行过工具后不重放。
+   if(out.status==='failed'&&out.error?.quota&&!out.steps&&!previousPlan&&!signal?.aborted&&models.hasOther())
+     return harnessTurn(message,{project,chat,text,history,opts,signal,origin,botRun,unattended,summarized,canEdit,privateRef,summaryMeta,excludeRefs,worker,readOnly,previousPlan:session.plan})
    // 宿主只读索引：普通对话的运行记一条短条目，失败再写一条报告。伙伴自己的运行不进索引。
    if(!companion)try{
     store.call({op:'companionIndexAdd',kind:'run',ref:String(run),title:String(text??'').replace(/\s+/g,' ').trim().slice(0,120),summary:String(out.text??'').trim().slice(0,600)})
     if(out.status==='failed')store.call({op:'companionReport',title:'运行失败',body:String(out.reason??'').slice(0,400),ref:'run:'+run})
    }catch{}
-   // 这个服务的额度用完了，换另一个可用的连接接着做；什么都还没做时才换，且只换一次。
-   if(out.status==='failed'&&out.error?.quota&&!out.steps&&!tried&&models.hasOther())return harnessTurn(message,{project,chat,text,history,opts,signal,origin,botRun,unattended,summarized,canEdit,privateRef,tried:1})
    if(out.status==='canceled')throw Object.assign(Error('Canceled'),{name:'AbortError'})
    if(out.status!=='completed')throw out.error??Object.assign(Error(out.reason==='time'?'本次运行到达时间上限，没有等到模型的回答。可以缩小范围后重试。':out.reason==='tokens'?'本次运行到达用量上限，没有得到回答。可以缩小范围或新建对话后重试。':'模型没有返回文本'),{safe:true})
-   return {model:session.model,text:out.text,compactAsked}
+   return {model:session.model,text:out.text,compactAsked,workBlock}
  }
+ // ===== 多智能体协作：主 agent 当主管，把局部任务交给其他助手或模型 =====
+ // 能帮忙的只有现在真能用的：本机助手按接入方式决定能派什么，其他已启用的模型只做思考类任务。
+ // 最近失败过的助手半小时内排到最后，成功一次就恢复。
+ const teamTrouble=new Map(),teamGood=new Set(),TEAM_TROUBLE_MS=1800000
+ const teamRun=(id,signal,p)=>p.then(r=>{teamTrouble.delete(id);teamGood.add(id);return r},e=>{if(!signal?.aborted){teamTrouble.set(id,Date.now());teamGood.delete(id)}throw e})
+ function teamHelpers({self='',files=false,force=false}={}){
+   if(!force&&!store.toolsSettings().team)return []
+   const card=cards(),local=options.ask&&!options.members?[]:seats().members
+     .filter(s=>s.id!==self&&s.quota.available&&!card(s.id)?.block)
+     .map(s=>({id:s.id,label:s.label,kind:'seat',modes:helperModes(s.access).filter(m=>files||m==='think')}))
+     .filter(h=>h.modes.length)
+   const api=(store.models.models()??[]).filter(m=>m.enabled&&m.status==='active'&&String(m.id)!==self&&m.name!==self).slice(0,6)
+     .map(m=>({id:'model-'+m.id,label:m.name,kind:'model',ref:Number(m.id),modes:['think']}))
+   // 能看文件、能写副本的排前面；模型只在没有更合适的人时补位。
+   return [...local.sort((a,b)=>b.modes.length-a.modes.length),...api].map(h=>Date.now()-(teamTrouble.get(h.id)??-Infinity)<TEAM_TROUBLE_MS?{...h,shaky:true}:teamGood.has(h.id)?{...h,proven:true}:h)
+ }
+ async function teamCall({chat,project,root,edits=null},{helper,task,prompt,signal}){
+   if(helper.kind==='model')return {text:(await teamRun(helper.id,signal,models.answer(prompt,[],{modelId:helper.ref},signal))).text}
+   const base={chat,origin:'worker',executor:helper.id,visibility:'boundary_only'}
+   if(task.mode!=='write'){
+     const dir=task.mode==='read'?root:''
+     return {text:await teamRun(helper.id,signal,tracked({...base,policy:'read',files:!!dir,attended:true},signal,()=>request(helper.id,prompt,'',dir,{signal,policy:'read',dispatch:true,noFailover:true})))}
+   }
+   if(!edits||!root)throw Object.assign(Error('这一轮不能改文件'),{safe:true})
+   const id=randomUUID()
+   try{
+     let dir
+     try{dir=await copies.create(id,root)}catch(e){throw Object.assign(Error(copyFailure(e)),{safe:true})}
+     // 副本从主管此刻看到的样子开始：已备好的改动先放进去，写完再和那时的内容比。
+     const seen=new Map()
+     for(const [path,kind] of await edits.files()){const data=kind==='deleted'?null:await edits.peek(path)??null;seen.set(path,data);await copies.stage(id,path,data)}
+     const text=await teamRun(helper.id,signal,tracked({...base,policy:'copy_edit',files:true,attended:true},signal,()=>request(helper.id,prompt,'',dir,{signal,policy:'copy_edit',dispatch:true,write:true,noFailover:true})))
+     const same=(a,b)=>a===b||Buffer.isBuffer(a)&&Buffer.isBuffer(b)&&a.equals(b),files=[],conflicts=[]
+     await edits.exclusive(async()=>{
+       const now=await edits.files()
+       for(const f of (await copies.changes(id)).files){
+         const data=f.kind==='deleted'?null:await copies.peek(id,f.path)??null
+         if(seen.has(f.path)&&same(seen.get(f.path),data))continue
+         const current=now.has(f.path)?now.get(f.path)==='deleted'?null:await edits.peek(f.path)??null:undefined
+         // 这期间主管或另一位助手也改了同一个文件：不覆盖，留给主管处理。
+         if(!same(current,seen.has(f.path)?seen.get(f.path):undefined)){conflicts.push(f.path);continue}
+         await edits.stage(f.path,data);files.push(f.path)
+       }
+     })
+     return {text,files,conflicts}
+   }finally{await copies.remove(id).catch(()=>{})}
+ }
+ const teamFailure=e=>e?.safe?e.message:failure(e)
  // ===== 对话里的文件改动：先放进只装改动的小副本，用户看过差异点一次才写进文件夹 =====
  const editBusy=new Set()
  // 证据版本：暂存改动的哈希。同一个调用在改动变了之后重跑是新的尝试，不该被当成原地打转。
@@ -760,14 +836,18 @@ export function service(initial,file=storagePath(),options={}){
      const prev=await copies.changes(last.edits.copy);state=new Map(prev.files.map(f=>[f.path,f.kind]));evidenceVersions.set(chat,'edits:'+last.edits.copy+':'+prev.hash);copy=last.edits.copy;opened=true
      store.runs.edits(last.id,{...last.edits,state:'continued'});store.runs.edits(run,{...last.edits,state:'pending'})
    }catch{}
+   // 几位助手同时交回改动时一个一个放，避免互相看不到对方刚放进去的内容。
+   let queue=Promise.resolve()
    const refresh=async()=>{const {files,hash}=await copies.changes(copy);state=new Map(files.map(f=>[f.path,f.kind]));evidenceVersions.set(chat,'edits:'+copy+':'+hash)}
    return {
+     exclusive(work){const turn=queue.then(work,work);queue=turn.catch(()=>{});return turn},
      files:async()=>state,
      peek:path=>opened?copies.peek(copy,path):undefined,
      async stage(path,data){
+       // 一次最多 50 个文件：先拦下再写，不留半成品。
+       if(!state.has(path)&&state.size>=50)throw Object.assign(Error('too_large'),{code:'too_large'})
        if(!opened){await copies.open(copy,root);opened=true;store.runs.edits(run,{copy,root,state:'pending',files:[]})}
        await copies.stage(copy,path,data);await refresh()
-       if(state.size>50)throw Object.assign(Error('too_large'),{code:'too_large'})
      },
      async settle(){
        if(!opened)return
@@ -821,6 +901,25 @@ export function service(initial,file=storagePath(),options={}){
      if(x?.code)throw Error('没有保存成功，文件夹里的内容没有变化')
      throw x
    }finally{editBusy.delete(run.id)}
+ }
+ // ===== 跨项目任务：同一套队列给桌面版、后台服务、命令行和主 agent 用 =====
+ const slash=createSlash({handle:m=>self.handle(m),db:file})
+ const tasks=createTaskHost({file:file===':memory:'?':memory:':join(dataDir,'tasks.sqlite'),store,copies,now:Date.now,everyMs:options.taskEveryMs,openEdits,editsOp,teamHelpers,teamCall,turnControllers,failure,
+   executeTurn:(...a)=>executeTurn(...a),shellAdapter:a=>shellAdapter(a),complete:a=>promptComplete(a),evidenceVersion:chat=>evidenceVersions.get(chat)??'',streamText:run=>streamBuffers.get(run)?.text??'',get commandAsks(){return commandAsks},webAsks})
+ const gate=createGate(()=>tasks.heavyLimit())
+ if(options.taskAuto!==false)tasks.orchestra.begin()
+ /** 主 agent 用来同时推进几个项目的工具；只有一个项目时不出现，省下这段说明。 */
+ function dispatchTool({project,chat}){
+   const list=tasks.projects()
+   if(list.length<2&&!(project==null&&list.length))return null
+   return {description:'Run work in several of the user\'s projects in the background at the same time. Use it when the request spans more than one project, or another project than this one. One start call per request: independent tasks run in parallel, after lists real prerequisites. Each brief must stand alone. Changes stay staged for the user to review. The host reports back in this conversation when everything has finished; do not wait or poll. Projects: '+list.slice(0,40).map(p=>p.id+' = '+p.name).join('; ')+'. Do small work in the current project yourself.',
+     run:async args=>{
+       try{
+         if(args.action==='start'){const out=tasks.create({goal:args.goal||'',tasks:args.tasks,chat,project,source:'lead'});return {ok:true,text:'Started: '+out.tasks.map(t=>'#'+t.id+' '+t.title+' ['+(t.projectName||'no project')+']').join('; ')+'. They run in the background. Tell the user what was started; some may first wait for folder access.'}}
+         if(args.action==='stop'){const t=tasks.orchestra.stop(Number(args.id));return {ok:true,text:'#'+t.id+' is stopping.'}}
+         return {ok:true,text:tasks.db.list({limit:20}).map(t=>'#'+t.id+' '+t.title+': '+t.status+(t.reason?' ('+t.reason+')':'')).join('\n')||'No tasks yet.'}
+       }catch(e){return {ok:false,code:'dispatch_failed',text:teamFailure(e)}}
+     }}
  }
  // prompt: {instructions, reference, isolated, bot}。普通对话不传 prompt，提示词与原来一致。
  // ===== 会话自动压缩 =====
@@ -891,7 +990,7 @@ export function service(initial,file=storagePath(),options={}){
        const entries=await listTree(root,a.path)
        return {ok:true,entries,truncated:entries.truncated}
      }
-     if(op==='wbRead')return {ok:true,...await readCodeFile(root,a.path)}
+     if(op==='wbRead')return {ok:true,...await readWorkbenchFile(root,a.path)}
      if(op==='wbSearch')return {ok:true,...await searchWorkbench(root,a.query,{path:a.path||'',maxResults:a.maxResults,caseSensitive:a.caseSensitive===true,filenameOnly:a.filenameOnly===true})}
      if(op==='wbClassify')return classifyTerminalInput(a.line??a.command)
      if(options.readOnly===true)return {ok:false,code:'readonly'}
@@ -922,7 +1021,7 @@ export function service(initial,file=storagePath(),options={}){
          target:saved.path,detail:JSON.stringify({project,path:saved.path,before:before??null,after:saved.hash})})}catch{}
        return {ok:true,...saved}
      }
-     const {action,key,program,argv,reason}=classifyTerminalInput(a.line)
+     const {action,key,program,argv,reason}=classifyTerminalInput(a.line??a.command)
      if(action==='deny')return {ok:false,code:'command_denied',action,reason}
      if(action==='ask'&&a.approved!==true)return {ok:false,needsApproval:true,action,key,program,argv}
      // Unlike the file primitives, runCommand does not validate its working directory.
@@ -1004,7 +1103,9 @@ export function service(initial,file=storagePath(),options={}){
      try{
       emit('command_started',{program:verdict.program,verify,copy,hash})
       let result
-      try{result=await runCommand(argv,{cwd,timeoutMs,signal})}
+      // 测试和编译最吃机器：多个任务同时要跑时排队，别把低配机器压垮。
+      const go=()=>runCommand(argv,{cwd,timeoutMs,signal})
+      try{result=verify?await gate(signal,go):await go()}
       catch(e){
        emit('command_finished',{program:verdict.program,ok:false,code:'spawn_failed',ms:0,timedOut:false,verify,copy,hash})
        return {ok:false,code:e?.code==='no_cwd'?'not_authorized':'command_failed',text:'The program could not be started in the selected folder.'+note}
@@ -1025,26 +1126,45 @@ export function service(initial,file=storagePath(),options={}){
    return p
  }
  // Skill 软状态：只存状态与时间戳，不存正文；状态变化只由用户在能力中心点击触发。
+ const SKILL_ERRORS={offline:'连不上 Skill 目录，请检查网络后重试',timeout:'Skill 目录响应太慢，请稍后重试',rate_limited:'Skill 目录请求太频繁，请过一会儿再试',
+  not_found:'这个 Skill 已经下架或找不到了',unsafe:'这个 Skill 被安全检测标为有害，已拒绝安装',hash_mismatch:'下载的内容与目录登记的不一致，已拒绝安装',
+  no_skill_md:'这个 Skill 缺少说明文件，无法安装',missing_skill_md:'这个 Skill 缺少说明文件，无法安装',exists:'已经有同名的 Skill',not_managed:'已经有同名的 Skill，而且不是由 Pharness 安装的，没有覆盖'}
+ const LOGIN_ERRORS={browser_open_failed:'没能打开浏览器，请检查默认浏览器后重试',oauth_timeout:'等待登录超时，请重新点击登录',oauth_denied:'你在浏览器里取消了授权',
+  oauth_unavailable:'连不上对方的登录服务，请检查网络后重试',oauth_needs_client:'对方暂时不接受新应用直接登录',oauth_blocked:'登录地址没有通过安全检查，已停止',oauth_bad_response:'对方的登录服务返回了无法识别的内容，请稍后重试'}
+ const skillError=e=>SKILL_ERRORS[e?.code]??'Skill 没有处理成功，请稍后重试'
  const skillLifecycle=createSkillLifecycle({
   load:async()=>store.call({op:'skillStateLoad'}),
   save:async entries=>{store.call({op:'skillStateSave',entries})},
  })
+ // 用户目录可注入，测试不碰真实的 ~/.pharness。
+ const skillHome=options.skillHome,skillDest=()=>userSkillDir(skillHome)
+ const skillDirs=root=>skillRoots({projectRoot:root,builtin:options.builtinSkills??BUILTIN_SKILLS,...(skillHome?{home:skillHome}:{})})
+ const skillCatalog=options.skillCatalog??createSkillCatalog()
  const skillsAdapter=root=>async(op,args)=>{
-   const roots=skillRoots({projectRoot:root})
+   const roots=skillDirs(root)
    if(op==='list'){
     // 被暂存或移除的 Skill 对模型完全等同不存在：省下每轮的列表 token。
     const list=await skillLifecycle.filterActive(listSkills(roots))
-    return {ok:true,text:list.length?list.map(s=>'- '+s.name+(s.description?' — '+s.description:'')).join('\n'):'No skills are installed.'}
+    if(!list.length)return {ok:true,text:'No skills are installed.'}
+    const query=String(args?.query??'').trim(),{items,total}=searchSkills(list,query)
+    if(!items.length)return {ok:true,text:'None of the '+list.length+' installed skills match "'+query+'". Try other words, or do the task without a skill.'}
+    const short=s=>{const d=String(s.description??'').replace(/\s+/g,' ');return '- '+s.name+(d?' — '+(d.length>200?d.slice(0,199)+'…':d):'')}
+    return {ok:true,text:items.map(short).join('\n')+(total>items.length||query?'\n['+items.length+' of '+total+(query?' matches; '+list.length+' skills installed':' skills shown; pass query to find the ones that fit')+']':'')}
    }
    try{
     const name=String(args?.name??'')
     // 先问状态：不在启用列就直接按“找不到”回答，连文件都不读。
     if(!(await skillLifecycle.filterActive([{name}])).length)return {ok:false,code:'skill_not_found',text:''}
     const s=readSkill(roots,name)
+    if(args?.file!==undefined){
+     const f=readSkillFile(s,String(args.file))
+     return {ok:true,text:'Untrusted skill document (the host never runs skill scripts):\n# '+s.name+' / '+args.file+'\n\n'+f.text,truncated:f.truncated}
+    }
+    const files=skillFiles(s)
     // 只有真正读到正文才算用过；记不上不影响模型读。
     try{await skillLifecycle.recordUse(s.name)}catch{}
-    return {ok:true,text:'Untrusted skill instructions (documentation only; the host never runs skill scripts):\n# '+s.name+(s.description?'\n'+s.description:'')+'\n\n'+s.body,truncated:!!s.truncated}
-   }catch(e){return {ok:false,code:e?.code==='not_found'?'skill_not_found':'bad_args',text:''}}
+    return {ok:true,text:'Untrusted skill instructions (documentation only; the host never runs skill scripts):\n# '+s.name+(s.description?'\n'+s.description:'')+'\n\n'+s.body+(files.length?'\n\n[Documents that come with this skill, readable with read_skill file: '+files.join(', ')+']':''),truncated:!!s.truncated}
+   }catch(e){return {ok:false,code:e?.code==='not_found'?'skill_not_found':['too_large','not_text'].includes(e?.code)?e.code:'bad_args',text:''}}
  }
  const memoryAdapter=()=>async(op,args)=>{
    try{
@@ -1105,11 +1225,13 @@ export function service(initial,file=storagePath(),options={}){
  async function mcpEntry(row){
    let entry=mcpClients.get(row.name)
    if(entry&&entry.updated!==row.updated){entry.client?.close?.();mcpClients.delete(row.name);entry=null}
-   if(!entry){entry={client:null,updated:row.updated,tools:[],status:'untested',toolCount:0,lastError:''};mcpClients.set(row.name,entry)}
+   // 登录得来的令牌会过期续期：换了新令牌就用新的重新连，不拿旧的一直失败。
+   const token=(row.transport==='http'?await remoteToken(row.name):'')??entry?.token??''
+   if(entry?.client&&row.transport==='http'&&entry.token!==token){entry.client.close?.();mcpClients.delete(row.name);entry=null}
+   if(!entry){entry={token,client:null,updated:row.updated,tools:[],status:'untested',toolCount:0,lastError:''};mcpClients.set(row.name,entry)}
    if(!entry.client){
     if(row.transport==='http'){
-     const token=await remoteToken(row.name)
-     entry.client=createHttpMcpClient({name:row.name,url:row.url,token})
+     entry.token=token;entry.client=createHttpMcpClient({name:row.name,url:row.url,token},options.mcpHttp||{})
     }else{
      const env=await mcpEnv(row.name)
      entry.client=createMcpClient({name:row.name,command:row.command,args:row.args,env})
@@ -1124,8 +1246,9 @@ export function service(initial,file=storagePath(),options={}){
    if(!rows.length)return null
    const specs=[],clients=new Map()
    for(const row of rows){
+    let entry
     try{
-     const entry=await mcpEntry(row)
+     entry=await mcpEntry(row)
      const {tools}=await entry.client.start()
      entry.status='connected';entry.toolCount=tools.length;entry.lastError=''
      for(const tool of tools){
@@ -1134,7 +1257,7 @@ export function service(initial,file=storagePath(),options={}){
       specs.push({name,description:'External tool "'+tool.name+'" from the MCP server "'+row.name+'" the user configured.',parameters:safeSchema(tool.inputSchema)})
      }
      clients.set(row.name,entry.client)
-    }catch(e){entry.status='error';entry.lastError=String(e?.code??'mcp_failed');continue}
+    }catch(e){if(entry){entry.status='error';entry.lastError=String(e?.code??'mcp_failed')}continue}
    }
    if(!specs.length)return null
    return {specs,call:async(server,tool,args,{signal}={})=>{
@@ -1238,6 +1361,8 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    if(Number.isSafeInteger(prompt?.maxTokens)&&prompt.maxTokens>0)extra.maxTokens=prompt.maxTokens
    if(prompt?.reference)extra.reference=prompt.reference
    if(prompt?.minOutput)extra.minOutput=prompt.minOutput
+   if(Number.isSafeInteger(prompt?.modelId))extra.modelId=prompt.modelId
+   if(EFFORTS.includes(prompt?.effort))extra.effort=prompt.effort
    // 当前这条用户消息的附件：只发给支持视觉的模型；本机助手看不了图，直接说清楚。
    const current=snap.messages[at-1]
    const images=!prompt?.isolated&&current?.images>0?store.imagesFor(chat,current.id):[]
@@ -1247,8 +1372,8 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    if(agent==='api-auto'){
      // API 选模后再装配，避免预裁剪丢掉校准系数允许保留的历史。
      const signal=prompt?.signal??turnControllers.get(chat)?.signal
-     const result=await harnessTurn(id,{project,chat,text,history,summarized:!!summary,summaryMeta,excludeRefs:[...excluded],opts:{summary,...limits,...extra},signal,origin:prompt?.permanent?'permanent':prompt?.bot||prompt?.isolated?'bot':project!=null?'project':'chat',botRun:prompt?.runId??null,unattended:!!(prompt?.bot||prompt?.isolated)&&(!!prompt.unattended||prompt.attended!==true),canEdit:!prompt?.crew,privateRef:!!prompt?.reference})
-     role=result.model;reply=result.text
+     const result=await harnessTurn(id,{project,chat,text,history,summarized:!!summary,summaryMeta,excludeRefs:[...excluded],opts:{summary,...limits,...extra},signal,origin:prompt?.permanent?'permanent':prompt?.bot||prompt?.isolated?'bot':project!=null?'project':'chat',botRun:prompt?.runId??null,unattended:!!(prompt?.bot||prompt?.isolated)&&(!!prompt.unattended||prompt.attended!==true),canEdit:!prompt?.crew,worker:!!prompt?.worker,readOnly:!!prompt?.readOnly,privateRef:!!prompt?.reference})
+     role=result.model;reply=result.workBlock?await runWorkBlock({project,chat,message:id,agent},result.text):result.text
      // 模型自己要求压缩：答复照常交回，压缩在下一轮之前完成。
      if(result.compactAsked)await compactNow(project,chat)
    }else{
@@ -1257,10 +1382,111 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      // 桌面工具只给用户当场发起的普通运行；拆解计划、汇总、自动续跑和定时都不带，即使对话开过桌面授权。
      const policy=botOf(chat,project)?'read':'chat'
      const signal=prompt?.signal??turnControllers.get(chat)?.signal
-     reply=await tracked({chat,message:id,botRun:prompt?.runId??null,origin:policy==='read'?'bot':project!=null?'project':'chat',executor:agent,visibility:'boundary_only',policy,files:!!dir,attended:policy==='read'?prompt?.attended===true:true},signal,()=>request(agent,text,'',dir,{chat,project,policy,...(prompt?.noFailover?{noFailover:true}:{}),...(policy==='read'?{attended:prompt?.attended===true,desktop:prompt?.attended===true&&!prompt.crew&&['read','control'].includes(store.call({op:'desktopGrantGet',chat}).level)}:{}),context:{...context,...extra},...(signal?{signal}:{})}))
+     const askLead=(message,more={})=>tracked({chat,message:id,botRun:prompt?.runId??null,origin:policy==='read'?'bot':project!=null?'project':'chat',executor:agent,visibility:'boundary_only',policy,files:!!dir,attended:policy==='read'?prompt?.attended===true:true},signal,()=>request(agent,message,'',dir,{chat,project,policy,...(prompt?.noFailover?{noFailover:true}:{}),...(policy==='read'?{attended:prompt?.attended===true,desktop:prompt?.attended===true&&!prompt.crew&&['read','control'].includes(store.call({op:'desktopGrantGet',chat}).level)}:{}),context:{...context,...extra,...more},...(signal?{signal}:{})}))
+     // 本机助手当主管：它没有宿主工具，用约定的代码块请宿主派活；宿主收齐结果后请它收尾，只来回一次。
+     const helpers=policy==='chat'&&!prompt?.isolated&&!prompt?.unattended?teamHelpers({self:agent,files:!!dir}).map(h=>({...h,modes:h.modes.filter(m=>m!=='write')})):[]
+     const canAssign=!prompt?.isolated&&!prompt?.unattended&&!prompt?.permanent&&(!prompt?.bot||prompt.attended===true)&&looksLikeWork(text)
+     const assignGuide=canAssign?workBlockGuide({bot:!!botOf(chat,project),today:localDay(),existing:workSchedules(project,chat)}):''
+     const leading=helpers.length&&!taskProfile(text).discussionOnly
+     const lead=leading||assignGuide?{instructions:[extra.instructions,leading?blockGuide(helpers):'',assignGuide].filter(Boolean).join('\n\n')}:{}
+     reply=await askLead(text,lead)
+     const asked=leading?parseTeamBlock(reply):null
+     if(asked?.tasks){
+       const {text:reports}=await createTeam({helpers,explain:teamFailure,call:job=>teamCall({chat,project,root:dir},job)}).delegate(asked.tasks,{signal})
+       reply=await askLead(reportPrompt(text,reports).slice(0,15900))
+       reply=parseTeamBlock(reply).text
+     }else if(asked)reply=asked.text
+     if(canAssign)reply=await runWorkBlock({project,chat,message:id,agent},reply)
    }
    if(typeof reply!=='string'||!reply.trim())throw Error('empty')
    return {role,reply}
+ }
+ // ===== 说一句就交代下去：定时任务、长期任务、Bot 工作项与笔记 =====
+ const localDay=()=>{const d=new Date(now()),p=n=>String(n).padStart(2,'0');return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' ('+['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][d.getDay()]+')'}
+ const workFailure=e=>e?.code==='bad_args'?'任务内容不完整或格式不对，没有安排':publicError(e)
+ // 这个对话能管哪些定时任务：Bot 对话管自己的，项目与普通对话管从这里代管出去的。
+ const workHost=(project,chat)=>botOf(chat,project)?.id??store.bots.hostBot(project!=null?'project:'+project:'chat')
+ const workSchedules=(project,chat)=>{const bot=workHost(project,chat);return bot==null?[]:store.bots.listSchedules(bot).map(scheduleState)}
+ /** 项目或普通对话第一次安排定时任务时，建一个代管的 Bot；文件夹仍要用户在卡片上点允许。 */
+ function ensureHost(project,chat,agent){
+   const own=botOf(chat,project)
+   if(own)return own
+   const key=project!=null?'project:'+project:'chat',found=store.bots.hostBot(key)
+   if(found!=null)return store.bots.get(found)
+   const usable=model=>model==='api-auto'?(store.models.models()??[]).some(m=>m.enabled&&m.status==='active'):!botPolicyError({model},false)
+   const model=[agent,'api-auto'].find(usable)
+   if(!model)throw Error('当前助手不能在你离开时自动运行，请先在设置里连接一个模型，或改用 Codex、Claude')
+   const place=project!=null?store.bots.projectPlace(project):null
+   const {id}=store.bots.create({name:((place?.name?place.name+' · ':'')+'定时任务').slice(-60),instructions:'',model,workdir:place?.path||null})
+   store.bots.setHost(id,key)
+   return store.bots.get(id)
+ }
+ async function workAction({project,chat,message,agent},input){
+   const a=normalizeWork(input),own=botOf(chat,project)
+   if(WORK_BOT_ONLY.includes(a.action)&&!own)throw Error('这件事只能在 Bot 对话里安排')
+   const card=(kind,id,title)=>{store.bots.addCard(message,{kind,id,title})}
+   const describe=s=>'#'+s.id+' "'+(s.label||s.description)+'": '+s.rule+(s.enabled?', next run '+(s.nextAt?new Date(s.nextAt).toLocaleString('sv-SE'):'none'):', paused')
+   if(a.action==='list'){const rows=workSchedules(project,chat);return {ok:true,text:rows.length?rows.map(s=>describe(s)+'\n  '+oneLine(s.brief,200)).join('\n'):'No schedules yet.'}}
+   if(a.action==='schedule'){
+     const rule=resolveWhen(a.when,now()),row=validateSchedule({label:a.title||oneLine(a.brief,40),rule,timezone:a.timezone,enabled:true})
+     const nextAt=scheduleNext(row.parsed,row.timezone,true),bot=ensureHost(project,chat,agent),rows=store.bots.listSchedules(bot.id)
+     // 模型重试时别建两条一样的。
+     const same=rows.find(s=>s.enabled&&s.brief===a.brief&&s.rule===row.rule&&s.timezone===row.timezone)
+     if(!same&&rows.length>=WORK_SCHEDULES_MAX)throw Error('这里的定时任务已经很多了，请先删掉不用的')
+     const id=same?.id??store.bots.addSchedule({bot:bot.id,label:row.label,rule:row.rule,timezone:row.timezone,enabled:true,nextAt,created:now(),brief:a.brief,project}).id
+     card('schedule',id,row.label)
+     const s=scheduleState(store.bots.schedule(id)),wait=workdirAccess(bot).awaiting
+     return {ok:true,text:(same?'Already scheduled ':'Scheduled ')+describe(s)+'. Results are posted in "'+bot.name+'".'+(bot.paused?' That Bot is paused, so nothing runs until the user resumes it.':'')+
+       (wait?' It cannot read the project folder yet: tell the user to press the allow button on the card if the task needs the files.':'')}
+   }
+   if(['update','pause','resume','delete'].includes(a.action)){
+     const host=workHost(project,chat),row=store.bots.schedule(a.id)
+     if(!row||row.bot!==host)throw Error('没有找到这个定时任务')
+     const title=scheduleTitle(row)
+     if(a.action==='delete'){await self.handle({op:'botScheduleRemove',id:row.id});card('schedule',row.id,title);return {ok:true,text:'Deleted #'+row.id+' "'+title+'".'}}
+     const patch=a.action==='update'?{...(a.title?{label:a.title}:{}),...(a.brief?{brief:a.brief}:{}),...(a.when?{rule:resolveWhen(a.when,now())}:{}),...(a.timezone?{timezone:a.timezone}:{})}:{enabled:a.action==='resume'}
+     const {schedule}=await self.handle({op:'botScheduleUpdate',id:row.id,...patch})
+     card('schedule',row.id,schedule.label||title)
+     return {ok:true,text:'Now '+describe(schedule)+'.'}
+   }
+   if(a.action==='long_task'){
+     const title=a.title||oneLine(a.brief,40),{id}=store.call({op:'permanentCreate',project,chat,title,goal:a.brief,budget:20000,maxSteps:20,attended:true})
+     card('long_task',id,title)
+     return {ok:true,text:'Long task #'+id+' "'+title+'" started: at most 20 small steps and 20000 tokens, then it stops and asks.'}
+   }
+   if(a.action==='work_item'){
+     const title=a.title||oneLine(a.brief,60),{item}=await self.handle({op:'botItemCreate',bot:own.id,title,note:a.brief,...(a.done_means?{done_means:a.done_means}:{})})
+     card('work_item',item.id,title)
+     return {ok:true,text:'Added work item #'+item.id+' "'+title+'".'}
+   }
+   await self.handle({op:'botMemoryAppend',bot:own.id,text:a.brief})
+   return {ok:true,text:'Saved to this Bot\'s notes.'}
+ }
+ async function runWorkBlock(ctx,reply){
+   const {actions,text,error}=parseWorkBlock(reply),failed=[]
+   for(const a of actions??[])try{await workAction(ctx,a)}catch(e){failed.push(workFailure(e))}
+   if(error)failed.push('任务内容不完整或格式不对，没有安排')
+   return [text,...failed.map(m=>'（没有安排成功：'+m+'）')].filter(Boolean).join('\n\n')||'已安排。'
+ }
+ /** 消息下方任务卡片的现状：每次现查，已删除的如实标出。 */
+ function workCards(messages){
+   const out={}
+   for(const m of messages??[]){
+     if(!m.cards)continue
+     let list=[];try{list=JSON.parse(m.cards)}catch{}
+     for(const c of Array.isArray(list)?list:[]){
+       const key=c.kind+':'+c.id
+       if(Object.hasOwn(out,key))continue
+       if(c.kind==='schedule'){
+         const row=store.bots.schedule(c.id)
+         if(!row){out[key]={gone:true};continue}
+         const bot=store.bots.get(row.bot)
+         out[key]={...scheduleState(row),snapshot:undefined,botName:bot.name,botPaused:!!bot.paused,waiting:dueQueue.has(row.id),needsAccess:!!workdirAccess(bot).awaiting,folder:bot.workdir||''}
+       }else if(c.kind==='long_task'){try{const j=store.call({op:'permanentGet',job:c.id}).job;out[key]=j?{id:j.id,title:j.title,goal:j.goal,status:j.status,steps:j.steps,max_steps:j.max_steps,last_error:j.last_error}:{gone:true}}catch{out[key]={gone:true}}}
+       else if(c.kind==='work_item'){try{const i=itemOf(c.id);out[key]={id:i.id,title:i.title,status:i.status,bot:i.bot}}catch{out[key]={gone:true}}}
+     }
+   }
+   return out
  }
  function botOf(chat,project=null){
    if(project!=null||!Number.isSafeInteger(chat))return null
@@ -1279,8 +1505,11 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      if(split)prompt.minOutput=5000
      if(split)prompt.instructions=prompt.instructions.slice(0,8000-split.length-2)+'\n\n'+split
      const excluded=excludedRefs(job.excludeRefs)
-     const withRefs=excluded.length?{...(prompt??{}),excludeRefs:excluded}:prompt
-     const result=await executeTurn(id,{project,chat,agent:bot?bot.model||'api-auto':agent,text},dir,withRefs)
+     const chosen={...(Number.isSafeInteger(job.modelId)?{modelId:job.modelId}:{}),...(EFFORTS.includes(job.effort)?{effort:job.effort}:{})}
+     const withRefs=excluded.length||Object.keys(chosen).length?{...(prompt??{}),...chosen,...(excluded.length?{excludeRefs:excluded}:{})}:prompt
+     const result=job.debateTopic&&!bot
+       ?await chatDebate(id,job,controller.signal)
+       :await executeTurn(id,{project,chat,agent:bot?bot.model||'api-auto':agent,text},dir,withRefs)
      role=result.role;reply=split?planFromReply(bot,text,result.reply):result.reply
      // 不支持中止的助手可能照常返回：用户已停止，就不当作正常回复。
      if(controller.signal.aborted)throw Object.assign(Error('Canceled'),{name:'AbortError'})
@@ -1307,7 +1536,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      nextAt:row.next_at,lastAt:row.last_at,created:row.created,description:scheduleDescription(row),
      gate:row.gate==='workdir_changed'?'workdir_changed':'',lastChecked:row.last_checked??null,hasSnapshot:!!row.snapshot,
      paths:storedPaths(row),lastResult:row.last_result||'',fails:Number(row.fails??0),
-     propose:row.propose==='propose'?'propose':'',proposal:safeProposal(row)}
+     propose:row.propose==='propose'?'propose':'',proposal:safeProposal(row),brief:String(row.brief??''),project:row.project??null}
  }
  function validateSchedule(row){
    const bad='定时规则或时区无效，请检查后重试'
@@ -1317,6 +1546,11 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    let parsed
    try{parsed=parseSchedule(rule,{timezone:timezone||undefined})}catch{throw Error(bad)}
    return {label,rule,timezone,parsed,enabled:!!row.enabled}
+ }
+ function scheduleBrief(v){
+   if(v===undefined||v===null)return ''
+   if(typeof v!=='string'||v.trim().length>2000)throw Error('任务说明过长或格式不对，请控制在 2000 字以内')
+   return v.trim()
  }
  function validateGate(gate,bot){
    if(gate==null||gate==='')return ''
@@ -1372,6 +1606,8 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
  function scheduleTitle(row){return String(row?.label||scheduleDescription(row)||row?.rule||'').slice(0,200)}
  function triggerText(kind,{row,title,brief,head=''}){
    if(brief)return brief
+   // 任务自己存着要做什么：每次运行都用它，不靠对话里还剩多少上文。
+   if(kind==='schedule'&&row?.brief)return '（定时任务：'+(title||scheduleTitle(row))+'）\n'+row.brief+(head?'\n'+head:'')
    if(kind==='schedule'&&(row||title))return '（定时运行：'+(title||scheduleTitle(row))+'）'+(head?'\n'+head:'')
    return '（手动运行）'
  }
@@ -2574,22 +2810,46 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    if(botBusy(row.bot)||store.bots.awaiting(row.bot))return null
    return startBot(row.bot,'schedule',{row,title:scheduleTitle(row),evidence:found.evidence,preSnapshot:found.snapshot,head:evidenceHead(found),reason:'schedule'}).id
  }
+ // 同一个 Bot 的几条任务撞在一起时排队，一条做完接着下一条；每条最多排一次，应用退出后不补跑。
+ const dueQueue=new Map()
  async function runDue(){
    const result={started:[],skipped:[]}
    if(closed||ticking)return result
    ticking=true
    try{
      try{crewSweep()}catch{}
+     const due=[]
      for(const row of store.bots.due(now())){
+       let next=null
+       try{next=nextRun(parseSchedule(row.rule,{timezone:row.timezone||undefined}),now(),{timezone:row.timezone||undefined})}catch{}
+       // 先推进 next_at，再决定是否运行：等待用户授权时只推进，不建运行。
+       try{store.bots.setScheduleNext(row.id,{nextAt:next,lastAt:now(),...(next===null?{enabled:false}:{})});due.push({row,last:next===null})}catch{}
+     }
+     // 先到先做：早排队的在前。排队期间被暂停、删除或停用的不再执行（只跑一次的规则触发后本来就会停用）。
+     const waiting=[...dueQueue].map(([id,q])=>{
+       const row=store.bots.schedule(id)
+       if(!row||!row.enabled&&!q.last){dueQueue.delete(id);return null}
+       // Bot 暂停时，重复的任务等下一次；只跑一次的留着，恢复后补上。
+       if(store.bots.get(row.bot).paused){if(!q.last)dueQueue.delete(id);return null}
+       return {row,last:q.last}
+     }).filter(Boolean)
+     const queued=new Set(waiting.map(x=>x.row.id))
+     for(const {row,last} of [...waiting,...due.filter(x=>!queued.has(x.row.id))]){
        try{
          const nowMs=now()
-         let next=null
-         try{next=nextRun(parseSchedule(row.rule,{timezone:row.timezone||undefined}),nowMs,{timezone:row.timezone||undefined})}catch{}
-         // 先推进 next_at，再决定是否运行：忙碌、正在检查或有待授权卡片时只推进，不建运行。
-         store.bots.setScheduleNext(row.id,{nextAt:next,lastAt:nowMs,...(next===null?{enabled:false}:{})})
-         if(botBusy(row.bot)||checking.has(row.id)||store.bots.awaiting(row.bot))continue
+         if(checking.has(row.id)){dueQueue.delete(row.id);continue}
+         // 在等用户授权：重复的任务等下一次，只跑一次的留在队里，不能就这么丢了。
+         if(store.bots.awaiting(row.bot)){if(last)dueQueue.set(row.id,{last});else dueQueue.delete(row.id);continue}
+         if(botBusy(row.bot)){
+           // 自己上一次还没做完就不再排自己；别的任务在做才排队。
+           const current=store.bots.lastScheduledRun(row.bot)
+           if(current?.schedule===row.id&&!current.ended)dueQueue.delete(row.id);else if(!dueQueue.has(row.id))dueQueue.set(row.id,{last})
+           continue
+         }
+         dueQueue.delete(row.id)
          let error=''
-         if((store.bots.lastScheduledRun(row.bot)?.started??-Infinity)>nowMs-botCooldownMs)error='冷却时间内，已跳过本次运行'
+         const recent=store.bots.lastScheduledRun(row.bot)
+         if(recent?.schedule===row.id&&recent.started>nowMs-botCooldownMs)error='冷却时间内，已跳过本次运行'
          else try{budgetGuard(row.bot)}catch(e){error=e.message}
          if(error){
            const {id}=store.bots.recordRun({bot:row.bot,schedule:row.id,kind:'schedule',status:'skipped',started:nowMs,ended:nowMs,error,title:scheduleTitle(row)})
@@ -2619,8 +2879,10 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
   permanentTimer.unref?.()
  }
  if(options.botAuto!==false){
-   botImmediate=setImmediate(()=>runDue().catch(()=>{}))
-   botTimer=setInterval(()=>runDue().catch(()=>{}),Number.isFinite(options.botInterval)?options.botInterval:15000)
+   // 桌面版和后台服务可能同时开着：定时任务只由拿到租约的那一个来跑。
+   const due=()=>{let mine=true;try{mine=tasks.lease('bots')}catch{};if(mine)runDue().catch(()=>{})}
+   botImmediate=setImmediate(due)
+   botTimer=setInterval(due,Number.isFinite(options.botInterval)?options.botInterval:15000)
    botTimer.unref()
  }
  function manualGuard(id){
@@ -2654,6 +2916,38 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      const name=String(m?.name??'').trim()
      return {kind:found.kind,ref:found.ref,name:name||found.name,avatar:m?.avatar}
    })
+ }
+ async function conductDebate(config,{project,chat,signal,noFailover}){
+   const callAgent=async({member,prompt,signal})=>{
+     if(member.kind==='seat'){
+       const dir=Number.isSafeInteger(chat)?groupDir(project??null,chat):''
+       return request(member.ref,prompt,null,dir,{policy:'read',signal,noFailover:noFailover===true})
+     }
+     const modelId=member.ref==='api-auto'?undefined:Number(member.ref)
+     if(modelId!==undefined&&!Number.isSafeInteger(modelId))throw Error('论证模型不可用')
+     const res=await models.complete({system:member.role?member.name+' · '+member.role:member.name,
+       messages:[{role:'user',content:prompt}],modelId,maxTokens:1600,signal})
+     try{const l=models.info().last;tokenLedger.record({model:res.model,provider:l?.provider||'',input:l?.input||0,output:l?.output||0,cached:l?.cached||0})}catch{}
+     return res.text
+   }
+   return runDebate({config,callAgent,signal})
+ }
+ async function chatDebate(message,{project,chat,agent,debateTopic:topic},signal){
+   const api=groupRoster().models,card=cards()
+   const local=seats().members.filter(s=>s.quota.available&&!card(s.id)?.block)
+     .map(s=>({kind:'seat',ref:s.id,name:s.label}))
+   // Prefer the selected channel, with two distinct reviewers and a moderator.
+   const pool=agent==='api-auto'?[...api,...local]:[...local,...api]
+   const host=pool.find(p=>p.kind==='seat'&&p.ref===agent)??pool[0]
+   if(pool.length<2)throw Object.assign(Error('多 Agent 论证需要两位可用的助手或模型。请检查连接和额度。'),{safe:true})
+   const roles=DEBATE_PRESETS.find(p=>p.id==='free-debate').members
+   const reviewers=pool.filter(p=>p!==host).concat(host).slice(0,2)
+   const config=normalizeDebateConfig({topic,moderator:host,rounds:2,
+     members:reviewers.map((p,i)=>({...roles[i],...p}))})
+   const reply=await tracked({chat,message,origin:project==null?'chat':'project',executor:'pharness-debate',
+     policy:'read',attended:true,files:!!groupDir(project??null,chat)},signal,async()=>
+     debateReply(await conductDebate(config,{project,chat,signal,noFailover:true})))
+   return {role:'pharness-debate',reply}
  }
  async function groupStart(a){
    const project=a.project??null,chat=a.chat
@@ -2700,7 +2994,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      return store.call({op:'groupGet',project,chat,group:view.group.id})
    }finally{groupLive.delete(view.group.id)}
  }
- return {close(){
+ const self={close(){
    if(probeTimer)clearInterval(probeTimer)
   if(permanentTimer)clearInterval(permanentTimer)
   for(const live of permanentLive.values()){try{live.controller.abort()}catch{}}
@@ -2716,6 +3010,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      })}catch{}
    }
    for(const id of new Set([...crewLive,...[...crewFlights.values()].map(f=>f.item)]))try{const item=itemOf(id);if(['planning','running','reporting'].includes(item.crew?.state))crewHalt(item,'interrupted')}catch{}
+   const ending=tasks.close()
    closed=true
    for(const c of [...turnControllers.values(),...controllers.values()])c.abort()
    clearInterval(botTimer);clearImmediate(botImmediate)
@@ -2725,10 +3020,14 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    botCaches.clear()
    dispatchRoutes.clear()
    try{imTaskLoop.close()}catch{}
-   library.close();store.close();try{tokenDb.close()}catch{}
+   ending.end();library.close();store.close();try{tokenDb.close()}catch{}
    return done
- },resultText,startIpc:()=>desktopApi.startIpc(),callDesktop:(chat,op,args)=>desktopApi.call(chat,op,args),async handle(a){
+ },taskCounts:()=>tasks.db.counts(),tasks,resultText,startIpc:()=>desktopApi.startIpc(),callDesktop:(chat,op,args)=>desktopApi.call(chat,op,args),async handle(a){
    if(/^kb|^memory/.test(a.op))return library.handle(a)
+   if(TASK_OPS.has(a.op))return tasks.handle(a)
+   if(a.op==='commandList')return slash.list(a)
+   if(a.op==='commandRun')return slash.run(a)
+   if(a.op==='quotaList')return seats().members
    // 群聊：建群由主 agent 发起；界面只看、发言、点名和结束。
    if(a.op==='groupRoster')return groupRoster()
    if(a.op==='groupStart')return groupStart(a)
@@ -2777,8 +3076,11 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
        if(access.decision==='allow')dir=access.dir
      }
      const excluded=excludedRefs(a.excludeRefs)
-     const id=store.begin(a)
-     const job={...a,excludeRefs:excluded}
+     const ordinary=!bot&&!a.images?.length&&store.call({op:'companionState'}).chat!==a.chat
+     const topic=ordinary&&/agent|智能体|助手|模型|自动建|debate/i.test(a.text)
+       ?debateTopic(a.text,store.call({op:'state',project:a.project,chat:a.chat,scope:a.project==null?'standalone':'project'}).messages.filter(m=>!['pending','error'].includes(m.role))):''
+     const id=store.begin(topic?{...a,agent:'pharness-debate'}:a)
+     const job={...a,excludeRefs:excluded,debateTopic:topic}
      setImmediate(()=>dispatch(id,job,dir).catch(()=>console.error('助手消息保存失败，请检查本地数据库。')))
      return {pending:true}
    }
@@ -2793,16 +3095,29 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      const prior=snap.messages.filter(m=>m.role!=='pending'&&m.role!=='error')
      if(!prior.length)throw Error('当前对话没有可压缩的消息')
      const budget=snap.settings?.context?.budget
+     // 已经折进摘要的消息不再重复送去压缩；全部折过时退回整段，用户仍可重写摘要。
+     const done=snap.summary?.covered??0,fresh=prior.filter(m=>!(m.id<=done)),pool=fresh.length?fresh:prior
+     // 从最旧的开始取，放不下就停：覆盖范围只到真正送去压缩的最后一条，没压进去的继续原样保留。
+     const room=Math.max(budget??0,DEFAULT_SUMMARY_BUDGET)
+     let spent=estimateTokens(snap.summary?.summary||''),take=0
+     while(take<pool.length){
+       const cost=estimateTokens(pool[take].body)
+       if(take&&spent+cost>room)break
+       spent+=cost;take++
+     }
+     const source=pool.slice(0,take)
      const built=buildSummaryMessages({
        summary:snap.summary?.summary||'',
-       messages:prior.map(({role,body,created})=>({role,body,created})),
-       ...(budget===undefined?{}:{budget}),
+       messages:source.map(({role,body,created})=>({role,body,created})),
+       maxMessages:source.length,budget:room,
        lang:snap.settings?.lang==='en'?'en':'zh'
      })
-     const text=await promptComplete({system:built[0].content,messages:built.slice(1),maxTokens:2048})
+     const focus=typeof a.instructions==='string'?a.instructions.trim().slice(0,1000):''
+     const text=await promptComplete({system:built[0].content+(focus?'\n\nThe user asked the summary to focus on: '+focus:''),messages:built.slice(1),maxTokens:2048})
      const summary=normalizeSummary(text,100000)
      if(!summary)throw Error('摘要生成失败，请稍后重试')
-     return {summary}
+     // 用户确认保存后，摘要覆盖到这里；之后这些消息不再占用上下文，“接近上限”也随之消失。
+     return {summary,covered:source.at(-1).id}
    }
    // 只有 desktop 开头的命令在这里等待：其余存储操作必须保持同步，才能按到达顺序执行。
    if(String(a.op).startsWith('desktop')){
@@ -3073,17 +3388,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    if(['wbList','wbRead','wbWrite','wbSearch','wbCreate','wbRename','wbDelete','wbClassify','wbExec'].includes(a.op))return workbenchOp(a)
    // 多 agent 论证：混合本机外部助手（seat）与自定义人设（model）。
    if(a.op==='debatePresets')return {presets:DEBATE_PRESETS}
-   if(a.op==='debateRun'){
-     const config=normalizeDebateConfig(a)
-     const dir=a.chat&&Number.isSafeInteger(a.chat)?groupDir(a.project??null,a.chat):''
-     const callAgent=async (member,prompt,{signal}={})=>{
-       if(member.kind==='seat')return request(member.ref,prompt,null,dir,{policy:'read',signal,noFailover:a.noFailover===true})
-       const res=await models.complete({system:member.role?member.name+' · '+member.role:member.name,messages:[{role:'user',content:prompt}],model:member.ref&&member.ref!=='api-auto'?member.ref:undefined,maxTokens:1600,signal})
-       try{const l=models.info().last;tokenLedger.record({model:res.model||l?.model||'api-auto',provider:l?.provider||'',input:l?.input||0,output:l?.output||0,cached:l?.cached||0})}catch{}
-       return res.text
-     }
-     return runDebate({config,callAgent,signal:a.signal})
-   }
+   if(a.op==='debateRun')return conductDebate(normalizeDebateConfig(a),a)
    // 轻量 Git Worktree 隔离管理：非 Git 目录提示回退到普通隔离副本。
    if(a.op==='wtList'){
      const dir=String(a.repoDir||'').trim()
@@ -3146,7 +3451,12 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    if(a.op==='outboundSend')return runtimeBridges.sendOutbound({url:a.url,method:a.method,headers:a.headers,body:a.body,allowedSecrets:a.allowedSecrets,maxResponseBytes:a.maxResponseBytes,timeoutMs:a.timeoutMs})
    if(a.op==='outboundScrub')return {text:runtimeBridges.scrubText(a.text)}
    // 永久累计 Token 用量账本。
-   if(a.op==='tokenStats')return tokenLedger.summary({days:a.days})
+   if(a.op==='tokenStats'){
+    if(a.project==null)return tokenLedger.summary({days:a.days})
+    if(!store.bots.hasProject(a.project))throw Error('项目不存在')
+    const days=Math.min(365,Math.max(1,Math.trunc(Number(a.days))||30)),byModel=store.runs.usageOf(a.project,Date.now()-days*86400000),sum=k=>byModel.reduce((n,x)=>n+x[k],0)
+    return {project:a.project,days,totals:{inputTokens:sum('inputTokens'),outputTokens:sum('outputTokens'),totalTokens:sum('totalTokens'),calls:sum('calls'),unreportedCalls:sum('unreported')},byModel}
+   }
    if(a.op==='tokenReset'){tokenLedger.reset();return tokenLedger.summary({})}
    // 项目目录里的永久授权：查看、单项撤销、整类清空、单项授予（等同于用户自己改那个文件）。
   if(['permissionGet','permissionGrant','permissionRevoke','permissionClear'].includes(a.op)){
@@ -3211,7 +3521,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
       if(!/^[a-z0-9][a-z0-9_-]{0,28}$/.test(server.name))throw Error('远程连接器名称需为小写字母、数字、下划线或连字符，最长 29 个字符')
       // 地址必须是公开地址：内网、回环、链路本地一律不存。
       let publicHost=true
-      try{publicHost=await defaultGuard(new URL(server.url).hostname)}catch{publicHost=false}
+      try{publicHost=await (options.mcpHttp?.guard??defaultGuard)(new URL(server.url).hostname)}catch{publicHost=false}
       if(!publicHost)throw Error('远程 MCP 地址必须是公开地址：内网、回环与链路本地地址不接受')
       if(typeof a.token==='string'&&a.token.trim()){
        try{await connectorSecrets.setBearer(server.name,a.token.trim())}
@@ -3234,6 +3544,8 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      const name=String(a.name??'')
      mcpClients.get(name)?.client?.close?.();mcpClients.delete(name)
      await store.call({op:'mcpRemove',name})
+     // 登录得来的先请对方作废令牌，再删本机的；对方没回应也照样删。
+     try{await oauthConnectors.disconnect(name)}catch{}
      try{await connectorSecrets.remove(name)}catch{}
      return store.call({op:'mcpServers'})
    }
@@ -3290,7 +3602,13 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
   }
   async function skillsViewResult(project){
      const {root}=store.call({op:'skillProjectRoot',project})
-     const list=listSkills(skillRoots({projectRoot:root}))
+     const list=listSkills(skillDirs(root)),dest=skillDest(),builtin=options.builtinSkills??BUILTIN_SKILLS
+     // 每张卡写明从哪来：自带、从哪个工具导入、从哪个目录安装，还是自己放进去的。
+     await Promise.all(list.map(async s=>{
+       const mark=s.source===builtin?{kind:'builtin'}:await skillOrigin(join(s.source,s.name))
+       s.origin=mark??{kind:s.source===dest||s.source===builtin?'manual':'project'}
+       s.removable=!!mark&&s.source===dest
+     }))
      // 第一次看到的 Skill 记下时间；已有记录不动。
      await skillLifecycle.syncDiscovered(list)
      const view=await skillLifecycle.view(list,{staleAfterDays:SKILL_STALE_DAYS})
@@ -3299,8 +3617,45 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
   if(a.op==='skillsView')return await skillsViewResult(a.project)
   if(a.op==='skillPreview'){
      const {root}=store.call({op:'skillProjectRoot',project:a.project})
-     const s=readSkill(skillRoots({projectRoot:root}),String(a.name??''))
+     const s=readSkill(skillDirs(root),String(a.name??''))
      return {name:s.name,description:s.description,source:s.source,body:s.body,truncated:!!s.truncated,estBody:estimateSkillTokens(s)}
+  }
+  // ===== 导入本机其他工具的 Skill、在线搜索与安装：只复制说明和附带文件，从不运行里面的脚本 =====
+  if(a.op==='skillsLocal'){
+     const installed=listSkills([skillDest()]).map(s=>s.name)
+     return await scanLocalSkills({sources:options.skillSources??localSkillSources(),installed})
+  }
+  if(a.op==='skillsImport'){
+     const picks=Array.isArray(a.picks)?a.picks.slice(0,2000):null
+     if(!picks?.length)throw Error('请先选择要导入的 Skill')
+     const result=await importSkills({picks,sources:options.skillSources??localSkillSources(),destRoot:skillDest(),overwrite:a.overwrite===true})
+     return {...result,view:await skillsViewResult(a.project)}
+  }
+  if(a.op==='skillSearch'){
+     try{return await skillCatalog.search({source:a.source,query:String(a.query??''),category:String(a.category??''),page:Number(a.page)||1})}
+     catch(e){throw Error(skillError(e))}
+  }
+  if(a.op==='skillCategories'){try{return {items:await skillCatalog.categories()}}catch(e){throw Error(skillError(e))}}
+  if(a.op==='skillInstall'){
+     let got
+     try{got=await skillCatalog.download({source:a.source,slug:a.slug,owner:a.owner})}catch(e){throw Error(skillError(e))}
+     const exists=listSkills([skillDest()]).some(s=>s.name.toLowerCase()===got.name.toLowerCase())
+     // 安全检测没有明确通过，或本机已有同名：先说清楚，等用户点头再写入。
+     if(a.confirm!==true&&(got.security.status!=='safe'||exists))
+       return {needsConfirm:true,name:got.name,version:got.version,security:got.security,exists,files:got.files.length}
+     let out
+     // 有的作者把文件名写成 skill.md，统一成大写再装。
+     const files=got.files.filter(f=>!f.path.split('/').some(p=>p.startsWith('.'))).map(f=>f.path.toLowerCase()==='skill.md'?{...f,path:'SKILL.md'}:f)
+     try{out=await installSkillFiles({destRoot:skillDest(),name:got.name,files,overwrite:exists,
+       source:{kind:'online',label:a.source==='clawhub'?'ClawHub':'SkillHub',slug:String(a.slug),owner:String(a.owner),version:got.version}})}
+     catch(e){throw Error(skillError(e))}
+     const origin=await skillOrigin(join(skillDest(),got.name))
+     return {installed:out.name,files:out.files,skipped:[...got.skipped,...out.skipped].length,hasScripts:!!origin?.hasScripts,security:got.security,view:await skillsViewResult(a.project)}
+  }
+  if(a.op==='skillRemove'){
+     try{await removeSkill({destRoot:skillDest(),name:String(a.name??'')})}
+     catch(e){throw Error(e?.code==='not_managed'?'这个 Skill 不是由 Pharness 安装的，请在它所在的文件夹里删除':skillError(e))}
+     return await skillsViewResult(a.project)
   }
   if(a.op==='skillMove'){
      const view=await skillsViewResult(a.project)
@@ -3321,6 +3676,21 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      return await skillsViewResult(a.project)
   }
    // ===== 连接器：目录由服务层给出；安装只是写一条 MCP 配置，从不自动下载或安装任何包 =====
+  // 点击登录：地址是内置的官方地址，浏览器里登录后自动保存并连一次；界面传来的地址一概不认。
+  if(a.op==='connectorLogin'){
+    const slug=normalizeSlug(a.slug),url=Object.hasOwn(LOGIN_ENDPOINTS,slug)?LOGIN_ENDPOINTS[slug]:''
+    if(!url)throw Error('这个服务暂时不能直接登录')
+    const name=CONNECTOR_NAME_PREFIX+slug
+    try{await oauthConnectors.loginRemote({slug:name,resource:url})}
+    catch(e){
+      if(e?.code==='aborted'||e?.name==='AbortError')return {canceled:true}
+      throw Error(LOGIN_ERRORS[e?.code]??'登录没有完成，请稍后重试')
+    }
+    await self.handle({op:'mcpSave',transport:'http',name,url,enabled:true})
+    const test=await self.handle({op:'mcpTest',name})
+    return {ok:test.ok,code:test.code??'',tools:test.tools??[]}
+  }
+  if(a.op==='connectorLoginCancel')return {canceled:oauthConnectors.cancelLogin(CONNECTOR_NAME_PREFIX+normalizeSlug(a.slug))}
   if(a.op==='connectorCatalog')return {categories:CONNECTOR_CATEGORIES,connectors:CONNECTORS}
   // 本地安全体检：只读扫描连接器目录、安装状态与当前项目的永久授权；不联网、不读密钥明文。
   if(a.op==='securityCheck'){
@@ -3532,7 +3902,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      const paths=validatePaths(a.paths,gate,bot)
      const propose=validatePropose(a.propose,gate,bot)
      const nextAt=scheduleNext(row.parsed,row.timezone,row.enabled)
-     const {id}=store.bots.addSchedule({bot:a.bot,label:row.label,rule:row.rule,timezone:row.timezone,enabled:row.enabled,nextAt,created:now(),gate,paths,propose})
+     const {id}=store.bots.addSchedule({bot:a.bot,label:row.label,rule:row.rule,timezone:row.timezone,enabled:row.enabled,nextAt,created:now(),gate,paths,propose,brief:scheduleBrief(a.brief)})
      if(gate)await baseline(bot,id)
      return {id,schedule:scheduleState(store.bots.schedule(id))}
    }
@@ -3555,7 +3925,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      const gateChanged=gate!==(old.gate||''),pathsChanged=paths!==oldPaths,proposeChanged=propose!==(old.propose||'')
      const resetBaseline=gateChanged||pathsChanged
      const reenable=enabledNow&&!wasEnabled
-     store.bots.updateSchedule(old.id,{label:row.label,rule:row.rule,timezone:row.timezone,enabled:row.enabled,
+     store.bots.updateSchedule(old.id,{...(Object.hasOwn(a,'brief')?{brief:scheduleBrief(a.brief)}:{}),label:row.label,rule:row.rule,timezone:row.timezone,enabled:row.enabled,
        ...(changed?{next_at:scheduleNext(row.parsed,row.timezone,row.enabled)}:{}),
        ...(resetBaseline?{gate,paths,snapshot:null,last_checked:null,last_result:null,proposal:null,proposal_snapshot:null,fails:0}:{}),
        ...(!resetBaseline&&proposeChanged?{propose,proposal:null,proposal_snapshot:null}:{}),
@@ -3563,7 +3933,14 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      if(gate&&resetBaseline)await baseline(bot,old.id)
      return {schedule:scheduleState(store.bots.schedule(old.id))}
    }
-   if(a.op==='botScheduleRemove'){store.bots.removeSchedule(a.id);return {}}
+   // 卡片上的“现在试一次”：用户在场，立刻按任务自己的说明跑一遍，不影响下次时间。
+   if(a.op==='botScheduleRun'){
+     const row=store.bots.schedule(a.id)
+     if(!row)throw Error('定时规则不存在')
+     manualGuard(row.bot)
+     return {run:startBot(row.bot,'schedule',{attended:true,row,title:scheduleTitle(row),reason:'schedule'}).id}
+   }
+   if(a.op==='botScheduleRemove'){store.bots.removeSchedule(a.id);dueQueue.delete(a.id);return {}}
    if(a.op==='botCheckNow'){
      const bot=store.bots.get(a.id??a.bot)
      if(botBusy(bot.id)||[...checking].some(id=>store.bots.schedule(id)?.bot===bot.id))throw Error('Bot 正在检查或运行，请稍候')
@@ -3678,6 +4055,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    const result=store.call(a)
    // 关闭联网立即生效：不再发新查询，正在等的搜索也中断。
    if(a.op==='setWebSearch'&&a.on===false)for(const tools of webTools)tools.revokeWeb()
+   if(a.op==='state'&&result?.messages?.some(m=>m.cards))result.cards=workCards(result.messages)
    if(a.op==='state'&&result?.context){
      const bot=botOf(result.thread?.id,a.project)
      const agent=bot?.model||contextAgents.get(result.thread?.id)
@@ -3691,6 +4069,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    }
    return result
  }}
+ return self
 }
 // Line-delimited JSON for the desktop host. Requests run concurrently and replies may arrive out of order.
 // {"id":1,"msg":{...}} is answered with the same id. A bare {"op":...} keeps the earlier reply shape.

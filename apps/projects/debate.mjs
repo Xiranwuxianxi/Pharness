@@ -167,3 +167,37 @@ export async function runDebate({config,callAgent,signal,onEvent,maxCharsPerTurn
  const synthesis=await turn('synthesis',moderator,buildSynthesisPrompt(debate,proposals,critiques))
  return {topic,rounds,members,proposals,critiques,synthesis:{text:'',...synthesis},stats}
 }
+
+// Only user-authored invitations start a debate. A bare “自动建” needs a
+// preceding offer, otherwise ordinary creation requests stay ordinary.
+export function debateTopic(input,history=[]){
+ const text=String(input??'').trim()
+ const team=/(?:多|其他|其它|几个|多个|两[个位]|[2-6]个|不同的?|其他的|别的)\s*(?:个)?\s*(?:agents?|智能体|助手|模型)|multi[- ]?agent/i
+ const discuss=/论证|辩论|讨论|评审|研讨|商量|debate|discuss|review/i
+ const command=text.split(/[：:\n]/,1)[0]
+ if(!text||/不要|不用|不需要|无需|别再|别让|先别|禁止|取消|^(?:如何|怎么|什么是|能否介绍)|解释一下|(?:开发|增加|添加|实现|修改|设计).{0,8}多\s*agent|^[「“"\x60]|do not|don't|what is|how to/i.test(command))return ''
+ const follow=/^(?:好[的啊]?[，, ]*)?(?:请|帮我)?自动建(?:立|一个)?[吧。！!]*$/.test(text)
+ const invitation=team.test(command)&&discuss.test(command)&&
+   /^(?:请|帮|让|去|找|叫|用|再|自动|开|建|组织|发起|召集|邀请|拉|多\s*agent|多智能体|多模型|你.{0,6}(?:找|让|叫|邀请)|\/debate|(?:please )?(?:start|run|ask|invite|have))/i.test(text)
+ const last=history.at(-1)
+ if(follow&&!(last&&last.role!=='user'&&team.test(last.body)&&discuss.test(last.body)))return ''
+ if(!follow&&!invitation&&!/^\/debate\s+\S/i.test(text))return ''
+ const previous=history.findLast(m=>m.role==='user')?.body?.trim()
+ if(previous&&(follow||/这个|刚才|上面|上述|刚刚|上一个|这个方案|this|above|(?:论证|辩论|讨论|评审)(?:一下)?[吧。！!]*$/i.test(text)))
+   return ((follow?'':text+'\n')+previous).slice(0,4000)
+ return follow?'':text.replace(/^\/debate\s+/i,'').slice(0,4000)
+}
+
+export function debateReply(result){
+ const {proposals,critiques,synthesis}=result
+ const answered=proposals.filter(p=>p.ok)
+ if(!answered.length)throw Object.assign(Error('论证成员均未返回意见，请检查助手连接或额度后重试。'),{safe:true})
+ const summary=answered.length<2?'只有一位成员返回意见，未形成多方论证。':
+  synthesis.ok?synthesis.text:'未完成汇总，以下是各成员的意见。'
+ const sections=proposals.map(({member,ok,text},i)=>{
+  const critique=critiques.find(item=>item.member.ref===member.ref&&item.member.kind===member.kind)
+  return member.name+' · '+(i?'反方':'正方')+'\n'+(ok?text:'未能参与。')+
+    (critique?'\n互评 · '+(critique.ok?critique.text:'未返回意见。'):'')
+ })
+ return [summary,...sections].join('\n\n')
+}

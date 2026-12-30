@@ -35,6 +35,9 @@ const SHAPES={
   recall:entries(10,{id:count,kind:text(20),title:text(120),at:text(40)})},
  executor_started:{executor:text(120)},
  executor_ended:{ok:flag,code:text(40),phase:text(20),chars:count,ms:count},
+ // 协作只记派给谁、做什么标题和结果状态，不记任务正文与回答。
+ team_started:{helper:text(80),title:text(80),mode:text(10)},
+ team_finished:{helper:text(80),title:text(80),ok:flag,ms:count,files:count},
  loop_pivot:{name:text(80),steps:count}
 }
 /** 返回可直接入库的 JSON 文本；未知类型只留类型名，不留内容。 */

@@ -20,7 +20,7 @@ test('nothing is folded while the conversation fits',()=>{
 test('only the oldest prefix is folded and the newest messages stay verbatim',()=>{
  const messages=Array.from({length:12},(_,i)=>row(i+1,i%2?'assistant':'user',long(60)))
  const plan=planCompaction({messages,budget:300,maxMessages:4})
- assert.equal(plan.needed,true);assert.equal(plan.reason,'near_limit')
+ assert.equal(plan.needed,true);assert.equal(plan.reason,'over_budget')
  assert.deepEqual(plan.fold,[1,2,3,4,5,6,7,8]);assert.equal(plan.nextCovered,8)
  assert.equal(messages.length-plan.fold.length,DEFAULT_KEEP_TAIL)
 })

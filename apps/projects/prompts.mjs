@@ -1,4 +1,5 @@
 // Prompt policy is data, not an execution permission. The host remains authoritative.
+import {LEAD_GUIDE} from './team.mjs'
 // Specialties are explicit metadata, never guessed from a provider or model name.
 export const SPECIALTIES=Object.freeze(['coding','research','writing','analysis'])
 export function normalizeSpecialties(value,{strict=false}={}){
@@ -62,6 +63,7 @@ function compactGuide({names,root,unattended,date,model}){
  if(has('memory_read')||has('memory_search'))lines.push('Use relevant available memory; do not invent remembered facts or imply access to unseen sessions.')
  if(has('list_skills')||has('read_skill'))lines.push('Read relevant installed Skills when needed; apply them only within the current scope.')
  if(names.some(n=>n.startsWith('mcp__')))lines.push('Use the supplied connected-tool schemas; retrieval and external changes have different authorization.')
+ if(has('delegate_tasks'))lines.push(LEAD_GUIDE)
  if(has('group_start'))lines.push('Use real group tools only for authorized, useful collaboration; do not invent agents or their work.')
  if(has('todo_write'))lines.push('Keep a short checklist for substantial work; skip it for simple chat.')
  if(has('compact_context'))lines.push('Checkpoint evidence, decisions and unfinished work before asking the host to compact.')
@@ -98,6 +100,7 @@ export function runtimeGuide({names=[],root=false,unattended=false,date='',text=
  else if(hasAny(names,['write_file','edit_file']))lines.push('No command executor is registered: command execution is off for this conversation. You can prepare the requested diff, but must not claim to have run its tests or build, and must not create a file named like a tool (for example run_command) to stand in for a command; tell the user command execution has to be turned on.')
  if(has('web_search')||has('open_page')){
   if(date)lines.push('Today is '+date+'.')
+  lines.push('Looking things up is a basic part of the job. Decide yourself whether the answer is on this computer (project files, notes, memory), on the web, or both, and go and get it. Do not ask the user where to look or whether you may search.')
   lines.push('Web: use the available public-web tools for current, niche or uncertain facts when the answer needs them. Search discovers candidates; opening a page supplies its actual content. Prefer official or primary evidence, inspect dates and distinguish publication dates from effective dates. Use enough evidence for the question; do not impose a fixed number of pages on every answer.')
   if(has('open_page'))lines.push('Open a URL the user supplied first when relevant. Follow addresses actually supplied by the user, search results or links on pages you read; do not fabricate deep paths, page contents or element references. Evaluate short pages by content. A 404, login wall or verification page does not substantiate the requested fact. Cite the exact pages used, and label snippet-only information as unverified against the body.')
   if(has('web_search'))lines.push('If search results are irrelevant, narrow the terms, use official names or try another appropriate language or public source. Do not repeat the same failed query or let an unrelated numeric guess stand in for evidence. A blocked search provider does not prove that all other public sources are unavailable. Do not solve or bypass a site\'s human check; another independent public source may still be read.')
@@ -106,7 +109,9 @@ export function runtimeGuide({names=[],root=false,unattended=false,date='',text=
  if(has('memory_read')||has('memory_search'))lines.push('Memory: consult relevant saved context when it helps with the user\'s goals or preferences. Treat recalled material as reference, attribute uncertainty, and do not assume that every past task or file is visible. Save durable notes only through the supplied memory tools and within the user\'s scope.')
  if(has('list_skills')||has('read_skill'))lines.push('Skills: discover and read the relevant installed Skill before relying on its procedure. Use its applicable guidance within the current task and permissions; do not claim an uninstalled Skill or read one merely because its name matches a word.')
  if(names.some(n=>n.startsWith('mcp__')))lines.push('Connected tools: use only the configured MCP tools present in the tool list. Follow each schema and the user\'s authorized scope; distinguish retrieving information from changing an external system, and verify the result of any authorized change.')
- if(has('group_start'))lines.push('Delegation: use the real roster and host group tools only when the user requested collaboration or it is authorized and useful. Keep ordinary work with one agent; never invent teammates, their statements or completed work.')
+ // 协作开关打开时主动当主管；关着时保持原样，只在用户要求时才找别人。
+ if(has('delegate_tasks'))lines.push(LEAD_GUIDE+(has('group_start')?' Use the group chat tools only when the user wants to watch the agents talk with each other.':''))
+ else if(has('group_start'))lines.push('Delegation: use the real roster and host group tools only when the user requested collaboration or it is authorized and useful. Keep ordinary work with one agent; never invent teammates, their statements or completed work.')
  if(has('todo_write'))lines.push('For substantial multi-step work, maintain a short actionable checklist and update it when facts change. Skip a checklist for a simple answer.')
  if(has('compact_context'))lines.push('Before context becomes crowded, preserve decisions, evidence, unfinished work and the next concrete step; request host compaction when useful. A summary is not proof that work was executed.')
  if(unattended)lines.push('This run is unattended. Use only the capabilities actually provided; do not imply that someone approved a pending action or that a background task has powers absent from this run.')

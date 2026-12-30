@@ -1,12 +1,18 @@
 import {knowledgeView} from './knowledge.js'
 import {createWorkbenchController} from './workbench-ui.js'
-import {createDebateController} from './debate-ui.js'
 import {createOpsController,renderFailoverPillHtml} from './ops-ui.js'
+import {createSlashUi} from './slash-ui.js'
+import {replyHtml} from './reply.js'
+import {createSkillHub,filterMine,hub,hubNavHtml,hubNoteHtml,localHtml,mineMoreHtml,mineToolsHtml,onlineHtml,originText} from './skill-hub.js'
 import {LANGS,getLang,setLangValue,t,localize,applyDocumentLang,isUnknownOp,needsOtherAssistant,internalRequest,localeTag,localizeRouteReason,localizeReplyNotice} from './i18n.js'
 // diffkit（stableHash/appendOnly）内联于本文件（与 apps/projects/diffkit.mjs 同算法，i18n.test 校验一致）。
 const $=id=>document.getElementById(id)
 const escape=v=>String(v??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]))
 const paths={folder:'M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',plus:'M12 5v14M5 12h14',board:'M3 4h18v16H3zM9 4v16M15 4v16',chat:'M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3V6a2 2 0 0 1 1-2zM8 9h9M8 13h6',archive:'M3 4h18v5H3zM5 9v11h14V9M10 13h4',search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6',team:'M16 20v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M17 4a3 3 0 0 1 0 6M18 14a5 5 0 0 1 4 5',list:'M4 6h1M9 6h11M4 12h1M9 12h11M4 18h1M9 18h11',edit:'M16 4l4 4M4 20l5-1L21 7l-4-4L5 15z',more:'M5 12h.1M12 12h.1M19 12h.1',close:'M6 6l12 12M18 6L6 18',send:'M12 20V4M5 11l7-7 7 7',down:'M6 9l6 6 6-6',lock:'M12 3l8 3v6c0 4.6-3.2 7.7-8 9-4.8-1.3-8-4.4-8-9V6zM9 12l2 2 4-4',wand:'M12 4l1.7 4.8 4.8 1.7-4.8 1.7L12 17l-1.7-4.8-4.8-1.7 4.8-1.7zM18.5 15l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z'}
+paths.chevron='M9 5l7 7-7 7'
+paths.pin='M15 3l6 6-3 1-5 5v4l-8-8h4l5-5zM9 15l-6 6'
+paths.copy='M8 8h12v13H8zM15 5V3H3v13h2'
+paths.trash='M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7'
 paths.settings='M4 7h5m4 0h7M4 17h10m4 0h2M13 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M18 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0'
 paths.book='M12 6Q7 3 3 5v14q4-2 9 1 5-3 9-1V5q-4-2-9 1v14'
 paths.clock='M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm0 2.5a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13zm-.9 2.6v4.4l3.2 1.9.8-1.3-2.5-1.5V8.1z'
@@ -14,6 +20,7 @@ paths.disk='M4 6h16v12H4zM4 10h16M8 14h4'
 paths.gear='M10 5.4L10.4 2.9h3.2l.4 2.5 1.2.5 2.1-1.4 2.2 2.2-1.4 2.1.5 1.2 2.5.4v3.2l-2.5.4-.5 1.2 1.4 2.1-2.2 2.2-2.1-1.4-1.2.5-.4 2.5h-3.2l-.4-2.5-1.2-.5-2.1 1.4-2.2-2.2 1.4-2.1-.5-1.2-2.5-.4v-3.2l2.5-.4.5-1.2-1.4-2.1 2.2-2.2 2.1 1.4zM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0'
 paths.bot='M12 3v4M7 7h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zM9.5 12.5h.01M14.5 12.5h.01M9.5 16h5M3 12v3M21 12v3'
 paths.spark='M12 2.5l2.2 6.3 6.3 2.2-6.3 2.2-2.2 6.3-2.2-6.3-6.3-2.2 6.3-2.2z'
+paths.plug='M9 3v5M15 3v5M7 8h10v3a5 5 0 0 1-10 0V8zM12 16v5'
 paths.down='M12 5v14M6 13l6 6 6-6';paths.more='M5 12h.01M12 12h.01M19 12h.01'
 const icon=k=>'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[k]+'"/></svg>'
 const btn=(action,label,ico='',cls='',id='',hint='')=>'<button type="button" data-go="'+action+'" data-id="'+id+'" class="'+cls+'" title="'+escape(hint||label)+'" aria-label="'+escape(hint||label)+'">'+(ico?icon(ico):'')+escape(label)+'</button>'
@@ -21,7 +28,7 @@ const plus=(action,hint,id='')=>btn(action,'','plus','small',id,hint)
 const desktop=!!globalThis.window?.__TAURI__
 const fmt=ms=>new Date(ms).toLocaleString(localeTag(),{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})
 // view 是请求显示的视图；首次加载为空，由服务端返回上次保存的视图。
-let state={},view='',mode='board',q='',list=false,agents=[],selected='',notices=[],busy=false,toastTimer,seq=0,draftSave=Promise.resolve()
+let state={},view='',mode='chat',q='',list=false,agents=[],selected='',notices=[],busy=false,toastTimer,seq=0,draftSave=Promise.resolve()
 // 桌面操控前端缓存：desktopState 来自 desktopState op；后端未提供 op 时 desktopAvailable=false，优雅降级。
 let desktopState=null,desktopAvailable=true,desktopError='',desktopChat,desktopQueue=[],desktopShownId=null,desktopHandled=new Set(),desktopPollTimer,desktopTicket=0,desktopNames=[],onboardStep=0,onboardAuto=false
 let activeKb=null,section='projects',lastProject,scopeChange=Promise.resolve(),ctxOpen=false
@@ -97,7 +104,7 @@ async function sendMessage(item,queued=false){
  try{
   await draftSave
   const dropped=agent&&refUi.excluded.size?[...refUi.excluded]:null
-  await rpc({...payload(agent?'ask':'message',{text,agent,...(dropped?{excludeRefs:dropped}:{})}),scope,project,chat})
+  await rpc({...payload(agent?'ask':'message',{text,agent,...(agent==='api-auto'?slashUi.extra():{}),...(dropped?{excludeRefs:dropped}:{})}),scope,project,chat})
   // 剔除只对这一次发送生效：发出去就清掉，不会留给下一条。
   if(dropped&&sameChat(item,chatContext())){refUi.excluded.clear();paintRefs()}
   // Sending clears the server draft; retain anything typed after enqueueing.
@@ -117,7 +124,7 @@ async function sendMessage(item,queued=false){
   }
  }
 }
-function assistantLabel(id){if(id==='api-auto')return t('assistant.autoRoute');return agents.find(a=>a.id===id)?.label||id}
+function assistantLabel(id){if(id==='pharness-debate')return t('debate.title');if(id==='api-auto')return t('assistant.autoRoute');return agents.find(a=>a.id===id)?.label||id}
 function schedulePoll(){
  clearTimeout(pollTimer)
  // v0.21：页面隐藏时停轮询（与 visibilitychange 钩子一致），可见时由 visibilitychange 重新排程。
@@ -134,6 +141,7 @@ function schedulePoll(){
    else if(update.current?.id!==base.project||update.thread?.id!==base.chat)return
    // Never rebuild the composer or search box in a background refresh.
    if(!update.messages.some(m=>m.role==='pending')){
+    void refreshFailoverPill()
     state.messages=update.messages
     const log=$('log')
     if(!log)return
@@ -188,6 +196,14 @@ async function refresh(p=state.current?.id,keep=false,chat){
   section=page.section;mode=page.mode
  }
  if(ticket!==seq||keep&&composing)return
+ // Keep searches and board reads side-effect free. A blank chat page is ready to type into.
+ if(!activeKb&&mode==='chat'&&!query&&!result.thread&&(result.current||result.view==='standalone')){
+  const project=result.current?.id
+  const first=await rpc({op:'ensureChat',project})
+  if(ticket!==seq)return
+  result=await rpc({op:'state',scope:result.view,project,chat:first})
+  if(ticket!==seq)return
+ }
  // 启动与刷新先同步服务端语言设置再渲染正文，避免闪烁错误语言。
  setLangValue(result.settings?.lang)
  applyDocumentLang()
@@ -201,6 +217,7 @@ async function refresh(p=state.current?.id,keep=false,chat){
  const chatId=state.thread?.id??null
  if(chatId!==desktopChat)desktopState=null
  if(!activeKb)render(keep)
+ if(!keep&&!activeKb&&mode==='chat'&&!anyDialogOpen()&&!state.messages?.length)$('draft')?.focus()
  // 全量渲染后把上次消息快照交给 #log：后续轮询据此判定是否仅追加。
  syncRenderWindow()
  loadCompanion()
@@ -299,10 +316,13 @@ export function runStepText(e){
  const a=e?.data?.args||{},q=s=>oneLine(String(s??''),80)
  if(e?.type==='tool_started'){
   const k={read_file:['run.read',a.path],list_files:['run.list',a.path||'.'],search_files:['run.find',a.query],web_search:['run.web',a.query],open_page:['run.page',a.url]}[e.data?.name]
+  if(e.data?.name==='delegate_tasks')return t('run.delegate_tasks')
   return k?t(k[0],{what:q(k[1])}):t('run.tool',{what:q(e.data?.name)})
  }
  if(e?.type==='tool_result'&&e.data?.ok&&e.data.fresh===false)return t('run.stale')
  if((e?.type==='tool_result'||e?.type==='tool_rejected')&&!e.data?.ok)return t('run.failed',{reason:botLabel('run.code.',e.data?.code)})
+ if(e?.type==='team_started')return t('team.started',{helper:q(e.data?.helper),what:q(e.data?.title)})
+ if(e?.type==='team_finished')return t(e.data?.ok?'team.finished':'team.failed',{helper:q(e.data?.helper),what:q(e.data?.title)})
  if(e?.type==='egress_decision'&&e.data?.decision==='allow')return t('egress.sent')
  if(e?.type==='tools_unsupported')return t('run.unsupported')
  if(e?.type==='model_timeout')return t('run.model_timeout')
@@ -363,11 +383,6 @@ export function projectPermissionsHtml(info){
   '<button type="button" data-go="permissionClear" data-id="'+escape(cap)+'" class="small">'+escape(t('projPerm.clear'))+'</button>').join('')
  return head+err+(groups||'<p>'+escape(t('projPerm.none'))+'</p>')
 }
-// 联网开关：只对 API 模型有意义，默认关闭；查询词会发给必应。
-export function webChipHtml(st=state){
- const on=!!st?.settings?.webSearch
- return '<button type="button" data-go="webToggle" class="web-chip'+(on?' on':'')+'" aria-pressed="'+on+'" title="'+escape(t('web.hint'))+'">'+icon('search')+escape(t(on?'web.on':'web.off'))+'</button>'
-}
 // 对话里备好的文件改动：先让用户看到完整差异，再点一次写入。
 export function diffFilesHtml(files=[],key=''){
  return files.map(f=>'<details class="bot-crew-diff" data-bot-details="diff-'+escape(key+'-'+f.path)+'"'+(files.length<=3?' open':'')+'><summary><code>'+escape(f.path)+'</code> · '+escape(botLabel('bot.crew.kind.',f.kind))+'</summary>'+
@@ -420,6 +435,60 @@ function loadLastEvents(run,isLatest=false){
  if(!wantsRunEvents(run,isLatest)||runInfo.events.has(run.id))return
  runInfo.events.set(run.id,[]);rpc({op:'chatRuns',chat:state.thread?.id,run:run.id}).then(x=>{runInfo.events.set(run.id,x?.events||[]);runInfo.todo.set(run.id,Array.isArray(x?.todo)?x.todo:[]);if(runInfo.chat===state.thread?.id&&run.id>=refUi.runId){refUi.runId=run.id;refUi.refs=collectRefs(x?.events);paintRefs()}decorateRuns()}).catch(()=>{})
 }
+// ===== 对话里交代下去的事：回复下面给一张卡片，可以暂停、修改、删除或先试一次 =====
+export function messageCards(m){
+ try{const list=JSON.parse(m?.cards||'[]');return Array.isArray(list)?list:[]}catch{return []}
+}
+const workBtn=(act,card,label,cls='')=>'<button type="button" class="small '+cls+'" data-work="'+act+'" data-kind="'+escape(card.kind)+'" data-id="'+escape(card.id)+'">'+escape(label)+'</button>'
+export function workCardHtml(card,live){
+ const gone=!live||live.gone,title=String(live?.label||live?.title||card.title||'')
+ const kind=['schedule','long_task','work_item'].includes(card.kind)?card.kind:'schedule'
+ const head=state=>'<header>'+icon(kind==='work_item'?'board':'clock')+'<div><small>'+escape(t('work.kind.'+kind))+'</small><strong>'+escape(title)+'</strong></div><b class="work-state '+state[0]+'">'+escape(state[1])+'</b></header>'
+ if(gone)return '<section class="work-card gone">'+head(['off',t('work.gone')])+'</section>'
+ if(kind==='schedule'){
+  const on=live.enabled&&!live.botPaused,when=live.description||live.rule
+  const state=live.waiting?['wait',t('work.queued')]:on?['ok',t('work.on')]:['off',t(live.enabled||live.nextAt||!live.lastAt?'work.paused':'work.finished')]
+  return '<section class="work-card">'+head(state)+'<p>'+escape(when)+(on&&live.nextAt?' · '+escape(t('work.next',{time:botTime(live.nextAt)})):'')+'</p>'+
+   (live.brief?'<details><summary>'+escape(t('work.brief'))+'</summary><p class="work-brief">'+escape(live.brief)+'</p></details>':'')+
+   (live.needsAccess?'<div class="work-access"><span>'+escape(t('work.access',{folder:live.folder}))+'</span>'+workBtn('allow',card,t('work.allow'),'primary')+'</div>':'')+
+   '<footer>'+workBtn('edit',card,t('work.edit'))+workBtn(live.enabled?'pause':'resume',card,t(live.enabled?'work.pause':'work.resume'))+workBtn('try',card,t('work.try'))+
+   (String(live.bot)===String(state_thread())?'':workBtn('open',card,t('work.open',{name:live.botName})))+workBtn('delete',card,t('common.delete'),'danger')+'</footer></section>'
+ }
+ if(kind==='long_task'){
+  const st=String(live.status),tone=st==='active'?'ok':st==='blocked'?'wait':'off'
+  return '<section class="work-card">'+head([tone,t('perm.status.'+st)])+'<p>'+escape(t('work.steps',{done:live.steps,total:live.max_steps}))+'</p><footer>'+
+   (st==='active'?workBtn('pause',card,t('work.pause')):st==='paused'||st==='blocked'?workBtn('resume',card,t('work.resume')):'')+(st==='stopped'||st==='done'?'':workBtn('delete',card,t('perm.stop'),'danger'))+'</footer></section>'
+ }
+ return '<section class="work-card">'+head([live.status==='done'?'ok':'off',botItemStatusLabel(live.status)])+'<footer>'+workBtn('open',card,t('work.openItem'))+'</footer></section>'
+}
+const state_thread=()=>state.thread?.id
+function decorateWork(){
+ const log=$('log');if(!log?.querySelectorAll)return
+ const byId=new Map((state.messages||[]).filter(m=>m.cards).map(m=>[String(m.id),m]))
+ for(const el of log.querySelectorAll('article.msg[data-msg]')){
+  const m=byId.get(String(el.dataset.msg)),old=el.querySelector(':scope>.work-slot')
+  const html=m?messageCards(m).map(c=>workCardHtml(c,state.cards?.[c.kind+':'+c.id])).join(''):''
+  if(!html){old?.remove();continue}
+  if(old?._html===html)continue
+  const slot=document.createElement('div');slot.className='work-slot';slot.innerHTML=html;slot._html=html
+  if(old)old.replaceWith(slot);else el.append(slot)
+ }
+}
+async function workAct(el){
+ const {work:act,kind}=el.dataset,id=Number(el.dataset.id),live=state.cards?.[kind+':'+id]
+ if(!live||live.gone)return
+ if(act==='edit')return insertIntoDraft(t('bot.schedEditDraft',{name:live.label||live.description}))
+ if(act==='open'){return botUi.go(live.bot,kind==='work_item'?'tasks':'chat')}
+ if(act==='delete'&&!await askConfirm(t(kind==='schedule'?'work.deleteTitle':'work.stopTitle'),t(kind==='schedule'?'work.deleteBody':'work.stopBody',{name:live.label||live.title}),t(kind==='schedule'?'common.delete':'perm.stop')))return
+ el.disabled=true
+ try{
+  if(act==='try'){await rpc({op:'botScheduleRun',id});tell(t('work.tryDone',{name:live.botName}))}
+  else if(act==='allow')await rpc({op:'botUpdate',id:live.bot,allow:true})
+  else if(kind==='schedule')await rpc(act==='delete'?{op:'botScheduleRemove',id}:{op:'botScheduleUpdate',id,enabled:act==='resume'})
+  else await rpc({op:act==='delete'?'permanentStop':act==='pause'?'permanentPause':'permanentResume',job:id})
+  await refresh();decorateWork()
+ }catch(e){fail(e)}finally{el.disabled=false}
+}
 function decorateRuns(){
  const log=$('log');if(!log?.querySelectorAll||runInfo.chat!==state.thread?.id)return
  const withRun=[...log.querySelectorAll('article.msg[data-msg]')].filter(el=>runInfo.byMsg.has(String(el.dataset.msg)))
@@ -456,6 +525,9 @@ async function loadRuns(){
  if(r.active&&Array.isArray(r.todo))runInfo.todo.set(r.active,r.todo)
  decorateRuns();pollRun()
 }
+// 模型的回复按排版显示；没有任何排版符号的照原样显示。
+const replyBody=text=>{const html=replyHtml(text);return html===null?'<div class="msg-body">'+escape(text)+'</div>':'<div class="msg-body md">'+html+'</div>'}
+function fillReply(el,text){const html=replyHtml(text);el.classList?.toggle('md',html!==null);el.classList?.add('live');if(html===null)el.textContent=text;else el.innerHTML=html}
 function pollRun(fast=false){
  clearTimeout(runTimer)
  if(typeof document==='undefined'||document.hidden||!pending()||state.thread?.id==null)return
@@ -469,9 +541,9 @@ function pollRun(fast=false){
   const streaming=typeof r?.streamText==='string'&&r.streamText.length>0
   if(streaming){
    const waitEl=document.querySelector?.('article.msg.waiting .msg-body')
-   if(waitEl&&waitEl.textContent!==r.streamText){
+   if(waitEl&&waitEl.streamed!==r.streamText){
     const log=$('log'),follow=log&&log.scrollHeight-log.clientHeight-log.scrollTop<40
-    waitEl.textContent=r.streamText
+    waitEl.streamed=r.streamText;fillReply(waitEl,r.streamText)
     if(follow)log.scrollTop=log.scrollHeight
    }
   }
@@ -488,6 +560,7 @@ function syncRuns(){
  const last=state.messages?.at?.(-1),key=[state.thread?.id,last?.id,last?.role].join(':')
  // Bot 回复后可能刚开始分工：立刻取一次，让输入框上方显示出来。
  if(key!==runInfo.key){runInfo.key=key;loadRuns();if(state.thread?.kind==='bot')botUi.reload()}else decorateRuns()
+ decorateWork()
 }
 function messageArticle(m){
  // v0.21 仅追加：已落 DOM 的旧 <article> 不再重画，故新建的 <article> 不随当前时刻（fmt 的分钟）变化；
@@ -498,7 +571,7 @@ function messageArticle(m){
  const note=m?.role==='user'?internalRequest(m.body):''
  if(note)return '<article class="msg note" data-msg="'+escape(m.id)+'"><small>'+escape(t(note))+'</small></article>'
  const bodyText=x=>x.role==='pending'?t('chat.thinking',{name:assistantLabel(x.body)}):x.role==='error'?localize(x.body):localizeReplyNotice(x.body)
- return '<article class="msg '+(m.role==='user'?'me':'ai')+(m.role==='pending'?' waiting':m.role==='error'?' failed':'')+'" data-msg="'+escape(m.id)+'"><small class="msg-meta">'+escape(roleLabel(m.role))+' · '+fmt(atNow?Date.now():m.created)+'</small><div class="msg-body">'+escape(bodyText(m))+'</div></article>'
+ return '<article class="msg '+(m.role==='user'?'me':'ai')+(m.role==='pending'?' waiting':m.role==='error'?' failed':'')+'" data-msg="'+escape(m.id)+'"><small class="msg-meta">'+escape(roleLabel(m.role))+' · '+fmt(atNow?Date.now():m.created)+'</small>'+(['user','pending','error'].includes(m.role)?'<div class="msg-body">'+escape(bodyText(m))+'</div>':replyBody(bodyText(m)))+'</article>'
 }
 // v0.21 M2b：长对话 DOM 有界化。默认只渲染尾部 CHAT_RENDER_LIMIT 条；短对话逐字不变。
 export const CHAT_RENDER_LIMIT=200
@@ -958,6 +1031,7 @@ function updateComposer(){
  const queue=$('message-queue')
  if(queue)queue.innerHTML=queueListHtml(currentQueue())
  paintRefs()
+ slashUi.paint()
 }
 // 对话的次要操作，普通对话与 Bot 共用同一份。
 function chatActionsHtml(th){
@@ -986,7 +1060,6 @@ function refreshPicker(){
  if(state.thread?.kind==='bot')return
  const old=document.querySelector('.compose .pick-menu,.compose [data-go=agents]');if(!old)return
  old.outerHTML=agentsButtonHtml(selected)
- const web=document.querySelector('.compose .web-chip');if(selected==='api-auto'){if(!web)document.querySelector('.compose .pick-menu,.compose [data-go=agents]')?.insertAdjacentHTML('afterend',webChipHtml(state))}else web?.remove()
  updateComposer()
 }
 // Bot 长会话（thread.kind==='bot'）在头部换成 Bot 标识、名称、状态与快捷操作；普通对话不变。
@@ -1003,10 +1076,10 @@ export function thread(st=state,embedded=false,dock=''){
  // v0.21 M2b：短对话（<= 上限）输出与旧 messages(st) 逐字一致；长对话只渲染尾部窗口并在顶部带「加载更早」。
  const logHtml=(st.messages||[]).length<=CHAT_RENDER_LIMIT?messages(st):windowedLogHtml(st)
  return '<div class="thread'+(bot?' bot-thread':cmp?' companion-thread':'')+'">'+(embedded?'':head)+overview+'<div id="log" role="log">'+logHtml+'</div><div class="to-bottom"><button type="button" id="to-bottom" data-go="toBottom" hidden title="'+escape(t('chat.toBottom'))+'" aria-label="'+escape(t('chat.toBottom'))+'">'+icon('down')+'</button></div>'+
- dock+'<div id="group-panels">'+groupPanelsHtml()+'</div>'+(th.archived?'':('<div class="compose"><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="refs-pill-slot" class="refs-pill"></div><div id="message-queue" aria-live="polite"></div><header>'+chip+picker+(modelId==='api-auto'?webChipHtml(st):'')+btn('optimize','','wand','icon-only','',t('chat.optimizeHint'))+'<small id="saving"></small>'+(ctxOpen||st.summary||st.context?.status?.shouldWarn||st.context?.status?.overBudget?contextPanelHtml(st,ctxOpen):'')+btn('save',t('chat.ask'),'send','primary')+'</header></div>'))+'</div>'
+ dock+'<div id="group-panels">'+groupPanelsHtml()+'</div>'+(th.archived?'':('<div class="compose"><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="slash-box" class="slash-box" hidden></div><div id="slash-chip"></div><div id="refs-pill-slot" class="refs-pill"></div><div id="message-queue" aria-live="polite"></div><header>'+chip+picker+btn('optimize','','wand','icon-only','',t('chat.optimizeHint'))+'<small id="saving"></small>'+(ctxOpen||st.summary||st.context?.status?.shouldWarn||st.context?.status?.overBudget?contextPanelHtml(st,ctxOpen):'')+btn('save',t('chat.ask'),'send','primary')+'</header></div>'))+'</div>'
 }
 // ===== 连接器面板：侧栏一个小入口，点开才展开；目录来自服务层，安装只写本机配置 =====
-export const connUi={catalog:null,installed:{},q:'',probes:{},filter:'all',remote:{}}
+export const connUi={catalog:null,installed:{},q:'',probes:{},remote:{},login:''}
 function connText(entry,suffix){
  const k='conn.'+entry.slug+'.'+suffix
  const v=t(k)
@@ -1021,25 +1094,11 @@ function connState(entry){
  if(entry.transport==='stdio')return 'available'
  return 'none'
 }
-// 商场筛选：每组对应一种真实状态，不把"缺远程传输层"和"没有官方接口"混在一起。
-export const CONN_FILTERS=['all','installed','available','builtin','remote','none']
-function connInFilter(entry,filter=connUi.filter){
- if(filter==='all')return true
- const state=connState(entry)
- // 已安装包含"已停用"：装过就算装了。
- if(filter==='installed')return state==='installed'||state==='off'||state==='configured'
- return state===filter
-}
-export function connFilterHtml(){
- const list=connUi.catalog?.connectors||[]
- const buttons=CONN_FILTERS.map(f=>{
-  const n=list.filter(e=>connInFilter(e,f)).length
-  const on=connUi.filter===f
-  return '<button type="button" class="cn-filter'+(on?' on':'')+'" data-conn-filter="'+f+'" aria-pressed="'+(on?'true':'false')+'">'+
-   escape(t('conn.filter.'+f))+'<span class="cn-filter-n">'+n+'</span></button>'
- }).join('')
- return '<div class="cn-filters" role="group" aria-label="'+escape(t('conn.filter.label'))+'">'+buttons+'</div>'
-}
+// 按“现在能做什么”分组：已接入的在最前，其次点一下就能登录或安装的，自带能力压成一小块放最后。
+export const CONN_GROUPS=['mine','remote','available','builtin']
+// 还不能用的（没有官方接口、不能直接登录）不占地方；自己配置过的始终保留。
+export const connVisible=entry=>entry.transport==='remote'?!!entry.login||!!connUi.remote[entry.slug]:entry.transport!=='none'
+const connGroup=entry=>{const s=connState(entry);return ['installed','off','configured'].includes(s)?'mine':s}
 function connBtn(action,slug,label,cls=''){
  return '<button type="button" class="cn-btn '+cls+'" data-conn="'+action+'" data-slug="'+escape(slug)+'">'+escape(label)+'</button>'
 }
@@ -1053,6 +1112,7 @@ function connProbeHtml(entry){
 }
 // 远程连接器的真实状态：连通就报工具数，失败就把服务器给的错误码原样带出来；令牌从不显示。
 export function connRemoteHtml(entry){
+ if(connUi.login===entry.slug)return '<small class="cn-remote" role="status">'+escape(t('conn.login.waiting'))+'</small>'
  const r=connUi.remote[entry.slug]
  if(!r)return ''
  const text=r.state==='ok'?t('conn.remote.ok',{count:r.tools.length})
@@ -1067,8 +1127,11 @@ export function connCardHtml(entry){
  let actions=''
  if(entry.local)actions=connBtn('probe',entry.slug,t('conn.btn.probe'))
  else if(entry.transport==='remote'){
-  const r=connUi.remote[entry.slug]
-  actions=connBtn('remote',entry.slug,t(r?'conn.btn.remoteEdit':'conn.btn.remote'),'primary')+(r?connBtn('remoteRemove',entry.slug,t('conn.btn.remove')):'')
+  // 只留点一下就能登录的：不再让用户填地址。以前自己配置过的仍可检查和移除。
+  const r=connUi.remote[entry.slug],busy=connUi.login===entry.slug
+  actions=busy?connBtn('loginCancel',entry.slug,t('common.cancel')):
+   r?(entry.login&&r.state==='failed'?connBtn('login',entry.slug,t('conn.btn.relogin'),'primary'):connBtn('remoteTest',entry.slug,t('conn.btn.check')))+connBtn('remoteRemove',entry.slug,t(entry.login?'conn.btn.logout':'conn.btn.remove')):
+   entry.login?connBtn('login',entry.slug,t('conn.btn.login'),'primary'):''
  }
  else if(entry.transport==='stdio'){
   const inst=connUi.installed[entry.slug]
@@ -1076,34 +1139,26 @@ export function connCardHtml(entry){
   else actions=connBtn('secret',entry.slug,t('conn.btn.secret'))+connBtn(inst.enabled?'disable':'enable',entry.slug,t(inst.enabled?'conn.btn.disable':'conn.btn.enable'))+connBtn('remove',entry.slug,t('conn.btn.remove'),'danger')
  }
  const warn=entry.transport==='stdio'&&!entry.verified?'<small class="cn-warn">'+escape(t('conn.unverified'))+'</small>':''
- return '<article class="cn-card" data-state="'+state+'"><header><span class="cn-avatar">'+escape(name.slice(0,1))+'</span>'+
+ return '<article class="cn-card" data-state="'+state+'"><header><span class="cn-avatar">'+escape((/^[a-z0-9]/i.test(name)?name:entry.slug).slice(0,1).toUpperCase())+'</span>'+
   '<div class="cn-head"><h4>'+escape(name)+'</h4><span class="cn-badge cn-'+entry.vendor+'">'+escape(t('conn.vendor.'+entry.vendor))+'</span></div></header>'+
   '<p>'+escape(connText(entry,'summary'))+'</p>'+warn+connProbeHtml(entry)+connRemoteHtml(entry)+
   '<footer><span class="cn-state">'+escape(t('conn.state.'+state))+'</span><span class="cn-actions">'+actions+'</span></footer></article>'
 }
 export function connPanelHtml(){
- const list=connUi.catalog?.connectors||[]
  const q=connUi.q.trim().toLowerCase()
- const match=e=>connInFilter(e)&&(!q||e.slug.includes(q)||e.name.toLowerCase().includes(q)||connText(e,'name').toLowerCase().includes(q)||connText(e,'summary').toLowerCase().includes(q))
- let html=''
- for(const cat of connUi.catalog?.categories||[]){
-  const rows=list.filter(e=>e.category===cat&&match(e))
-  if(!rows.length)continue
-  html+='<section class="cn-group"><h3>'+escape(t('conn.cat.'+cat))+'</h3><div class="cn-grid">'+rows.map(connCardHtml).join('')+'</div></section>'
- }
- return html||'<p class="cn-empty">'+escape(t('conn.empty'))+'</p>'
+ const list=(connUi.catalog?.connectors||[]).filter(e=>!q||e.slug.includes(q)||e.name.toLowerCase().includes(q)||connText(e,'name').toLowerCase().includes(q)||connText(e,'summary').toLowerCase().includes(q))
+ return CONN_GROUPS.map(g=>{
+  const rows=list.filter(e=>connGroup(e)===g)
+  if(!rows.length)return ''
+  const body=g==='builtin'
+   ?'<ul class="cn-mini">'+rows.map(e=>'<li title="'+escape(connText(e,'summary'))+'">'+escape(connText(e,'name'))+'</li>').join('')+'</ul>'
+   :'<div class="cn-grid">'+rows.map(connCardHtml).join('')+'</div>'
+  return '<section class="cn-group" data-conn-group="'+g+'"><h3>'+escape(t('conn.group.'+g))+'</h3>'+body+'</section>'
+ }).join('')||'<p class="cn-empty">'+escape(t('conn.empty'))+'</p>'
 }
 function connPaint(){
  const body=$('conn-body')
  if(body)body.innerHTML=connPanelHtml()
- const filters=$('conn-filters')
- if(filters)filters.innerHTML=connFilterHtml()
- const count=$('conn-count')
- if(count){
-  const list=connUi.catalog?.connectors||[]
-  const shown=list.filter(e=>connInFilter(e)).length
-  count.textContent=connUi.filter==='all'?String(list.length):shown+' / '+list.length
- }
 }
 async function connLoad(){
  const [catalog,list]=await Promise.all([rpc({op:'connectorCatalog'}),rpc({op:'connectorList'})])
@@ -1119,12 +1174,16 @@ async function connLoad(){
   remote[slug]={name:s.name,url:s.url,state:prev?.state==='ok'||prev?.state==='failed'?prev.state:'untested',tools:prev?.tools||[],code:prev?.code||'',message:prev?.message||''}
  }
  connUi.remote=remote
+ connUi.catalog={...catalog,connectors:(catalog?.connectors||[]).filter(connVisible)}
 }
 // ===== 能力中心：一个对话框三个标签——连接器目录、Skill 三列看板、MCP 服务器表 =====
 // 状态只由用户点击、拖拽或 Alt+方向键改变；磁盘上的 SKILL.md 永远不被移动、删除或改写。
 export const CAPS_TABS=['connectors','skills','mcp']
 export const CAPS_SKILL_COLS=['active','staged','discarded']
 export const capsUi={tab:'connectors',skills:null,mcp:[]}
+let skillHubCtl=null
+const skillHub=()=>skillHubCtl??=createSkillHub({rpc,project:()=>capsProject(),paint:()=>{if(capsUi.tab==='skills')capsPaint()},
+ confirm:(title,html,ok)=>askConfirm(title,'',ok,html),setView:v=>{if(v)capsUi.skills=v}})
 let capsDrag=''
 // Skill 跟随当前项目；独立对话不带项目，回落到默认目录。
 const capsProject=()=>solo()?null:(state.current?.id??lastProject??null)
@@ -1138,28 +1197,34 @@ function capsSkillCard(s,col){
  return '<article class="caps-skill'+(stale?' stale':'')+'" draggable="true" tabindex="0" data-skill="'+name+'" data-state="'+col+'" aria-label="'+name+'">'+
   '<header><h4>'+name+'</h4>'+(stale?'<span class="caps-flag">'+escape(t('caps.skill.idle',{days:String(s.daysUnused??'')}))+'</span>':'')+'</header>'+
   (s.description?'<p>'+escape(String(s.description))+'</p>':'')+
-  '<small class="caps-src">'+escape(String(s.source??''))+'</small>'+
+  '<small class="caps-src" title="'+escape(String(s.source??''))+'">'+escape(originText(s.origin))+'</small>'+
   '<footer><span class="caps-est">'+escape(t('caps.skill.tokens',{n:String(s.estimatedTokens??0)}))+'</span><span class="caps-actions">'+
-   (col!=='active'?'<button type="button" data-skill-move="left" data-skill="'+name+'">'+escape(t('caps.skill.left'))+'</button>':'')+
-   (col!=='discarded'?'<button type="button" data-skill-move="right" data-skill="'+name+'">'+escape(t('caps.skill.right'))+'</button>':'')+
-   (col==='active'?'<button type="button" data-skill-snooze="'+name+'">'+escape(t('caps.skill.snooze'))+'</button>':'')+
+   // 按钮写清楚点了会怎样，而不是往哪边挪。
+   (col!=='active'?'<button type="button" data-skill-move="left" data-skill="'+name+'">'+escape(t(col==='staged'?'caps.skill.enable':'caps.skill.restore'))+'</button>':'')+
+   (col!=='discarded'?'<button type="button" data-skill-move="right" data-skill="'+name+'">'+escape(t(col==='active'?'caps.skill.pause':'caps.skill.discard'))+'</button>':'')+
+   (stale?'<button type="button" data-skill-snooze="'+name+'">'+escape(t('caps.skill.snooze'))+'</button>':'')+
    '<button type="button" data-skill-preview="'+name+'">'+escape(t('caps.skill.preview'))+'</button>'+
+   (s.removable?'<button type="button" data-hub="remove" data-value="'+name+'">'+escape(t('common.delete'))+'</button>':'')+
   '</span></footer></article>'
 }
 export function capsSkillsHtml(){
- const v=capsUi.skills
+ const names=['active','staged','discarded'].flatMap(k=>capsUi.skills?.[k]||[]).map(s=>s.name)
+ return hubNavHtml()+hubNoteHtml()+(hub.view==='local'?localHtml():hub.view==='online'?onlineHtml(hub,names):capsBoardHtml())
+}
+function capsBoardHtml(){
+ const v=filterMine(capsUi.skills)
  if(!v)return '<p class="cn-empty">'+escape(t('caps.skill.loading'))+'</p>'
  const stale=(v.stale||[]).filter(s=>s&&s.name)
  const banner=stale.length?'<div class="caps-stale" role="status" data-caps-stale="'+stale.length+'"><p>'+
   escape(t('caps.skill.staleBanner',{count:String(stale.length),days:String(v.idleDays??20)}))+'</p><span class="caps-actions">'+
-  stale.map(s=>'<button type="button" data-skill-move="right" data-skill="'+escape(String(s.name))+'">'+escape(t('caps.skill.stage',{name:String(s.name)}))+'</button>'+
+  stale.slice(0,6).map(s=>'<button type="button" data-skill-move="right" data-skill="'+escape(String(s.name))+'">'+escape(t('caps.skill.stage',{name:String(s.name)}))+'</button>'+
    '<button type="button" data-skill-snooze="'+escape(String(s.name))+'">'+escape(t('caps.skill.snooze'))+'</button>').join('')+'</span></div>':''
  const cols=CAPS_SKILL_COLS.map(col=>{
   const items=v[col]||[]
-  return '<section class="caps-col" data-col="'+col+'"><h3>'+escape(t('caps.skill.col.'+col))+'<span class="caps-n">'+items.length+'</span></h3>'+
+  return '<section class="caps-col" data-col="'+col+'"><h3>'+escape(t('caps.skill.col.'+col))+'<span class="caps-n">'+(v[col+'Total']??items.length)+'</span></h3>'+
    '<div class="caps-drop" data-caps-drop="'+col+'">'+(items.map(s=>capsSkillCard(s,col)).join('')||'<p class="cn-empty">'+escape(t('caps.skill.empty'))+'</p>')+'</div></section>'
  }).join('')
- return banner+'<div class="caps-board">'+cols+'</div><small class="cn-note">'+escape(t('caps.skill.note'))+'</small>'
+ return mineToolsHtml()+banner+'<div class="caps-board">'+cols+'</div>'+mineMoreHtml(v.more)+'<small class="cn-note">'+escape(t('caps.skill.note'))+'</small>'
 }
 export function capsMcpHtml(){
  const rows=capsUi.mcp||[]
@@ -1182,13 +1247,23 @@ export function capsMcpHtml(){
  }).join('')
  return '<table class="caps-table"><thead><tr>'+head+'</tr></thead><tbody>'+body+'</tbody></table><small class="cn-note">'+escape(t('caps.mcp.note'))+'</small>'
 }
+// 重画时保住正在输入的搜索框：焦点、光标和滚动位置都不能丢。
+function capsPaintSkills(){
+ const b=$('caps-skills')
+ if(!b)return
+ const el=document.activeElement,id=el&&el.id&&b.contains?.(el)?el.id:'',at=id?el.selectionStart:null,panel=$('caps-panel-skills'),top=panel?.scrollTop??0
+ b.innerHTML=capsSkillsHtml()
+ if(panel)panel.scrollTop=top
+ const next=id&&$(id)
+ if(next){next.focus();if(at!=null)try{next.setSelectionRange(at,at)}catch{}}
+}
 function capsPaint(){
  if(!$('caps-dialog'))return
  const tabs=$('caps-tabs')
  if(tabs)tabs.innerHTML=capsTabsHtml()
  for(const id of CAPS_TABS){const p=$('caps-panel-'+id);if(p)p.hidden=id!==capsUi.tab}
  if(capsUi.tab==='connectors')connPaint()
- else if(capsUi.tab==='skills'){const b=$('caps-skills');if(b)b.innerHTML=capsSkillsHtml()}
+ else if(capsUi.tab==='skills')capsPaintSkills()
  else{const b=$('caps-mcp');if(b)b.innerHTML=capsMcpHtml()}
 }
 async function capsLoadTab(id){
@@ -1217,8 +1292,8 @@ async function openCaps(){
  d.innerHTML='<header><h2>'+escape(t('caps.title'))+'</h2><button type="button" id="caps-close" title="'+escape(t('caps.close'))+'" aria-label="'+escape(t('caps.close'))+'">'+icon('close')+'</button></header>'+
   '<div id="caps-tabs"></div>'+
   '<div id="caps-panel-connectors" class="caps-panel" role="tabpanel" aria-labelledby="caps-tab-connectors">'+
-   '<div class="cn-tools"><input id="conn-q" type="search" maxlength="60" placeholder="'+escape(t('conn.search'))+'" aria-label="'+escape(t('conn.search'))+'"><span id="conn-count" class="cn-count"></span></div>'+
-   '<div id="conn-filters"></div><div id="conn-body" class="cn-body"></div><small class="cn-note">'+escape(t('conn.note'))+'</small></div>'+
+   '<div class="cn-tools"><input id="conn-q" type="search" maxlength="60" placeholder="'+escape(t('conn.search'))+'" aria-label="'+escape(t('conn.search'))+'"></div>'+
+   '<div id="conn-body" class="cn-body"></div><small class="cn-note">'+escape(t('conn.note'))+'</small></div>'+
   '<div id="caps-panel-skills" class="caps-panel" role="tabpanel" aria-labelledby="caps-tab-skills" hidden><div id="caps-skills"></div></div>'+
   '<div id="caps-panel-mcp" class="caps-panel" role="tabpanel" aria-labelledby="caps-tab-mcp" hidden><div id="caps-mcp"></div></div>'
  d.showModal()
@@ -1258,7 +1333,12 @@ async function openCaps(){
   capsDrag=''
   if(name)capsSkillMove(name,col.dataset.capsDrop).catch(err=>tell(String(err?.message??err)))
  }
+ d.oninput=e=>{skillHub().input(e.target)}
+ d.onchange=e=>{skillHub().change(e.target)}
+ d.onsubmit=e=>{if(e.target.id==='hub-search'){e.preventDefault();skillHub().submit().catch(err=>tell(String(err?.message??err)))}}
  d.onclick=async e=>{
+  const hb=e.target.closest('[data-hub]')
+  if(hb){await skillHub().click(hb);return}
   const tab=e.target.closest('[data-caps-tab]')
   if(tab){await capsSelectTab(tab.dataset.capsTab);return}
   const sm=e.target.closest('[data-skill-move]')
@@ -1316,23 +1396,15 @@ async function openCaps(){
     await connLoad();connPaint()
     return
    }
-   if(action==='remote'){
-    const entry=(connUi.catalog?.connectors||[]).find(c=>c.slug===slug)
-    const cur=connUi.remote[slug]||{}
-    modal(t('conn.remote.title'),
-     '<label>'+escape(t('conn.remote.name'))+'<input name="name" maxlength="29" autocomplete="off" value="'+escape(cur.name||('cx-'+slug))+'"></label>'+
-     '<label>'+escape(t('conn.remote.url'))+'<input name="url" type="url" maxlength="500" autocomplete="off" placeholder="https://" value="'+escape(cur.url||'')+'"></label>'+
-     '<label>'+escape(t('conn.remote.token'))+'<input name="token" type="password" maxlength="4000" autocomplete="off"></label>'+
-     '<small>'+escape(t('conn.remote.note'))+'</small>'+
-     (entry?'<small>'+escape(connText(entry,'name'))+'</small>':''),
-     async v=>{
-      const name=String(v.name||'').trim(),url=String(v.url||'').trim(),token=String(v.token||'')
-      await rpc({op:'mcpSave',transport:'http',name,url,...(token?{token}:{}),enabled:true})
-      const res=await rpc({op:'mcpTest',name})
-      connUi.remote[slug]={name,url,state:res?.ok?'ok':'failed',tools:Array.isArray(res?.tools)?res.tools:[],code:String(res?.code||''),message:String(res?.message||'')}
-      await connLoad();connPaint()
-     },
-     t('conn.remote.save'))
+   if(action==='loginCancel'){await rpc({op:'connectorLoginCancel',slug});return}
+   if(action==='remoteTest'||action==='login'){
+    if(action==='login'&&connUi.login)return
+    const cur=connUi.remote[slug]||{name:'cx-'+slug,url:''}
+    if(action==='login'){connUi.login=slug;connPaint()}
+    try{
+     const res=await rpc(action==='login'?{op:'connectorLogin',slug}:{op:'mcpTest',name:cur.name})
+     if(!res?.canceled)connUi.remote[slug]={...cur,state:res?.ok?'ok':'failed',tools:Array.isArray(res?.tools)?res.tools:[],code:String(res?.code||''),message:''}
+    }finally{if(action==='login')connUi.login='';await connLoad().catch(()=>{});connPaint()}
     return
    }
    if(action==='enable'||action==='disable')await rpc({op:'connectorToggle',slug,enabled:action==='enable'})
@@ -1416,6 +1488,7 @@ async function groupAction(action,id){
 // 圆环颜色三档：正常 ctx-ok（蓝）、status.shouldWarn 时 ctx-mid（琥珀）、overBudget 或用量比 ≥ 0.9 时 ctx-high（红）。
 // 用量文字不常驻，只放在圆环 title/aria-label 和展开后的面板首行。摘要与消息都按不可信文本转义。
 export function ctxLevel(status={},ratio=0){
+ // 只看 token 真正用了多少：短对话再多条也不算“满”。
  if(status.overBudget||ratio>=0.9)return 'high'
  return status.shouldWarn?'mid':'ok'
 }
@@ -1506,7 +1579,7 @@ export function contextActions({rpc,state,tell,ask,dialog,refresh,afterNew}){
   finally{release()}
   if(state()?.thread?.id!==chat)return tell(t('ctx.chatChanged'))
   return editor(t('ctx.previewTitle'),String(r?.summary??''),async summary=>{
-   await rpc(scoped(st,'saveSummary',{summary}))
+   await rpc(scoped(st,'saveSummary',{summary,...(Number.isSafeInteger(r?.covered)?{covered:r.covered}:{})}))
    await refresh(chat)
    tell(t('ctx.saved'))
   })
@@ -1900,6 +1973,7 @@ function botBadges(b){
  const out=[]
  if(b?.paused)out.push('<b class="bot-badge paused">'+escape(t('bot.paused'))+'</b>')
  if(b?.running)out.push('<b class="bot-badge run">'+escape(t('bot.running'))+'</b>')
+ if(botNeeds(b))out.push('<b class="bot-badge unread">'+escape(t('bot.needsYou'))+'</b>')
  if(!out.length)out.push('<b class="bot-badge ok">'+escape(t('bot.idle'))+'</b>')
  return out.join('')
 }
@@ -1918,7 +1992,7 @@ function botScheduleHtml(s,busy){
  const next=s.nextAt?t('bot.schedNext',{time:botTime(s.nextAt)}):t(on?'bot.schedNoMore':'bot.schedOff')
  const meta=[next,s.lastAt?t('bot.schedLast',{time:botTime(s.lastAt)}):''].filter(Boolean).join(' · ')
  return '<li class="bot-sched'+(on?'':' off')+'"><div class="bot-sched-head"><strong>'+escape(s.label||desc)+'</strong><b class="'+(on?'ok':'bot-off')+'">'+escape(t(on?'bot.schedEnabled':'bot.schedPaused'))+'</b></div>'+
-  '<small class="bot-sched-rule">'+escape(desc)+(s.description&&s.rule&&s.description!==s.rule?' · <code>'+escape(s.rule)+'</code>':'')+(s.timezone?' · '+escape(t('bot.schedTimezone',{zone:s.timezone})):'')+'</small>'+
+  '<small class="bot-sched-rule">'+escape(desc)+(s.timezone?' · '+escape(t('bot.schedTimezone',{zone:s.timezone})):'')+'</small>'+
   '<small>'+escape(meta)+'</small><div class="bot-sched-actions">'+
   botBtn('schedToggle',t(on?'bot.schedDisable':'bot.schedEnable'),s.id,'small',{busy:busy.has(key)})+
   botBtn('schedRemove',t('common.delete'),s.id,'small danger',{busy:busy.has(key)})+'</div></li>'
@@ -2082,8 +2156,9 @@ const BOT_TPL_NAME_MAX=40
 const BOT_NOTIFY_PROVIDERS=['feishu','dingtalk','wecom']
 const BOT_REPORT_DAYS=[7,30]
 // v0.22 M3：助手席位只读徽标、席位重试与派发审批（契约见 bot6-panel/fusion-v022.md）。全部内联，不新增弹窗。
-const BOT_QUOTA_CLASS={exhausted:'bad',cooldown:'warn',unknown:'muted',ok:'ok'}
-const BOT_QUOTA_KEYS=['exhausted','cooldown','unknown','ok']
+const BOT_QUOTA_CLASS={exhausted:'bad',cooldown:'warn',unknown:'muted',ok:'ok',auth:'warn'}
+const BOT_QUOTA_KEYS=['exhausted','cooldown','unknown','ok','auth']
+const botQuotaLabel=state=>t(state==='auth'?'bot.quota.auth':'bot.seats.quota.'+state)
 const BOT_DISPATCH_EVENT_CLASS={'dispatch.start':'run','dispatch.done':'ok','dispatch.deny':'bad','dispatch.quota':'warn','dispatch.route':''}
 const BOT_DISPATCH_EVENT_KEYS=['start','deny','done','quota','route']
 const BOT_DENY_REASON_MAX=200
@@ -2321,7 +2396,7 @@ function botDispatchFormHtml(bid,item,o={}){
   '<form class="bot-dispatch-form" data-bot-form="dispatch" data-bid="'+escape(bid)+'" data-item="'+escape(id)+'" data-key="dispatch-'+escape(id)+'" data-scene="'+escape(current)+'" novalidate>'+
   '<small>'+escape(t('bot.dispatch.newHint'))+'</small>'+
   '<label>'+escape(t('bot.dispatch.seat'))+'<select name="seat"><option value="">'+escape(t('bot.dispatch.seatAuto'))+'</option>'+
-  seats.filter(m=>m.access!=='unverified').map(m=>'<option value="'+escape(m.id)+'">'+escape(String(m.label??m.id)+' · '+t('bot.seats.quota.'+botQuotaState(m.quota,o.now)))+'</option>').join('')+'</select></label>'+
+  seats.filter(m=>m.access!=='unverified').map(m=>'<option value="'+escape(m.id)+'">'+escape(String(m.label??m.id)+' · '+botQuotaLabel(botQuotaState(m.quota,o.now)))+'</option>').join('')+'</select></label>'+
   '<label>'+escape(t('bot.dispatch.scene'))+'<select name="scene">'+BOT_DISPATCH_SCENES.map(s=>'<option value="'+s+'"'+(s===current?' selected':'')+'>'+escape(t('bot.dispatch.scene.'+s))+'</option>').join('')+'</select></label>'+
   '<footer><small class="danger" role="alert" hidden></small><button type="submit" class="small"'+(busy.has(key)?' disabled':'')+'>'+escape(t(busy.has(key)?'bot.working':'bot.dispatch.submit'))+'</button></footer></form></details>'
 }
@@ -2370,13 +2445,16 @@ export function botRelTime(v,nowMs=Date.now()){
  if(days<7)return t('bot.relTime.days',{n:days})
  return botTime(v)
 }
-// 席位额度态：exhausted（额度用尽）/ cooldown（冷却）/ unknown（未知）/ ok（正常）。
+// 席位额度态：对照 store.quota.status 的 kind/exhausted/available/cooldownUntil。
+// 兼容旧界面样本里的 exhausted/cooldown/ok；auth 为需要登录。
 export function botQuotaState(q,nowMs=Date.now()){
  const o=q&&typeof q==='object'&&!Array.isArray(q)?q:{}
- if(o.exhausted||o.kind==='exhausted')return 'exhausted'
+ if(o.exhausted||o.kind==='exhausted'||((o.kind==='quota'||o.kind==='credits')&&o.exhausted!==false))return 'exhausted'
+ if(o.kind==='auth')return 'auth'
  const cd=botMs(o.cooldownUntil)
  if(o.kind==='cooldown'||(!Number.isNaN(cd)&&cd>nowMs))return 'cooldown'
- if(o.unknown||o.kind==='unknown'||!o.kind)return 'unknown'
+ if(o.available===true||o.kind==='ok'||o.kind==='none')return 'ok'
+ if(o.unknown||o.kind==='unknown'||o.kind==='network'||!o.kind||o.available===false)return 'unknown'
  return 'ok'
 }
 // 设置与笔记段“助手席位”内联区（只读列表 + 重试按钮，quotaRetry 由父级 handler 处理）。
@@ -2399,7 +2477,7 @@ export function botSeatsHtml(seats,o={}){
   return '<li class="bot-seat" data-seat="'+escape(String(mid??''))+'" data-quota="'+state+'">'+
    '<div class="bot-seat-head"><strong>'+escape(label)+'</strong>'+
    (['enforced','no_tools','gated','unverified'].includes(m.access)?'<span class="bot-seat-kind" data-access="'+m.access+'">'+escape(t('bot.access.'+m.access))+'</span>':'')+
-   '<b class="bot-seat-quota '+qcls+'">'+escape(t('bot.seats.quota.'+state))+'</b>'+
+   '<b class="bot-seat-quota '+qcls+'">'+escape(botQuotaLabel(state))+'</b>'+
    (['ok','unknown'].includes(state)&&!busy.has(key)?'':botBtn('quotaRetry',t('bot.seats.retry'),String(mid),'small',{busy:busy.has(key),busyLabel:t('bot.seats.retrying'),attrs:' data-member="'+escape(String(mid))+'"'}))+'</div>'+
    (['missing','broken'].includes(m.card?.block?.code)?'<small class="danger">'+escape(t('cap.block.'+m.card.block.code))+'</small>':'')+
    (resetRel?'<small class="bot-seat-reset">'+escape(t('bot.seats.resetAt',{time:botTime(resetAt),rel:resetRel}))+'</small>':'')+
@@ -2521,24 +2599,26 @@ function botWorkItemFormHtml(bid,item,o={}){
  const key=editing?'item-edit-'+item.id:'item-new-'+bid
  const saving=busy.has(editing?'itemSave:'+item.id:'itemSave:'+bid)
  const disabled=running?' disabled':''
+ const presetRow=presets.length?'<div class="bot-presets bot-item-presets" role="group" aria-label="'+escape(t('bot.tplField'))+'"><label>'+escape(t('bot.tplField'))+
+  '<select name="preset">'+presetOptions+'</select></label>'+botBtn('itemPresetApply',t('bot.tplApply'),bid,'small',{attrs:' data-item-form="'+(editing?escape(id):'new')+'"'})+'</div>':''
  const body='<div class="bot-item-form-grid">'+
   '<label>'+escape(t('bot.itemTitleField'))+'<input name="title" maxlength="'+BOT_TITLE_MAX+'" autocomplete="off" required value="'+escape(title)+'"'+disabled+'></label>'+
-  '<label>'+escape(t('bot.itemKindField'))+'<select name="kind"'+disabled+'>'+BOT_KINDS.map(k=>'<option value="'+k+'"'+(k===kind?' selected':'')+'>'+escape(t('bot.itemKind.'+k))+'</option>').join('')+'</select></label>'+
   '<label class="bot-item-form-wide">'+escape(t('bot.itemNoteField'))+'<textarea name="note" rows="2" maxlength="'+BOT_NOTE_MAX+'"'+disabled+'>'+escape(note)+'</textarea></label>'+
-  '<label class="bot-item-form-wide">'+escape(t('bot.itemDoneMeansField'))+'<textarea name="done_means" rows="2" maxlength="'+BOT_DONE_MEANS_MAX+'"'+disabled+'>'+escape(doneMeans)+'</textarea></label>'+
+  '<label class="bot-item-form-wide">'+escape(t('bot.itemDoneMeansField'))+'<textarea name="done_means" rows="2" maxlength="'+BOT_DONE_MEANS_MAX+'"'+disabled+'>'+escape(doneMeans)+'</textarea></label></div>'+
+  '<details class="bot-item-advanced" data-bot-details="itemadv-'+escape(key)+'"><summary>'+escape(t('bot.advanced'))+'</summary>'+
+  '<div class="bot-item-form-grid">'+
+  '<label>'+escape(t('bot.itemKindField'))+'<select name="kind"'+disabled+'>'+BOT_KINDS.map(k=>'<option value="'+k+'"'+(k===kind?' selected':'')+'>'+escape(t('bot.itemKind.'+k))+'</option>').join('')+'</select></label>'+
   '<label class="bot-item-form-wide">'+escape(t('bot.itemChecksField'))+'<textarea name="checks" rows="3" maxlength="1600" placeholder="'+escape(t('bot.itemChecksPlaceholder'))+'"'+disabled+'>'+escape(checksText)+'</textarea></label>'+
   '<small class="bot-item-form-hint">'+escape(t('bot.itemChecksHint'))+'</small>'+
   '<label>'+escape(t('bot.itemBudgetField'))+'<input name="budget" type="number" min="1" max="'+BOT_BUDGET_MAX+'" step="1" inputmode="numeric" value="'+escape(autoDaily)+'"'+disabled+'></label>'+
-  '<small class="bot-item-form-hint">'+escape(t('bot.itemBudgetHint'))+'</small></div>'
- const presetRow=presets.length?'<div class="bot-presets bot-item-presets" role="group" aria-label="'+escape(t('bot.tplField'))+'"><label>'+escape(t('bot.tplField'))+
-  '<select name="preset">'+presetOptions+'</select></label>'+botBtn('itemPresetApply',t('bot.tplApply'),bid,'small',{attrs:' data-item-form="'+(editing?escape(id):'new')+'"'})+'</div>':''
+  '<small class="bot-item-form-hint">'+escape(t('bot.itemBudgetHint'))+'</small></div>'+presetRow+'</details>'
  const customCount=presets.filter(p=>p?.source!=='builtin').length
  const tplSave=!editing&&customCount<BOT_TEMPLATES_MAX?botBtn('tplSave',t('bot.tplSave'),bid,'small',{attrs:' data-item-form="new"'}):''
  const foot='<footer><small class="danger bot-item-error" data-item-error role="alert" hidden></small>'+tplSave+
   (editing?botBtn('itemEditCancel',t('bot.itemCancel'),bid,'small',{attrs:' data-item="'+escape(id)+'"'}):'')+
   '<button type="submit" class="primary"'+(saving||running?' disabled':'')+'>'+escape(saving?t('common.saving'):t('bot.itemSave'))+'</button></footer>'
  const form='<form class="bot-item-form" data-bot-form="item" data-bid="'+escape(bid)+'"'+(editing?' data-item="'+escape(id)+'"':'')+' data-key="'+escape(key)+'" novalidate>'+
-  '<h4>'+escape(t(editing?'bot.itemFormEditHeading':'bot.itemFormHeading'))+'</h4>'+body+presetRow+
+  '<h4>'+escape(t(editing?'bot.itemFormEditHeading':'bot.itemFormHeading'))+'</h4>'+body+
   (running?'<small class="danger" data-item-running role="alert">'+escape(t('bot.itemRunningEdit'))+'</small>':'')+foot+'</form>'
  return form
 }
@@ -2771,7 +2851,7 @@ export function botWorkItemsHtml(bid,data,o={}){
  if(list===null){
   body=data?.error?'<small class="danger" role="alert">'+escape(t('bot.itemsLoadFailed',{reason:data.error}))+'</small>':'<small>'+escape(t('common.loading'))+'</small>'
  }else if(!Array.isArray(list)||!list.length){
-  body=(data?.error?'':'<p class="bot-items-empty">'+escape(t('bot.itemsEmpty'))+'</p>')+(data?.error?'<small class="danger" role="alert">'+escape(t('bot.itemsLoadFailed',{reason:data.error}))+'</small>':'')
+  body=(data?.error?'':'<div class="bot-items-empty"><p>'+escape(t('bot.itemsEmpty'))+'</p>'+botBtn('sayInChat',t('bot.sayInChat'),bid,'small',{attrs:' data-say="'+escape(t('bot.itemSayDraft'))+'"'})+'</div>')+(data?.error?'<small class="danger" role="alert">'+escape(t('bot.itemsLoadFailed',{reason:data.error}))+'</small>':'')
  }else{
   const byTime=(a,b)=>Number(b?.updated||0)-Number(a?.updated||0)||Number(b?.id||0)-Number(a?.id||0)
   const activeGroups=BOT_ITEM_ACTIVE_GROUPS.map(st=>{
@@ -2876,17 +2956,21 @@ function botPageScheduleHtml(s,busy,hasDir){
  const next=s.nextAt?t('bot.schedNext',{time:botTime(s.nextAt)}):t(on?'bot.schedNoMore':'bot.schedOff')
  const meta=[next,s.lastAt?t('bot.schedLast',{time:botTime(s.lastAt)}):'',gate&&s.lastChecked?t('bot.lastChecked',{time:botTime(s.lastChecked)}):'',gate?t('bot.dutyResult',{result:botResultText(s.lastResult)}):''].filter(Boolean).join(' · ')
  return '<li class="bot-sched'+(on?'':' off')+(breaker?' breaker':'')+'"><div class="bot-sched-head"><strong>'+escape(s.label||desc)+'</strong>'+(gate?'<b class="bot-gate-tag">'+escape(t('bot.gateTag'))+'</b>':'')+botScheduleTagsHtml(s)+'<b class="'+(on?'ok':'bot-off')+'">'+escape(t(on?'bot.schedEnabled':'bot.schedPaused'))+'</b></div>'+
-  '<small class="bot-sched-rule">'+escape(desc)+(s.description&&s.rule&&s.description!==s.rule?' · <code>'+escape(s.rule)+'</code>':'')+(s.timezone?' · '+escape(t('bot.schedTimezone',{zone:s.timezone})):'')+'</small>'+
+  '<small class="bot-sched-rule">'+escape(desc)+(s.timezone?' · '+escape(t('bot.schedTimezone',{zone:s.timezone})):'')+'</small>'+
   (botHasPaths(s)?'<small class="bot-duty-paths"><code>'+escape(s.paths.join(', '))+'</code></small>':'')+
   (breaker?'<small class="danger">'+escape(t('bot.breakerHelp'))+'</small>':'')+
   '<small>'+escape(meta)+'</small><div class="bot-sched-actions">'+
   botBtn('schedToggle',t(on?'bot.schedDisable':'bot.schedEnable'),s.id,'small',{busy:busy.has(key)})+
-  botBtn('schedGate',t(gate?'bot.gateOff':'bot.gateOn'),s.id,'small',{busy:busy.has(key),disabled:!gate&&!hasDir,title:!gate&&!hasDir?t('bot.gateNeedsDir'):''})+
-  botBtn('schedRemove',t('common.delete'),s.id,'small danger',{busy:busy.has(key)})+'</div></li>'
+  botBtn('schedEdit',t('bot.schedEdit'),s.id,'small')+
+  botBtn('schedRemove',t('common.delete'),s.id,'small danger',{busy:busy.has(key)})+'</div>'+
+  '<details class="bot-sched-more" data-bot-details="schedgate-'+escape(s.id)+'"><summary>'+escape(t('bot.itemMore'))+'</summary>'+
+  '<div class="bot-sched-more-body"><small>'+escape(t('bot.gateHint'))+'</small>'+
+  botBtn('schedGate',t(gate?'bot.gateOff':'bot.gateOn'),s.id,'small',{busy:busy.has(key),disabled:!gate&&!hasDir,title:!gate&&!hasDir?t('bot.gateNeedsDir'):''})+'</div></details></li>'
 }
 export function botPageSchedulesHtml(b,busy=new Set()){
  const scheds=Array.isArray(b?.schedules)?b.schedules:[]
- return '<div class="bot-page-scheds" data-bot-scheds="'+escape(b?.id)+'">'+(scheds.length?'<ul class="bot-sched-list">'+scheds.map(s=>botPageScheduleHtml(s,busy,!!b?.workdir)).join('')+'</ul>':'<small>'+escape(t('bot.noSchedules'))+'</small>')+'</div>'
+ const say='<div class="bot-sched-say"><small>'+escape(t('bot.schedSayHint'))+'</small>'+botBtn('sayInChat',t('bot.sayInChat'),b?.id??'','small',{attrs:' data-say="'+escape(t('bot.schedSayDraft'))+'"'})+'</div>'
+ return '<div class="bot-page-scheds" data-bot-scheds="'+escape(b?.id)+'">'+(scheds.length?'<ul class="bot-sched-list">'+scheds.map(s=>botPageScheduleHtml(s,busy,!!b?.workdir)).join('')+'</ul>':'<small>'+escape(t('bot.noSchedules'))+'</small>')+say+'</div>'
 }
 function botPageScheduleFormHtml(id,hasDir,busy){
  const adding=busy.has('schedAdd:'+id)
@@ -2913,25 +2997,29 @@ export function botSettingsPaneHtml(st,b,o={}){
  const paused=!!(info.bot!=null?info.paused:b?.paused)
  const hasDir=!!(st?.thread?.workdir||b?.workdir)
  const scheds={...(b||{}),id,workdir:hasDir?(st?.thread?.workdir||b?.workdir):''}
- const broken=(b?.schedules||[]).some(botBreaker)
- const fold=(key,title,html,count=0)=>'<details class="bot-fold" data-bot-details="set-'+key+'-'+escape(id)+'"'+(broken&&['sched','more'].includes(key)?' open':'')+'><summary>'+escape(t(title))+(count?' <b class="bot-count">'+count+'</b>':'')+'</summary>'+html+'</details>'
- const last=(b?.pendingLessons||[]).length,instr=oneLine(String(info.instructions??b?.instructions??''),160)
+ const brokenCount=(Array.isArray(b?.schedules)?b.schedules:[]).filter(botBreaker).length
+ const pendingCount=(Array.isArray(b?.pendingLessons)?b.pendingLessons:[]).filter(e=>e&&typeof e.data?.text==='string'&&e.data.text.trim()).length
+ const advCount=brokenCount+pendingCount
+ const fold=(key,title,html,count=0,open=false)=>'<details class="bot-fold" data-bot-details="set-'+key+'-'+escape(id)+'"'+(open?' open':'')+'><summary>'+escape(t(title))+(count?' <b class="bot-count">'+count+'</b>':'')+'</summary>'+html+'</details>'
+ const instr=oneLine(String(info.instructions??b?.instructions??''),160)
  return '<div class="bot-settings-pane">'+
   '<section class="bot-basic"><dl class="bot-facts"><div><dt>'+escape(t('bot.model'))+'</dt><dd>'+escape(botModelLabel(info.model??b?.model,o.agents||[]))+'</dd></div>'+
   '<div><dt>'+escape(t('bot.instructionsField'))+'</dt><dd>'+(instr?escape(instr):'<span class="muted">'+escape(t('bot.noInstructions'))+'</span>')+'</dd></div></dl>'+botBtn('edit',t('bot.edit'),id,'small')+'</section>'+
   botAccessHtml(st,id)+
-  fold('sched','bot.schedules',botPageSchedulesHtml(scheds,busy)+botPageScheduleFormHtml(id,hasDir,busy),(b?.schedules||[]).length)+
-  fold('memo','bot.memoryField',botLessonsHtml(b,{busy})+'<form class="bot-memo" data-bot-form="memory" data-bid="'+escape(id)+'" data-key="memory-'+escape(id)+'" novalidate><label><span class="bot-field-label">'+escape(t('bot.memoryField'))+'</span>'+
-  '<textarea name="memory" maxlength="4000" rows="6">'+escape(memory)+'</textarea></label>'+
-  '<small class="bot-memo-count" data-bot-count>'+escape(t('bot.memoryCount',{count:memory.length}))+'</small><small>'+escape(t('bot.memoryHint'))+'</small>'+
-  '<footer><small class="danger" role="alert" hidden></small><button type="submit" class="small">'+escape(t('bot.memorySave'))+'</button></footer></form>'+
-  (o.history?.versions?.length||o.history?.error?botMemoryHistoryHtml(id,o.history,{busy}):''),last)+
+  '<section class="bot-schedules" data-bot-schedules="'+escape(id)+'"><h4>'+escape(t('bot.schedules'))+'</h4>'+botPageSchedulesHtml(scheds,busy)+'</section>'+
   fold('more','bot.advanced',
+   '<form class="bot-memo" data-bot-form="memory" data-bid="'+escape(id)+'" data-key="memory-'+escape(id)+'" novalidate><small class="bot-memo-say">'+escape(t('bot.memorySayHint'))+'</small><label><span class="bot-field-label">'+escape(t('bot.memoryField'))+'</span>'+
+   '<textarea name="memory" maxlength="4000" rows="6">'+escape(memory)+'</textarea></label>'+
+   '<small class="bot-memo-count" data-bot-count>'+escape(t('bot.memoryCount',{count:memory.length}))+'</small><small>'+escape(t('bot.memoryHint'))+'</small>'+
+   '<footer><small class="danger" role="alert" hidden></small><button type="submit" class="small">'+escape(t('bot.memorySave'))+'</button></footer></form>'+
+   botLessonsHtml(b,{busy})+
+   (o.history?.versions?.length||o.history?.error?botMemoryHistoryHtml(id,o.history,{busy}):'')+
    '<form class="bot-role" data-bot-form="role" data-bid="'+escape(id)+'" data-key="role-'+escape(id)+'" novalidate><label><span class="bot-field-label">'+escape(t('bot.roleField'))+'</span>'+
    '<input name="role" maxlength="200" autocomplete="off" value="'+escape(role)+'" placeholder="'+escape(t('bot.rolePlaceholder'))+'"></label>'+
    '<footer><small class="danger" role="alert" hidden></small><button type="submit" class="small">'+escape(t('bot.roleSave'))+'</button></footer></form>'+
    botRulesFormHtml(id,b,{busy})+botSeatsHtml(o.seats,{busy,now:o.now})+botNotifyFormHtml(id,b,{busy,testMsg:o.notifyTest?.msg,testErr:o.notifyTest?.err})+
-   botDutyBarHtml(b,{busy})+botWatchHtml(id,o.watch||null,{busy})+botReportHtml(id,o.report??null,{days:o.report?.days,open:o.report?.open}))+
+   botDutyBarHtml(b,{busy})+botWatchHtml(id,o.watch||null,{busy})+botReportHtml(id,o.report??null,{days:o.report?.days,open:o.report?.open})+
+   '<section class="bot-adv-sched"><small class="bot-field-label">'+escape(t('bot.schedAddHeading'))+'</small>'+botPageScheduleFormHtml(id,hasDir,busy)+'</section>',advCount,brokenCount>0)+
   '<div class="bot-actions bot-page-actions">'+botBtn('delete',t('common.delete'),id,'danger',{busy:busy.has('delete:'+id)})+'</div></div>'
 }
 // 单页三段视图：头部沿用 botHeaderHtml，标签栏 tasks|chat|settings；chat 段直接嵌入现有消息区与输入框。
@@ -3435,6 +3523,24 @@ export function botActions({rpc,tell,ask,dialog,refresh=async()=>{},openChat=asy
   paint();syncPoll()
   if(tab==='tasks'&&(!tasks.get(String(bid))?.runs||!workItems.get(String(bid))?.items)){await reload();await onTab(bid,tab);return true}
   await onTab(bid,tab)
+  return true
+ }
+ // 把草稿放进对话输入框：先切到该 Bot 的对话标签，等重绘出了输入框再追加，不覆盖已有内容、不自动发送。
+ async function sayInChat(bid,text){
+  const raw=bid??pageBot()
+  if(raw==null||raw==='')return false
+  const target=botIdOf(raw),body=String(text??'').trim()
+  if(!body)return false
+  await setTab(target,'chat')
+  await Promise.resolve()
+  if(typeof document==='undefined'||!$('draft'))return false
+  insertIntoDraft(body)
+  const box=$('draft')
+  if(box&&state.thread&&state.thread.kind==='bot'&&String(state.thread.id)===String(target)){
+   state.thread.draft=box.value
+   const msg=payload('draft',{text:box.value})
+   draftSave=draftSave.then(()=>rpc(msg)).catch(fail)
+  }
   return true
  }
  async function loadHistory(bid,force=false){
@@ -4205,6 +4311,12 @@ function reportToggle(bid,opened=true){
   case 'runs':return runs(id)
   case 'schedToggle':return toggleSchedule(id)
   case 'schedRemove':return removeSchedule(id)
+  case 'schedEdit':{
+   let bid=pageBot(),name=''
+   for(const b of bots)for(const s of b?.schedules||[])if(String(s?.id)===String(id)){bid=b?.id;name=String(s?.label||s?.description||s?.rule||'');break}
+   return sayInChat(bid,t('bot.schedEditDraft',{name}))
+  }
+  case 'sayInChat':return sayInChat(id??pageBot(),String(el?.dataset?.say??''))
   case 'settings':
    if(overviewDialog?.open)overviewDialog.close()
    return id==null?Promise.resolve(openSettings()):open(id).then(()=>setTab(botIdOf(id),'settings'))
@@ -4281,7 +4393,7 @@ function reportToggle(bid,opened=true){
  function mount(el){slot=el;if(el)el._botHtml=undefined;paint()}
  function unmount(){slot=null;syncPoll()}
  return {
-  load,reload,prefetch,loadAgents,paint,syncPoll,mount,unmount,click,submit,overview,setTab,tab:tabOf,loadTasks,loadItems,loadItemEvents,
+  go:(id,tab)=>open(id).then(()=>setTab(id,tab)),load,reload,prefetch,loadAgents,paint,syncPoll,mount,unmount,click,submit,overview,setTab,tab:tabOf,loadTasks,loadItems,loadItemEvents,
   tasksOf:bid=>tasks.get(String(bid))||null,itemsOf:bid=>workItems.get(String(bid))||null,watchOf:bid=>watchState.get(String(bid))||null,runOf,
   view:bid=>({crewDiffs,templates:templatesOf(bid),busy,evidence,evidenceOpen,noteOpen,history:history.get(String(bid))||null,items:workItems.get(String(bid))||null,itemEvents,watch:watchState.get(String(bid))||null,tab:tabOf(bid),
    editor:itemEditorOf(bid)?.item??null,itemEditor:itemEditorOf(bid),notifyTest:notifyTest.get(String(bid))||null,notifyMessages,notifyOf:(b,i)=>itemNotifyMessage(b,i),report:reportOf(bid),
@@ -4549,7 +4661,7 @@ function dismissDesktopConfirm(){
  $('desktop-confirm').close()
  showDesktopConfirm()
 }
-export function anyDialogOpen(){return ['dialog','settings','caps-dialog','workbench-dialog','debate-dialog','ops-dialog','optimize-dialog','desktop-confirm','confirm-dialog','desktop-onboard','summary-dialog','backup-dialog','backup-result','bot-overview','bot-edit','bot-runs','chat-search','lang-choice'].some(id=>$(id)?.open)}
+export function anyDialogOpen(){return ['dialog','settings','caps-dialog','workbench-dialog','ops-dialog','optimize-dialog','desktop-confirm','confirm-dialog','desktop-onboard','summary-dialog','backup-dialog','backup-result','bot-overview','bot-edit','bot-runs','chat-search','lang-choice'].some(id=>$(id)?.open)}
 let langPromptShown=false
 export function langChoiceHtml(selected){
  const lang=selected==='zh'?'zh':'en'
@@ -4591,8 +4703,11 @@ function maybeChooseLanguage(){
 }
 function maybeOnboard(){
  if(state.settings?.langChosen===false){maybeChooseLanguage();return}
+}
+function maybeOnboardFirstUse(){
+ if(state.settings?.langChosen===false){maybeChooseLanguage();return}
  if(onboardAuto||!desktopAvailable||!desktopState||desktopState.onboarded!==false)return
- if(anyDialogOpen())return
+ if($('desktop-onboard')?.open)return
  onboardAuto=true
  openOnboard()
 }
@@ -4641,6 +4756,7 @@ async function setDesktopPref(patch){
   if(patch.drive&&$('desktop-drive'))$('desktop-drive').value=r.drive==='on'?'on':'off'
   if(patch.closeAction!==undefined)syncCloseAction()
   updateDesktopBar();syncDesktopPolling()
+  if(patch.mode&&patch.mode!=='off')maybeOnboardFirstUse()
   return true
  }catch(e){fail(e);return false}
 }
@@ -4649,6 +4765,7 @@ async function grantDesktop(value){
  try{
   await desktopCall('desktopGrant',{chat:state.thread.id,level:value||null})
   await loadDesktop()
+  if(value==='read'||value==='control')maybeOnboardFirstUse()
  }catch(e){fail(e)}
  for(const id of ['desktop-grant','onboard-grant'])if($(id))$(id).value=desktopState?.level||''
 }
@@ -4726,18 +4843,21 @@ async function renderDesktopAudit(){
  }
 }
 // 页内二次确认（替代原生 confirm）：独立 <dialog>，可叠在其他弹窗之上；Esc/取消返回 false。
-function askConfirm(title,message,ok=t('common.confirm')){
+function askConfirm(title,message,ok=t('common.confirm'),html=''){
  return new Promise(resolve=>{
   const d=$('confirm-dialog')
   if(d.open){resolve(false);return}
-  d.innerHTML='<form method="dialog"><header><h2>'+escape(title)+'</h2></header><p class="confirm-message">'+escape(message)+'</p><footer><button value="cancel" type="submit">'+escape(t('common.cancel'))+'</button><button value="ok" type="submit" class="primary">'+escape(ok)+'</button></footer></form>'
+  d.innerHTML='<form method="dialog"><header><h2>'+escape(title)+'</h2></header>'+(html?'<div class="confirm-message">'+html+'</div>':'<p class="confirm-message">'+escape(message)+'</p>')+'<footer><button value="cancel" type="submit">'+escape(t('common.cancel'))+'</button><button value="ok" type="submit" class="primary">'+escape(ok)+'</button></footer></form>'
   d.returnValue=''
   d.addEventListener('close',()=>resolve(d.returnValue==='ok'),{once:true})
   d.showModal()
  })
 }
-async function exportChat(json){
- const {thread:th,messages:msgs}=state
+function exportDialog(target){
+ modal(t('chat.exportTitle'),choice(t('chat.exportFormat'),'format',['Markdown (.md)','JSON (.json)'],0)+'<small>'+escape(t('chat.exportNote'))+(desktop?escape(t('chat.exportDesktopNote')):'')+'</small>',
+  async v=>exportChat(v.format==='1',await rpc({op:'chatSnapshot',...target})),t('common.export'))
+}
+async function exportChat(json,{thread:th,messages:msgs}){
  const filename='Pharness-'+th.id+(json?'.json':'.md')
  const content=json?JSON.stringify({version:1,title:th.title,messages:msgs},null,2):
    '# '+th.title.replace(/[\r\n]/g,' ')+'\n\n'+msgs.map(m=>'## '+(m.role==='user'?t('chat.role.user'):assistantLabel(m.role))+' · '+new Date(m.created).toISOString()+'\n\n'+m.body+'\n').join('\n')
@@ -4761,31 +4881,35 @@ export function restoreView({view,current,standaloneChats},saved){
  if(saved?.scope==='project'&&saved.project===current?.id&&saved.mode!=null&&saved.mode!=='board'){
   return {scope:'project',section:saved.section==='conversations'?'conversations':'projects',mode:'chat'}
  }
- return {scope:'project',section:'projects',mode:'board'}
+ return {scope:'project',section:'projects',mode:'chat'}
 }
-// 顶部只保留三个命名入口；设置在侧栏左下角（settingsButtonHtml）。
-// 知识与记忆模块暂不开放：入口隐藏，代码与数据都保留；改成 true 即可恢复。
+// In either workspace the entire track toggles. Elsewhere both destinations are direct links.
 const SHOW_KNOWLEDGE=false
 export function navigationHtml(current){
- const items=[
-  ['conversations',t('nav.conversations'),'chat'],['projects',t('nav.project'),'folder'],
-  ...(SHOW_KNOWLEDGE?[['knowledge',t('nav.resources'),'book']]:[])
- ]
- return '<nav>'+items.map(([action,label,glyph])=>
-  '<button type="button" data-go="'+action+'" class="nav'+(action===current?' on':'')+'"'+
-  (action===current?' aria-current="page"':'')+
-  ' title="'+escape(label)+'" aria-label="'+escape(label)+'">'+icon(glyph)+'<span>'+escape(label)+'</span></button>'
- ).join('')+'</nav>'
+ const sides=[['conversations',t('nav.chatsShort'),'chat'],['projects',t('nav.project'),'folder']]
+ const selected=sides.findIndex(([key])=>key===current)
+ const labels=sides.map(([key,label,glyph])=>{
+  const content=icon(glyph)+'<span>'+escape(label)+'</span>'
+  if(selected<0)return '<button type="button" class="nav" data-go="'+key+'" aria-label="'+escape(label)+'" title="'+escape(label)+'">'+content+'</button>'
+  return '<span class="nav'+(key===current?' on':'')+'" aria-hidden="true">'+content+'</span>'
+ }).join('')
+ const extra=SHOW_KNOWLEDGE?btn('knowledge',t('nav.resources'),'book',current==='knowledge'?'nav on':'nav'):''
+ if(selected<0)return '<nav><div class="workspace-switch">'+labels+'</div>'+extra+'</nav>'
+ const [target,label]=sides[1-selected]
+ return '<nav><button type="button" class="workspace-switch" role="switch" aria-checked="'+(selected===1)+'" aria-label="'+escape(t('nav.projectMode'))+'" title="'+escape(t('nav.switchTo',{label}))+'" data-go="'+target+'">'+labels+'</button>'+extra+'</nav>'
 }
-// 侧栏左下角的设置按钮：只有齿轮图标，悬浮提示与无障碍名称为「设置」。
+function sidebarActionHtml(go,label,ico){
+ const text=escape(label)
+ return '<button type="button" data-go="'+go+'" class="settings-gear" aria-haspopup="dialog" title="'+text+'" aria-label="'+text+'">'+icon(ico)+'<span>'+text+'</span></button>'
+}
+// 侧栏左下角的设置按钮：齿轮加文字，悬浮提示与无障碍名称为「设置」。
 export function settingsButtonHtml(){
- const label=escape(t('nav.settings'))
- return '<button type="button" data-go="settings" class="settings-gear" aria-haspopup="dialog" title="'+label+'" aria-label="'+label+'">'+icon('gear')+'</button>'
+ return sidebarActionHtml('settings',t('nav.settings'),'gear')
 }
 // 连接器入口：侧栏底部一个图标按钮，点开才展开面板，平时不占地方。
 // ===== 长期伙伴 Aevra：侧栏顶置微状态卡（流动亮点+呼吸感）+ 对话顶部只读概览条 =====
 const COMPANION_DEFAULT_NAME='Aevra'
-const companionUi={info:{chat:null,name:COMPANION_DEFAULT_NAME,unseen:0,indexed:0}}
+const companionUi={info:{chat:null,name:COMPANION_DEFAULT_NAME,unseen:0,indexed:0,loading:true,error:false}}
 export function companionNameOf(info=companionUi.info){
  const n=String(info?.name??'').trim()
  return n||COMPANION_DEFAULT_NAME
@@ -4794,14 +4918,14 @@ export function isCompanionThread(st=state,info=companionUi.info){
  return st?.thread?.id!=null&&info?.chat!=null&&String(st.thread.id)===String(info.chat)
 }
 export function companionReportsHtml(reports=[]){
- const items=reports.length?reports.map(r=>'<article><h3>'+escape(r.title)+'</h3><p>'+escape(r.body)+'</p><small>'+escape(fmt(r.at))+'</small></article>').join('')
+ const items=reports.length?reports.map(r=>'<article><h3>'+escape(r.title)+'</h3><p>'+escape(r.body==='quota'?t('companion.quota'):r.body)+'</p><small>'+escape(fmt(r.at))+'</small></article>').join('')
   :'<p class="cn-empty">'+escape(t('companion.none'))+'</p>'
  return '<div class="cmp-list">'+items+'</div><small class="cn-note">'+escape(t('companion.readonly'))+'</small>'
 }
 export function companionButtonHtml(info=companionUi.info,st=state){
  const name=companionNameOf(info),label=escape(t('companion.title'))
  const n=Math.max(0,Number(info?.unseen||0)),active=isCompanionThread(st,info)
- const sub=n?t('companion.statusUnseen',{n}):t('companion.statusQuiet')
+ const sub=info?.error?t('companion.statusUnavailable'):info?.loading?t('companion.statusLoading'):n?t('companion.statusUnseen',{n}):t('companion.statusQuiet')
  const renameLabel=escape(t('companion.rename'))
  return '<div class="aevra-card" data-unseen="'+(n>0)+'" data-active="'+active+'">'+
   '<div class="aevra-inner">'+
@@ -4839,12 +4963,14 @@ function paintCompanion(){
   section='companion'
   const h=document.querySelector('.companion-thread header strong')
   if(h)h.textContent=companionNameOf(companionUi.info)
-  document.querySelectorAll('aside nav button').forEach(b=>{b.classList.remove('on');b.removeAttribute('aria-current')})
+  const nav=document.querySelector('aside nav')
+  if(nav?.querySelector('[role=switch]'))nav.outerHTML=navigationHtml('companion')
  }
 }
 async function loadCompanion(){
- try{const next=await rpc({op:'companionState'});companionUi.info={chat:next?.chat??null,name:companionNameOf(next),unseen:Number(next?.unseen||0),indexed:Number(next?.indexed||0)}}
- catch{companionUi.info={chat:null,name:COMPANION_DEFAULT_NAME,unseen:0,indexed:0}}
+ if(companionUi.info.error){companionUi.info={...companionUi.info,loading:true,error:false};paintCompanion()}
+ try{const next=await rpc({op:'companionState'});companionUi.info={chat:next?.chat??null,name:companionNameOf(next),unseen:Number(next?.unseen||0),indexed:Number(next?.indexed||0),loading:false,error:false}}
+ catch{companionUi.info={chat:null,name:COMPANION_DEFAULT_NAME,unseen:0,indexed:0,loading:false,error:true}}
  paintCompanion()
 }
 async function renameCompanion(){
@@ -4867,20 +4993,47 @@ async function openCompanionReports(){
  $('cmp-close').onclick=()=>d.close()
  $('cmp-read').onclick=async()=>{try{await rpc({op:'companionSeen'})}catch(e){tell(String(e?.message??e))}d.close();await loadCompanion()}
 }
-// ===== 长期任务：侧栏一个图标入口，点开才展开面板；平时不占地方 =====
+// ===== 长期任务：侧栏一个入口，点开才展开面板；平时不占地方 =====
 export function permanentButtonHtml(){
- const label=escape(t('perm.title'))
- return '<button type="button" data-go="permanent" class="settings-gear" aria-haspopup="dialog" title="'+label+'" aria-label="'+label+'">'+icon('clock')+'</button>'
+ return sidebarActionHtml('permanent',t('perm.entry'),'clock')
+}
+export function permanentTitleFromGoal(goal){
+ const text=String(goal??'')
+ const line=text.split(/\r?\n/,1)[0].trim()
+ return [...(line||text.trim())].slice(0,40).join('')
+}
+export function permanentCreatePayload({project=null,chat=null,goal='',budget,maxSteps}={}){
+ const text=String(goal??'')
+ const nextBudget=budget===''||budget==null?20000:Number(budget)
+ const nextSteps=maxSteps===''||maxSteps==null?20:Number(maxSteps)
+ return {op:'permanentCreate',project,chat,title:permanentTitleFromGoal(text),goal:text,budget:Number.isFinite(nextBudget)?nextBudget:20000,maxSteps:Number.isFinite(nextSteps)?nextSteps:20,attended:true}
+}
+export function permanentCreateHtml(){
+ return '<form id="perm-create"><label>'+escape(t('perm.goal'))+'<textarea name="goal" required maxlength="2000" placeholder="'+escape(t('perm.goalPlaceholder'))+'"></textarea></label>'+
+  '<details class="perm-advanced"><summary>'+escape(t('perm.advanced'))+'</summary>'+
+  '<label>'+escape(t('perm.budget'))+'<input name="budget" type="number" min="1000" max="2000000" value="20000"></label>'+
+  '<small class="perm-budget-unit">'+escape(t('perm.budgetUnit'))+'</small>'+
+  '<label>'+escape(t('perm.maxSteps'))+'<input name="maxSteps" type="number" min="1" max="200" value="20"></label></details>'+
+  '<button class="primary" type="submit">'+escape(t('perm.start'))+'</button></form>'
+}
+function permanentReason(j){
+ const err=String(j?.last_error??'').trim()
+ if(err==='budget')return t('perm.reason.budget')
+ if(err==='steps')return t('perm.reason.steps')
+ if(err)return err
+ if(j?.status==='blocked')return t(Number(j.steps)>=Number(j.max_steps)?'perm.reason.steps':'perm.reason.budget')
+ if(j?.status==='paused')return t(Number(j.idle_streak)>=3?'perm.reason.idle':'perm.reason.paused')
+ return j?.status==='stopped'?t('perm.reason.stopped'):''
 }
 export function permanentPanelHtml(jobs=[]){
  const rows=jobs.length?jobs.map(j=>{
-  const acts=[]
+  const acts=[],why=permanentReason(j)
   if(j.status==='active')acts.push('<button type="button" data-perm="tick" data-id="'+j.id+'">'+escape(t('perm.step'))+'</button>','<button type="button" data-perm="pause" data-id="'+j.id+'">'+escape(t('perm.pause'))+'</button>')
   if(j.status==='paused'||j.status==='blocked')acts.push('<button type="button" data-perm="resume" data-id="'+j.id+'">'+escape(t('perm.resume'))+'</button>')
   if(j.status!=='stopped'&&j.status!=='done')acts.push('<button type="button" data-perm="stop" data-id="'+j.id+'">'+escape(t('perm.stop'))+'</button>')
   return '<article class="perm-job"><h3>'+escape(j.title)+'</h3><p>'+escape(j.goal)+'</p><small>'+escape(t('perm.status.'+j.status))+' · '+
    escape(t('perm.steps'))+' '+Number(j.steps)+'/'+Number(j.max_steps)+' · '+escape(t('perm.budget'))+' '+Number(j.budget_spent)+'/'+Number(j.budget)+
-   (j.last_error?' · '+escape(j.last_error):'')+'</small><div class="group">'+acts.join('')+'</div></article>'
+   (why?' · '+escape(why):'')+'</small><div class="group">'+acts.join('')+'</div></article>'
  }).join(''):'<p class="cn-empty">'+escape(t('perm.none'))+'</p>'
  return '<div class="perm-list">'+rows+'</div>'
 }
@@ -4891,12 +5044,7 @@ async function openPermanent(){
  if(!d){d=document.createElement('dialog');d.id='permanent-dialog';d.className='companion-dialog';document.body.appendChild(d)}
  if(d.open)d.close()
  const chat=state.thread?.id??null,project=state.current?.id??null
- const create=chat==null?'<p class="cn-empty">'+escape(t('perm.needChat'))+'</p>':
-  '<form id="perm-create"><label>'+escape(t('perm.jobTitle'))+'<input name="title" required maxlength="120"></label>'+
-  '<label>'+escape(t('perm.goal'))+'<textarea name="goal" required maxlength="2000"></textarea></label>'+
-  '<label>'+escape(t('perm.budget'))+'<input name="budget" type="number" min="1000" max="2000000" value="20000" required></label>'+
-  '<label>'+escape(t('perm.maxSteps'))+'<input name="maxSteps" type="number" min="1" max="200" value="20" required></label>'+
-  '<button class="primary" type="submit">'+escape(t('perm.create'))+'</button></form>'
+ const create=chat==null?'<p class="cn-empty">'+escape(t('perm.needChat'))+'</p>':permanentCreateHtml()
  d.innerHTML='<header><h2>'+escape(t('perm.title'))+'</h2><button type="button" id="perm-close" title="'+escape(t('perm.close'))+'" aria-label="'+escape(t('perm.close'))+'">'+icon('close')+'</button></header>'+
   create+permanentPanelHtml(jobs)+'<footer><small class="cn-note">'+escape(t('perm.note'))+'</small></footer>'
  d.showModal()
@@ -4906,7 +5054,7 @@ async function openPermanent(){
   e.preventDefault()
   const fd=new FormData(form)
   try{
-   await rpc({op:'permanentCreate',project,chat,title:String(fd.get('title')??''),goal:String(fd.get('goal')??''),budget:Number(fd.get('budget')),maxSteps:Number(fd.get('maxSteps')),attended:true})
+   await rpc(permanentCreatePayload({project,chat,goal:fd.get('goal'),budget:fd.get('budget'),maxSteps:fd.get('maxSteps')}))
    await openPermanent()
   }catch(err){tell(String(err?.message??err))}
  }
@@ -4935,30 +5083,12 @@ async function openWorkbench(){
  if(!d.open)d.showModal()
  await wbUi.openProject(p.id)
 }
-let debateUi=null,opsUi=null
+let opsUi=null
 function insertIntoDraft(text){
  const v=String(text||'').trim()
  if(!v)return
  const box=$('draft')
  if(box){box.value=box.value?box.value+'\n\n'+v:v;updateComposer();box.focus()}
-}
-async function openDebate(initialTopic=''){
- const d=$('debate-dialog')
- if(!d)return
- const seed=String(initialTopic||$('draft')?.value||'').trim()
- d.innerHTML='<div class="dialog-head"><h2>'+escape(t('debate.title'))+'</h2><button type="button" class="small" data-debate-close aria-label="'+escape(t('common.close'))+'">'+icon('close')+'</button></div><div id="debate-mount"></div>'
- debateUi=createDebateController({
-  rpc,t,escapeHtml:escape,lang:getLang(),
-  onStatus:msg=>tell(msg),
-  onInsert:md=>{insertIntoDraft(md);d.close()}
- })
- const mount=$('debate-mount')
- if(mount)debateUi.mount(mount)
- const closeBtn=d.querySelector('[data-debate-close]')
- if(closeBtn)closeBtn.onclick=()=>d.close()
- d.onclose=()=>{debateUi?.dispose?.();debateUi=null;void refreshFailoverPill()}
- if(!d.open)d.showModal()
- await debateUi.open({initialTopic:seed,project:state.current?.id??null,chat:state.thread?.id??null})
 }
 async function openOps(tab='failover'){
  const d=$('ops-dialog')
@@ -4985,38 +5115,42 @@ async function refreshFailoverPill(){
   slot.innerHTML=renderFailoverPillHtml(hub?.failoverEvents||[],{t,escapeHtml:escape,lang:getLang()})
  }catch{slot.innerHTML=''}
 }
-function debateButtonHtml(){
- const label=escape(t('debate.title'))
- return '<button type="button" data-go="debate" class="settings-gear" aria-haspopup="dialog" title="'+label+'" aria-label="'+label+'">'+icon('chat')+'</button>'
+export function opsButtonHtml(){
+ return sidebarActionHtml('ops',t('ops.entry'),'board')
 }
-function opsButtonHtml(){
- const label=escape(t('ops.title'))
- return '<button type="button" data-go="ops" class="settings-gear" aria-haspopup="dialog" title="'+label+'" aria-label="'+label+'">'+icon('board')+'</button>'
+export function connectorsButtonHtml(){
+ return sidebarActionHtml('connectors',t('conn.title'),'plug')
 }
-function connectorsButtonHtml(){
- const label=escape(t('conn.title'))
- return '<button type="button" data-go="connectors" class="settings-gear" aria-haspopup="dialog" title="'+label+'" aria-label="'+label+'">'+icon('team')+'</button>'
-}
-// 只渲染对话列表本身；新建与搜索入口在侧栏的 historyToolsHtml 工具行。
+let historyCollapsed=false
+const archiveButton=()=>btn('viewArchive','','archive','small','',t('archive.heading'))
 export function historyHtml({chats,thread}){
- return '<div class="history">'+(chats.map(c=>'<button data-go="open" data-id="'+c.id+'" class="'+(thread?.id===c.id?'on':'')+'"><span>'+escape((c.pin?'★ ':'')+c.title)+'</span><small>'+fmt(c.updated)+'</small></button>').join('')||'<small>'+escape(t('nav.noMatchingRecords'))+'</small>')+'</div>'
+ const rows=chats.map(c=>{
+  const label=escape(t('history.actions',{title:c.title}))
+  return '<div class="chat-row" data-chat="'+c.id+'"><button data-go="open" data-id="'+c.id+'" class="'+(thread?.id===c.id?'on':'')+'" title="'+escape(c.title)+'"><span>'+(c.pin?icon('pin'):'')+escape(c.title)+'</span><small>'+fmt(c.updated)+'</small></button>'+
+   '<button type="button" class="row-more" aria-haspopup="menu" aria-label="'+label+'" title="'+label+'">'+icon('more')+'</button></div>'
+ }).join('')
+ return '<div class="history">'+(rows||'<small>'+escape(t('nav.noMatchingRecords'))+'</small>')+'</div>'
+}
+export function projectHistoryHtml(st,collapsed=historyCollapsed){
+ return '<div class="project-history-title"><button type="button" data-go="toggleHistory" aria-controls="project-history" aria-expanded="'+!collapsed+'">'+icon('chevron')+escape(t('nav.history'))+'</button>'+archiveButton()+'</div>'+
+  '<div id="project-history"'+(collapsed?' hidden':'')+'>'+historyHtml(st)+'</div>'
 }
 // 「对话」板块的紧凑工具行：左边新建对话（加号），右边像搜索框的按钮，点开全页搜索（openChatSearch）。
 export function historyToolsHtml(){
  const label=escape(t('search.placeholder'))
  return '<div class="history-tools">'+plus('newStandalone',t('nav.newStandalone'))+
-  '<button type="button" data-go="openChatSearch" class="search-entry" aria-haspopup="dialog" title="'+label+'" aria-label="'+label+'">'+icon('search')+'<span>'+escape(t('search.short'))+'</span></button></div>'
+  '<button type="button" data-go="openChatSearch" class="search-entry" aria-haspopup="dialog" title="'+label+'" aria-label="'+label+'">'+icon('search')+'<span>'+escape(t('search.short'))+'</span></button>'+archiveButton()+'</div>'
 }
 // 侧栏：参数默认取当前界面状态；对话/项目作用域顶部放 Bot 入口（不占用三个命名导航位）。
 // 「对话」板块直接列独立对话历史（仅未归档）；项目板块列项目，非看板时附项目内对话历史。
 export function sidebarHtml(st=state,sec=section,md=mode,bots=botUi.bots){
  const p=st.current
  const cmpActive=isCompanionThread(st,companionUi.info)
- const nav='<div class="brand"><i>P</i> Pharness</div>'+navigationHtml(cmpActive?'companion':sec)
+ const nav='<div class="brand"><i>P</i> Pharness</div>'+navigationHtml(cmpActive?'companion':st.thread?.kind==='bot'?'bot':sec)
  if(sec==='knowledge')return nav
  const project=sec==='projects'
- const projects='<div class="section">'+escape(t('nav.projects'))+plus('add',t('nav.addFolder'))+plus('newProject',t('project.newTitle'))+(state.current?plus('projectUsage',t('usage.title')):'')+'</div><div class="projects">'+
-  st.projects.map(x=>'<button class="project '+(x.id===p?.id?'active':'')+'" title="'+escape(x.path)+'" data-go="select" data-id="'+x.id+'">'+icon('folder')+'<span>'+escape(x.name)+'</span><b>'+x.pending+'</b></button>').join('')+'</div>'
+ const projects='<div class="section">'+escape(t('nav.projects'))+'<div class="group">'+btn('add','','folder','small','',t('nav.addFolder'))+plus('newProject',t('project.newTitle'))+(p?btn('projectUsage','','board','small','',t('usage.title')):'')+'</div>'+'</div><div class="projects">'+
+  st.projects.map(x=>'<button class="project '+(x.id===p?.id?'active':'')+'" title="'+escape(x.path)+'" data-go="select" data-id="'+x.id+'">'+icon('folder')+'<span>'+escape(x.name)+'</span>'+(x.pending?'<b>'+x.pending+'</b>':'')+'</button>').join('')+'</div>'
  const toggle=btn('toggleList',project?(md==='board'?t('nav.projects'):t('nav.projectHistory')):t('nav.history'),'down','toggle-list')
  // Bot 入口下直接列出所有 Bot，点击即可打开对话；入口本身仍打开概览弹窗。
  const cmpSlot='<div id="companion-slot">'+companionButtonHtml(companionUi.info,st)+'</div>'
@@ -5031,11 +5165,11 @@ export function sidebarHtml(st=state,sec=section,md=mode,bots=botUi.bots){
   const list=historyHtml({chats,thread:solo&&!cmpActive?st.thread:null})
   return nav+'<div class="context">'+cmpSlot+botNav+historyToolsHtml()+toggle+'<div class="lists">'+list+'</div></div>'
  }
- return nav+'<div class="context">'+cmpSlot+botNav+toggle+'<div class="lists">'+projects+(md==='board'?'':historyHtml(st))+'</div></div>'
+ return nav+'<div class="context project-context">'+cmpSlot+botNav+toggle+'<div class="lists">'+projects+(md==='board'?'':projectHistoryHtml(st))+'</div></div>'
 }
 // 整个侧栏：导航与列表 + 左下角设置齿轮与本地工作区标识（知识库视图也保留齿轮）。
 function asideHtml(){
- return sidebarHtml()+'<div class="bottom">'+permanentButtonHtml()+connectorsButtonHtml()+settingsButtonHtml()+debateButtonHtml()+opsButtonHtml()+'</div>'
+ return sidebarHtml()+'<div class="bottom">'+permanentButtonHtml()+connectorsButtonHtml()+settingsButtonHtml()+opsButtonHtml()+'</div>'
 }
 function render(keepSearch=false){
  closeMsgMenu()
@@ -5045,15 +5179,28 @@ function render(keepSearch=false){
  const cursor=search&&search===document.activeElement?[search.selectionStart,search.selectionEnd]:null
  const p=state.current,chat=mode!=='board',sa=solo()
  const titles={board:t('nav.board'),chat:t('nav.chat')}
- const projectTabs=section==='projects'?btn('board',t('nav.board'),'board',chat?'':'on')+btn('chat',t('nav.conversations'),'chat',chat?'on':''):' / '+escape(titles[mode])
+ const projectTabs=section==='projects'?btn('chat',t('nav.conversations'),'chat',chat?'on':'')+btn('board',t('nav.board'),'board',chat?'':'on'):' / '+escape(titles[mode])
+ const projectTools=p?'<div class="group top-actions">'+btn('workbench',t('wb.title'),'edit')+
+  btn('projectPermission','','lock','small','',t('workspace.dirPermission'))+
+  btn(chat?'new':'createTask',chat?t('nav.newChat'):t('workspace.newTask'),'plus','primary')+'</div>':''
  const expanded=keepSearch&&!!document.querySelector('.context.expanded')
+ const previousSwitch=document.querySelector('.workspace-switch')?.getAttribute('aria-checked')
+ const projectScroll=document.querySelector('.projects')?.scrollTop||0
+ const historyScroll=document.querySelector('.project.active')?.dataset.id===String(p?.id)?$('project-history')?.scrollTop||0:0
  const botSnap=state.thread?.kind==='bot'?botSaveForms($('app')):null
  $('app').innerHTML='<aside>'+asideHtml()+'</aside><main>'+
  (sa?standaloneMain():!p?'<div class="blank">'+icon('folder')+'<h1>'+escape(t('workspace.emptyTitle'))+'</h1><div class="group">'+btn('add',t('workspace.selectFolder'),'plus','primary')+btn('newProject',t('project.newTitle'),'plus')+btn('newStandalone',t('nav.newStandalone'),'chat')+'</div></div>':
- '<div class="crumb">'+icon('folder')+'<span>'+escape(p.name)+'</span>'+projectTabs+'</div><div class="workspace'+(chat?' chat-page':'')+'"><div class="top"><div><h1>'+escape(p.name)+'</h1><button class="path" title="'+escape(t('workspace.relinkTitle'))+'" data-go="relink">'+escape(p.path)+icon('edit')+'</button></div><div class="group top-actions">'+btn('debate',t('debate.title'),'chat')+btn('ops',t('ops.title'),'board')+btn('workbench',t('wb.title'),'edit')+btn('projectPermission',t('workspace.dirPermission'),'lock')+btn(chat?'new':'createTask',chat?t('nav.newChat'):t('workspace.newTask'),'plus','primary')+'</div></div>'+
+ '<div class="crumb">'+icon('folder')+'<button class="project-name" title="'+escape(p.path)+'" data-go="relink"><span>'+escape(p.name)+'</span></button>'+projectTabs+(chat?projectTools:'')+'</div>'+
+ '<div class="workspace'+(chat?' chat-page':'')+'">'+(chat?'':'<div class="top"><div><h1>'+escape(p.name)+'</h1><button class="path" title="'+escape(t('workspace.relinkTitle'))+'" data-go="relink">'+escape(p.path)+icon('edit')+'</button></div>'+projectTools+'</div>')+
  // 对话模式不再有「对话 + 搜索框」那条栏（搜索走全页对话搜索）；看板模式保留网格/列表与任务搜索。
  (chat?thread():'<div class="bar">'+btn('grid',t('workspace.boardTab'),'board',!list?'tab chosen':'tab')+btn('list',t('workspace.listTab'),'list',list?'tab chosen':'tab')+
  '<label class="search">'+icon('search')+'<input id="query" placeholder="'+escape(t('workspace.searchTasks'))+'" value="'+escape(q)+'"></label></div>'+board())+'</div>')+'</main>'
+ // Repainting replaces the track. Animate only real changes, never normal refreshes.
+ const track=document.querySelector('.workspace-switch[role=switch]')
+ if(previousSwitch!=null&&track&&previousSwitch!==track.getAttribute('aria-checked'))track.classList.add('sliding')
+ const projects=document.querySelector('.projects')
+ if(projects)projects.scrollTop=projectScroll
+ if($('project-history'))$('project-history').scrollTop=historyScroll
  if(expanded)document.querySelector('.context')?.classList.add('expanded')
  document.querySelector('.toggle-list')?.setAttribute('aria-expanded',String(!!expanded))
  if($('log')&&renderStart==null)$('log').scrollTop=$('log').scrollHeight
@@ -5082,7 +5229,7 @@ function modal(title,body,submit,ok=t('common.save'),extra='',noCancel=false){
  d.className=''
  d.innerHTML='<form><header><h2>'+escape(title)+'</h2>'+btn('close','','close','small','',t('common.close'))+'</header>'+body+'<footer>'+extra+(noCancel?'':btn('close',t('common.cancel')))+'<button class="primary" type="submit">'+escape(ok)+'</button></footer></form>'
  d.querySelector('form').onsubmit=async e=>{e.preventDefault();const form=e.currentTarget
-   try{form.querySelector('[type=submit]').disabled=true;await submit(Object.fromEntries(new FormData(form)));d.close()}
+   try{form.querySelector('[type=submit]').disabled=true;await submit(Object.fromEntries(new FormData(form)));d.close();if(mode==='chat'&&!state.messages?.length)$('draft')?.focus()}
    catch(err){const warning=form.querySelector('[role=alert]')||form.insertBefore(document.createElement('small'),form.querySelector('footer'));warning.setAttribute('role','alert');warning.className='danger';warning.textContent=localize(err?.message||String(err))}finally{form.querySelector('[type=submit]').disabled=false}
  }
  d.showModal()
@@ -5267,6 +5414,7 @@ function applyUpdateStatus(s){
  updateState=s
  renderUpdateBanner()
  renderUpdateSection()
+ if(typeof document!=='undefined')syncUpdatePolling()
 }
 async function loadUpdateStatus(){
  if(!desktop||updateStopped)return null
@@ -5280,7 +5428,7 @@ function stopUpdatePolling(){clearTimeout(updatePollTimer);updatePollTimer=null}
 function syncUpdatePolling(){
  stopUpdatePolling()
  if(!desktop||updateStopped||document.visibilityState!=='visible')return
- const active=updateChecking||['checking','downloading'].includes(updateState?.status)
+ const active=updateChecking||['checking','downloading'].includes(updateState?.phase)
  updatePollTimer=setTimeout(pollUpdateStatus,active?UPDATE_POLL_MS:300_000)
 }
 async function pollUpdateStatus(){
@@ -5292,7 +5440,7 @@ async function pollUpdateStatus(){
 function teardownUpdatePolling(){updateStopped=true;stopUpdatePolling()}
 // ===== 已归档对话：设置「常规」里集中查看、恢复、删除（项目对话与独立对话都在这里） =====
 // items===null 为加载中；data-id 为「对话id:项目id」，独立对话的项目 id 为空。
-export function archivedSectionHtml(items=null,error=''){
+export function archivedSectionHtml(items=null,error='',scoped=false){
  let body
  if(error)body='<small class="danger" role="alert">'+escape(t('archive.loadFailed',{reason:error}))+'</small>'
  else if(items===null)body='<small class="archived-status">'+escape(t('common.loading'))+'</small>'
@@ -5302,26 +5450,54 @@ export function archivedSectionHtml(items=null,error=''){
   const owner=c?.project!=null?(c.projectName||t('nav.project')):t('nav.standalone')
   const meta=escape(owner)+(c?.updated?' · '+escape(fmt(c.updated)):'')
   return '<li><div class="archived-main"><strong>'+escape(c?.title)+'</strong><small>'+meta+'</small></div><div class="archived-actions">'+
-   btn('archivedRestore',t('archive.restore'),'','small',key,t('archive.restoreHint'))+btn('archivedDelete',t('common.delete'),'','small danger',key,t('archive.deleteHint'))+'</div></li>'
+   btn('previewArchive',t('history.preview'),'','small',key)+btn('archivedRestore',t('archive.restore'),'','small',key,t('archive.restoreHint'))+btn('archivedDelete',t('common.delete'),'','small danger',key,t('archive.deleteHint'))+'</div></li>'
  }).join('')+'</ul>'
- return '<div class="archived-section" id="archived-section"><h3>'+escape(t('archive.heading'))+'</h3><small>'+escape(t('archive.intro'))+'</small>'+body+'</div>'
+ const intro=scoped?'':'<h3>'+escape(t('archive.heading'))+'</h3><small>'+escape(t('archive.intro'))+'</small>'
+ return '<div class="archived-section" id="'+(scoped?'scope-archive':'archived-section')+'">'+intro+body+'</div>'
 }
 // 「对话id:项目id」→ {chat, project}；空项目 id 表示独立对话。
 export function parseArchivedId(raw){
  const [chat,proj='']=String(raw??'').split(':')
  return {chat:Number(chat),project:proj===''?null:Number(proj)}
 }
+function showArchive(project){
+ if($('dialog').open)return
+ const owner=state.projects.find(p=>p.id===project)?.name||t('nav.standalone')
+ modal(t('archive.heading')+' · '+owner,archivedSectionHtml(null,'',true),async()=>{},t('common.close'),'',true)
+ $('dialog').classList.add('wide')
+ $('scope-archive').dataset.project=project??''
+ return loadArchived()
+}
+async function previewArchive(id){
+ const target=parseArchivedId(id)
+ const snapshot=await rpc({op:'chatSnapshot',...target})
+ if(!snapshot.thread.archived)return loadArchived()
+ const d=document.createElement('dialog')
+ d.className='wide archive-preview'
+ d.setAttribute('aria-label',snapshot.thread.title)
+ d.innerHTML='<header><h2>'+escape(snapshot.thread.title)+'</h2><button type="button" aria-label="'+escape(t('common.close'))+'">'+icon('close')+'</button></header><div class="archive-log">'+messages(snapshot)+'</div>'
+ d.querySelector('button').onclick=()=>d.close()
+ d.addEventListener('close',()=>d.remove(),{once:true})
+ document.body.append(d)
+ d.showModal()
+}
 let archivedTicket=0
 async function loadArchived(){
- if(!$('archived-section'))return
+ const local=$('dialog').open?$('scope-archive'):null
+ const slot=local||$('archived-section')
+ if(!slot)return
  const ticket=++archivedTicket
  let html
  try{
-  const items=await rpc({op:'archivedChats'})
-  html=archivedSectionHtml(Array.isArray(items)?items:[])
- }catch(e){html=archivedSectionHtml(null,localize(e?.message||String(e)))}
- const slot=$('archived-section')
- if(ticket===archivedTicket&&slot)slot.outerHTML=html
+  const project=local?.dataset.project
+  const items=local?await rpc({op:'archivedChats',project:project?Number(project):null}):await rpc({op:'archivedChats'})
+  html=archivedSectionHtml(Array.isArray(items)?items:[],'',!!local)
+ }catch(e){html=archivedSectionHtml(null,localize(e?.message||String(e)),!!local)}
+ if(ticket!==archivedTicket||!slot.isConnected)return
+ const container=document.createElement('div')
+ container.innerHTML=html
+ if(local)container.firstElementChild.dataset.project=slot.dataset.project
+ slot.replaceWith(container.firstElementChild)
 }
 // ===== 对话迁入项目：已有文件夹候选（项目目录 + 独立对话工作目录，去重）与对话框正文 =====
 const folderKey=p=>String(p??'').trim().replace(/[\\/]+$/,'')
@@ -5458,7 +5634,7 @@ function settingsBody(tab,isDesktop,st){
   const permIndex=LEVEL_KEYS.indexOf(state.settings?.permission||'ask')
   return '<form id="permission-form">'+choice(t('settings.globalPerm'),'permission',LEVEL_KEYS.map(levelLabel),permIndex)+
    '<details class="bot-fold"><summary>'+escape(t('settings.whatItMeans'))+'</summary><small>'+escape(t('settings.globalPermNote'))+'<br>'+escape(t('settings.globalPermDetail'))+'<br>'+escape(t('perm.boundary'))+'</small></details>'+
-   submitRow(t('common.save'))+'</form><h3>'+escape(t('shell.heading'))+'</h3><div id="shell-settings">'+shellSettingsHtml(st?.settings?.tools)+'</div>'+
+   submitRow(t('common.save'))+'</form>'+teamSettingsHtml(st?.settings?.tools)+'<h3>'+escape(t('shell.heading'))+'</h3><div id="shell-settings">'+shellSettingsHtml(st?.settings?.tools)+'</div>'+
    '<h3>'+escape(t('security.title'))+'</h3><div id="security-check">'+escape(t('common.loading'))+'</div>'+
    '<h3>'+escape(t('projPerm.title'))+'</h3><div id="project-permissions">'+escape(t('common.loading'))+'</div><h3>'+escape(t('desktop.panelTitle'))+'</h3><div id="desktop-settings">'+escape(t('common.loading'))+'</div>'
  }
@@ -5467,6 +5643,10 @@ function settingsBody(tab,isDesktop,st){
   '<section id="project-root"><h3>'+escape(t('project.rootTitle'))+'</h3><p data-role="root">'+escape(t('common.loading'))+'</p>'+
   '<small>'+escape(t('project.rootHint'))+'</small><div class="group">'+btn('rootChange',t('project.rootChange'),'folder')+btn('rootReset',t('project.rootReset'))+'</div></section>'+
   '<div id="update-section"></div>'+archivedSectionHtml()+backupSectionHtml()+'<details class="bot-fold"><summary>'+escape(t('bot.advanced'))+'</summary>'+contextLimitsHtml(st?.settings?.context)+'</details>'
+}
+// 多智能体协作开关：默认开，主 agent 自己判断要不要分工。
+export function teamSettingsHtml(tools={}){
+ return '<h3>'+escape(t('team.heading'))+'</h3><label class="bot-check"><input type="checkbox" id="team-on"'+(tools?.team===false?'':' checked')+'><span>'+escape(t('team.label'))+'</span></label><small class="desktop-note">'+escape(t('team.note'))+'</small>'
 }
 // 命令执行三态：与后端 prefs.shell_mode（off/ask/auto）一致；只读当前值，改动走 setTools。
 export function shellSettingsHtml(tools={}){
@@ -5514,15 +5694,19 @@ async function loadProjectRoot(box){
   }catch(e){line.textContent=String(e?.message??e)}
 }
 function contextLimitsHtml(lim={}){
- const num=(name,label,min,max,v)=>'<label>'+escape(label)+'<input name="'+name+'" type="number" required min="'+min+'" max="'+max+'" step="1" inputmode="numeric" value="'+escape(v??'')+'"></label>'
+ // 自动时留空：不把默认数字摆出来让人猜要不要改。
+ const auto=lim?.auto===true
+ const num=(name,label,min,max,v)=>'<label>'+escape(label)+'<input name="'+name+'" type="number" min="'+min+'" max="'+max+'" step="1" inputmode="numeric" placeholder="'+escape(t('ctx.autoPlaceholder'))+'" value="'+escape(auto?'':v??'')+'"></label>'
  return '<form id="context-form" class="ctx-limits"><h3>'+escape(t('ctx.settingsHeading'))+'</h3><div class="group">'+
-  num('budget',t('ctx.budgetField'),100,200000,lim?.budget)+num('maxMessages',t('ctx.maxField'),1,50,lim?.maxMessages)+'</div>'+
+  num('budget',t('ctx.budgetField'),100,200000,lim?.budget)+num('maxMessages',t('ctx.maxField'),1,200,lim?.maxMessages)+'</div>'+
   '<small>'+escape(t('ctx.settingsNote'))+'</small>'+submitRow(t('ctx.settingsSave'))+'</form>'
 }
 export async function submitContextLimits(v,{rpc,refresh}){
- const budget=Number(String(v?.budget??'').trim()||NaN),maxMessages=Number(String(v?.maxMessages??'').trim()||NaN)
- if(!Number.isInteger(budget)||budget<100||budget>200000)throw Error(t('ctx.budgetInvalid'))
- if(!Number.isInteger(maxMessages)||maxMessages<1||maxMessages>50)throw Error(t('ctx.maxInvalid'))
+ // 留空 = 自动（null）。
+ const read=x=>{const s=String(x??'').trim();return s?Number(s):null}
+ const budget=read(v?.budget),maxMessages=read(v?.maxMessages)
+ if(budget!==null&&(!Number.isInteger(budget)||budget<100||budget>200000))throw Error(t('ctx.budgetInvalid'))
+ if(maxMessages!==null&&(!Number.isInteger(maxMessages)||maxMessages<1||maxMessages>200))throw Error(t('ctx.maxInvalid'))
  const r=await rpc({op:'setContextLimits',budget,maxMessages})
  if(refresh)await refresh(r)
  return r
@@ -5722,25 +5906,41 @@ async function showModels(info){
  modelWatch()
  await refresh()
 }
+// 斜杠命令：执行在服务层，这里只把结果落到界面（切换会话、换助手、打开选择面板）。
+async function applySlash(r){
+ const s=r.session??{}
+ if(r.effect==='clear'&&s.chat===null&&!('project' in s))return void await perform(solo()?'newStandalone':'new')
+ if('agent' in s)await perform('pickAgent',s.agent??'api-auto')
+ if('project' in s&&(s.project??null)!==(solo()?null:state.current?.id??null))await switchScope(s.project==null?'standalone':'project',s.project??undefined,s.project==null?'conversations':'projects')
+ if(s.chat&&s.chat!==state.thread?.id)await perform('open',s.chat)
+ else if(r.effect==='reload'||'chat' in s)await refresh()
+ if(r.effect==='pick-session')openChatSearch()
+ else if(r.effect==='pick-model'||r.effect==='pick-agent')await perform('agents')
+ if(r.send){$('draft').value=r.send;state.thread.draft=r.send;await perform('save')}
+}
+const slashUi=createSlashUi({doc:()=>document,rpc:msg=>rpc(msg),t,escape,getLang,fail,apply:applySlash,context:()=>({project:solo()?null:state.current?.id??null,chat:state.thread?.id??null,agent:selected||null})})
 async function mutate(op,data={}){await rpc(payload(op,data));await refresh()}
-function switchScope(scope,project,page){
+function switchScope(scope,project,page,nextMode='chat'){
  // Finish each select/open before resolving the next workspace or entering knowledge.
- const change=scopeChange.then(()=>applyScope(scope,project,page))
+ const change=scopeChange.then(()=>applyScope(scope,project,page,nextMode))
  scopeChange=change.catch(()=>{})
  return change
 }
-async function applyScope(scope,project,page){
+async function applyScope(scope,project,page,nextMode){
  // Resolve the remembered project or standalone chat before saving the scope.
  if(scope==='project'){
   if(!project&&state.projects.length)project=(await rpc({op:'state',scope})).current?.id
   if(project)await rpc({op:'select',project})
  }else if(!solo()){
   const current=await rpc({op:'state',scope})
-  if(current.thread)await rpc({op:'open',chat:current.thread.id})
+  const regular=section==='companion'||isCompanionThread(current,companionUi.info)||current.thread?.kind==='bot'
+   const target=regular?await rpc({op:'ensureChat'}):current.thread?.id
+   if(target)await rpc({op:'open',chat:target})
  }
  activeKb=null
- section=page;view=scope;mode=page==='projects'?'board':'chat';q='';composing=false
+ section=page;view=scope;mode=nextMode;q='';composing=false
  await refresh(project)
+ $('draft')?.focus()
 }
 // 把当前对话或 Bot 的目录设为用户刚选的那个。亲手选定即视为允许，不再要求二次确认。
 async function applyFolder(path){
@@ -5802,9 +6002,18 @@ async function perform(action,id){
  if(['board','chat'].includes(action)){
    const filtering=mode!=='board'&&action!=='board'&&!!document.querySelector('.context.expanded')
    mode=action;q='';composing=false;await refresh(undefined,filtering)
+   if(action==='chat')$('draft')?.focus()
    return
  }
  switch(action){
+ case 'toggleHistory':{
+   historyCollapsed=!historyCollapsed
+   $('project-history').hidden=historyCollapsed
+   document.querySelector('[data-go=toggleHistory]').setAttribute('aria-expanded',String(!historyCollapsed))
+   if(!historyCollapsed)document.querySelector('.project.active')?.scrollIntoView({block:'nearest'})
+   break}
+ case 'previewArchive':await previewArchive(id);break
+ case 'viewArchive':await showArchive(section==='projects'?state.current?.id:null);break
  case 'toggleList':{
    const expanded=document.querySelector('.context').classList.toggle('expanded')
    document.querySelector('.toggle-list').setAttribute('aria-expanded',String(expanded))
@@ -5812,8 +6021,8 @@ async function perform(action,id){
  case 'conversations':{
    // 「对话」板块只承载普通独立对话；在 Aevra 里点「对话」要真正切回普通对话。
    const inCompanion=isCompanionThread(state,companionUi.info)
-   if(section==='conversations'&&solo()&&!inCompanion)break
-   if(inCompanion){
+   if(section==='conversations'&&solo()&&!inCompanion&&state.thread?.kind!=='bot'&&state.thread){$('draft')?.focus();break}
+   if(inCompanion||solo()&&state.thread?.kind==='bot'){
     // Aevra 的专用对话不算普通对话：回到最近一条普通独立对话，没有就新建一条。
     const cmpId=companionUi.info?.chat
     const plain=(state.chats||[]).find(c=>String(c.id)!==String(cmpId)&&c.kind!=='bot')
@@ -5823,7 +6032,6 @@ async function perform(action,id){
  case 'projects':await switchScope('project',state.current?.id,'projects');break
  case 'connectors':await openCaps();break
  case 'workbench':await openWorkbench();break
- case 'debate':await openDebate();break
  case 'ops':await openOps();break
  case 'permanent':await openPermanent();break
   case 'companion':{
@@ -5856,7 +6064,7 @@ async function perform(action,id){
    const info=await rpc({op:'projectRoot'}).catch(()=>null)
    modal(t('project.newTitle'),field(t('project.nameField'),'name','')+'<p class="target-path" data-role="target"></p>'+'<small>'+escape(t('project.newHint',{root:info?.root??''}))+'</small>',async v=>{
     const made=await rpc({op:'projectCreate',name:v.name})
-    section='projects';view='project';q='';mode='board';await refresh(made.id)
+    section='projects';view='project';q='';mode='chat';await refresh(made.id)
    },t('project.newBtn'))
    bindProjectTarget(info?.root??'')
    break}
@@ -5874,14 +6082,13 @@ async function perform(action,id){
    break}
  case 'add':case 'relink':{
    modal(action==='add'?t('project.addTitle'):t('project.relinkTitle'),field(t('project.pathField'),'path',action==='add'?'':state.current.path)+btn('pick',t('common.browseFolder'),'folder')+'<small>'+escape(t('project.pathNote'))+'</small>',async v=>{
-    const p=await rpc(payload(action,{path:v.path}));section='projects';view='project';q='';mode='board';await refresh(p||state.current?.id)
+    const p=await rpc(payload(action,{path:v.path}));section='projects';view='project';q='';mode='chat';await refresh(p||state.current?.id)
    });break}
  // 项目弹窗里选完就直接提交，不用再点一次保存。
  case 'pick':{const field=$('dialog').querySelector('[name=path]'),p=await pickFolder(field?.value);if(p&&field?.isConnected){field.value=p;field.form?.requestSubmit?.()}break}
  case 'pickHere':{const p=await pickFolder(folderState(state).dir);if(p){if($('dialog').open)$('dialog').close();await applyFolder(p)}break}
  case 'useFolder':{const x=folderChoices()[id];if(x){if($('dialog').open)$('dialog').close();await applyFolder(x.path)}break}
  case 'switchAgent':return perform('agents')
- case 'webToggle':{const on=!state.settings?.webSearch;await rpc({op:'setWebSearch',on});if(state.settings)state.settings.webSearch=on;const b=document.querySelector('[data-go=webToggle]');if(b)b.outerHTML=webChipHtml();tell(t(on?'web.onToast':'web.offToast'));break}
  case 'securityCheck':{await loadSecurityCheck($('security-check'));break}
  case 'editsReview':{
   if(runInfo.reviews.get(id)?.running)break
@@ -5934,7 +6141,7 @@ async function perform(action,id){
     view='standalone';mode='chat';q='';composing=false
     await refresh(undefined,false,id);break
    }
-   await mutate('open',{chat:id});break
+   mode='chat';await mutate('open',{chat:id});$('draft')?.focus();break
  case 'copy':{const m=state.messages.find(x=>String(x?.id)===String(id));closeMsgMenu();if(m){try{await navigator.clipboard.writeText(String(m.body??''));status(t('opt.copied'))}catch{status(t('opt.copyFailed'))}}break}
  case 'new':case 'fork':dropQueue();await rpc(payload(action,{message:id}));mode='chat';q='';resetRenderWindow();await refresh();$('draft')?.focus();break
  case 'save':{
@@ -5946,6 +6153,7 @@ async function perform(action,id){
    const context=chatContext(),ticket=seq
    const enqueue=!bot&&(pending()||currentQueue().length>0)
    if(!text.trim())return
+   if(!bot&&slashUi.send(text))return
    if((selected||bot)&&text.length>16000)return tell(t('chat.tooLong'))
    // 与服务器端校验一致：需要授权且未决定时不能发送，先允许或拒绝。
    const ac=th.access||{},local=agent&&agent!=='api-auto'&&agent!=='pi-direct'
@@ -5983,15 +6191,19 @@ async function perform(action,id){
  case 'queueRemove':
    messageQueue=messageQueue.filter(item=>item.id!==id||!sameChat(item,chatContext()))
    updateComposer();flushQueue();break
- case 'pin':await mutate('pin');break
- case 'archive':dropQueue();await rpc(payload('archive'));q='';await refresh();tell(t('chat.archivedToast'));break
+ case 'pin':case 'rename':case 'archive':case 'delete':case 'export':
+   if(th)await chatAction(action,th,chatContext())
+   break
  case 'archivedRestore':case 'archivedDelete':{
    const {chat,project:proj}=parseArchivedId(id)
    if(!Number.isFinite(chat))break
-   if(action==='archivedDelete'&&!await askConfirm(t('chat.deleteTitle'),t('chat.deleteConfirm'),t('common.delete')))break
-    dropQueue({scope:proj==null?'standalone':'project',project:proj??undefined,chat})
-   await rpc({op:action==='archivedRestore'?'archive':'delete',project:proj,chat})
-   await refresh()
+   if(action==='archivedDelete'){
+    const snapshot=await rpc({op:'chatSnapshot',project:proj,chat})
+    if(!snapshot.thread.archived||!await confirmChatDelete(snapshot.thread.title))break
+   }
+   await rpc({op:action==='archivedRestore'?'archive':'delete',project:proj,chat,on:false})
+   if(action==='archivedDelete')dropQueue({scope:proj==null?'standalone':'project',project:proj??undefined,chat})
+   await refresh(undefined,false,state.thread?.id)
    await loadArchived()
    tell(t(action==='archivedRestore'?'archive.restored':'archive.deleted'))
    break}
@@ -6038,12 +6250,7 @@ async function perform(action,id){
    }
    $('draft')?.focus()
    break}
- case 'rename':modal(t('chat.renameTitle'),field(t('task.titleField'),'title',th.title),v=>mutate('rename',v));break
  case 'loadEarlier':loadEarlierMessages();break
- case 'delete':if(await askConfirm(t('chat.deleteTitle'),t('chat.deleteConfirm'),t('common.delete'))){dropQueue();await mutate('delete')}break
- case 'export':{
-   modal(t('chat.exportTitle'),choice(t('chat.exportFormat'),'format',['Markdown (.md)','JSON (.json)'],0)+'<small>'+escape(t('chat.exportNote'))+(desktop?escape(t('chat.exportDesktopNote')):'')+'</small>',v=>exportChat(v.format==='1'),t('common.export'))
-   break}
  case 'disconnect':
    if(!await askConfirm(t('models.disconnectTitle'),t('models.disconnectConfirm'),t('common.delete')))break
    await rpc({op:'modelDisconnect'});selected='';closeSettings();await refresh();break
@@ -6438,18 +6645,96 @@ function openOptimizer(){
   else $('opt-text').focus()
 }
 // ===== 消息右键菜单：命中 #log 里的消息时显示「从此处分叉」，不用原生菜单 API =====
+// Capture the row when the menu opens. The visible thread may be a different chat.
+export function sidebarMenuHtml(folder,item){
+ const entry=(action,label,glyph)=>'<button type="button" role="menuitem" data-action="'+action+'"'+(action==='delete'?' class="danger"':'')+'>'+icon(glyph)+escape(t(label))+'</button>'
+ const open=entry('open','history.open',folder?'folder':'chat')
+ const archive=entry('archives','archive.heading','archive')
+ const links=folder
+  ?open+entry('new','nav.newChat','plus')+entry('board','nav.board','board')+'<hr>'+archive+entry('path','history.copyPath','copy')
+  :open+entry('pin',item.pin?'chat.unpin':'chat.pin','pin')+entry('rename','chat.rename','edit')+entry('title','history.copyTitle','copy')+entry('export','common.export','disk')+
+   '<hr>'+entry('archive','chat.archive','archive')+archive+'<hr>'+entry('delete','common.delete','trash')
+ return '<div class="msg-menu sidebar-menu" id="msg-menu" role="menu" aria-label="'+escape(item.name??item.title)+'">'+links+'</div>'
+}
+async function sidebarAction(action,folder,item,project){
+ if(busy)return tell(t('common.saving'))
+ if(action==='title'||action==='path'){
+  try{await navigator.clipboard.writeText(folder?item.path:item.title);tell(t('opt.copied'))}
+  catch{tell(t('opt.copyFailed'))}
+  return
+ }
+ if(action==='archives')return showArchive(project)
+ if(action==='open')return perform(folder?'select':'open',item.id)
+ await draftSave
+ if(folder){
+  if(action==='new')await rpc({op:'new',project})
+  await switchScope('project',project,'projects',action==='board'?'board':'chat')
+  return
+ }
+ return chatAction(action,item,{project,chat:item.id,scope:project==null?'standalone':'project'})
+}
+async function chatAction(action,item,target){
+ const update=async(op,extra={})=>{
+  await rpc({op,...target,...extra})
+  if(op==='archive'||op==='delete')dropQueue(target)
+  await refresh(undefined,false,state.thread?.id)
+  if(op==='archive')tell(t('chat.archivedToast'))
+  if(op==='delete')tell(t('archive.deleted'))
+ }
+ switch(action){
+  case 'pin':return update('pin',{on:!item.pin})
+  case 'rename':
+   modal(t('chat.renameTitle'),field(t('task.titleField'),'title',item.title),v=>update('rename',v))
+   $('dialog').querySelector('input')?.select()
+   break
+  case 'export':return exportDialog(target)
+  case 'archive':return update('archive',{on:true})
+  case 'delete':
+   if(await confirmChatDelete(item.title))await update('delete')
+   break
+ }
+}
+function confirmChatDelete(title){
+ return askConfirm(t('chat.deleteTitle'),title+' — '+t('chat.deleteConfirm'),t('common.delete'))
+}
+function openSidebarMenu(row,x,y){
+ const folder=row.matches('.project')
+ const project=folder?Number(row.dataset.id):section==='projects'?state.current?.id:undefined
+ const items=folder?state.projects:project==null&&!solo()?state.standaloneChats:state.chats
+ const item=items?.find(c=>c.id===Number(folder?row.dataset.id:row.dataset.chat))
+ if(!item)return
+ const origin=folder?row:row.querySelector('[data-go=open]')
+ if(!x&&!y){const r=origin.getBoundingClientRect();x=r.left+16;y=r.bottom}
+ const menu=placeMenu(sidebarMenuHtml(folder,item),x,y)
+ menu.onclick=e=>{
+  const b=e.target.closest('[data-action]')
+  if(b)sidebarAction(b.dataset.action,folder,item,project).catch(fail)
+ }
+ menu.onkeydown=e=>{
+  if(e.key==='Escape'){closeMsgMenu();origin.focus({preventScroll:true});return}
+  const entries=[...menu.querySelectorAll('[role=menuitem]')]
+  const index=entries.indexOf(document.activeElement)
+  if(e.key==='Tab'){closeMsgMenu();origin.focus({preventScroll:true});return}
+  const next={ArrowUp:index-1,ArrowDown:index+1,Home:0,End:entries.length-1}[e.key]
+  if(next==null)return
+  e.preventDefault()
+  entries[(next+entries.length)%entries.length].focus()
+ }
+}
 function closeMsgMenu(){$('msg-menu')?.remove()}
-function openMsgMenu(id,x,y){
+function openMsgMenu(id,x,y){placeMenu(msgMenuHtml(id),x,y)}
+function placeMenu(html,x,y){
  closeMsgMenu()
  const box=document.createElement('div')
- box.innerHTML=msgMenuHtml(id)
+ box.innerHTML=html
  const menu=box.firstElementChild
  menu.style.left='0px';menu.style.top='0px'
  document.body.append(menu)
  const r=menu.getBoundingClientRect()
  menu.style.left=Math.max(4,Math.min(x,innerWidth-r.width-4))+'px'
  menu.style.top=Math.max(4,Math.min(y,innerHeight-r.height-4))+'px'
- menu.querySelector('[role=menuitem]')?.focus()
+ menu.querySelector('[role=menuitem]')?.focus({preventScroll:true})
+ return menu
 }
 function search(input){
  if(input.value===q)return
@@ -6458,11 +6743,15 @@ function search(input){
 }
 if(typeof document!=='undefined')bindUi()
 function bindUi(){
+slashUi.bind()
 document.addEventListener('close',()=>{maybeChooseLanguage();maybeOnboard();flushQueue()},true)
 document.addEventListener('keydown',e=>{
  if(e.key==='Escape'&&$('settings').open&&!document.querySelector('dialog:modal'))closeSettings()
 })
 document.addEventListener('contextmenu',e=>{
+ const row=e.target.closest?.('aside .chat-row,aside .project[data-go=select]')
+ if(row){e.preventDefault();openSidebarMenu(row,e.clientX,e.clientY);return}
+ closeMsgMenu()
  if(state.thread?.kind==='bot')return
  const a=e.target.closest?.('#log article.msg[data-msg]')
  if(!a||a.classList.contains('waiting')||!state.thread||state.thread.archived)return
@@ -6476,17 +6765,25 @@ document.addEventListener('contextmenu',e=>{
 })
 // 点别处、按 Esc、滚动或窗口变化都关闭消息菜单；点菜单项时先由 data-go 分发再关闭。
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('msg-menu')){e.preventDefault();closeMsgMenu()}})
-document.addEventListener('scroll',e=>{closeMsgMenu();if(e.target?.id==='log')syncToBottom()},true)
+document.addEventListener('scroll',e=>{if(e.target!==$('msg-menu'))closeMsgMenu();if(e.target?.id==='log')syncToBottom()},true)
 // 点到菜单外面就收起 Bot 头部菜单。
 document.addEventListener('click',e=>{for(const m of document.querySelectorAll('details.bot-menu[open]'))if(!m.querySelector('summary').contains(e.target))m.open=false})
 window.addEventListener('resize',()=>closeMsgMenu())
 window.addEventListener('blur',()=>closeMsgMenu())
 document.addEventListener('click',e=>{
+ const w=e.target.closest('[data-work]');if(w){workAct(w).catch(fail);return}
  const b=e.target.closest('[data-go]');if(!b)return
- const raw=b.dataset.id,keepRaw=['webSignIn','pickAgent','archivedRestore','archivedDelete','openSearchResult','permissionRevoke','permissionClear','todoToggle','refsDrop','refsKeep'].includes(b.dataset.go)
- perform(b.dataset.go,raw?(keepRaw?raw:Number(raw)):undefined).catch(fail)
+ const raw=b.dataset.id,keepRaw=['previewArchive','webSignIn','pickAgent','archivedRestore','archivedDelete','openSearchResult','permissionRevoke','permissionClear','todoToggle','refsDrop','refsKeep'].includes(b.dataset.go)
+ const action=perform(b.dataset.go,raw?(keepRaw?raw:Number(raw)):undefined)
+ if(e.detail===0&&b.matches('.workspace-switch'))action.then(()=>document.querySelector('.workspace-switch')?.focus({preventScroll:true})).catch(fail)
+ else action.catch(fail)
 })
-document.addEventListener('click',()=>closeMsgMenu())
+document.addEventListener('click',e=>{
+ const more=e.target.closest?.('.row-more')
+ if(!more)return closeMsgMenu()
+ const r=more.getBoundingClientRect()
+ openSidebarMenu(more.closest('.chat-row'),r.right,r.top)
+})
 // 菜单点选后或点到别处就收起。
 document.addEventListener('click',e=>{for(const d of document.querySelectorAll('details.bot-menu[open]'))if(!d.contains(e.target)||e.target.closest('.bot-menu-list button'))d.open=false})
 // Bot 面板、概览弹窗与 Bot 会话头部的按钮（data-bot）和添加定时规则表单（data-bot-form）。
@@ -6570,6 +6867,15 @@ document.addEventListener('change',e=>{
   }).catch(err=>{
    el.checked=prev;el.disabled=false;fail(err)
   })
+ }
+ else if(el.id==='team-on'){
+  const on=el.checked
+  el.disabled=true
+  rpc({op:'setTools',team:on}).then(r=>{
+   if(state.settings)state.settings.tools=r?.settings?.tools??{...(state.settings.tools||{}),team:on}
+   el.disabled=false
+   tell(t(on?'team.onDone':'team.offDone'))
+  }).catch(x=>{el.checked=!on;el.disabled=false;fail(x)})
  }
  else if(el.id==='shell-mode'){
   // 命令执行开关：只有后端确认后才算生效；失败时把下拉框恢复成原值，不留假状态。

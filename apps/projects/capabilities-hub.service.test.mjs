@@ -21,7 +21,7 @@ async function app(t,script){
  const prev=process.env.PHARNESS_SKILL_DIRS
  process.env.PHARNESS_SKILL_DIRS=skills
  const bodies=[];let turn=0
- const api=service(undefined,join(root,'t.sqlite'),{botAuto:false,secrets:memoryBox(),members:()=>({}),
+ const api=service(undefined,join(root,'t.sqlite'),{botAuto:false,builtinSkills:false,secrets:memoryBox(),members:()=>({}),
   fetch:async(url,q)=>{
    if(url.endsWith('/models'))return {ok:true,status:200,json:async()=>({data:[{id:'gpt-test'}]})}
    bodies.push(JSON.parse(q.body))

@@ -15,6 +15,38 @@ import {ask,flaggedAnswer,prepare,realWorkspace,promptWithContext} from './cast.
 // 否则 store.mjs 规范化后的目录与测试里的原始路径比较失败；可用 PH_TEST_TMP 覆盖。
 const TMP_BASE=process.env.PH_TEST_TMP||realpathSync.native(tmpdir())
 
+test('chat actions and archived preview stay scoped and do not change the selected project', t=>{
+ const {call,state,a,b,reopen}=fixture(t)
+ const project=call('add',{path:a}),other=call('add',{path:b})
+ assert.equal(state({project}).thread,null)
+ const chat=call('new',{project}),target={project,chat}
+ call('message',{...target,text:'keep this message'})
+ call('draft',{...target,text:'saved draft'})
+ const next=call('new',{project})
+ call('newStandalone')
+ call('new',{project:other})
+ const before=state()
+ for(let i=0;i<2;i++)call('pin',{...target,on:true})
+ assert.deepEqual(state({project}).chats.map(x=>x.id),[chat,next])
+ for(let i=0;i<2;i++)call('archive',{...target,on:true})
+ assert.deepEqual(state({project}).chats.map(x=>x.id),[next])
+ assert.deepEqual(call('archivedChats').map(x=>x.id),[chat])
+ assert.deepEqual(call('archivedChats',{project}).map(x=>x.id),[chat])
+ assert.deepEqual(call('archivedChats',{project:other}),[])
+ assert.deepEqual(call('archivedChats',{project:null}),[])
+ assert.throws(()=>call('chatSnapshot',{project:other,chat}))
+ assert.throws(()=>call('chatSnapshot',{chat}))
+ assert.equal(call('chatSnapshot',target).messages[0].body,'keep this message')
+ assert.deepEqual(state(),before)
+ reopen()
+ assert.equal(call('chatSnapshot',target).thread.archived,1)
+ call('archive',{...target,on:false})
+ assert.equal(state({project,chat}).thread.draft,'saved draft')
+ call('delete',target)
+ assert.throws(()=>call('chatSnapshot',target))
+ assert.deepEqual(state({project}).chats.map(x=>x.id),[next])
+})
+
 // 每个用例独立的临时目录与真实 SQLite 文件。
 function fixture(t,before){
  const root=mkdtempSync(join(TMP_BASE,'pharness-sa-'))
@@ -213,7 +245,7 @@ test('v4：摘要可保存/清除、上下文预算可设置，状态返回本�
  const f=fixture(t)
  const chat=Number(f.call('newStandalone'))
  const before=f.state({scope:'standalone'})
- assert.deepEqual(before.settings.context,{budget:32000,maxMessages:8})
+ assert.deepEqual(before.settings.context,{budget:32000,maxMessages:200,auto:true})
  assert.equal(before.summary,null)
  assert.deepEqual(before.context.messages,[])
  assert.equal(before.context.meta.used,0)
@@ -822,16 +854,18 @@ test('compressSummary：项目预览按顺序保留用户与助手消息，规�
   const state=()=>api.handle({op:'state',project,chat})
   const before=await state()
   assert.equal(before.summary,null)
-  assert.deepEqual(await api.handle({op:'compressSummary',project,chat}),{summary:'## 目标\n\n- 计划'})
+  assert.deepEqual(await api.handle({op:'compressSummary',project,chat}),{summary:'## 目标\n\n- 计划',covered:before.messages.at(-1).id})
   assert.equal(calls.length,1)
   const {system,messages,maxTokens}=calls[0]
   assert.match(system,/## 目标/)
   assert.equal(maxTokens,2048)
   assert.deepEqual(messages.map(m=>m.role),['user'])
   assert.match(messages[0].content,/<<<PHARNESS:BEGIN_MESSAGES>>>.*计划内容.*计划回复.*<<<PHARNESS:END_MESSAGES>>>/s)
-  // 答复的角色是执行器名（模型或本机助手），同样属于历史；error 与超预算的消息不进入摘要。
+  // 答复的角色是执行器名（模型或本机助手），同样属于历史；error 不进入摘要。
+  // 平时的上下文预算很小也不影响压缩：最早的消息一样要压进去，不能悄悄漏掉。
   assert.match(messages[0].content,/其他角色/)
-  assert.doesNotMatch(messages[0].content,/错误详情|超出预算/)
+  assert.match(messages[0].content,/超出预算/)
+  assert.doesNotMatch(messages[0].content,/错误详情/)
   assert.deepEqual(await state(),before)
  }finally{await api.close()}
 })
@@ -848,8 +882,15 @@ test('compressSummary：独立对话使用英文标题并引用旧摘要，保�
  await api.handle({op:'saveSummary',chat,summary:'旧摘要'})
  await api.handle({op:'message',chat,text:'新消息'})
  const before=await api.handle({op:'state',chat,scope})
- assert.deepEqual(await api.handle({op:'compressSummary',chat,scope}),{summary:'## Goal\n- Update'})
+ assert.deepEqual(await api.handle({op:'compressSummary',chat,scope}),{summary:'## Goal\n- Update',covered:before.messages.at(-1).id})
  assert.deepEqual(await api.handle({op:'state',chat,scope}),before)
+ // 保存这份摘要后，已压进去的消息不再占用上下文；只改文字时范围不变，也不能指向不存在的消息。
+ await api.handle({op:'saveSummary',chat,summary:'新摘要',covered:before.messages.at(-1).id})
+ let s=await api.handle({op:'state',chat,scope})
+ assert.equal(s.context.messages.length,0);assert.equal(s.context.status.shouldWarn,false)
+ await api.handle({op:'saveSummary',chat,summary:'改了字'})
+ s=await api.handle({op:'state',chat,scope});assert.equal(s.summary.covered,before.messages.at(-1).id)
+ await assert.rejects(api.handle({op:'saveSummary',chat,summary:'x',covered:999999}),/摘要覆盖范围无效/)
 })
 
 test('compressSummary：无效编号、作用域不符或空对话不调用模型也不写库',async t=>{

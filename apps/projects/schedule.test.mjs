@@ -89,6 +89,81 @@ describe('parseSchedule: daily / weekdays', () => {
   });
 });
 
+describe('parseSchedule: weekly', () => {
+  test('解析并按周一到周日规范化顺序', () => {
+    const s = parseSchedule('weekly mon,thu 09:00');
+    assert.deepEqual({ ...s }, {
+      type: 'weekly', days: [1, 4], hour: 9, minute: 0, text: 'weekly mon,thu 09:00',
+    });
+    assert.ok(Object.isFrozen(s));
+    assert.ok(Object.isFrozen(s.days));
+    assert.equal(parseSchedule('  WEEKLY \t Mon,THU   09:00  ').text, 'weekly mon,thu 09:00');
+  });
+
+  test('重复与乱序去重后按周一到周日排序', () => {
+    const s = parseSchedule('weekly THU,mon,thu,MON 09:00');
+    assert.deepEqual([...s.days], [1, 4]);
+    assert.equal(s.text, 'weekly mon,thu 09:00');
+    const all = parseSchedule('weekly sun,sat,fri,thu,wed,tue,mon,sun 06:30');
+    assert.deepEqual([...all.days], [1, 2, 3, 4, 5, 6, 0]);
+    assert.equal(all.text, 'weekly mon,tue,wed,thu,fri,sat,sun 06:30');
+  });
+
+  test('只有周日与单天', () => {
+    const s = parseSchedule('weekly sun 11:00');
+    assert.deepEqual([...s.days], [0]);
+    assert.equal(s.text, 'weekly sun 11:00');
+    assert.equal(parseSchedule('weekly wed 23:59').text, 'weekly wed 23:59');
+  });
+
+  test('非法输入被拒绝', () => {
+    assert.throws(() => parseSchedule('weekly'), /无法识别/);
+    assert.throws(() => parseSchedule('weekly  09:00'), /无法识别/);
+    assert.throws(() => parseSchedule('weekly 09:00'), /无法识别/);
+    for (const bad of ['weekly mon, 09:00', 'weekly mon,thu, 09:00', 'weekly ,mon 09:00', 'weekly mon,,thu 09:00', 'weekly , 09:00']) {
+      assert.throws(() => parseSchedule(bad), /周几列表格式无效/, bad);
+    }
+    for (const bad of ['weekly monday 09:00', 'weekly xy 09:00', 'weekly mo 09:00', 'weekly 1 09:00']) {
+      assert.throws(() => parseSchedule(bad), /未知的星期缩写/, bad);
+    }
+    for (const bad of ['weekly mon 24:00', 'weekly mon 23:60']) {
+      assert.throws(() => parseSchedule(bad), /时间超出范围/, bad);
+    }
+    for (const bad of ['weekly mon 9:00', 'weekly mon 0900', 'weekly mon 9am']) {
+      assert.throws(() => parseSchedule(bad), /时间格式无效/, bad);
+    }
+  });
+
+  test('手写对象校验与规范化', () => {
+    assert.equal(describeSchedule({ type: 'weekly', days: [4, 1, 4], hour: 9, minute: 0 }), '每周一、周四 09:00');
+    assert.equal(
+      nextRun({ type: 'weekly', days: [0], hour: 11, minute: 0 }, t('2026-12-25T00:00:00Z'), 'UTC'),
+      t('2026-12-27T11:00:00Z'),
+    );
+    for (const bad of [
+      { type: 'weekly', days: [], hour: 9, minute: 0 },
+      { type: 'weekly', days: 'mon', hour: 9, minute: 0 },
+      { type: 'weekly', days: [7], hour: 9, minute: 0 },
+      { type: 'weekly', days: [1.5], hour: 9, minute: 0 },
+      { type: 'weekly', days: ['1'], hour: 9, minute: 0 },
+      { type: 'weekly', days: [1], hour: 24, minute: 0 },
+      { type: 'weekly', days: [1], hour: 9, minute: 60 },
+    ]) {
+      assert.throws(() => nextRun(bad, t('2026-12-25T00:00:00Z'), 'UTC'), /weekly/, JSON.stringify(bad));
+    }
+  });
+
+  test('规范文本往返且解析结果等价', () => {
+    for (const text of ['weekly mon,thu 09:00', 'weekly sun 11:00', 'weekly mon,tue,wed,thu,fri,sat,sun 00:00']) {
+      const s = parseSchedule(text);
+      assert.equal(s.text, text);
+      assert.ok(Object.isFrozen(s));
+      assert.ok(Object.isFrozen(s.days));
+      assert.deepEqual({ ...parseSchedule(s.text) }, { ...s });
+    }
+  });
+});
+
 describe('parseSchedule: once', () => {
   test('带 Z 或偏移量的 ISO 时间', () => {
     const s = parseSchedule('once 2026-03-08T09:00:00Z');
@@ -280,6 +355,57 @@ describe('nextRun: weekdays', () => {
   });
 });
 
+describe('nextRun: weekly', () => {
+  // 2026-12-21 周一，12-24 周四，12-25 周五，12-27 周日，12-28 周一。
+  test('当天未到则当天，已过则跨周', () => {
+    const s = parseSchedule('weekly mon,thu 09:00');
+    assert.equal(nextRun(s, t('2026-12-24T08:00:00Z'), 'UTC'), t('2026-12-24T09:00:00Z'));
+    assert.equal(nextRun(s, t('2026-12-24T09:00:00Z'), 'UTC'), t('2026-12-28T09:00:00Z'));
+    assert.equal(nextRun(s, t('2026-12-24T10:00:00Z'), 'UTC'), t('2026-12-28T09:00:00Z'));
+    assert.equal(nextRun(s, t('2026-12-28T10:00:00Z'), 'UTC'), t('2026-12-31T09:00:00Z'));
+    assert.equal(nextRun(s, t('2026-12-26T12:00:00Z'), 'UTC'), t('2026-12-28T09:00:00Z'));
+  });
+
+  test('只有周日：跨周与跨年', () => {
+    const s = parseSchedule('weekly sun 11:00');
+    assert.equal(nextRun(s, t('2026-12-25T00:00:00Z'), 'UTC'), t('2026-12-27T11:00:00Z'));
+    assert.equal(nextRun(s, t('2026-12-27T11:00:00Z'), 'UTC'), t('2027-01-03T11:00:00Z'));
+    assert.equal(nextRun(s, t('2026-12-27T10:59:59.999Z'), 'UTC'), t('2026-12-27T11:00:00Z'));
+  });
+
+  test('七天全选等价于每天', () => {
+    const all = parseSchedule('weekly mon,tue,wed,thu,fri,sat,sun 06:30');
+    for (const after of ['2026-12-24T05:00:00Z', '2026-12-24T06:30:00Z', '2026-12-24T23:00:00Z']) {
+      assert.equal(nextRun(all, t(after), 'UTC'), nextRun('daily 06:30', t(after), 'UTC'));
+    }
+    assert.equal(nextRun(all, t('2026-12-24T06:30:00Z'), 'UTC'), t('2026-12-25T06:30:00Z'));
+  });
+
+  test('America/New_York 春令时切换日（2026-03-08 周日）', () => {
+    const s = parseSchedule('weekly sun 02:30');
+    // 02:30 不存在，顺延到 03:30 EDT（07:30Z）。
+    assert.equal(nextRun(s, t('2026-03-08T05:00:00Z'), 'America/New_York'), t('2026-03-08T07:30:00Z'));
+    // 已过顺延后的时刻，回到下周日正常的 02:30 EDT。
+    assert.equal(nextRun(s, t('2026-03-08T07:30:00Z'), 'America/New_York'), t('2026-03-15T06:30:00Z'));
+    // 周日的规则跨过切换后按 EDT 计算。
+    assert.equal(nextRun('weekly mon 09:00', t('2026-03-06T15:00:00Z'), 'America/New_York'), t('2026-03-09T13:00:00Z'));
+  });
+
+  test('America/New_York 冬令时切换日（2026-11-01 周日）', () => {
+    const s = parseSchedule('weekly sun 01:30');
+    // 01:30 出现两次，只取第一次（EDT），当天不再重复触发。
+    assert.equal(nextRun(s, t('2026-11-01T04:00:00Z'), 'America/New_York'), t('2026-11-01T05:30:00Z'));
+    assert.equal(nextRun(s, t('2026-11-01T05:30:00Z'), 'America/New_York'), t('2026-11-08T06:30:00Z'));
+  });
+
+  test('按目标时区的本地日期判断周几', () => {
+    // UTC 周日 20:00 = 东京周一 05:00，周一的 08:00 应触发。
+    assert.equal(nextRun('weekly mon 08:00', t('2026-12-27T20:00:00Z'), 'Asia/Tokyo'), t('2026-12-27T23:00:00Z'));
+    // UTC 周六 02:00 = 纽约周五 21:00 EST，下一次是周一 08:00 EST。
+    assert.equal(nextRun('weekly mon 08:00', t('2026-12-26T02:00:00Z'), 'America/New_York'), t('2026-12-28T13:00:00Z'));
+  });
+});
+
 describe('nextRun: once', () => {
   const s = parseSchedule('once 2026-06-01T12:00:00Z');
   test('未来返回该时刻，等于或晚于则返回 null', () => {
@@ -364,5 +490,26 @@ describe('describeSchedule', () => {
     assert.throws(() => describeSchedule('daily 24:00'), /时间超出范围/);
     assert.throws(() => describeSchedule('every 5m', 'fr'), /不支持的语言/);
     assert.throws(() => describeSchedule('every 5m', 1), /语言参数/);
+  });
+});
+
+describe('describeSchedule: weekly', () => {
+  test('中文描述', () => {
+    assert.equal(describeSchedule('weekly mon,thu 09:00'), '每周一、周四 09:00');
+    assert.equal(describeSchedule('weekly sun 11:00', 'zh-CN'), '每周日 11:00');
+    assert.equal(
+      describeSchedule('weekly sun,mon,tue,wed,thu,fri,sat 00:00'),
+      '每周一、周二、周三、周四、周五、周六、周日 00:00',
+    );
+    assert.equal(describeSchedule({ type: 'weekly', days: [4, 1], hour: 9, minute: 5 }), '每周一、周四 09:05');
+  });
+
+  test('英文描述', () => {
+    assert.equal(describeSchedule('weekly mon,thu 09:00', 'en'), 'Every Mon, Thu at 09:00');
+    assert.equal(describeSchedule('weekly sun 11:00', 'EN-us'), 'Every Sun at 11:00');
+    assert.equal(
+      describeSchedule('weekly mon,tue,wed,thu,fri,sat,sun 00:00', 'en'),
+      'Every Mon, Tue, Wed, Thu, Fri, Sat, Sun at 00:00',
+    );
   });
 });

@@ -5,11 +5,12 @@ import {
   startLoopbackCallback as listenLoopbackCallback,
   exchangeCode as exchangeAuthorizationCode, refreshAccessToken, revokeToken,
 } from './oauth-pkce.mjs'
+import {discoverAuth, registerClient} from './oauth-discovery.mjs'
 
 const SAFE_CODES = new Set([
   'bad_args', 'aborted', 'browser_open_failed', 'secret_store_error', 'secret_corrupt',
   'oauth_blocked', 'oauth_denied', 'oauth_failed', 'oauth_timeout', 'oauth_unavailable',
-  'oauth_bad_response', 'oauth_redirect_refused', 'oauth_expired',
+  'oauth_bad_response', 'oauth_redirect_refused', 'oauth_expired', 'oauth_needs_client',
 ])
 
 function error(code) {
@@ -99,6 +100,53 @@ export function createOauthConnectorManager({
     pending?.controller.abort()
   }
 
+  async function completeLogin({slug, active, listener, pkce, config}) {
+    const {redirectUri} = listener
+    const openBrowser = async () => {
+      const fullUrl = await buildAuthorizeUrl({
+        authorizationEndpoint: config.authorizeUrl, clientId: config.clientId, redirectUri,
+        state: pkce.state, challenge: pkce.challenge, scopes: config.scopes, resource: config.resource,
+      }, options)
+      checkActive(active)
+      try {
+        await openExternal?.(fullUrl)
+      } catch {
+        throw error('browser_open_failed')
+      }
+    }
+    const [{code}] = await waitFor(Promise.all([listener.waitForCode(), openBrowser()]), active)
+    const result = await waitFor(exchangeAuthorizationCode({
+      tokenEndpoint: config.tokenUrl, clientId: config.clientId, code,
+      redirectUri, verifier: pkce.verifier, resource: config.resource,
+    }, {...options, signal: active, nowMs: now()}), active)
+    const {accessToken, refreshToken, expiresAt} = result
+    const scope = publicScope(result.scope || config.scopes.join(' '), accessToken, refreshToken, code, pkce.verifier)
+    return await exclusive(slug, async () => {
+      checkActive(active)
+      cancelResolution(slug)
+      const previous = await connectorSecrets.get(slug)
+      const previousConfig = await metadata.get(slug)
+      checkActive(active)
+      await connectorSecrets.setOauth(slug, {accessToken, refreshToken, expiresAt, scope})
+      try {
+        checkActive(active)
+        await metadata.set(slug, config)
+        checkActive(active)
+      } catch (err) {
+        // Keep a failed re-login from pairing credentials with the wrong endpoints.
+        await connectorSecrets.remove(slug)
+        if (await metadata.get(slug) !== previousConfig) {
+          if (previousConfig) await metadata.set(slug, previousConfig)
+          else await metadata.delete(slug)
+        }
+        if (previous?.kind === 'bearer') await connectorSecrets.setBearer(slug, previous.token)
+        else if (previous) await connectorSecrets.setOauth(slug, previous)
+        throw err
+      }
+      return {slug, configured: true, kind: 'oauth', expiresAt, expired: false, scope}
+    })
+  }
+
   async function login({
     slug, authorizeUrl, tokenUrl, revokeUrl = null, clientId, scopes = [], resource = null, signal,
   } = {}) {
@@ -134,50 +182,60 @@ export function createOauthConnectorManager({
         expectedState: pkce.state, timeoutMs: callbackTimeoutMs, signal: active,
       })
       checkActive(active)
-      const {redirectUri} = listener
-      const openBrowser = async () => {
-        const fullUrl = await buildAuthorizeUrl({
-          authorizationEndpoint: config.authorizeUrl, clientId: config.clientId, redirectUri,
-          state: pkce.state, challenge: pkce.challenge, scopes: config.scopes, resource: config.resource,
-        }, options)
-        checkActive(active)
-        try {
-          await openExternal?.(fullUrl)
-        } catch {
-          throw error('browser_open_failed')
+      return await completeLogin({slug, active, listener, pkce, config})
+    } catch (err) {
+      checkActive(active)
+      throw safeError(err)
+    } finally {
+      controller.abort()
+      listener?.close()
+      if (logins.get(slug) === controller) logins.delete(slug)
+    }
+  }
+
+  async function loginRemote({slug, resource, clientName = 'Pharness', signal} = {}) {
+    checkSlug(slug)
+    checkActive(signal)
+    const controller = new AbortController()
+    const active = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
+    cancelLogin(slug)
+    logins.set(slug, controller)
+    let listener
+    async function endpoint(raw) {
+      const url = await waitFor(validateOauthEndpoint(raw, options), active)
+      for (const key of new URL(url).searchParams.keys()) {
+        if (/^(access_token|refresh_token|client_secret|code|code_verifier|id_token)$/i.test(key)) {
+          throw error('oauth_blocked')
         }
       }
-      const [{code}] = await waitFor(Promise.all([listener.waitForCode(), openBrowser()]), active)
-      const result = await waitFor(exchangeAuthorizationCode({
-        tokenEndpoint: config.tokenUrl, clientId: config.clientId, code,
-        redirectUri, verifier: pkce.verifier, resource: config.resource,
-      }, {...options, signal: active, nowMs: now()}), active)
-      const {accessToken, refreshToken, expiresAt} = result
-      const scope = publicScope(result.scope || config.scopes.join(' '), accessToken, refreshToken, code, pkce.verifier)
-      return await exclusive(slug, async () => {
-        checkActive(active)
-        cancelResolution(slug)
-        const previous = await connectorSecrets.get(slug)
-        const previousConfig = await metadata.get(slug)
-        checkActive(active)
-        await connectorSecrets.setOauth(slug, {accessToken, refreshToken, expiresAt, scope})
-        try {
-          checkActive(active)
-          await metadata.set(slug, config)
-          checkActive(active)
-        } catch (err) {
-          // Keep a failed re-login from pairing credentials with the wrong endpoints.
-          await connectorSecrets.remove(slug)
-          if (await metadata.get(slug) !== previousConfig) {
-            if (previousConfig) await metadata.set(slug, previousConfig)
-            else await metadata.delete(slug)
-          }
-          if (previous?.kind === 'bearer') await connectorSecrets.setBearer(slug, previous.token)
-          else if (previous) await connectorSecrets.setOauth(slug, previous)
-          throw err
-        }
-        return {slug, configured: true, kind: 'oauth', expiresAt, expired: false, scope}
+      return url
+    }
+    try {
+      const pkce = createPkcePair()
+      listener = await listenLoopbackCallback({
+        expectedState: pkce.state, timeoutMs: callbackTimeoutMs, signal: active,
       })
+      checkActive(active)
+      const discovered = await waitFor(discoverAuth({resource, signal: active}, options), active)
+      checkActive(active)
+      const {clientId} = await waitFor(registerClient({
+        registrationUrl: discovered.registrationUrl,
+        redirectUri: listener.redirectUri,
+        clientName,
+        scopes: discovered.scopes,
+        signal: active,
+      }, options), active)
+      checkActive(active)
+      const config = {
+        authorizeUrl: await endpoint(discovered.authorizeUrl),
+        tokenUrl: await endpoint(discovered.tokenUrl),
+        revokeUrl: discovered.revokeUrl === null ? null : await endpoint(discovered.revokeUrl),
+        clientId: clientId.trim(),
+        scopes: normalizeScopes(discovered.scopes),
+        resource: await endpoint(discovered.resource),
+      }
+      checkActive(active)
+      return await completeLogin({slug, active, listener, pkce, config})
     } catch (err) {
       checkActive(active)
       throw safeError(err)
@@ -299,5 +357,5 @@ export function createOauthConnectorManager({
     }
   }
 
-  return {login, cancelLogin, resolveAccessToken, disconnect, status, listStatuses}
+  return {login, loginRemote, cancelLogin, resolveAccessToken, disconnect, status, listStatuses}
 }

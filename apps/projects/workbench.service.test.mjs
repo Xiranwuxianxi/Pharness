@@ -201,3 +201,17 @@ test('browser preview reserves only wbWrite and wbExec for desktop and keeps the
   assert.deepEqual(ops.filter(op=>desktopOnly.includes("'"+op+"'")),['wbWrite','wbExec'])
   assert.doesNotMatch(server,/\['\/workbench\.mjs'/)
 })
+
+test('workbench images use project grants, byte limits and the existing link checks',async t=>{
+  const {root,call}=await fixture(t)
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')
+  await writeFile(join(root,'icon.PNG'),png)
+  const read=path=>call('wbRead',{path})
+  assert.equal((await read('icon.PNG')).image,'data:image/png;base64,'+png.toString('base64'))
+  await writeFile(join(root,'large.jpg'),Buffer.alloc(8*1024*1024+1))
+  assert.equal((await read('large.jpg')).code,'too_large')
+  await link(join(root,'icon.PNG'),join(root,'alias.png'))
+  assert.equal((await read('alias.png')).code,'link')
+  await call('projectPermission',{permission:'none'})
+  assert.equal((await read('icon.PNG')).code,'not_authorized')
+})

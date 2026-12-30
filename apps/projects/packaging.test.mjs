@@ -49,6 +49,7 @@ function covered(file) {
     const srcAbs = resolve(tauriDir, src)
     if (src.endsWith('/')) {
       const inside = relative(srcAbs, file)
+      if (!inside && dst.replace(/\/$/, '') === rel) return true
       if (inside.startsWith('..') || isAbsolute(inside)) continue
       const target = (dst.endsWith('/') ? dst : dst + '/') + toPosix(inside)
       if (target === rel) return true
@@ -121,5 +122,6 @@ test('命令行入口：package.json 的 bin 指向真实文件，并随桌面�
   assert.ok(covered(abs), 'bundle.resources 未覆盖命令行入口: ' + entry)
   const source = readFileSync(abs, 'utf8')
   assert.match(source, /^#!/, '命令行入口需要 shebang')
-  assert.match(source, /from '\.\/service\.mjs'/, '命令行必须与桌面共用同一套服务层')
+  assert.match(source, /from '\.\/client\.mjs'/)
+  assert.match(readFileSync(resolve(dirname(abs), 'client.mjs'), 'utf8'), /from '\.\/service\.mjs'/, '命令行必须与桌面共用同一套服务层')
 })

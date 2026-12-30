@@ -1,7 +1,7 @@
 import {route} from './router.mjs'
 import {DatabaseSync} from 'node:sqlite'
 import {modelCatalog,modelName,memoryBox} from './store.mjs'
-import {assembleContext,contextStatus,estimateTokens,calibrateTokens,DEFAULT_BUDGET,PARTNER_GUIDE,REFERENCE_NOTE} from './context.mjs'
+import {assembleContext,contextStatus,estimateTokens,calibrateTokens,DEFAULT_BUDGET,DEFAULT_MAX_MESSAGES,PARTNER_GUIDE,REFERENCE_NOTE} from './context.mjs'
 import {TEXT_ONLY,normalizeSpecialties,toolNames,runtimeGuide} from './prompts.mjs'
 
 // 图片按张估 token：不做解码，取一个偏保守的常数（1024×1024 量级的图约 800 token）。
@@ -619,7 +619,7 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    const asked=options.budget??provided?.meta?.budget??DEFAULT_BUDGET
    // 留出所有实际发送的系统文本、当前输入以及每条消息的协议开销。
    const reserved=Math.ceil(estimateTokens(base+referencePart+(summary?summaryNote:''))*factor)+
-     Math.ceil(estimateTokens(text)*factor)+4*(Math.min(messages.length,options.maxMessages??8)+2)
+     Math.ceil(estimateTokens(text)*factor)+4*(Math.min(messages.length,options.maxMessages??DEFAULT_MAX_MESSAGES)+2)
    const outputReserve=Number.isFinite(size)&&size>0?Math.min(choice.maxTokens,Math.max(256,Math.floor(size/4))):choice.maxTokens
    const budget=Number.isFinite(size)&&size>0?Math.min(asked,Math.max(0,Math.floor(size-outputReserve-reserved))):asked
    const args={summary,messages,budget:budget===0?0.1:budget,maxMessages:options.maxMessages,tokenFactor:factor}
@@ -654,7 +654,7 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    // Pin the model once. Registering tools must not reroute a recorded run.
    const selected=select(text,{tools:!!options.preferTools,vision:imageParts(options.images).length>0,modelId:options.modelId})
    const {entry,c,choice}=selected
-   let registered=[],toolsEnabled=!!entry.tools
+   let registered=[],toolsEnabled=!!entry.tools,effort=entry.reasoning?options.effort:''
    const preparedFor=specs=>prepare(text,history,{...options,activeTools:toolsEnabled?specs:[],executionMode:toolsEnabled?'native':'text'},selected)
    // 查资料或给出分工计划时，按问候级别的长度上限会把回答拦腰截断。
    const inputCost=(messages,tools)=>requestInput(entry,c,messages,tools)
@@ -664,7 +664,7 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    }
    const thread=p=>[{role:'system',content:p.system},...p.assembled.messages.map(m=>({role:m.role==='user'?'user':'assistant',content:m.body})),p.parts.length?{role:'user',content:[{type:'text',text},...p.parts]}:{role:'user',content:text}]
    const current=(messages,p)=>[{role:'system',content:p.system},...(messages[0]?.role==='system'?messages.slice(1):messages)]
-   return {model:entry.name,supportsTools:!!entry.tools,
+   return {model:entry.name,plan:planRef(c),supportsTools:!!entry.tools,
      configureTools(specs){registered=Array.isArray(specs)?specs:[]},
      get messages(){return thread(preparedFor(registered))},
      // Rebuild a genuine text-only prompt instead of removing substrings.
@@ -673,7 +673,10 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
      turn:(messages,tools,{signal,onDelta}={})=>{
        const actual=toolsEnabled&&Array.isArray(tools)?tools:[],p=preparedFor(actual)
        const sent=current(messages,p)
-       return chat(entry,c,{model:entry.name,messages:sent,...(actual.length?{tools:actual,tool_choice:'auto'}:{}),max_tokens:outMax(actual,sent)},choice,'',{signal,onDelta,raw:true})
+       const body={model:entry.name,messages:sent,...(actual.length?{tools:actual,tool_choice:'auto'}:{}),max_tokens:outMax(actual,sent)},send=extra=>chat(entry,c,{...body,...extra},choice,'',{signal,onDelta,raw:true})
+       if(!effort)return send({})
+       // 有的服务不认推理强度这个参数：明确拒绝就去掉它再发一次，后面不再带。
+       return send({reasoning_effort:effort}).catch(e=>{if(e?.status!==400||signal?.aborted)throw e;effort='';return send({})})
      },
      // 发送前的用量估算：输入按本模型的校准系数，输出按单次上限。
      cost:(messages,tools)=>{
@@ -686,7 +689,7 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
  // 提示词优化等自定义系统提示词的多轮调用。固定路由文本要求推理与权衡，确保选到质量足够的模型；
  // 没有推理模型时沿用 route 的回退规则。不改变 answer 的既有行为。
  const OPTIMIZE_ROUTE='提示词优化：深入分析这段提示词的目标、要求与缺口，权衡歧义并做最小改写，需要推理。'
- async function complete({system,messages,maxTokens=4096,signal,onDelta}={}){
+ async function complete({system,messages,maxTokens=4096,signal,onDelta,modelId}={}){
    if(typeof system!=='string'||!system.trim()||system.length>80000)throw Error('系统提示词必须是非空字符串，且不超过 80000 字')
    if(!Array.isArray(messages)||!messages.length||messages.length>20)throw Error('消息列表必须是非空数组，且不超过 20 条')
    let total=0
@@ -702,7 +705,7 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
      const body={model:entry.name,messages:sent,max_tokens:outputLimit(entry,c,sent,[],tokens)}
      return chat(entry,c,body,choice,'提示词优化；',{signal,onDelta:emit})
    }
-   return withFailover(select(OPTIMIZE_ROUTE),attempt,connection=>select(OPTIMIZE_ROUTE,{connection}),{signal,onDelta})
+   return withFailover(select(OPTIMIZE_ROUTE,{modelId}),attempt,connection=>select(OPTIMIZE_ROUTE,{connection}),{signal,onDelta,pinned:Number.isSafeInteger(modelId)})
  }
  return {hasOther:()=>new Set(catalog.models().filter(m=>m.enabled&&m.status==='active'&&!(spent.get(m.connection)>Date.now())).map(m=>m.connection)).size>0,connect,test,refresh,restore,dismiss,snooze,probeRetired,add,update,remove,disconnect,answer,session,complete,context,info}
 }

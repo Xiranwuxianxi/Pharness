@@ -296,3 +296,158 @@ test('metadata persistence failure restores an existing bearer credential', asyn
   assert.equal(writes, 1)
   assert.equal(await manager.resolveAccessToken('demo'), 'old-bearer')
 })
+
+const REMOTE_RESOURCE = 'https://service.example/mcp'
+const REMOTE_META = 'https://service.example/.well-known/oauth-protected-resource'
+const REMOTE_AS = 'https://auth.example/.well-known/oauth-authorization-server'
+
+function remoteFetch(overrides = {}, calls = []) {
+  return async (url, init = {}) => {
+    const method = init.method ?? 'GET'
+    const target = String(url)
+    const params = method === 'GET' || !init.body ? {} : Object.fromEntries(new URLSearchParams(init.body))
+    calls.push({url: target, method, init, text: init.body, params})
+    const override = overrides[method + ' ' + target]
+    if (override) return override({url: target, method, init})
+    if (method === 'POST' && target === REMOTE_RESOURCE) {
+      return new Response(null, {
+        status: 401,
+        headers: {'WWW-Authenticate': 'Bearer resource_metadata="' + REMOTE_META + '"'},
+      })
+    }
+    if (method === 'GET' && target === REMOTE_META) {
+      return Response.json({
+        resource: REMOTE_RESOURCE, authorization_servers: ['https://auth.example'],
+        scopes_supported: ['read', 'write'],
+      })
+    }
+    if (method === 'GET' && target === REMOTE_AS) {
+      return Response.json({
+        issuer: 'https://auth.example',
+        authorization_endpoint: 'https://auth.example/authorize',
+        token_endpoint: 'https://auth.example/token',
+        registration_endpoint: 'https://auth.example/register',
+        revocation_endpoint: 'https://auth.example/revoke',
+        code_challenge_methods_supported: ['S256'],
+      })
+    }
+    if (method === 'POST' && target === 'https://auth.example/register') {
+      return Response.json({client_id: 'dynamic-client', token_endpoint_auth_method: 'none'})
+    }
+    if (method === 'POST' && target === 'https://auth.example/token') {
+      const params = new URLSearchParams(init.body)
+      if (params.get('grant_type') === 'refresh_token') {
+        return Response.json({access_token: 'refreshed-access', expires_in: 120})
+      }
+      return Response.json(tokens)
+    }
+    return new Response(null, {status: 404})
+  }
+}
+
+test('loginRemote discovers, registers, logs in, and stores the same metadata shape', async () => {
+  const calls = []
+  const {manager, meta, vault, urls, stored} = fixture({fetchImpl: remoteFetch({}, calls)})
+  const status = await manager.loginRemote({
+    slug: 'remote', resource: REMOTE_RESOURCE, clientName: 'My MCP',
+  })
+  const expected = {
+    slug: 'remote', kind: 'oauth', configured: true, expiresAt: 121000, expired: false, scope: 'read',
+  }
+  assert.deepEqual(status, expected)
+  assert.deepEqual(await manager.status('remote'), expected)
+  assert.deepEqual(meta.get('remote'), {
+    authorizeUrl: 'https://auth.example/authorize',
+    tokenUrl: 'https://auth.example/token',
+    revokeUrl: 'https://auth.example/revoke',
+    clientId: 'dynamic-client',
+    scopes: ['read', 'write'],
+    resource: REMOTE_RESOURCE,
+  })
+  assert.doesNotMatch(JSON.stringify(stored()), /private-/)
+  assert.deepEqual(await vault.get('remote'), {
+    kind: 'oauth', accessToken: tokens.access_token, refreshToken: tokens.refresh_token,
+    expiresAt: 121000, scope: 'read',
+  })
+  const auth = new URL(urls[0]).searchParams
+  assert.equal(auth.get('client_id'), 'dynamic-client')
+  assert.equal(auth.get('scope'), 'read write')
+  assert.equal(auth.get('resource'), REMOTE_RESOURCE)
+  assert.equal(auth.get('code_challenge_method'), 'S256')
+  const register = calls.find(request => request.url === 'https://auth.example/register')
+  assert.deepEqual(JSON.parse(register.text), {
+    client_name: 'My MCP',
+    redirect_uris: [auth.get('redirect_uri')],
+    grant_types: ['authorization_code', 'refresh_token'],
+    response_types: ['code'],
+    token_endpoint_auth_method: 'none',
+  })
+  const exchange = calls.find(request => request.url === 'https://auth.example/token')
+  assert.equal(exchange.init.redirect, 'manual')
+  assert.equal(exchange.params.grant_type, 'authorization_code')
+  assert.equal(exchange.params.client_id, 'dynamic-client')
+  assert.equal(exchange.params.resource, REMOTE_RESOURCE)
+  assert.equal(exchange.params.redirect_uri, auth.get('redirect_uri'))
+})
+
+test('loginRemote credentials can be refreshed with the discovered config', async () => {
+  const calls = []
+  const {manager, vault, advance} = fixture({fetchImpl: remoteFetch({}, calls)})
+  await manager.loginRemote({slug: 'remote', resource: REMOTE_RESOURCE})
+  advance(60000)
+  assert.equal(await manager.resolveAccessToken('remote'), 'refreshed-access')
+  const refresh = calls.find(request => request.params.grant_type === 'refresh_token')
+  assert.equal(refresh.url, 'https://auth.example/token')
+  assert.equal(refresh.params.client_id, 'dynamic-client')
+  assert.equal(refresh.params.refresh_token, tokens.refresh_token)
+  assert.equal(refresh.params.resource, REMOTE_RESOURCE)
+  assert.equal((await vault.get('remote')).accessToken, 'refreshed-access')
+})
+
+test('cancelLogin aborts loginRemote during discovery and closes its listener', async () => {
+  const started = Promise.withResolvers()
+  const {manager} = fixture({fetchImpl: async (url, init = {}) => {
+    if (String(url) === REMOTE_RESOURCE) {
+      return new Promise((resolve, reject) => {
+        started.resolve()
+        if (init.signal.aborted) reject(Error('private-abort-reason'))
+        else init.signal.addEventListener('abort', () => reject(Error('private-abort-reason')), {once: true})
+      })
+    }
+    return new Response(null, {status: 404})
+  }})
+  const pending = manager.loginRemote({slug: 'remote', resource: REMOTE_RESOURCE})
+  const rejected = assert.rejects(pending, {code: 'aborted', message: 'aborted'})
+  await started.promise
+  assert.equal(manager.cancelLogin('remote'), true)
+  await rejected
+  assert.equal(manager.cancelLogin('remote'), false)
+})
+
+test('loginRemote exposes oauth_needs_client and never leaks provider text or secrets', async () => {
+  const secret = fixture({fetchImpl: remoteFetch({
+    ['POST https://auth.example/register']: () => Response.json({
+      client_id: 'dynamic-client', client_secret: 'private-secret-value',
+      token_endpoint_auth_method: 'client_secret_basic',
+    }),
+  })})
+  await assert.rejects(secret.manager.loginRemote({slug: 'remote', resource: REMOTE_RESOURCE}), err => {
+    assert.equal(err.code, 'oauth_needs_client')
+    assert.equal(err.message, 'oauth_needs_client')
+    assert.doesNotMatch(err.stack + JSON.stringify(err), /private-secret-value/)
+    return true
+  })
+  assert.deepEqual(secret.urls, [])
+  assert.equal(secret.meta.has('remote'), false)
+  assert.equal(await secret.vault.get('remote'), null)
+
+  const leak = fixture({fetchImpl: remoteFetch({
+    ['GET ' + REMOTE_META]: () => new Response('private-server-sentinel', {status: 200}),
+  })})
+  await assert.rejects(leak.manager.loginRemote({slug: 'remote', resource: REMOTE_RESOURCE}), err => {
+    assert.equal(err.code, 'oauth_bad_response')
+    assert.doesNotMatch(err.stack + JSON.stringify(err), /private-server-sentinel/)
+    return true
+  })
+  assert.deepEqual(leak.urls, [])
+})
