@@ -349,7 +349,7 @@ async function runTokenPost(endpoint,params,opts={}){
 }
 
 /** Exchange an authorization code for tokens using PKCE verifier. */
-export async function exchangeCode({tokenEndpoint,clientId,code,redirectUri,verifier,resource=''},opts={}){
+export async function exchangeCode({tokenEndpoint,clientId,clientSecret='',code,redirectUri,verifier,resource=''},opts={}){
  const params={
   grant_type:'authorization_code',
   client_id:cleanText(clientId,256),
@@ -357,17 +357,20 @@ export async function exchangeCode({tokenEndpoint,clientId,code,redirectUri,veri
   redirect_uri:cleanText(redirectUri,500),
   code_verifier:cleanText(verifier,256)
  }
+ // 用户自己登记的客户端可能带密钥（如 Google 桌面应用）；自动登记的没有。
+ if(clientSecret)params.client_secret=cleanText(clientSecret,500)
  if(resource)params.resource=await validateOauthEndpoint(resource,{guard:opts.guard,allowLoopbackForTests:opts.allowLoopbackForTests})
  return runTokenPost(tokenEndpoint,params,opts)
 }
 
 /** Refresh an access token using a stored refresh token. */
-export async function refreshAccessToken({tokenEndpoint,clientId,refreshToken,scopes=[],resource=''},opts={}){
+export async function refreshAccessToken({tokenEndpoint,clientId,clientSecret='',refreshToken,scopes=[],resource=''},opts={}){
  const params={
   grant_type:'refresh_token',
   client_id:cleanText(clientId,256),
   refresh_token:cleanText(refreshToken,4000)
  }
+ if(clientSecret)params.client_secret=cleanText(clientSecret,500)
  const normalized=normalizeScopes(scopes)
  if(normalized.length)params.scope=normalized.join(' ')
  if(resource)params.resource=await validateOauthEndpoint(resource,{guard:opts.guard,allowLoopbackForTests:opts.allowLoopbackForTests})

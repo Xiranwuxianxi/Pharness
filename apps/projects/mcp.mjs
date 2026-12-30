@@ -164,7 +164,9 @@ export function createMcpClient(config,{spawn=spawnChild,platform=process.platfo
    tools=(Array.isArray(list?.tools)?list.tools:[]).filter(t=>t&&typeof t.name==='string').slice(0,128).map(t=>({
     name:t.name,
     description:String(t.description??'').slice(0,1000),
-    inputSchema:t.inputSchema&&typeof t.inputSchema==='object'?t.inputSchema:undefined
+    inputSchema:t.inputSchema&&typeof t.inputSchema==='object'?t.inputSchema:undefined,
+    // 只认只读与破坏性两个标注，用来决定要不要先问用户。
+    ...(t.annotations&&typeof t.annotations==='object'?{annotations:{readOnlyHint:t.annotations.readOnlyHint===true,destructiveHint:t.annotations.destructiveHint===true}}:{})
    }))
    return {tools}
   })().catch(e=>{cleanup(e?.code||'mcp_unavailable');starting=null;throw e})

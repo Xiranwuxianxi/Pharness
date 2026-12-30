@@ -166,6 +166,8 @@ async function protectedResourceMetadata(resourceUrl, signal, opts) {
     const res = await requestJson(candidate, {signal}, opts)
     if (res.ok) return res.data
   }
+  // Older servers (Atlassian) publish no resource document: the MCP origin itself is the authorization server.
+  if (init.status === 401) return {}
   fail('oauth_unavailable')
 }
 
@@ -194,7 +196,7 @@ async function authorizationServerMetadata(issuerUrl, signal, opts) {
 }
 
 /** Discover OAuth endpoints for a protected MCP resource using MCP authorization metadata rules. */
-export async function discoverAuth({resource, signal} = {}, opts = {}) {
+export async function discoverAuth({resource, signal, registered = false} = {}, opts = {}) {
   checkActive(signal)
   const resourceUrl = await checkEndpoint(resource, opts)
   checkActive(signal)
@@ -215,10 +217,12 @@ export async function discoverAuth({resource, signal} = {}, opts = {}) {
   checkActive(signal)
   if (typeof metadata.authorization_endpoint !== 'string' || !metadata.authorization_endpoint.trim()) fail('oauth_bad_response')
   if (typeof metadata.token_endpoint !== 'string' || !metadata.token_endpoint.trim()) fail('oauth_bad_response')
-  if (typeof metadata.registration_endpoint !== 'string' || !metadata.registration_endpoint.trim()) fail('oauth_needs_client')
+  // A client the user registered themselves does not need dynamic registration.
+  const canRegister = typeof metadata.registration_endpoint === 'string' && metadata.registration_endpoint.trim() !== ''
+  if (!canRegister && !registered) fail('oauth_needs_client')
   const authorizeUrl = await checkEndpoint(metadata.authorization_endpoint, opts)
   const tokenUrl = await checkEndpoint(metadata.token_endpoint, opts)
-  const registrationUrl = await checkEndpoint(metadata.registration_endpoint, opts)
+  const registrationUrl = canRegister ? await checkEndpoint(metadata.registration_endpoint, opts) : null
   let revokeUrl = null
   if (metadata.revocation_endpoint !== undefined && metadata.revocation_endpoint !== null && metadata.revocation_endpoint !== '') {
     if (typeof metadata.revocation_endpoint !== 'string') fail('oauth_bad_response')

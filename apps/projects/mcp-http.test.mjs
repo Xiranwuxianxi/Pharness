@@ -154,7 +154,7 @@ function normalHandler({req,res,body}){
 }
 
 test('配置校验：只接受 https、拒绝凭据 URL、坏名字和超长密钥',()=>{
- assert.deepEqual(validateHttpServer({name:'cx-demo',url:'https://mcp.example.com/mcp',token:'t'}),{name:'cx-demo',url:'https://mcp.example.com/mcp',token:'t'})
+ assert.deepEqual(validateHttpServer({name:'cx-demo',url:'https://mcp.example.com/mcp',token:'t'}),{name:'cx-demo',url:'https://mcp.example.com/mcp',token:'t',headers:{}})
  for(const bad of [
   {name:'cx-demo',url:'http://mcp.example.com/mcp'},          // 明文
   {name:'cx-demo',url:'https://user:pw@mcp.example.com/mcp'},  // 凭据 URL

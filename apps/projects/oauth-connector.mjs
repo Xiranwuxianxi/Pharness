@@ -65,7 +65,7 @@ function publicStatus(slug, entry) {
 }
 
 export function createOauthConnectorManager({
-  connectorSecrets, metaStore = null, openExternal = null, fetchImpl = fetch, guard,
+  connectorSecrets, metaStore = null, clientSecrets = null, openExternal = null, fetchImpl = fetch, guard,
   allowLoopbackForTests = false, callbackTimeoutMs = 180_000, refreshSkewMs = 60_000, now = Date.now,
 } = {}) {
   if (!connectorSecrets) throw error('bad_args')
@@ -100,12 +100,13 @@ export function createOauthConnectorManager({
     pending?.controller.abort()
   }
 
-  async function completeLogin({slug, active, listener, pkce, config}) {
+  // clientSecret belongs to a client the user registered; it lives in the encrypted vault, never in metadata.
+  async function completeLogin({slug, active, listener, pkce, config, clientSecret = '', extra = {}}) {
     const {redirectUri} = listener
     const openBrowser = async () => {
       const fullUrl = await buildAuthorizeUrl({
         authorizationEndpoint: config.authorizeUrl, clientId: config.clientId, redirectUri,
-        state: pkce.state, challenge: pkce.challenge, scopes: config.scopes, resource: config.resource,
+        state: pkce.state, challenge: pkce.challenge, scopes: config.scopes, resource: config.resource, extra,
       }, options)
       checkActive(active)
       try {
@@ -116,7 +117,7 @@ export function createOauthConnectorManager({
     }
     const [{code}] = await waitFor(Promise.all([listener.waitForCode(), openBrowser()]), active)
     const result = await waitFor(exchangeAuthorizationCode({
-      tokenEndpoint: config.tokenUrl, clientId: config.clientId, code,
+      tokenEndpoint: config.tokenUrl, clientId: config.clientId, clientSecret, code,
       redirectUri, verifier: pkce.verifier, resource: config.resource,
     }, {...options, signal: active, nowMs: now()}), active)
     const {accessToken, refreshToken, expiresAt} = result
@@ -130,6 +131,8 @@ export function createOauthConnectorManager({
       await connectorSecrets.setOauth(slug, {accessToken, refreshToken, expiresAt, scope})
       try {
         checkActive(active)
+        if (clientSecret) await clientSecrets.set(slug, clientSecret)
+        else await clientSecrets?.remove(slug)
         await metadata.set(slug, config)
         checkActive(active)
       } catch (err) {
@@ -193,8 +196,9 @@ export function createOauthConnectorManager({
     }
   }
 
-  async function loginRemote({slug, resource, clientName = 'Pharness', signal} = {}) {
+  async function loginRemote({slug, resource, clientName = 'Pharness', client = null, scopes = null, extra = {}, signal} = {}) {
     checkSlug(slug)
+    if (client && (typeof client.id !== 'string' || !client.id.trim() || (client.secret && !clientSecrets))) throw error('bad_args')
     checkActive(signal)
     const controller = new AbortController()
     const active = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
@@ -216,13 +220,14 @@ export function createOauthConnectorManager({
         expectedState: pkce.state, timeoutMs: callbackTimeoutMs, signal: active,
       })
       checkActive(active)
-      const discovered = await waitFor(discoverAuth({resource, signal: active}, options), active)
+      const discovered = await waitFor(discoverAuth({resource, signal: active, registered: !!client}, options), active)
       checkActive(active)
-      const {clientId} = await waitFor(registerClient({
+      const wanted = scopes ?? discovered.scopes
+      const {clientId} = client ? {clientId: client.id} : await waitFor(registerClient({
         registrationUrl: discovered.registrationUrl,
         redirectUri: listener.redirectUri,
         clientName,
-        scopes: discovered.scopes,
+        scopes: wanted,
         signal: active,
       }, options), active)
       checkActive(active)
@@ -231,11 +236,12 @@ export function createOauthConnectorManager({
         tokenUrl: await endpoint(discovered.tokenUrl),
         revokeUrl: discovered.revokeUrl === null ? null : await endpoint(discovered.revokeUrl),
         clientId: clientId.trim(),
-        scopes: normalizeScopes(discovered.scopes),
+        scopes: normalizeScopes(wanted),
         resource: await endpoint(discovered.resource),
+        ...(client?.secret ? {confidential: true} : {}),
       }
       checkActive(active)
-      return await completeLogin({slug, active, listener, pkce, config})
+      return await completeLogin({slug, active, listener, pkce, config, clientSecret: client?.secret || '', extra})
     } catch (err) {
       checkActive(active)
       throw safeError(err)
@@ -261,8 +267,10 @@ export function createOauthConnectorManager({
     if (!entry) return null
     if (entry.kind === 'bearer') return entry.token
     if (!config) return entry.accessToken
+    const clientSecret = config.confidential ? await clientSecrets?.get(slug) : ''
+    if (config.confidential && !clientSecret) throw error('oauth_expired')
     const fresh = await refreshAccessToken({
-      tokenEndpoint: config.tokenUrl, clientId: config.clientId,
+      tokenEndpoint: config.tokenUrl, clientId: config.clientId, clientSecret,
       refreshToken: entry.refreshToken, resource: config.resource,
     }, {...options, signal, nowMs: now()})
     await exclusive(slug, async () => {
@@ -320,6 +328,7 @@ export function createOauthConnectorManager({
           } catch {} // Unreadable credentials must still be removable.
         }
         await connectorSecrets.remove(slug)
+        await clientSecrets?.remove(slug)
         await metadata.delete(slug)
         return revocation
       })

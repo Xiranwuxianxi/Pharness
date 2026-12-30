@@ -29,7 +29,10 @@ async function waitFor(promise,signal){
  finally{signal.removeEventListener('abort',onAbort)}
 }
 
-/** 校验远程服务器配置；只接受 https、拒绝带凭据的 URL，不接受自定义请求头。 */
+const HEADER=/^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/
+const HEADER_OFF=/^(?:host|content-length|content-type|accept|transfer-encoding|connection|upgrade|te|trailer|cookie|expect|mcp-.*|proxy-.*|sec-.*)$/i
+
+/** 校验远程服务器配置；只接受 https、拒绝带凭据的 URL；自定义请求头只用于厂商要求的密钥头。 */
 export function validateHttpServer(config,{allowLoopbackForTests=false}={}){
  if(!config||typeof config!=='object')fail('bad_args')
  const name=String(config.name??'').trim()
@@ -43,7 +46,12 @@ export function validateHttpServer(config,{allowLoopbackForTests=false}={}){
  if(url.username||url.password)fail('bad_args')
  const token=config.token==null?'':String(config.token)
  if(token.length>4000||/[\u0000-\u001f\u007f]/.test(token))fail('bad_args')
- return {name,url:url.toString(),token}
+ const headers={}
+ for(const [k,v] of Object.entries(config.headers??{})){
+  if(!HEADER.test(k)||HEADER_OFF.test(k)||typeof v!=='string'||v.length>4100||/[^\x20-\x7e]/.test(v)||Object.keys(headers).length>=16)fail('bad_args')
+  headers[k]=v
+ }
+ return {name,url:url.toString(),token,headers}
 }
 
 /**
@@ -67,10 +75,11 @@ export function createHttpMcpClient(config,{fetchImpl=fetch,guard=defaultGuard,t
 
  const baseOrigin=new URL(server.url).origin
  const sameOrigin=raw=>{try{return new URL(raw).origin===baseOrigin}catch{return false}}
- /** 请求头：令牌与会话号只发给配置的那个来源；重定向换了来源就一律不带。 */
+ /** 请求头：令牌、密钥头与会话号只发给配置的那个来源；重定向换了来源就一律不带。 */
  function headersFor(url){
   const h={'Content-Type':'application/json','Accept':'application/json, text/event-stream'}
   if(sameOrigin(url)){
+   Object.assign(h,server.headers)
    if(server.token)h.Authorization='Bearer '+server.token
    if(sessionId)h['Mcp-Session-Id']=sessionId
   }
@@ -243,7 +252,9 @@ export function createHttpMcpClient(config,{fetchImpl=fetch,guard=defaultGuard,t
    tools=(Array.isArray(list?.tools)?list.tools:[]).filter(t=>t&&typeof t.name==='string').slice(0,128).map(t=>({
     name:t.name,
     description:String(t.description??'').slice(0,1000),
-    inputSchema:t.inputSchema&&typeof t.inputSchema==='object'?t.inputSchema:undefined
+    inputSchema:t.inputSchema&&typeof t.inputSchema==='object'?t.inputSchema:undefined,
+    // 只认只读与破坏性两个标注，用来决定要不要先问用户。
+    ...(t.annotations&&typeof t.annotations==='object'?{annotations:{readOnlyHint:t.annotations.readOnlyHint===true,destructiveHint:t.annotations.destructiveHint===true}}:{})
    }))
    return {tools}
   })().catch(e=>{lastError=String(e?.code??e?.message??e);starting=null;throw e})
