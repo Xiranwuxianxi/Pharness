@@ -546,5 +546,25 @@ test('error codes map to translated text, with a generic fallback', () => {
   const html = wbLogEntryHtml({id: 'x', command: 'c', status: 'denied', reason: 'weird_reason'}, trEn)
   assert.match(html, /Blocked: weird_reason/)
   assert.match(wbBadgeHtml({action: 'deny', reason: 'metachar'}, trEn), /title="Shell operators/)
-  assert.equal(Object.values(WB_OPS).join(','), 'wbList,wbRead,wbWrite,wbClassify,wbExec')
+  assert.equal(Object.values(WB_OPS).join(','), 'wbList,wbRead,wbWrite,wbSearch,wbCreate,wbClassify,wbExec')
+})
+
+test('searchFiles and createFile invoke wbSearch and wbCreate and escape results', async () => {
+  const f = fakeRpc({
+    wbList: () => [{name: 'a.js', path: 'a.js', kind: 'file'}],
+    wbSearch: req => ({matches: [{path: 'src/' + req.query + '.js', kind: 'content', line: 7, preview: XSS}]}),
+    wbCreate: req => ({path: req.path, kind: 'file', size: 0}),
+    wbRead: req => ({content: '// ' + req.path, hash: 'h1', language: 'javascript'}),
+  })
+  const c = createWorkbenchController({rpc: f.rpc, t: enT, lang: 'en'})
+  await c.openProject('p1')
+  const hits = await c.searchFiles('alpha')
+  assert.equal(hits.length, 1)
+  const html = c.render()
+  noRawTag(html)
+  assert.match(html, /src\/alpha\.js:7/)
+  const tab = await c.createFile('src/brand-new.js', '')
+  assert.equal(tab.path, 'src/brand-new.js')
+  assert.ok(f.ops().includes('wbSearch'))
+  assert.ok(f.ops().includes('wbCreate'))
 })

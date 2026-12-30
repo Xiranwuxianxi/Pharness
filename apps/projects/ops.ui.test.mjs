@@ -293,3 +293,21 @@ test('stale RPCs do not repaint another tab or a disposed controller', async () 
   assert.equal(ui.listeners.size, 0)
   assert.equal(ui.html(), '')
 })
+
+test('webhook tab renders persistent IM tasks, saves auto routes, and dispatches approve/ack actions', async () => {
+  const tasks = [{id: 7, channelId: 'ops-1', status: 'needs_confirm', replyStatus: 'none', text: 'rm -rf ' + xss}]
+  const ui = harness({
+    imWebhookList: () => ({channels: [], tasks}),
+    imRouteSet: () => ({route: {channelId: 'ops-1', mode: 'auto'}}),
+    imTaskApprove: () => { tasks[0] = {...tasks[0], status: 'done', replyStatus: 'sent', resultSummary: 'ok'}; return {task: tasks[0]} },
+    imTaskAck: () => { tasks[0] = {...tasks[0], status: 'acked'}; return {task: tasks[0]} },
+  })
+  await ui.open({tab: 'webhook'})
+  assert.match(ui.html(), /needs_confirm/)
+  assert.doesNotMatch(ui.html(), /<img/)
+  await ui.submit('data-ops-im-route', {channelId: 'ops-1', mode: 'auto', replyWebhook: 'https://hooks.example.com/r'}).done
+  await ui.click({opsImApprove: '7'})
+  assert.match(ui.html(), /reply:sent/)
+  await ui.click({opsImAck: '7'})
+  assert.match(ui.html(), /acked/)
+})

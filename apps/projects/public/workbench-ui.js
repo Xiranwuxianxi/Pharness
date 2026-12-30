@@ -3,7 +3,7 @@
 // All user-facing text goes through `tr`: the injected `t()` first, then the
 // local en/zh fallback tables below (the only place Han characters may appear).
 
-export const WB_OPS = Object.freeze({list: 'wbList', read: 'wbRead', write: 'wbWrite', classify: 'wbClassify', exec: 'wbExec'})
+export const WB_OPS = Object.freeze({list: 'wbList', read: 'wbRead', write: 'wbWrite', search: 'wbSearch', create: 'wbCreate', classify: 'wbClassify', exec: 'wbExec'})
 export const WB_LOG_LIMIT = 50
 export const WB_MAX_DEPTH = 12
 export const WB_INDENT = '  '
@@ -12,6 +12,11 @@ export const WB_TEXT_EN = Object.freeze({
   'wb.title': 'Workbench',
   'wb.tree.title': 'Files',
   'wb.tree.refresh': 'Refresh',
+  'wb.tree.new': 'New file',
+  'wb.search.placeholder': 'Search files & text…',
+  'wb.search.empty': 'No matches.',
+  'wb.create.placeholder': 'src/new-file.js',
+  'wb.create.submit': 'Create',
   'wb.tree.empty': 'This folder is empty.',
   'wb.tree.loading': 'Loading…',
   'wb.tree.truncated': 'Truncated: only the first {count} items are shown.',
@@ -70,12 +75,19 @@ export const WB_TEXT_EN = Object.freeze({
   'wb.err.empty': 'Empty command.',
   'wb.err.too_long': 'Command is too long.',
   'wb.err.control_char': 'Control characters are not allowed.',
+  'wb.err.exists': 'That file or folder already exists.',
+  'wb.err.not_empty': 'That folder is not empty.',
 })
 
 export const WB_TEXT_ZH = Object.freeze({
   'wb.title': '工作台',
   'wb.tree.title': '文件',
   'wb.tree.refresh': '刷新',
+  'wb.tree.new': '新建文件',
+  'wb.search.placeholder': '搜索文件名与内容…',
+  'wb.search.empty': '无匹配结果。',
+  'wb.create.placeholder': 'src/new-file.js',
+  'wb.create.submit': '创建',
   'wb.tree.empty': '此文件夹为空。',
   'wb.tree.loading': '加载中…',
   'wb.tree.truncated': '已截断：只显示前 {count} 项。',
@@ -134,6 +146,8 @@ export const WB_TEXT_ZH = Object.freeze({
   'wb.err.empty': '命令为空。',
   'wb.err.too_long': '命令过长。',
   'wb.err.control_char': '不允许控制字符。',
+  'wb.err.exists': '该文件或目录已存在。',
+  'wb.err.not_empty': '该目录非空，无法删除。',
 })
 
 const HAN = /\p{Script=Han}/u
@@ -241,8 +255,14 @@ const depthCls = d => 'wb-d' + Math.min(d, WB_MAX_DEPTH)
 
 export function wbTreeHtml(state, tr, esc = wbEscape) {
   const head = '<header class="wb-pane-head"><strong>' + esc(tr('wb.tree.title')) + '</strong>' +
-    '<button type="button" class="wb-icon-btn" data-wb="refresh" title="' + esc(tr('wb.tree.refresh')) + '" aria-label="' + esc(tr('wb.tree.refresh')) + '"' + (state.project ? '' : ' disabled') + '>&#x21bb;</button></header>'
+    '<span><button type="button" class="wb-icon-btn" data-wb="newtoggle" title="' + esc(tr('wb.tree.new')) + '" aria-label="' + esc(tr('wb.tree.new')) + '"' + (state.project ? '' : ' disabled') + '>+</button>' +
+    '<button type="button" class="wb-icon-btn" data-wb="refresh" title="' + esc(tr('wb.tree.refresh')) + '" aria-label="' + esc(tr('wb.tree.refresh')) + '"' + (state.project ? '' : ' disabled') + '>&#x21bb;</button></span></header>'
   if (!state.project) return head + '<p class="wb-empty">' + esc(tr('wb.tree.noProject')) + '</p>'
+  const tools = '<form class="wb-searchform" data-wb-searchform><input data-wb-search autocomplete="off" spellcheck="false" maxlength="200" placeholder="' + esc(tr('wb.search.placeholder')) + '" aria-label="' + esc(tr('wb.search.placeholder')) + '" value="' + esc(state.searchQuery || '') + '"></form>' +
+    (state.creating ? '<form class="wb-newform" data-wb-newform><input data-wb-newpath autocomplete="off" spellcheck="false" maxlength="300" placeholder="' + esc(tr('wb.create.placeholder')) + '" aria-label="' + esc(tr('wb.create.placeholder')) + '" value="' + esc(state.newPath || '') + '"><button type="submit" class="primary">' + esc(tr('wb.create.submit')) + '</button></form>' : '') +
+    (Array.isArray(state.searchHits) ? (state.searchHits.length ? '<ul class="wb-tree wb-search-hits">' + state.searchHits.map(m =>
+      '<li><button type="button" class="wb-node wb-d0" data-wb="open" data-path="' + esc(m.path) + '" title="' + esc(m.preview || m.path) + '"><span class="wb-name">' + esc(m.path) + (m.line ? ':' + esc(m.line) : '') + '</span></button></li>').join('') + '</ul>'
+      : '<p class="wb-note wb-d0">' + esc(tr('wb.search.empty')) + '</p>') : '')
   const level = (dir, depth) => {
     const node = state.tree.get(dir)
     if (!node || node.loading) return '<li class="wb-note ' + depthCls(depth) + '">' + esc(tr('wb.tree.loading')) + '</li>'
@@ -264,7 +284,7 @@ export function wbTreeHtml(state, tr, esc = wbEscape) {
     if (node.truncated) html += '<li class="wb-note ' + depthCls(depth) + '">' + esc(tr('wb.tree.truncated', {count: items.length})) + '</li>'
     return html
   }
-  return head + '<ul class="wb-tree" role="tree">' + level('', 0) + '</ul>'
+  return head + tools + '<ul class="wb-tree" role="tree">' + level('', 0) + '</ul>'
 }
 
 export function wbTabDirty(tab) {
@@ -375,6 +395,10 @@ export function createWorkbenchController({rpc, t, escapeHtml, onStatus, lang, c
     expanded: new Set(),
     tabs: [], // {path, content, saved, hash, readOnly, notice, conflict, language, saving}
     active: null,
+    creating: false,
+    newPath: '',
+    searchQuery: '',
+    searchHits: null,
     term: {input: '', classification: null, log: [], seq: 0},
   }
   let root = null, serial = 0, classifyTimer = null, classifySeq = 0, runSeq = 0, disposed = false
@@ -466,6 +490,37 @@ export function createWorkbenchController({rpc, t, escapeHtml, onStatus, lang, c
     const dirs = ['', ...state.expanded]
     state.tree.clear()
     await Promise.all(dirs.map(loadDir))
+  }
+  async function searchFiles(query) {
+    const qStr = String(query ?? '').trim()
+    state.searchQuery = qStr
+    if (!state.project || !qStr) { state.searchHits = null; paint('tree'); return [] }
+    const token = serial
+    try {
+      const res = await call({op: WB_OPS.search, query: qStr})
+      if (token !== serial) return []
+      state.searchHits = Array.isArray(res?.matches) ? res.matches : []
+      paint('tree')
+      return state.searchHits
+    } catch (err) {
+      if (token === serial) status(wbErrorText(tr, err), 'error')
+      return []
+    }
+  }
+  async function createFile(relPath, content = '') {
+    const clean = String(relPath ?? '').trim()
+    if (!state.project || !clean) return null
+    const token = serial
+    try {
+      const res = await call({op: WB_OPS.create, path: clean, kind: 'file', content})
+      if (token !== serial) return null
+      state.creating = false; state.newPath = ''
+      await refresh()
+      return await openFile(res?.path || clean)
+    } catch (err) {
+      if (token === serial) status(wbErrorText(tr, err), 'error')
+      return null
+    }
   }
 
   // ----- editor -----
@@ -633,6 +688,7 @@ export function createWorkbenchController({rpc, t, escapeHtml, onStatus, lang, c
     else if (kind === 'reload') reload()
     else if (kind === 'overwrite') save(state.active, {overwrite: true})
     else if (kind === 'refresh') refresh()
+    else if (kind === 'newtoggle') { state.creating = !state.creating; paint('tree') }
     else if (kind === 'clear') clearLog()
     else if (kind === 'approve') approve(b.dataset.run)
     else if (kind === 'reject') reject(b.dataset.run)
@@ -640,6 +696,11 @@ export function createWorkbenchController({rpc, t, escapeHtml, onStatus, lang, c
   handlers.input = ev => {
     if (ev.target.matches?.('[data-wb-text]')) setContent(ev.target.value)
     else if (ev.target.matches?.('[data-wb-input]')) setInput(ev.target.value)
+    else if (ev.target.matches?.('[data-wb-newpath]')) state.newPath = ev.target.value
+    else if (ev.target.matches?.('[data-wb-search]')) {
+      state.searchQuery = ev.target.value
+      if (!ev.target.value.trim()) { state.searchHits = null; paint('tree') }
+    }
   }
   handlers.keydown = ev => {
     const ta = ev.target.matches?.('[data-wb-text]') ? ev.target : null
@@ -654,6 +715,16 @@ export function createWorkbenchController({rpc, t, escapeHtml, onStatus, lang, c
     }
   }
   handlers.submit = ev => {
+    if (ev.target.matches?.('[data-wb-searchform]')) {
+      ev.preventDefault()
+      searchFiles(q('[data-wb-search]')?.value ?? state.searchQuery)
+      return
+    }
+    if (ev.target.matches?.('[data-wb-newform]')) {
+      ev.preventDefault()
+      createFile(q('[data-wb-newpath]')?.value ?? state.newPath)
+      return
+    }
     if (!ev.target.matches?.('[data-wb-form]')) return
     ev.preventDefault()
     const btn = q('[data-wb-run]'); if (btn?.disabled) return
@@ -676,6 +747,7 @@ export function createWorkbenchController({rpc, t, escapeHtml, onStatus, lang, c
       clearTimeout(classifyTimer); classifySeq++
       state.project = project ?? null
       state.tree = new Map(); state.expanded = new Set(); state.tabs = []; state.active = null
+      state.creating = false; state.newPath = ''; state.searchQuery = ''; state.searchHits = null
       state.term = {input: '', classification: null, log: [], seq: 0}
       paint()
       if (state.project) await loadDir('')
@@ -688,7 +760,7 @@ export function createWorkbenchController({rpc, t, escapeHtml, onStatus, lang, c
     },
     hasUnsaved: () => state.tabs.some(wbTabDirty),
     // Actions (also used by tests and by app.js shortcuts).
-    openFile, setContent, save, reload, closeTab, toggleDir, refresh,
+    openFile, setContent, save, reload, closeTab, toggleDir, refresh, searchFiles, createFile,
     setInput, classify: classifyNow, run, approve, reject, clearLog,
   }
 }

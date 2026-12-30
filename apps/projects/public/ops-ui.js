@@ -30,6 +30,13 @@ export const OPS_TEXT_EN = Object.freeze({
   'ops.drain': 'Fetch pending messages',
   'ops.noMessages': 'No pending messages.',
   'ops.adopt': 'Run in conversation',
+  'ops.imMode': 'Auto-dispatch mode',
+  'ops.imReplyUrl': 'Reply webhook (HTTPS)',
+  'ops.imSaveRoute': 'Save route',
+  'ops.imApprove': 'Approve & run',
+  'ops.imReject': 'Reject',
+  'ops.imRetry': 'Retry',
+  'ops.imAck': 'Archive',
   'ops.fallback': 'For non-Git folders, Pharness automatically uses small incremental copies for isolation. No setup needed.',
   'ops.id': 'Worktree ID',
   'ops.create': 'Create worktree',
@@ -72,6 +79,13 @@ export const OPS_TEXT_ZH = Object.freeze({
   'ops.drain': '拉取待处理消息',
   'ops.noMessages': '暂无待处理消息。',
   'ops.adopt': '转入对话执行',
+  'ops.imMode': '自动派单策略',
+  'ops.imReplyUrl': '回发 Webhook (HTTPS)',
+  'ops.imSaveRoute': '保存路由',
+  'ops.imApprove': '批准执行',
+  'ops.imReject': '拒绝',
+  'ops.imRetry': '重试',
+  'ops.imAck': '归档',
   'ops.fallback': '无需额外配置，非 Git 目录自动使用增量隔离小副本。',
   'ops.id': '隔离分支 ID',
   'ops.create': '创建隔离分支',
@@ -150,7 +164,7 @@ export function createOpsController({rpc, t, escapeHtml, lang = 'zh', onStatus, 
     }).join('')}</ul>`
   }
 
-  function webhookHtml({channels = []}) {
+  function webhookHtml({channels = [], tasks: persistedTasks = []}) {
     const rows = channels.map(ch => `<li class="ops-row">
       <div class="ops-detail">
         <strong>${esc(ch.id)}</strong> · ${esc(ch.platform)}
@@ -168,6 +182,19 @@ export function createOpsController({rpc, t, escapeHtml, lang = 'zh', onStatus, 
       </div>
       ${onAdoptTask ? `<button type="button" data-ops-wh-adopt="${esc(i)}">${label('adopt')}</button>` : ''}
     </li>`).join('')
+    const loopRows = (Array.isArray(persistedTasks) ? persistedTasks : []).map(tItem => `<li class="ops-row">
+      <div class="ops-detail">
+        <strong>#${esc(tItem.id)}</strong> · ${esc(tItem.channelId)}
+        <span class="ops-badge">${esc(tItem.status)}</span>
+        ${tItem.replyStatus && tItem.replyStatus !== 'none' ? `<span class="ops-meta">reply:${esc(tItem.replyStatus)}</span>` : ''}
+        <p class="ops-message">${esc(tItem.text)}</p>
+        ${tItem.resultSummary ? `<p class="ops-meta">${esc(tItem.resultSummary)}</p>` : ''}
+      </div>
+      ${['needs_confirm', 'pending'].includes(tItem.status)
+        ? `<button type="button" data-ops-im-approve="${esc(tItem.id)}">${label('imApprove')}</button><button type="button" data-ops-im-reject="${esc(tItem.id)}">${label('imReject')}</button>` : ''}
+      ${tItem.status === 'failed' ? `<button type="button" data-ops-im-retry="${esc(tItem.id)}">${label('imRetry')}</button>` : ''}
+      ${['done', 'failed', 'rejected'].includes(tItem.status) ? `<button type="button" data-ops-im-ack="${esc(tItem.id)}">${label('imAck')}</button>` : ''}
+    </li>`).join('')
     return `${note('local')}
       <form class="ops-form" method="dialog" data-ops-wh-start autocomplete="off">
         <label>${label('channel')}<input name="id" required maxlength="32" pattern="[a-z0-9][a-z0-9_\\-]{0,31}"></label>
@@ -176,7 +203,14 @@ export function createOpsController({rpc, t, escapeHtml, lang = 'zh', onStatus, 
         <label>${label('secret')}<input name="secret" type="password" maxlength="4000" autocomplete="new-password" required></label>
         <button class="ops-primary" type="submit">${label('start')}</button>
       </form>
+      <form class="ops-form" method="dialog" data-ops-im-route autocomplete="off">
+        <label>${label('channel')}<input name="channelId" required maxlength="32" pattern="[a-z0-9][a-z0-9_\\-]{0,31}"></label>
+        <label>${label('imMode')}<select name="mode"><option value="auto">auto</option><option value="confirm">confirm</option><option value="queue">queue</option></select></label>
+        <label>${label('imReplyUrl')}<input name="replyWebhook" type="url" maxlength="2000"></label>
+        <button type="submit">${label('imSaveRoute')}</button>
+      </form>
       ${rows ? `<ul class="ops-list">${rows}</ul>` : note('noChannels')}
+      ${loopRows ? `<ul class="ops-list">${loopRows}</ul>` : ''}
       <button type="button" data-ops-wh-drain>${label('drain')}</button>
       ${tasks ? `<ul class="ops-list">${tasks}</ul>` : view.drained ? note('noMessages') : ''}`
   }
@@ -313,6 +347,12 @@ export function createOpsController({rpc, t, escapeHtml, lang = 'zh', onStatus, 
     const form = event.target
     event.preventDefault()
     const fields = form.elements
+    if (view.tab === 'webhook' && form.hasAttribute('data-ops-im-route')) {
+      const channelId = fields.namedItem('channelId').value.trim()
+      const mode = fields.namedItem('mode').value
+      const replyWebhook = fields.namedItem('replyWebhook')?.value?.trim() || null
+      return mutate({op: 'imRouteSet', channelId, mode, replyWebhook})
+    }
     const id = fields.namedItem('id').value.trim()
     if (view.tab === 'webhook' && form.hasAttribute('data-ops-wh-start')) {
       const password = fields.namedItem('secret')
@@ -335,6 +375,10 @@ export function createOpsController({rpc, t, escapeHtml, lang = 'zh', onStatus, 
     if (tab === 'tokens' && d.opsTokReset != null) return mutate({op: 'tokenReset'})
     if (tab === 'webhook') {
       if (d.opsWhStop) return mutate({op: 'imWebhookStop', id: d.opsWhStop})
+      if (d.opsImApprove) return mutate({op: 'imTaskApprove', id: Number(d.opsImApprove)})
+      if (d.opsImReject) return mutate({op: 'imTaskReject', id: Number(d.opsImReject)})
+      if (d.opsImRetry) return mutate({op: 'imTaskRetry', id: Number(d.opsImRetry)})
+      if (d.opsImAck) return mutate({op: 'imTaskAck', id: Number(d.opsImAck)})
       // Draining consumes the host queue. Keep earlier messages across tab changes.
       const inbox = messages
       if (d.opsWhDrain != null) return run(async current => {
