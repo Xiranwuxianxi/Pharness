@@ -111,7 +111,7 @@ test('MCP 表只给真实连接状态，任何返回里都不出现密钥',async
  await f.c('mcpSave',{name:'local',command:'node',args:['--version'],enabled:true})
  const rows=await f.c('mcpList')
  assert.equal(rows.length,1)
- assert.deepEqual(Object.keys(rows[0]).sort(),['authKind','configured','enabled','hint','name','status','toolCount','transport'])
+ assert.deepEqual(Object.keys(rows[0]).sort(),['authKind','category','configured','enabled','hint','name','service','status','title','titleZh','toolCount','transport'])
  assert.equal(rows[0].status,'untested','从没连过就不给结论')
  assert.equal(rows[0].transport,'stdio')
  assert.equal(rows[0].authKind,'none')

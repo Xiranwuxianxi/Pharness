@@ -55,7 +55,7 @@ test('没有项目特征时不注入微规则，提示词保持原样',async t=>
   assert.doesNotMatch(f.bodies[0].messages[0].content,/Host project rules/)
 })
 
-test('体检：只读给出连接器与授权的发现，安装后升级为警告',async t=>{
+test('体检：只查真正接入的服务与永久授权，不写任何配置',async t=>{
   const f=rig(t)
   await f.c('modelConnect',{endpoint:'https://x.test/v1',key:'k'})
   const chat=await f.c('newStandalone')
@@ -64,15 +64,15 @@ test('体检：只读给出连接器与授权的发现，安装后升级为警�
   assert.equal(before.ok,true)
   assert.equal(before.dir,f.dir)
   assert.equal(before.grants,0)
-  assert.ok(before.remoteMissingTransport>0,'远程连接器缺口要如实报出来')
-  assert.ok(before.findings.some(x=>x.id==='unverified:github'))
-  assert.equal(before.findings.find(x=>x.id==='implicit-download:github').severity,'info','未安装时只是提示')
+  assert.deepEqual(before.findings,[],'没接入任何服务就没有发现')
 
-  await f.c('connectorInstall',{slug:'github',token:'ghp_x'})
+  await f.c('mcpSave',{name:'notes',command:'npx',args:['-y','notes-mcp'],enabled:true})
+  const servers=await f.c('mcpServers')
   const after=await f.c('securityCheck',{project:null,chat})
-  assert.equal(after.findings.find(x=>x.id==='implicit-download:github').severity,'warn','安装后要升级为警告')
+  assert.equal(after.findings.find(x=>x.id==='implicit-download:notes').severity,'warn')
+  assert.ok(after.findings.some(x=>x.id==='unverified:notes'))
   // 只读：体检不写任何配置。
-  assert.deepEqual((await f.c('connectorList')).installed.github,{enabled:true,hasSecret:true})
+  assert.deepEqual(await f.c('mcpServers'),servers)
 
   // 过宽的永久授权要被发现。
   mkdirSync(join(f.dir,'.pharness'),{recursive:true})
