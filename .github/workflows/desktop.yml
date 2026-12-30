@@ -206,9 +206,13 @@ jobs:
 
       - name: Install a virtual screen
         if: runner.os == 'Linux'
+        env:
+          APPIMAGE: ${{ endsWith(matrix.file, '.AppImage') }}
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y xvfb xauth dbus xdotool imagemagick
+          # An AppImage relies on the graphics libraries of the desktop it runs on; a server image has none.
+          if [ "$APPIMAGE" = true ]; then sudo apt-get install --no-install-recommends -y libegl1 libgl1 libgles2; fi
 
       - name: Install, open, use and remove
         run: |

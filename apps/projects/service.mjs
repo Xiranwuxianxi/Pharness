@@ -6,7 +6,7 @@ import {assembleContext,botLimits,estimateTokens,buildSummaryMessages,normalizeS
 import {parseSchedule,nextRun,describeSchedule} from './schedule.mjs'
 import {optimizePrompt} from './prompt-optimizer.mjs'
 import {webSearch} from './websearch.mjs'
-import {openStore,storagePath,secretBox,memoryBox,dispatchHash} from './store.mjs'
+import {openStore,storagePath,secretBox,memoryBox,dispatchHash,PS_SYSTEM_FIRST} from './store.mjs'
 import {projectUsage} from './diskusage.mjs'
 import {checkAncestors} from './copykit.mjs'
 import {listTree,readWorkbenchFile,readCodeFile,writeCodeFile,classifyTerminalInput} from './workbench.mjs'
@@ -189,7 +189,7 @@ function writeBackupFiles(files,roots,dataDir,decisions){
 
 async function pick(){
  const [cmd,args]=process.platform==='win32'?['powershell.exe',['-NoProfile','-STA','-Command',
-   '[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $f=New-Object System.Windows.Forms.FolderBrowserDialog; $f.ShowNewFolderButton=$true; $o=New-Object System.Windows.Forms.Form; $o.TopMost=$true; $o.ShowInTaskbar=$false; if($f.ShowDialog($o) -eq "OK"){ [Console]::Write($f.SelectedPath) }']]
+   PS_SYSTEM_FIRST+'[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $f=New-Object System.Windows.Forms.FolderBrowserDialog; $f.ShowNewFolderButton=$true; $o=New-Object System.Windows.Forms.Form; $o.TopMost=$true; $o.ShowInTaskbar=$false; if($f.ShowDialog($o) -eq "OK"){ [Console]::Write($f.SelectedPath) }']]
    :process.platform==='darwin'?['osascript',['-e','POSIX path of (choose folder)']]:['zenity',['--file-selection','--directory']]
  try{return (await promisify(execFile)(cmd,args,{windowsHide:true})).stdout.trim()}
  catch(e){if(e.code===1)return '';throw Error('无法启动系统目录选择器，请直接粘贴完整路径')}

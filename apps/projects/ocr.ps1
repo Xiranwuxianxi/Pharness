@@ -1,3 +1,4 @@
+$env:PSModulePath = "$PSHOME\Modules;$env:PSModulePath"
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 Add-Type -AssemblyName System.Runtime.WindowsRuntime

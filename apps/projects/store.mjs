@@ -55,6 +55,9 @@ function quotaLedger(raw){
  return Object.fromEntries(Object.entries(value).map(([id,row])=>[id,quotaEntry(row)]))
 }
 
+// Windows PowerShell 找命令时会按顺序扫描模块目录；装了 Azure 这类大模块的电脑会卡十几秒。先找系统自带的。
+export const PS_SYSTEM_FIRST='$env:PSModulePath="$PSHOME\\Modules;$env:PSModulePath";'
+
 export function storagePath(){
  const base=process.platform==='win32'?process.env.LOCALAPPDATA||join(homedir(),'AppData','Local')
    :process.platform==='darwin'?join(homedir(),'Library','Application Support')
@@ -120,7 +123,7 @@ export function processStartMs(pid){
   if(process.platform==='win32'){
    // pid 已校验为正整数，拼进命令无注入风险。
    const out=execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',
-    "(Get-Process -Id "+pid+" -ErrorAction Stop).StartTime.ToUniversalTime().ToString('o')"],{encoding:'utf8',timeout:3000,windowsHide:true})
+    PS_SYSTEM_FIRST+"(Get-Process -Id "+pid+" -ErrorAction Stop).StartTime.ToUniversalTime().ToString('o')"],{encoding:'utf8',timeout:3000,windowsHide:true})
    const ms=Date.parse(out.trim())
    return Number.isFinite(ms)?ms:null
   }
@@ -2379,7 +2382,7 @@ function run(cmd,args,input='',timeout=20000){
 }
 
 // Windows DPAPI，当前用户范围。输入输出均为 Base64，避开控制台代码页对中文的影响。
-const DPAPI=mode=>'$ErrorActionPreference="Stop";Add-Type -AssemblyName System.Security;'+
+const DPAPI=mode=>PS_SYSTEM_FIRST+'$ErrorActionPreference="Stop";Add-Type -AssemblyName System.Security;'+
  '$x=[Convert]::FromBase64String([Console]::In.ReadToEnd().Trim());'+
  '$e=[Text.Encoding]::UTF8.GetBytes("Pharness.model-key.v1");'+
  '$y=[Security.Cryptography.ProtectedData]::'+mode+'($x,$e,[Security.Cryptography.DataProtectionScope]::CurrentUser);'+

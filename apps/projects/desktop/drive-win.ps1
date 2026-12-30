@@ -3,6 +3,8 @@
 # 后台路径里看到 SendInput / mouse_event / SetCursorPos。只有用户在设置里显式开启接管、并且对每一次操作
 # 确认之后，desktop.mjs 才会加载 drive-win.mjs 并调用本文件。
 # 本文件须保存为带 BOM 的 UTF-8：Windows PowerShell 5.1 会把没有 BOM 的脚本按系统代码页读取。
+# 先找系统自带模块：装了很多模块的电脑，逐个扫描会卡十几秒。
+$env:PSModulePath = "$PSHOME\Modules;$env:PSModulePath"
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }

@@ -1,13 +1,13 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtempSync,realpathSync,rmSync,statSync} from 'node:fs'
+import {mkdirSync,mkdtempSync,realpathSync,rmSync,statSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {DatabaseSync} from 'node:sqlite'
 import {gateway,PROGRESS_GUIDE,CONTEXT_TOO_LONG} from './gateway.mjs'
 import {estimateTokens} from './context.mjs'
 import {BACKEND_EN} from './public/backend-en.js'
-import {openStore,fileBox,secretBox,dpapiBox} from './store.mjs'
+import {openStore,fileBox,secretBox,dpapiBox,processStartMs} from './store.mjs'
 
 // 临时根目录必须先规范化（macOS /var 符号链接、Windows 8.3 短名），
 // 与产品代码的 realpathSync.native 规范化保持一致；可用 PH_TEST_TMP 覆盖。
@@ -352,6 +352,17 @@ test('Windows DPAPI protects keys for the current user',{skip:process.platform!=
   assert.match(ref,/^dpapi:/)
   assert.ok(!ref.includes('sk-'))
   assert.equal(await box.open(ref),'sk-测试"$密钥')
+})
+
+// 装了大模块（如 Azure）的电脑，PowerShell 找命令要把前面的模块目录全扫一遍，会卡到超时。
+// 这里在最前面放一个同名的假模块：先扫到它就会失败，说明没有先找系统自带的。
+test('Windows key storage and process times use the system PowerShell modules first',{skip:process.platform!=='win32'},async t=>{
+ const root=mkdtempSync(join(tmpdir(),'pharness-psmodule-')),old=process.env.PSModulePath
+ t.after(()=>{if(old===undefined)delete process.env.PSModulePath;else process.env.PSModulePath=old;rmSync(root,{recursive:true,force:true})})
+ mkdirSync(join(root,'Aaa'));writeFileSync(join(root,'Aaa','Aaa.psm1'),'function Get-Process { throw "wrong module" }\nfunction Add-Type { throw "wrong module" }\nExport-ModuleMember -Function Get-Process,Add-Type\n')
+ process.env.PSModulePath=root+';'+(old??'')
+ const box=dpapiBox();assert.equal(await box.open(await box.seal('k')),'k')
+ assert.ok(Math.abs(processStartMs(process.pid)-(Date.now()-process.uptime()*1000))<5000)
 })
 
 test('complete sends a custom system prompt and multi-turn messages with clamped max_tokens',async()=>{

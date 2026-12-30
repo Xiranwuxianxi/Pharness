@@ -2,6 +2,8 @@
 # 全部动作都在后台定向到目标窗口：只用 UI Automation 与窗口消息，不移动真实鼠标、不模拟物理按键、不切换前台窗口。
 # 目标程序不接受这种输入时直接报错，绝不改用会占用用户键鼠的方式。
 # 本文件须保存为带 BOM 的 UTF-8：Windows PowerShell 5.1 会把没有 BOM 的脚本按系统代码页读取，中文消息会变成乱码。
+# 先找系统自带模块：装了很多模块的电脑，逐个扫描会卡十几秒。
+$env:PSModulePath = "$PSHOME\Modules;$env:PSModulePath"
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }

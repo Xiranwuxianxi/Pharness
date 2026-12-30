@@ -86,6 +86,7 @@ function helperScript(os,dir,assetName){
  if(os==='windows')return {name:'apply-update.ps1',text:[
    '# Pharness update helper: waits for the app to exit, then runs the installer silently.',
    'param([Parameter(Mandatory = $true)][int]$AppPid)',
+   '$env:PSModulePath = "$PSHOME\\Modules;$env:PSModulePath"',
    "$ErrorActionPreference = 'Stop'",
    "$log = Join-Path $PSScriptRoot 'install.log'",
    '$asset = Join-Path $PSScriptRoot '+psQuote(assetName),

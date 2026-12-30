@@ -12,7 +12,8 @@ if(!process.env.CI)throw Error('Installs and removes the app, so it only runs in
 const file=resolve(process.argv[2]),shots=resolve(process.argv[3]),os=process.platform,win=os==='win32',mac=os==='darwin',appImage=file.endsWith('.AppImage')
 mkdirSync(shots,{recursive:true})
 const run=(cmd,args,o={})=>execFileSync(cmd,args,{encoding:'utf8',stdio:['ignore','pipe','inherit'],windowsHide:true,maxBuffer:2**26,...o})
-const ps=script=>run('powershell.exe',['-NoProfile','-NonInteractive','-Command',script]).trim()
+// 先找系统自带模块：云端机器装了整套 Azure 模块，逐个扫描会卡住。
+const ps=script=>run('powershell.exe',['-NoProfile','-NonInteractive','-Command','$env:PSModulePath="$PSHOME\\Modules;$env:PSModulePath";'+script]).trim()
 const step=s=>console.log('• '+s)
 const until=async(check,label,ms=60000)=>{for(const end=Date.now()+ms;;){const v=await check();if(v)return v;if(Date.now()>end)throw Error('Timed out: '+label);await wait(500)}}
 
