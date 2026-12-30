@@ -37,7 +37,7 @@ export function connectCardHtml(card,{chat=true}={}){
   '<form data-connect-form="'+escape(card.id)+'" autocomplete="off" novalidate>'+
   (card.note?'<p>'+escape(card.note)+'</p>':'')+
   (card.fields.length?card.fields.map(f=>fieldHtml(card,f)).join(''):'<p>'+escape(t(login?'connect.loginOnly':'connect.nothing'))+'</p>')+
-  '<div class="connect-where"><small>'+escape(t(card.transport==='http'?'connect.to':'connect.runs'))+'</small><code>'+escape(card.target)+'</code>'+(card.known?'':'<small class="connect-warn">'+escape(t(card.transport==='http'?'connect.unknown':'connect.unknownRun'))+'</small>')+'</div>'+
+  '<div class="connect-where"><small>'+escape(t(card.transport==='http'?'connect.to':'connect.runs'))+'</small><code>'+escape(card.target.startsWith('pharness:')?t('connect.builtin'):card.target)+'</code>'+(card.known?'':'<small class="connect-warn">'+escape(t(card.transport==='http'?'connect.unknown':'connect.unknownRun'))+'</small>')+'</div>'+
   (card.replaces?'<small class="connect-warn">'+escape(t('connect.replaces',{name:title}))+'</small>':'')+
   (card.fields.length?'<small class="connect-lock">'+LOCK+escape(t('connect.private'))+'</small>':'')+
   '<p class="danger" role="alert" data-connect-error hidden></p>'+
