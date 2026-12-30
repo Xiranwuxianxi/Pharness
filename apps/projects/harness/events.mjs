@@ -34,7 +34,8 @@ const SHAPES={
  context_refs:{summaryTitle:text(120),summaryCovered:count,summaryChars:count,excluded:count,
   recall:entries(10,{id:count,kind:text(20),title:text(120),at:text(40)})},
  executor_started:{executor:text(120)},
- executor_ended:{ok:flag,code:text(40),phase:text(20),chars:count,ms:count}
+ executor_ended:{ok:flag,code:text(40),phase:text(20),chars:count,ms:count},
+ loop_pivot:{name:text(80),steps:count}
 }
 /** 返回可直接入库的 JSON 文本；未知类型只留类型名，不留内容。 */
 export function eventJson(type,data={}){
