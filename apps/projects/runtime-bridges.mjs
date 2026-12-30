@@ -24,6 +24,9 @@ const MAX_URL_LENGTH = 2048
 const MAX_BODY_CHARS = 256 * 1024
 const MAX_ALLOWED = 64
 const MAX_ORIGINS = 32
+const PRIVATE_RESPONSE_HEADERS = new Set([
+  'set-cookie', 'set-cookie2', 'cookie', 'authorization', 'proxy-authorization',
+])
 const PLACEHOLDER_PREFIX = 'PHARNESS_SECRET_'
 const FORBIDDEN_HEADERS = new Set([
   'host',
@@ -366,6 +369,34 @@ function sanitizeVoiceUrl(raw) {
   }
 }
 
+async function readOutboundBody(body, limit, signal) {
+  if (!body) return {text: '', truncated: false}
+  const reader = body.getReader()
+  const decoder = new TextDecoder()
+  let text = ''
+  let remaining = limit
+  const cancel = () => { reader.cancel().catch(() => {}) }
+  signal.addEventListener('abort', cancel, {once: true})
+  try {
+    for (;;) {
+      signal.throwIfAborted()
+      const {done, value} = await reader.read()
+      if (done) return {text: text + decoder.decode(), truncated: false}
+      const chunk = value.subarray(0, remaining)
+      text += decoder.decode(chunk, {stream: true})
+      remaining -= chunk.byteLength
+      if (chunk.byteLength < value.byteLength) {
+        cancel()
+        // Leave a partial UTF-8 sequence in the decoder.
+        return {text, truncated: true}
+      }
+    }
+  } finally {
+    signal.removeEventListener('abort', cancel)
+    reader.releaseLock()
+  }
+}
+
 /**
  * Create a secret-free runtime bridge coordinator.
  * Voice probing never throws. Outbound injection resolves secrets on demand
@@ -382,6 +413,7 @@ export function createRuntimeBridges({
   const normalizedVoiceUrl = sanitizeVoiceUrl(voiceUrl)
 
   let closed = false
+  const shutdown = new AbortController()
   let session = null
   const knownValues = []
 
@@ -436,6 +468,7 @@ export function createRuntimeBridges({
     const value = extractSecretValue(entry)
     if (!validSecretValue(value)) return null
     rememberValue(value)
+    if (entry?.kind === 'oauth') rememberValue(entry.refreshToken)
     return value
   }
 
@@ -531,7 +564,7 @@ export function createRuntimeBridges({
     return out
   }
 
-  async function prepareOutbound({url, headers, body, allowedSecrets} = {}) {
+  async function prepareOutbound({url, headers, body, allowedSecrets} = {}, hydratePath = false) {
     assertOpen()
     try {
       const parsed = parseRequestUrl(url)
@@ -544,8 +577,16 @@ export function createRuntimeBridges({
         fail('secret_placement_denied', 'Secret placeholder is not allowed in this part of the request')
       }
 
+      // URL escapes braces in paths. Restore only literal markers for host sends.
+      const pathname = hydratePath && url.includes('{{SECRET:')
+        ? parsed.pathname.replace(/%7B%7BSECRET:([A-Za-z0-9._-]{1,64})%7D%7D/g, (encoded, name) => {
+          const marker = `{{SECRET:${name}}}`
+          return url.includes(marker) ? marker : encoded
+        })
+        : parsed.pathname
+      const pathAndSearch = pathname + parsed.search
       const used = new Set()
-      for (const name of findSecretNames(parsed.pathname + parsed.search)) used.add(name)
+      for (const name of findSecretNames(pathAndSearch)) used.add(name)
       for (const value of Object.values(outHeaders)) {
         for (const name of findSecretNames(value)) used.add(name)
       }
@@ -569,7 +610,7 @@ export function createRuntimeBridges({
         }
         if (rule.header) {
           const locations = []
-          if (findSecretNames(parsed.pathname + parsed.search).includes(name)) locations.push('url')
+          if (findSecretNames(pathAndSearch).includes(name)) locations.push('url')
           for (const [headerName, headerValue] of Object.entries(outHeaders)) {
             if (findSecretNames(headerValue).includes(name)) locations.push(headerName)
           }
@@ -622,7 +663,8 @@ export function createRuntimeBridges({
         for (const [headerName, headerValue] of Object.entries(outHeaders)) {
           rewrittenHeaders[headerName] = rewriteToProxyPlaceholders(headerValue, names)
         }
-        const rewrittenUrl = rewriteToProxyPlaceholders(parsed.href, names)
+        const target = pathname === parsed.pathname ? parsed.href : parsed.origin + pathAndSearch + parsed.hash
+        const rewrittenUrl = rewriteToProxyPlaceholders(target, names)
         const injected = injector.inject({url: rewrittenUrl, headers: rewrittenHeaders})
         const injectedBody = mapStrings(body, text => rewritePlaceholders(text, resolved))
         return {
@@ -637,7 +679,7 @@ export function createRuntimeBridges({
       for (const [headerName, headerValue] of Object.entries(outHeaders)) {
         injectedHeaders[headerName] = rewritePlaceholders(headerValue, resolved)
       }
-      let encodedPath = parsed.pathname + parsed.search
+      let encodedPath = pathAndSearch
       for (const [name, value] of resolved) {
         encodedPath = replaceAll(encodedPath, `{{SECRET:${name}}}`, encodeSafe(value))
       }
@@ -653,7 +695,86 @@ export function createRuntimeBridges({
     }
   }
 
+  function scrubBody(text, truncated) {
+    text = scrubText(text)
+    if (truncated) {
+      // Check only after full matches, including values with repeated prefixes.
+      let end = text.length
+      for (const value of knownValues) {
+        const start = Math.max(0, text.length - value.length + 1)
+        for (let i = start; i < end; i++) {
+          if (text[i] === value[0] && value.startsWith(text.slice(i))) {
+            end = i
+            break
+          }
+        }
+      }
+      if (end < text.length) text = text.slice(0, end) + REDACTED
+    }
+    return text
+  }
+
+  async function sendOutbound({
+    url, method = 'GET', headers = {}, body = undefined, allowedSecrets = [],
+    maxResponseBytes = 1048576, timeoutMs = 30000, signal,
+  } = {}) {
+    assertOpen()
+    if (!Number.isSafeInteger(maxResponseBytes) || maxResponseBytes < 0 ||
+        !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2147483647) {
+      fail('bad_args')
+    }
+    const timeout = new AbortController()
+    const signals = [shutdown.signal, timeout.signal]
+    if (signal) signals.push(signal)
+    const active = AbortSignal.any(signals)
+    const timer = setTimeout(() => timeout.abort(), timeoutMs)
+    const abort = Promise.withResolvers()
+    const onAbort = () => abort.reject(makeError('aborted'))
+    active.addEventListener('abort', onAbort, {once: true})
+
+    async function send() {
+      active.throwIfAborted()
+      const request = await prepareOutbound({url, headers, body, allowedSecrets}, true)
+      active.throwIfAborted()
+      if (!['https:', 'http:'].includes(new URL(request.url).protocol)) fail('secret_url_invalid')
+      const json = isPlainObject(request.body) || Array.isArray(request.body)
+      if (json) request.headers['content-type'] ??= 'application/json'
+      const response = await resolvedFetch(request.url, {
+        method, headers: request.headers, body: json ? JSON.stringify(request.body) : request.body,
+        redirect: 'manual', signal: active,
+      })
+      active.throwIfAborted()
+      const {text, truncated} = await readOutboundBody(response.body, maxResponseBytes, active)
+      active.throwIfAborted()
+      const safeHeaders = []
+      for (const [name, value] of new Headers(response.headers)) {
+        if (!PRIVATE_RESPONSE_HEADERS.has(name)) safeHeaders.push([scrubText(name), scrubText(value)])
+      }
+      // Omit the provider's statusText entirely. Only the numeric status crosses the bridge.
+      return {
+        status: response.status, ok: response.ok, headers: Object.fromEntries(safeHeaders),
+        bodyText: scrubBody(text, truncated), truncated,
+      }
+    }
+
+    try {
+      return await Promise.race([send(), abort.promise])
+    } catch (err) {
+      if (closed) fail('bridges_closed')
+      if (active.aborted) fail(timeout.signal.aborted ? 'outbound_timeout' : 'aborted')
+      const safe = scrubError(err)
+      if (!/^secret_[a-z_]+$/.test(safe.code) || scrubText(safe.code) !== safe.code) {
+        safe.code = 'outbound_failed'
+      }
+      throw safe
+    } finally {
+      clearTimeout(timer)
+      active.removeEventListener('abort', onAbort)
+    }
+  }
+
   function close() {
+    shutdown.abort()
     if (session) {
       try { session.stop('closed') } catch {}
       session = null
@@ -668,6 +789,7 @@ export function createRuntimeBridges({
     voiceStart,
     voiceStop,
     prepareOutbound,
+    sendOutbound,
     scrubText,
     close,
   }
