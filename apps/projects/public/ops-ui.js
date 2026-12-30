@@ -1,8 +1,14 @@
 // Operations panel. Only the host's public fields are rendered.
 export const OPS_TEXT_EN = Object.freeze({
   'ops.failover': 'Auto-failover',
+  'ops.tokens': 'Token usage',
   'ops.webhook': 'Inbound IM tasks',
   'ops.worktree': 'Worktree isolation',
+  'ops.tokSummary': 'Total {total} · Input {input} · Output {output} · Cached {cached} · {calls} calls',
+  'ops.tokEmpty': 'No token usage recorded yet.',
+  'ops.tokByModel': 'By model',
+  'ops.tokReset': 'Reset stats',
+  'ops.tokResetConfirm': 'Clear cumulative token usage counters',
   'ops.refresh': 'Refresh',
   'ops.loading': 'Loading…',
   'ops.failed': 'Could not finish this request. Refresh and try again.',
@@ -37,8 +43,14 @@ export const OPS_TEXT_EN = Object.freeze({
 
 export const OPS_TEXT_ZH = Object.freeze({
   'ops.failover': '额度自动切换',
+  'ops.tokens': 'Token 用量',
   'ops.webhook': 'IM 主动听任务',
   'ops.worktree': '隔离分支 / Worktree',
+  'ops.tokSummary': '总计 {total} · 输入 {input} · 输出 {output} · 缓存 {cached} · {calls} 次调用',
+  'ops.tokEmpty': '暂无 Token 用量记录。',
+  'ops.tokByModel': '按模型汇总',
+  'ops.tokReset': '重置统计',
+  'ops.tokResetConfirm': '清空累计 Token 计数',
   'ops.refresh': '刷新',
   'ops.loading': '加载中…',
   'ops.failed': '操作未完成，请刷新后重试。',
@@ -71,7 +83,7 @@ export const OPS_TEXT_ZH = Object.freeze({
   'ops.confirm': '移除工作树并删除已合并的分支',
 })
 
-const tabs = ['failover', 'webhook', 'worktree']
+const tabs = ['failover', 'tokens', 'webhook', 'worktree']
 const platforms = ['feishu', 'slack', 'wecom', 'dingtalk', 'discord', 'github', 'custom']
 const entities = {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}
 
@@ -200,12 +212,39 @@ export function createOpsController({rpc, t, escapeHtml, lang = 'zh', onStatus, 
       }).join('')}</ul>`
   }
 
+  function tokensHtml(data = {}) {
+    const tot = data?.totals || {}
+    const models = Array.isArray(data?.byModel) ? data.byModel : []
+    const summary = label('tokSummary', {
+      total: Number(tot.totalTokens || 0).toLocaleString(),
+      input: Number(tot.inputTokens || 0).toLocaleString(),
+      output: Number(tot.outputTokens || 0).toLocaleString(),
+      cached: Number(tot.cachedTokens || 0).toLocaleString(),
+      calls: Number(tot.calls || 0).toLocaleString(),
+    })
+    return `<p class="ops-note"><strong>${summary}</strong></p>
+      ${models.length ? `<ul class="ops-list">${models.map(m => `<li class="ops-row">
+        <div class="ops-detail">
+          <strong>${esc(m.model)}</strong>${m.provider ? ` · <span class="ops-meta">${esc(m.provider)}</span>` : ''}
+          <span class="ops-meta">${label('tokSummary', {
+            total: Number(m.totalTokens || 0).toLocaleString(),
+            input: Number(m.inputTokens || 0).toLocaleString(),
+            output: Number(m.outputTokens || 0).toLocaleString(),
+            cached: Number(m.cachedTokens || 0).toLocaleString(),
+            calls: Number(m.calls || 0).toLocaleString(),
+          })}</span>
+        </div>
+      </li>`).join('')}</ul>` : note('tokEmpty')}
+      <details class="ops-remove"><summary>${label('tokReset')}</summary><button type="button" data-ops-tok-reset>${label('tokResetConfirm')}</button></details>`
+  }
+
   function paint({keepForm = false} = {}) {
     const form = keepForm && root.querySelector?.('.ops-form')
     const {tab, data, error} = view
     let body = ''
     if (data) {
       if (tab === 'failover') body = failoverHtml(data.failoverEvents)
+      if (tab === 'tokens') body = tokensHtml(data)
       if (tab === 'webhook') body = webhookHtml(data)
       if (tab === 'worktree') body = worktreeHtml(data)
     } else if (!error) {
@@ -250,6 +289,7 @@ export function createOpsController({rpc, t, escapeHtml, lang = 'zh', onStatus, 
   async function load(current) {
     const {tab, repoDir} = current
     if (tab === 'failover') current.data = await rpc({op: 'hubStatus'})
+    if (tab === 'tokens') current.data = await rpc({op: 'tokenStats', days: 30})
     if (tab === 'webhook') current.data = await rpc({op: 'imWebhookList'})
     if (tab === 'worktree') current.data = repoDir ? await rpc({op: 'wtList', repoDir}) : {git: false}
   }
@@ -292,6 +332,7 @@ export function createOpsController({rpc, t, escapeHtml, lang = 'zh', onStatus, 
     const d = button.dataset
     const {tab, repoDir, data} = view
     if (d.opsTab || d.opsRefresh != null) return open({tab: d.opsTab || tab, repoDir})
+    if (tab === 'tokens' && d.opsTokReset != null) return mutate({op: 'tokenReset'})
     if (tab === 'webhook') {
       if (d.opsWhStop) return mutate({op: 'imWebhookStop', id: d.opsWhStop})
       // Draining consumes the host queue. Keep earlier messages across tab changes.

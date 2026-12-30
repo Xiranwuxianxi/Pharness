@@ -1,3 +1,4 @@
+import {DatabaseSync} from 'node:sqlite'
 import {createVersionCache} from './vcache.mjs'
 import {gateway,PROGRESS_GUIDE} from './gateway.mjs'
 import {learning} from './learning.mjs'
@@ -50,6 +51,7 @@ import {createImWebhookHost} from './im-webhook-host.mjs'
 import {buildPresetsCatalog,filterPresetsCatalog} from './presets-catalog.mjs'
 import {createFailoverLog,buildHubStatus} from './hub-status.mjs'
 import {createRuntimeBridges} from './runtime-bridges.mjs'
+import {createTokenLedger} from './token-ledger.mjs'
 import {runLoop,RUN_LIMITS} from './harness/run.mjs'
 import {classifyRunError} from './harness/contracts.mjs'
 import {caseFromRun} from './harness/casefile.mjs'
@@ -217,6 +219,9 @@ export function service(initial,file=storagePath(),options={}){
  const recordSwitch=ev=>{failoverLog.record(ev);try{options.onQuotaSwitch?.(ev)}catch{}}
  const imWebhookHost=createImWebhookHost({secrets:connectorSecrets,now:()=>Date.now()})
  const runtimeBridges=createRuntimeBridges({secrets:connectorSecrets,fetchImpl:options.fetch||fetch,now:()=>Date.now()})
+ const tokenDb=new DatabaseSync(file===':memory:'?':memory:':join(dataDir,'token-ledger.sqlite'))
+ const tokenLedger=createTokenLedger({db:tokenDb,now:()=>Date.now()})
+ const streamBuffers=new Map()
  const models=gateway(options.fetch,{catalog:store.models,secrets,onPlanSwitch:recordSwitch})
  // 废弃区试探：最多每 5 分钟一次，只记下“可以恢复”，从不自动恢复；不阻塞任何请求。
  const PROBE_EVERY_MS=5*60*1000
@@ -283,7 +288,9 @@ export function service(initial,file=storagePath(),options={}){
      })).value
    }
    if(image)throw Error('自动路由目前只处理文字')
-   return (await models.answer(text)).text
+   const ans=await models.answer(text)
+   try{const l=models.info().last;tokenLedger.record({model:ans.model||l?.model||'api-auto',provider:l?.provider||'',input:l?.input||0,output:l?.output||0,cached:l?.cached||0})}catch{}
+   return ans.text
  }
  const library=learning(file,initial,request,options)
  const desktopApi=options.desktop||desktop(store,{dataDir:dirname(file===':memory:'?storagePath():file),...options.desktopOptions})
@@ -674,11 +681,23 @@ export function service(initial,file=storagePath(),options={}){
    // Configure the pinned session before reading its messages or budget.
    if(usable)session.configureTools?.(tools.specs)
    webTools.add(tools)
-   try{out=await runLoop({turn:session.turn,tools,messages:session.messages,plain:()=>{session.noTools();return session.plain()},signal,emit,limits:{...runLimits,...(web&&!options.runLimits?{maxSteps:30,maxMs:600000,maxTokens:600000,maxThread:45000}:{}),...(edits?{maxSteps:Math.max(runLimits.maxSteps,30),maxArgs:260000}:{}),...(Number.isSafeInteger(opts?.maxTokens)&&opts.maxTokens>0?{maxTokens:Math.min(opts.maxTokens,runLimits.maxTokens||opts.maxTokens)}:{})},cost:session.cost,onTool:typeof options.toolTrace==='function'?options.toolTrace:undefined})}finally{webTools.delete(tools)}
+   const streamTurn=(msgs,specs,o)=>session.turn(msgs,specs,{...o,onDelta:(_d,full)=>{
+    if(full)streamBuffers.set(run,{chat,message,text:String(full).slice(0,100000)})
+    else streamBuffers.delete(run)
+   }})
+   const onToolWrap=ev=>{
+    if(ev?.phase==='call')streamBuffers.delete(run)
+    if(typeof options.toolTrace==='function')options.toolTrace(ev)
+   }
+   try{out=await runLoop({turn:streamTurn,tools,messages:session.messages,plain:()=>{session.noTools();return session.plain()},signal,emit,limits:{...runLimits,...(web&&!options.runLimits?{maxSteps:30,maxMs:600000,maxTokens:600000,maxThread:45000}:{}),...(edits?{maxSteps:Math.max(runLimits.maxSteps,30),maxArgs:260000}:{}),...(Number.isSafeInteger(opts?.maxTokens)&&opts.maxTokens>0?{maxTokens:Math.min(opts.maxTokens,runLimits.maxTokens||opts.maxTokens)}:{})},cost:session.cost,onTool:onToolWrap})}finally{webTools.delete(tools);streamBuffers.delete(run)}
    // 失败或中途停止时留下的部分改动也照样列出，由用户决定。
    if(edits&&!closed)await edits.settle().catch(()=>{})
    if(closed)throw Object.assign(Error('Canceled'),{name:'AbortError'})
    store.runs.finish(run,out)
+   try{
+    const lastInfo=models.info().last
+    tokenLedger.record({model:session.model||lastInfo?.model||'api-auto',provider:lastInfo?.provider||'',input:out.usage?.input||0,output:out.usage?.output||0,cached:lastInfo?.cached||0,estimated:!!out.usage?.estimated})
+   }catch{}
    // 宿主只读索引：普通对话的运行记一条短条目，失败再写一条报告。伙伴自己的运行不进索引。
    if(!companion)try{
     store.call({op:'companionIndexAdd',kind:'run',ref:String(run),title:String(text??'').replace(/\s+/g,' ').trim().slice(0,120),summary:String(out.text??'').trim().slice(0,600)})
@@ -2650,7 +2669,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    const done=Promise.all([desktopApi.close(),browser?.close?.(),imWebhookHost.stopAll().catch(()=>{}),Promise.resolve(runtimeBridges.close()).catch(()=>{})])
    botCaches.clear()
    dispatchRoutes.clear()
-   library.close();store.close()
+   library.close();store.close();try{tokenDb.close()}catch{}
    return done
  },resultText,startIpc:()=>desktopApi.startIpc(),callDesktop:(chat,op,args)=>desktopApi.call(chat,op,args),async handle(a){
    if(/^kb|^memory/.test(a.op))return library.handle(a)
@@ -2980,8 +2999,10 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      // 按任务取同一目标的全部尝试（主助手与 worker）。
      if(a.item!==undefined){const item=itemOf(a.item);if(item.bot!==a.chat)throw Error('对话不存在或已切换');return {runs:store.runs.ofItem(item.id),active:null,run:null,events:[]}}
      const ask=id?commandAsks.get(id):null
+     const liveStream=id?streamBuffers.get(id):null
     return {runs:a.run?[]:store.runs.list(a.chat),active:active?.id??null,run:row?.chat===a.chat?row:null,events:row?.chat===a.chat?store.runs.events(id,Number.isSafeInteger(a.after)&&a.after>0?a.after:0):[],
      todo:row?.chat===a.chat?store.runs.todoOf(id):[],
+     streamText:liveStream&&liveStream.chat===a.chat?liveStream.text:'',
      // 待批准的命令只把参数交给界面，不写进运行事件。
      // argv 是整条命令行，程序名单独给出：参数里不再重复一次，批准卡上的文字才等于真正要跑的命令。
      commandAsk:ask&&ask.chat===a.chat?{run:id,program:ask.program,args:ask.argv.slice(1)}:null}
@@ -3001,7 +3022,9 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      const dir=a.chat&&Number.isSafeInteger(a.chat)?groupDir(a.project??null,a.chat):''
      const callAgent=async (member,prompt,{signal}={})=>{
        if(member.kind==='seat')return request(member.ref,prompt,null,dir,{policy:'read',signal,noFailover:a.noFailover===true})
-       return (await models.complete({system:member.role?member.name+' · '+member.role:member.name,messages:[{role:'user',content:prompt}],model:member.ref&&member.ref!=='api-auto'?member.ref:undefined,maxTokens:1600,signal})).text
+       const res=await models.complete({system:member.role?member.name+' · '+member.role:member.name,messages:[{role:'user',content:prompt}],model:member.ref&&member.ref!=='api-auto'?member.ref:undefined,maxTokens:1600,signal})
+       try{const l=models.info().last;tokenLedger.record({model:res.model||l?.model||'api-auto',provider:l?.provider||'',input:l?.input||0,output:l?.output||0,cached:l?.cached||0})}catch{}
+       return res.text
      }
      return runDebate({config,callAgent,signal:a.signal})
    }
@@ -3038,6 +3061,9 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    if(a.op==='voiceStop')return runtimeBridges.voiceStop()
    if(a.op==='outboundPrepare')return runtimeBridges.prepareOutbound({url:a.url,headers:a.headers,body:a.body,allowedSecrets:a.allowedSecrets})
    if(a.op==='outboundScrub')return {text:runtimeBridges.scrubText(a.text)}
+   // 永久累计 Token 用量账本。
+   if(a.op==='tokenStats')return tokenLedger.summary({days:a.days})
+   if(a.op==='tokenReset'){tokenLedger.reset();return tokenLedger.summary({})}
    // 项目目录里的永久授权：查看、单项撤销、整类清空、单项授予（等同于用户自己改那个文件）。
   if(['permissionGet','permissionGrant','permissionRevoke','permissionClear'].includes(a.op)){
     const chat=Number.isSafeInteger(a.chat)?a.chat:null

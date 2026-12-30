@@ -101,7 +101,7 @@ test('failover tab reads hubStatus and renders kinds, timestamps and escaped swi
   const ui = harness({hubStatus: {failoverEvents: events}}, {lang: 'en', t: key => key})
   await ui.open()
   assert.deepEqual(ui.calls, [{op: 'hubStatus'}])
-  assert.equal(ui.html().match(/data-ops-tab=/g).length, 3)
+  assert.equal(ui.html().match(/data-ops-tab=/g).length, 4)
   assert.match(ui.html(), /machine \/ plan → &quot;/)
   assert.match(ui.html(), /quota[\s\S]*credits[\s\S]*rate_limit/)
   assert.ok(ui.html().includes(new Date(at).toLocaleString('en')))
@@ -115,6 +115,21 @@ test('failover empty state and refresh use injected copy with a locale fallback'
   assert.ok(ui.html().includes(escaped))
   await ui.click({opsRefresh: ''})
   assert.equal(ui.calls.length, 2)
+})
+
+test('tokens tab renders cumulative usage by model and resets cleanly', async () => {
+  const ui = harness({
+    tokenStats: {
+      totals: {totalTokens: 1500, inputTokens: 1000, outputTokens: 500, cachedTokens: 200, calls: 3},
+      byModel: [{model: 'gpt-test', provider: 'openai', totalTokens: 1500, inputTokens: 1000, outputTokens: 500, cachedTokens: 200, calls: 3}],
+    },
+    tokenReset: {totals: {totalTokens: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0, calls: 0}, byModel: []},
+  })
+  await ui.open({tab: 'tokens'})
+  assert.deepEqual(ui.calls[0], {op: 'tokenStats', days: 30})
+  assert.match(ui.html(), /gpt-test/)
+  await ui.click({opsTokReset: ''})
+  assert.equal(ui.calls[1].op, 'tokenReset')
 })
 
 test('webhook starts on loopback, clears the password before resolution, refreshes and stops', async () => {

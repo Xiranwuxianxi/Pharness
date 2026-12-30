@@ -456,7 +456,7 @@ async function loadRuns(){
  if(r.active&&Array.isArray(r.todo))runInfo.todo.set(r.active,r.todo)
  decorateRuns();pollRun()
 }
-function pollRun(){
+function pollRun(fast=false){
  clearTimeout(runTimer)
  if(typeof document==='undefined'||document.hidden||!pending()||state.thread?.id==null)return
  runTimer=setTimeout(async()=>{
@@ -466,13 +466,22 @@ function pollRun(){
   if(state.thread?.id!==chat)return
   if(r){if(r.commandAsk)runInfo.ask.set(id,r.commandAsk);else runInfo.ask.delete(id)}
   if(r&&Array.isArray(r.todo))runInfo.todo.set(id,r.todo)
+  const streaming=typeof r?.streamText==='string'&&r.streamText.length>0
+  if(streaming){
+   const waitEl=document.querySelector?.('article.msg.waiting .msg-body')
+   if(waitEl&&waitEl.textContent!==r.streamText){
+    const log=$('log'),follow=log&&log.scrollHeight-log.clientHeight-log.scrollTop<40
+    waitEl.textContent=r.streamText
+    if(follow)log.scrollTop=log.scrollHeight
+   }
+  }
   if(r?.events?.length){
    const log=$('log'),follow=log&&log.scrollHeight-log.clientHeight-log.scrollTop<40
    runInfo.events.set(id,[...have,...r.events]);decorateRuns()
    if(follow)log.scrollTop=log.scrollHeight
   }
-  pollRun()
- },900)
+  pollRun(streaming)
+ },fast?200:500)
 }
 // 对话切换或消息变化时才重新取；同一画面反复重绘只补装饰。
 function syncRuns(){

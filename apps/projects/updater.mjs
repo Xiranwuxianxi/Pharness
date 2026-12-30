@@ -8,7 +8,7 @@ import {storagePath} from './store.mjs'
 // downloads the installer for this platform in the background, verifies size and SHA-256,
 // and hands the Rust host a detached helper command to run after the window has closed.
 // Nothing here throws to the caller: failures are recorded as error.code for the interface.
-export const VERSION='0.2.0'
+export const VERSION='0.3.0'
 export const RELEASE_URL='https://api.github.com/repos/Xiranwuxianxi/Pharness/releases/latest'
 export const RELEASE_PAGE='https://github.com/Xiranwuxianxi/Pharness/releases'
 export const PLATFORM_KEYS=['linux-x64','macos-arm64','macos-x64','windows-x64']
