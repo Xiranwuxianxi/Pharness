@@ -1033,10 +1033,12 @@ function updateComposer(){
  paintRefs()
  slashUi.paint()
 }
-// 对话的次要操作，普通对话与 Bot 共用同一份。
-function chatActionsHtml(th){
+// 对话右上角菜单：普通对话只留侧栏右键里没有的项；Bot 在侧栏没有右键菜单，保留原有项。
+export function chatActionsHtml(th){
  const canDesktop=desktopAvailable&&desktopState&&desktopState.mode!=='off'&&!desktopState.stopped&&!['read','control'].includes(desktopState.level)
- return btn('pin',th.pin?t('chat.unpin'):t('chat.pin'))+btn('rename',t('chat.rename'))+btn('archive',t('chat.archive'))+btn('export',t('common.export'))+(canDesktop?btn('desktopEnable',t('desktop.barEnable'),'','','',t('desktop.barEnableHint')):'')+(state.settings?.webSearch?btn('webSignIn',t('signin.menu')):'')+btn('delete',t('common.delete'),'','danger')
+ const extra=btn('export',t('common.export'))+(canDesktop?btn('desktopEnable',t('desktop.barEnable'),'','','',t('desktop.barEnableHint')):'')
+ if(th?.kind!=='bot')return extra
+ return btn('pin',th.pin?t('chat.unpin'):t('chat.pin'))+btn('rename',t('chat.rename'))+btn('archive',t('chat.archive'))+extra+btn('delete',t('common.delete'),'','danger')
 }
 // 助手按钮：可见文字是助手名，title/aria-label 附带当前模式说明。thread() 渲染和切换助手后的 outerHTML 替换共用。
 export function agentsButtonHtml(sel=selected){
@@ -5122,7 +5124,6 @@ export function connectorsButtonHtml(){
  return sidebarActionHtml('connectors',t('conn.title'),'plug')
 }
 let historyCollapsed=false
-const archiveButton=()=>btn('viewArchive','','archive','small','',t('archive.heading'))
 export function historyHtml({chats,thread}){
  const rows=chats.map(c=>{
   const label=escape(t('history.actions',{title:c.title}))
@@ -5132,14 +5133,14 @@ export function historyHtml({chats,thread}){
  return '<div class="history">'+(rows||'<small>'+escape(t('nav.noMatchingRecords'))+'</small>')+'</div>'
 }
 export function projectHistoryHtml(st,collapsed=historyCollapsed){
- return '<div class="project-history-title"><button type="button" data-go="toggleHistory" aria-controls="project-history" aria-expanded="'+!collapsed+'">'+icon('chevron')+escape(t('nav.history'))+'</button>'+archiveButton()+'</div>'+
+ return '<div class="project-history-title"><button type="button" data-go="toggleHistory" aria-controls="project-history" aria-expanded="'+!collapsed+'">'+icon('chevron')+escape(t('nav.history'))+'</button></div>'+
   '<div id="project-history"'+(collapsed?' hidden':'')+'>'+historyHtml(st)+'</div>'
 }
 // 「对话」板块的紧凑工具行：左边新建对话（加号），右边像搜索框的按钮，点开全页搜索（openChatSearch）。
 export function historyToolsHtml(){
  const label=escape(t('search.placeholder'))
  return '<div class="history-tools">'+plus('newStandalone',t('nav.newStandalone'))+
-  '<button type="button" data-go="openChatSearch" class="search-entry" aria-haspopup="dialog" title="'+label+'" aria-label="'+label+'">'+icon('search')+'<span>'+escape(t('search.short'))+'</span></button>'+archiveButton()+'</div>'
+  '<button type="button" data-go="openChatSearch" class="search-entry" aria-haspopup="dialog" title="'+label+'" aria-label="'+label+'">'+icon('search')+'<span>'+escape(t('search.short'))+'</span></button></div>'
 }
 // 侧栏：参数默认取当前界面状态；对话/项目作用域顶部放 Bot 入口（不占用三个命名导航位）。
 // 「对话」板块直接列独立对话历史（仅未归档）；项目板块列项目，非看板时附项目内对话历史。
@@ -5440,7 +5441,7 @@ async function pollUpdateStatus(){
 function teardownUpdatePolling(){updateStopped=true;stopUpdatePolling()}
 // ===== 已归档对话：设置「常规」里集中查看、恢复、删除（项目对话与独立对话都在这里） =====
 // items===null 为加载中；data-id 为「对话id:项目id」，独立对话的项目 id 为空。
-export function archivedSectionHtml(items=null,error='',scoped=false){
+export function archivedSectionHtml(items=null,error=''){
  let body
  if(error)body='<small class="danger" role="alert">'+escape(t('archive.loadFailed',{reason:error}))+'</small>'
  else if(items===null)body='<small class="archived-status">'+escape(t('common.loading'))+'</small>'
@@ -5452,21 +5453,12 @@ export function archivedSectionHtml(items=null,error='',scoped=false){
   return '<li><div class="archived-main"><strong>'+escape(c?.title)+'</strong><small>'+meta+'</small></div><div class="archived-actions">'+
    btn('previewArchive',t('history.preview'),'','small',key)+btn('archivedRestore',t('archive.restore'),'','small',key,t('archive.restoreHint'))+btn('archivedDelete',t('common.delete'),'','small danger',key,t('archive.deleteHint'))+'</div></li>'
  }).join('')+'</ul>'
- const intro=scoped?'':'<h3>'+escape(t('archive.heading'))+'</h3><small>'+escape(t('archive.intro'))+'</small>'
- return '<div class="archived-section" id="'+(scoped?'scope-archive':'archived-section')+'">'+intro+body+'</div>'
+ return '<div class="archived-section" id="archived-section"><h3>'+escape(t('archive.heading'))+'</h3><small>'+escape(t('archive.intro'))+'</small>'+body+'</div>'
 }
 // 「对话id:项目id」→ {chat, project}；空项目 id 表示独立对话。
 export function parseArchivedId(raw){
  const [chat,proj='']=String(raw??'').split(':')
  return {chat:Number(chat),project:proj===''?null:Number(proj)}
-}
-function showArchive(project){
- if($('dialog').open)return
- const owner=state.projects.find(p=>p.id===project)?.name||t('nav.standalone')
- modal(t('archive.heading')+' · '+owner,archivedSectionHtml(null,'',true),async()=>{},t('common.close'),'',true)
- $('dialog').classList.add('wide')
- $('scope-archive').dataset.project=project??''
- return loadArchived()
 }
 async function previewArchive(id){
  const target=parseArchivedId(id)
@@ -5483,20 +5475,17 @@ async function previewArchive(id){
 }
 let archivedTicket=0
 async function loadArchived(){
- const local=$('dialog').open?$('scope-archive'):null
- const slot=local||$('archived-section')
+ const slot=$('archived-section')
  if(!slot)return
  const ticket=++archivedTicket
  let html
  try{
-  const project=local?.dataset.project
-  const items=local?await rpc({op:'archivedChats',project:project?Number(project):null}):await rpc({op:'archivedChats'})
-  html=archivedSectionHtml(Array.isArray(items)?items:[],'',!!local)
- }catch(e){html=archivedSectionHtml(null,localize(e?.message||String(e)),!!local)}
+  const items=await rpc({op:'archivedChats'})
+  html=archivedSectionHtml(Array.isArray(items)?items:[])
+ }catch(e){html=archivedSectionHtml(null,localize(e?.message||String(e)))}
  if(ticket!==archivedTicket||!slot.isConnected)return
  const container=document.createElement('div')
  container.innerHTML=html
- if(local)container.firstElementChild.dataset.project=slot.dataset.project
  slot.replaceWith(container.firstElementChild)
 }
 // ===== 对话迁入项目：已有文件夹候选（项目目录 + 独立对话工作目录，去重）与对话框正文 =====
@@ -5561,19 +5550,38 @@ export function chatSearchResultsHtml(items=null,query='',error=''){
   return '<li><button type="button" data-go="openSearchResult" data-id="'+key+'" class="search-item"><strong>'+(c?.pin?'★ ':'')+highlightSnippet(c?.title,query)+'</strong><small>'+meta+'</small>'+snippet+'</button></li>'
  }).join('')+'</ul>'
 }
+const CHAT_SEARCH_OPEN_MS=220,CHAT_SEARCH_CLOSE_MS=160
+const reducedMotion=()=>typeof matchMedia==='function'&&!!matchMedia('(prefers-reduced-motion: reduce)')?.matches
+// 有入口元素时从入口中心放大；快捷键或找不到入口时从中间放大。
+export function chatSearchOrigin(origin,dialog){
+ const or=origin?.getBoundingClientRect?.(),dr=dialog?.getBoundingClientRect?.()
+ if(!or||!dr||!(or.width>0&&or.height>0&&dr.width>0&&dr.height>0))return {origin:'50% 50%',scale:.92}
+ const x=Math.max(0,Math.min(dr.width,or.left+or.width/2-dr.left))
+ const y=Math.max(0,Math.min(dr.height,or.top+or.height/2-dr.top))
+ return {origin:Math.round(x)+'px '+Math.round(y)+'px',scale:.24}
+}
 let chatSearchTicket=0,chatSearchTimer,chatSearchTrigger,chatSearchKeepFocus=false
+let chatSearchOriginEl=null,chatSearchFrom=null,chatSearchAnim=null,chatSearchClosing=false,chatSearchAnimTicket=0
 function chatSearchDialog(){
  let d=$('chat-search')
  if(d)return d
  d=document.createElement('dialog')
  d.id='chat-search';d.className='chat-search-page'
  document.body.append(d)
+ d.addEventListener('cancel',e=>{e.preventDefault();closeChatSearch()})
+ d.addEventListener('click',e=>{if(e.target===d)closeChatSearch()})
  d.addEventListener('close',()=>{
   clearTimeout(chatSearchTimer);chatSearchTicket++
-  d.replaceChildren()
+  chatSearchAnimTicket++;chatSearchClosing=false
+  chatSearchAnim?.cancel?.();chatSearchAnim=null
+  chatSearchOriginEl=null;chatSearchFrom=null
+  d.inert=false
+  d.classList?.remove('is-opening','is-closing')
+  if(d.style)d.style.transformOrigin=''
+  d.replaceChildren?.()
   if(chatSearchKeepFocus){chatSearchKeepFocus=false;return}
   if(chatSearchTrigger?.isConnected)chatSearchTrigger.focus()
-  else document.querySelector('[data-go=openChatSearch]')?.focus()
+  else document.querySelector?.('[data-go=openChatSearch]')?.focus()
  })
  // 中文输入法合成期间不查询，合成结束再查。
  d.addEventListener('input',e=>{if(e.target.id==='chat-search-input'&&!e.isComposing)scheduleChatSearch()})
@@ -5586,15 +5594,61 @@ function chatSearchDialog(){
  })
  return d
 }
-function openChatSearch(){
+export function openChatSearch(origin=null){
  const d=chatSearchDialog()
  if(d.open)return
- chatSearchTrigger=document.activeElement
+ chatSearchTrigger=origin?.isConnected?origin:document.activeElement
+ chatSearchOriginEl=origin?.isConnected?origin:null
+ chatSearchClosing=false
+ chatSearchAnim?.cancel?.();chatSearchAnim=null
+ d.inert=false
+ d.classList?.remove('is-opening','is-closing')
  d.setAttribute('aria-label',t('search.placeholder'))
  d.innerHTML=chatSearchHtml()
  d.showModal()
+ const from=chatSearchOrigin(chatSearchOriginEl,d)
+ chatSearchFrom=from
+ if(!reducedMotion()&&typeof d.animate==='function'){
+  if(d.style)d.style.transformOrigin=from.origin
+  d.classList?.add('is-opening')
+  const ticket=++chatSearchAnimTicket
+  const anim=d.animate([{transform:'scale('+from.scale+')',opacity:0},{transform:'scale(1)',opacity:1}],{duration:CHAT_SEARCH_OPEN_MS,easing:'cubic-bezier(.22,.85,.32,1)',fill:'none'})
+  chatSearchAnim=anim
+  const done=()=>{if(ticket===chatSearchAnimTicket){chatSearchAnim=null;d.classList?.remove('is-opening')}}
+  if(anim?.finished?.then)anim.finished.then(done,done)
+  else done()
+ }else if(d.style){
+  d.style.transformOrigin=''
+ }
  $('chat-search-input')?.focus()
  runChatSearch('')
+}
+// 反向缩小淡出后再真正关闭；关闭中忽略重复触发并释放点击与焦点。
+export function closeChatSearch(){
+ const d=$('chat-search')
+ if(!d?.open||chatSearchClosing)return Promise.resolve()
+ chatSearchAnim?.cancel?.();chatSearchAnim=null
+ d.classList?.remove('is-opening')
+ if(reducedMotion()||typeof d.animate!=='function'){
+  d.close()
+  return Promise.resolve()
+ }
+ chatSearchClosing=true
+ d.inert=true
+ const to=chatSearchOriginEl?.isConnected?chatSearchOrigin(chatSearchOriginEl,d):(chatSearchFrom||{origin:'50% 50%',scale:.92})
+ if(d.style)d.style.transformOrigin=to.origin
+ d.classList?.add('is-closing')
+ const ticket=++chatSearchAnimTicket
+ const anim=d.animate([{transform:'scale(1)',opacity:1},{transform:'scale('+to.scale+')',opacity:0}],{duration:CHAT_SEARCH_CLOSE_MS,easing:'cubic-bezier(.4,0,1,1)',fill:'forwards'})
+ chatSearchAnim=anim
+ if(!anim?.finished?.then){
+  chatSearchClosing=false;d.close()
+  return Promise.resolve()
+ }
+ return anim.finished.catch(()=>{}).then(()=>{
+  if(ticket!==chatSearchAnimTicket||!d.open)return
+  d.close()
+ })
 }
 function scheduleChatSearch(){
  clearTimeout(chatSearchTimer)
@@ -5966,7 +6020,7 @@ async function applyFolder(path){
  await refresh();tell(t('folder.done',{name:folderName(path)}))
 }
 const folderChoices=()=>moveFolders(state).filter(x=>folderKey(x.path)!==folderKey(folderState(state).dir))
-async function perform(action,id){
+async function perform(action,id,source){
  if(action==='refsToggle'){refUi.open=!refUi.open;return paintRefs()}
  if(action==='refsDrop'||action==='refsKeep'){
   const key=String(id??'')
@@ -6013,7 +6067,6 @@ async function perform(action,id){
    if(!historyCollapsed)document.querySelector('.project.active')?.scrollIntoView({block:'nearest'})
    break}
  case 'previewArchive':await previewArchive(id);break
- case 'viewArchive':await showArchive(section==='projects'?state.current?.id:null);break
  case 'toggleList':{
    const expanded=document.querySelector('.context').classList.toggle('expanded')
    document.querySelector('.toggle-list').setAttribute('aria-expanded',String(expanded))
@@ -6120,8 +6173,9 @@ async function perform(action,id){
   await loadProjectPermissions($('project-permissions'))
   break}
  case 'webSignIn':{
-  const go=async url=>{const r=await rpc({op:'webSignIn',url});tell(t('signin.opened',{host:r.host}))}
-  if(id)await go(String(id));else modal(t('signin.title'),field(t('signin.address'),'url','')+'<small>'+escape(t('signin.note'))+'</small>',v=>go(v.url),t('signin.open'))
+  if(!id)break
+  const r=await rpc({op:'webSignIn',url:String(id)})
+  tell(t('signin.opened',{host:r.host}))
   break}
  case 'stopTurn':await rpc({op:'stopTurn',chat:th?.id});break
  case 'toBottom':{const log=$('log');if(log)log.scrollTo({top:log.scrollHeight,behavior:'smooth'});break}
@@ -6231,14 +6285,14 @@ async function perform(action,id){
    await refresh(undefined,false,chatId)
    tell(t('move.backDone'))
    break}
- case 'openChatSearch':openChatSearch();break
- case 'closeChatSearch':$('chat-search')?.close();break
+ case 'openChatSearch':openChatSearch(source);break
+ case 'closeChatSearch':await closeChatSearch();break
  case 'openSearchResult':{
    const {chat,project:proj}=parseArchivedId(id)
    if(!Number.isFinite(chat))break
     dropQueue()
    chatSearchKeepFocus=true
-   $('chat-search')?.close()
+   const closing=closeChatSearch()
    if(proj!=null){
     await rpc({op:'open',project:proj,chat})
     section='projects';view='project';mode='chat';q='';composing=false;activeKb=null
@@ -6248,6 +6302,7 @@ async function perform(action,id){
     section='conversations';view='standalone';mode='chat';q='';composing=false;activeKb=null
     await refresh(undefined,false,chat)
    }
+   await closing
    $('draft')?.focus()
    break}
  case 'loadEarlier':loadEarlierMessages();break
@@ -6649,11 +6704,10 @@ function openOptimizer(){
 export function sidebarMenuHtml(folder,item){
  const entry=(action,label,glyph)=>'<button type="button" role="menuitem" data-action="'+action+'"'+(action==='delete'?' class="danger"':'')+'>'+icon(glyph)+escape(t(label))+'</button>'
  const open=entry('open','history.open',folder?'folder':'chat')
- const archive=entry('archives','archive.heading','archive')
  const links=folder
-  ?open+entry('new','nav.newChat','plus')+entry('board','nav.board','board')+'<hr>'+archive+entry('path','history.copyPath','copy')
-  :open+entry('pin',item.pin?'chat.unpin':'chat.pin','pin')+entry('rename','chat.rename','edit')+entry('title','history.copyTitle','copy')+entry('export','common.export','disk')+
-   '<hr>'+entry('archive','chat.archive','archive')+archive+'<hr>'+entry('delete','common.delete','trash')
+  ?open+entry('new','nav.newChat','plus')+entry('board','nav.board','board')+'<hr>'+entry('path','history.copyPath','copy')
+  :open+entry('pin',item.pin?'chat.unpin':'chat.pin','pin')+entry('rename','chat.rename','edit')+entry('title','history.copyTitle','copy')+
+   '<hr>'+entry('archive','chat.archive','archive')+'<hr>'+entry('delete','common.delete','trash')
  return '<div class="msg-menu sidebar-menu" id="msg-menu" role="menu" aria-label="'+escape(item.name??item.title)+'">'+links+'</div>'
 }
 async function sidebarAction(action,folder,item,project){
@@ -6663,7 +6717,6 @@ async function sidebarAction(action,folder,item,project){
   catch{tell(t('opt.copyFailed'))}
   return
  }
- if(action==='archives')return showArchive(project)
  if(action==='open')return perform(folder?'select':'open',item.id)
  await draftSave
  if(folder){
@@ -6774,7 +6827,7 @@ document.addEventListener('click',e=>{
  const w=e.target.closest('[data-work]');if(w){workAct(w).catch(fail);return}
  const b=e.target.closest('[data-go]');if(!b)return
  const raw=b.dataset.id,keepRaw=['previewArchive','webSignIn','pickAgent','archivedRestore','archivedDelete','openSearchResult','permissionRevoke','permissionClear','todoToggle','refsDrop','refsKeep'].includes(b.dataset.go)
- const action=perform(b.dataset.go,raw?(keepRaw?raw:Number(raw)):undefined)
+ const action=perform(b.dataset.go,raw?(keepRaw?raw:Number(raw)):undefined,b)
  if(e.detail===0&&b.matches('.workspace-switch'))action.then(()=>document.querySelector('.workspace-switch')?.focus({preventScroll:true})).catch(fail)
  else action.catch(fail)
 })

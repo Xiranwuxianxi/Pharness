@@ -11,7 +11,7 @@ import {openStore} from './store.mjs'
 // v0.21 M2b：长对话采用「尾部渲染上限 200 条 + 顶部『加载更早』分页 prepend」（非固定行高虚拟化，故 window.mjs 只做测试输入、不入 app.js），
 // app.js 不新增 import（「no new imports」断言保持原样）；新增导出的窗口/分页/定位纯函数及断言见下方 M2b 测试块。
 import {stableHash as dkStableHash, appendOnly as dkAppendOnly} from './diffkit.mjs'
-import {BOT_RULE_ACTIONS, CHAT_PAGE_SIZE, CHAT_RENDER_LIMIT, QUEUE_DELAY_MS, anchoredScrollTop, appendLog, appendLogWindow, appendMessages, appendOnly, earlierBarHtml, chatWindowRange, chatWindowState, focusMessage, loadEarlierMessages, loadEarlierPage, loadEarlierStart, locateMessageWindow, locateScrollDelta, logInnerHtml, prependLogDom, renderWindowOf, runCardHtml, renderedMessages, resetRenderWindow, setRenderWindow, getRenderWindow, syncEarlierBar, windowedLogHtml, afterLogAppend, queueListHtml, langChoiceHtml, agentsButtonHtml, anyDialogOpen, archivedSectionHtml, backupActions, backupSectionHtml, botActions, botAvatarSrc, botAvatarValue, botDutyBarHtml, botEntryHtml, botHeaderHtml, botLessonsHtml, botLiveHtml, botNeeds, botMemoryHistoryHtml, botDispatchCardsHtml, botOverviewHtml, botPageHtml, botPageSchedulesHtml, botProposalCardsHtml, botQuotaState, botRelTime, botRulesFormHtml, botSeatsHtml, botSettingsHtml, botSettingsPaneHtml, botSidebarHtml, botTime, botWatchHtml, botWorkItemsHtml, chatSearchHtml, chatSearchResultsHtml, contextActions, contextPanelHtml, ctxLevel, ctxRingSvg, folderChip, folderDialogHtml, folderState, highlightSnippet, historyHtml, historyToolsHtml, projectHistoryHtml, sidebarMenuHtml, messages, moveFolderHtml, moveFolders, msgMenuHtml, navigationHtml, normalizeQuestions, optAnswers, optPick, optQuestionsHtml, optResultHtml, parseArchivedId, restoreView, sameJson, saveBackupFile, settingsButtonHtml, settingsHtml, sidebarHtml, stableHash, standaloneMain, submitContextLimits, thread} from './public/app.js'
+import {BOT_RULE_ACTIONS, CHAT_PAGE_SIZE, CHAT_RENDER_LIMIT, QUEUE_DELAY_MS, anchoredScrollTop, appendLog, appendLogWindow, appendMessages, appendOnly, earlierBarHtml, chatWindowRange, chatWindowState, focusMessage, loadEarlierMessages, loadEarlierPage, loadEarlierStart, locateMessageWindow, locateScrollDelta, logInnerHtml, prependLogDom, renderWindowOf, runCardHtml, renderedMessages, resetRenderWindow, setRenderWindow, getRenderWindow, syncEarlierBar, windowedLogHtml, afterLogAppend, queueListHtml, langChoiceHtml, agentsButtonHtml, anyDialogOpen, archivedSectionHtml, backupActions, backupSectionHtml, botActions, botAvatarSrc, botAvatarValue, botDutyBarHtml, botEntryHtml, botHeaderHtml, botLessonsHtml, botLiveHtml, botNeeds, botMemoryHistoryHtml, botDispatchCardsHtml, botOverviewHtml, botPageHtml, botPageSchedulesHtml, botProposalCardsHtml, botQuotaState, botRelTime, botRulesFormHtml, botSeatsHtml, botSettingsHtml, botSettingsPaneHtml, botSidebarHtml, botTime, botWatchHtml, botWorkItemsHtml, chatSearchHtml, chatSearchResultsHtml, contextActions, contextPanelHtml, ctxLevel, ctxRingSvg, folderChip, folderDialogHtml, folderState, highlightSnippet, historyHtml, historyToolsHtml, chatSearchOrigin, closeChatSearch, projectHistoryHtml, sidebarMenuHtml, messages, moveFolderHtml, moveFolders, msgMenuHtml, navigationHtml, normalizeQuestions, optAnswers, optPick, optQuestionsHtml, optResultHtml, parseArchivedId, restoreView, sameJson, saveBackupFile, settingsButtonHtml, settingsHtml, sidebarHtml, stableHash, standaloneMain, submitContextLimits, thread} from './public/app.js'
 import {knowledgeView} from './public/knowledge.js'
 import {
   DICT, LANGS, applyDocumentLang, getLang, isUnknownOp,
@@ -1118,7 +1118,7 @@ test('history is just the list: no heading, no archive filter, for both scopes',
     assert.doesNotMatch(side, /class="section"|new-standalone/, 'no heading and no full-width new chat button')
     const tools = historyToolsHtml()
     assert.ok(side.includes(tools), 'the compact tools row sits in the sidebar')
-    assert.deepEqual([...tools.matchAll(/data-go="(\w+)"/g)].map(m => m[1]), ['newStandalone', 'openChatSearch', 'viewArchive'])
+    assert.deepEqual([...tools.matchAll(/data-go="(\w+)"/g)].map(m => m[1]), ['newStandalone', 'openChatSearch'])
     assert.match(tools, /^<div class="history-tools"><button [^>]*data-go="newStandalone"[^>]*class="small"[^>]*title="[^"]+"/)
     assert.ok(tools.includes('<span>' + htmlEscape(t('search.short')) + '</span>'))
     assert.ok(side.indexOf('history-tools') < side.indexOf('class="history"'))
@@ -1129,13 +1129,13 @@ test('history is just the list: no heading, no archive filter, for both scopes',
     const collapsed=projectHistoryHtml(st,true)
     assert.match(collapsed, /aria-expanded="false"/)
     assert.match(collapsed, /id="project-history" hidden/)
-    assert.match(collapsed, /data-go="viewArchive"/)
+    assert.doesNotMatch(side + collapsed, /viewArchive/, 'archived chats live in settings only')
     const menu=sidebarMenuHtml(false,chats[0])
     assert.ok(menu.includes('test &lt;chat&gt;'))
-    assert.deepEqual([...menu.matchAll(/data-action="(\w+)"/g)].map(m=>m[1]),['open','pin','rename','title','export','archive','archives','delete'])
+    assert.deepEqual([...menu.matchAll(/data-action="(\w+)"/g)].map(m=>m[1]),['open','pin','rename','title','archive','delete'])
     assert.ok(sidebarMenuHtml(false,{...chats[0],pin:1}).includes(t('chat.unpin')))
     const folder=sidebarMenuHtml(true,st.projects[0])
-    assert.deepEqual([...folder.matchAll(/data-action="(\w+)"/g)].map(m=>m[1]),['open','new','board','archives','path'])
+    assert.deepEqual([...folder.matchAll(/data-action="(\w+)"/g)].map(m=>m[1]),['open','new','board','path'])
     // 独立对话页：没有面包屑、页面标题和搜索栏，直接是对话。
     const page = standaloneMain({view: 'standalone', current: null, messages: [], thread: {id: 12, title: 'test <chat>', archived: 0, draft: ''}, bot: null})
     assert.match(page, /^<div class="workspace chat-page"><div class="thread"><header><strong>test &lt;chat&gt;<\/strong>/)
@@ -1208,7 +1208,8 @@ test('composer folder chip opens the folder dialog; project folders attach the c
     assert.match(b, /<div class="compose">.*data-go="folder" class="folder-chip ok"[^>]*>.*<span>demo<\/span>/)
     assert.match(n, new RegExp(`data-go="folder" class="folder-chip"[^>]*>.*<span>${htmlEscape(t('folder.choose'))}</span>`))
     for (const html of [a, b, n]) assert.doesNotMatch(html, /scope-switch|aria-pressed/, 'no chat/project segmented switch')
-    assert.ok(a.includes('>' + htmlEscape(t('chat.archive')) + '</button>'))
+    assert.doesNotMatch(a, /data-go="(pin|rename|archive|delete)"/, 'the header menu does not repeat the right-click menu')
+    assert.match(a, /data-go="export"/)
     const botThread = thread({...solo, bot: {id: 5, name: 'Solo', model: 'api-auto'}, thread: {...solo.thread, kind: 'bot'}})
     assert.match(botThread, /data-go="folder" class="folder-chip ask"[^>]*>.*<span>work<\/span>/, 'Bot chats show their own working folder chip')
     assert.match(botThread, /class="bot-model-lock"/, 'Bot chats lock the model chip instead of offering the assistant picker')
@@ -5226,4 +5227,25 @@ test('first visit opens one editable chat per empty project and keeps drafts on 
   const plain = db.call({op:'ensureChat'})
   assert.notEqual(plain,companion)
   assert.equal(db.call({op:'ensureChat'}),plain)
+})
+
+test('chat search grows from its entry, shrinks back before closing, and skips the motion when asked to', async ctx => {
+  const saved = {document: globalThis.document, matchMedia: globalThis.matchMedia}
+  ctx.after(() => { for (const k in saved) if (saved[k] === undefined) delete globalThis[k]; else globalThis[k] = saved[k] })
+  const rect = (left, top, width, height) => ({left, top, width, height})
+  assert.deepEqual(chatSearchOrigin({getBoundingClientRect: () => rect(40, 100, 200, 30)}, {getBoundingClientRect: () => rect(0, 0, 1200, 800)}), {origin: '140px 115px', scale: .24})
+  assert.deepEqual(chatSearchOrigin(null, null), {origin: '50% 50%', scale: .92})
+  const frames = [], finish = []
+  const d = {open: true, style: {}, inert: false, classList: {add() {}, remove() {}}, getBoundingClientRect: () => rect(0, 0, 1200, 800),
+    close() { this.open = false }, animate(k) { frames.push(k); return {cancel() {}, finished: new Promise(resolve => finish.push(resolve))} }}
+  globalThis.document = {getElementById: id => id === 'chat-search' ? d : null}
+  globalThis.matchMedia = () => ({matches: false})
+  const closing = closeChatSearch()
+  assert.equal(d.open, true, 'it stays until the motion ends')
+  assert.equal(d.inert, true, 'it no longer takes input while shrinking')
+  await closeChatSearch()
+  assert.equal(frames.length, 1, 'a second close does not restart the motion')
+  assert.deepEqual([frames[0][0].opacity, frames[0][1].opacity], [1, 0])
+  finish[0](); await closing
+  assert.equal(d.open, false)
 })
