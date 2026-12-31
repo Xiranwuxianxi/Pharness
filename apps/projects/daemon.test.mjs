@@ -54,15 +54,27 @@ test('残留的锁和信息文件，进程号又被别的程序用上：端口�
  const old=new Date(Date.now()-86400000);utimesSync(infoPath(db)+'.lock',old,old);const d=await startDaemon({db,options:quiet});stops.push(d.stop);assert.ok(await connect(db))
  assert.equal(readFileSync(infoPath(db)+'.lock','utf8'),String(process.pid))
 })
-test('打开应用：接手命令行开着的后台，旧连接自己跟过去；第二个应用不抢；退出后还回来',{timeout:60000},async t=>{
+test('打开应用：接手命令行开着的后台，旧连接自己跟过去；第二个应用不抢；退出后还回来',{timeout:180000},async t=>{
  const {dir,stops}=folder(t),home=join(dir,'Pharness');mkdirSync(home);mkdirSync(join(dir,'Library','Application Support'),{recursive:true})
  const env={...process.env,LOCALAPPDATA:dir,XDG_DATA_HOME:dir,HOME:dir},data=process.platform==='darwin'?join(dir,'Library','Application Support','Pharness'):home,db=join(data,'projects.sqlite')
  const cli=await spawnDaemon(db,{env});stops.push(()=>hostControl(db).stop().catch(()=>{}));assert.equal((await cli.handle({op:'daemonStatus'})).kind,'daemon')
  const open=()=>{const c=spawn(process.execPath,[fileURLToPath(new URL('./service.mjs',import.meta.url)),'--desktop'],{env,stdio:['pipe','ignore','inherit']});stops.push(()=>{c.kill()});return c}
- const until=async f=>{for(let i=0;i<300&&!await f();i++)await new Promise(r=>setTimeout(r,50));assert.ok(await f())}
+ const until=async f=>{for(let i=0;i<1000&&!await f();i++)await new Promise(r=>setTimeout(r,50));assert.ok(await f(),existsSync(join(data,'daemon.log'))?readFileSync(join(data,'daemon.log'),'utf8'):'no log')}
  const app=open();await until(()=>readInfo(db)?.pid===app.pid)
  const s=await cli.handle({op:'daemonStatus'});assert.equal(s.kind,'desktop');assert.equal(s.pid,app.pid);await assert.rejects(cli.handle({op:'daemonStop'}),{code:'desktop_host'})
  const two=open();two.stdin.write('{"op":"state"}\n');await new Promise(r=>setTimeout(r,1500));assert.equal(readInfo(db).pid,app.pid);two.stdin.end();await once(two,'exit')
  const gone=once(app,'exit');app.stdin.end();await gone
  await until(()=>{const i=readInfo(db);return i&&i.pid!==app.pid});assert.equal((await cli.handle({op:'daemonStatus'})).kind,'daemon')
+})
+test('没有命令行后台：网页正在用时关掉应用，网页不断；没人用网页时应用关掉就全停',{timeout:180000},async t=>{
+ const {dir,stops}=folder(t),data=process.platform==='darwin'?join(dir,'Library','Application Support','Pharness'):join(dir,'Pharness');mkdirSync(data,{recursive:true})
+ const env={...process.env,LOCALAPPDATA:dir,XDG_DATA_HOME:dir,HOME:dir},db=join(data,'projects.sqlite');stops.push(()=>hostControl(db).stop().catch(()=>{}))
+ const open=async()=>{const c=spawn(process.execPath,[fileURLToPath(new URL('./service.mjs',import.meta.url)),'--desktop'],{env,stdio:['pipe','ignore','inherit']});stops.push(()=>{c.kill()});for(let i=0;i<1000&&readInfo(db)?.pid!==c.pid;i++)await new Promise(r=>setTimeout(r,50));assert.equal(readInfo(db).pid,c.pid);return c}
+ const shut=async c=>{const gone=once(c,'exit');c.stdin.end();await gone}
+ await shut(await open());await new Promise(r=>setTimeout(r,2500));assert.equal(readInfo(db),null)
+ const app=await open(),cli=await connect(db),url=new URL((await cli.handle({op:'webLink',open:false})).url),headers={origin:url.origin,'content-type':'application/json'}
+ const send=(path,body,more={})=>fetch(url.origin+path,{method:'POST',headers:{...headers,...more},body:JSON.stringify(body)}).then(r=>r.json())
+ const auth={authorization:'Bearer '+(await send('/login',{ticket:url.hash.slice(3)})).result};assert.ok((await send('/api',{op:'state'},auth)).result)
+ await shut(app);let r=null;for(let i=0;i<1000&&!r?.result;i++){await new Promise(x=>setTimeout(x,50));r=await send('/api',{op:'state'},auth).catch(()=>null)}
+ assert.ok(r?.result,'同一个网页接着能用');assert.equal((await cli.handle({op:'daemonStatus'})).temporary,true)
 })

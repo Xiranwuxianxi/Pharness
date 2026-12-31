@@ -215,8 +215,9 @@ async function syncLoop(){
  syncing=true
  let lost=false
  try{while(!document.hidden&&!webLocked){
-  let r;try{r=await rpc({op:'changes',since:syncAt})}catch{lost=true;await rest(3000);continue}
+  let r;try{r=await rpc({op:'changes',since:syncAt})}catch{if(lost&&!webLocked){$('toast').textContent=t('web.offline');$('toast').hidden=false;clearTimeout(toastTimer)}lost=true;await rest(3000);continue}
   if(typeof r?.at!=='string')return
+  if(lost)$('toast').hidden=true
   if(r.at===syncAt)continue
   const first=!syncAt;syncAt=r.at
   if(!first||lost)try{await pullChanges();lost=false}catch{}

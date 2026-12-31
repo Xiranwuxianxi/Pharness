@@ -43,16 +43,16 @@ export async function startDaemon({db=storagePath(),options={},log=()=>{},onStop
   }
  const api=given??service(undefined,db,{modelProbe:false,commandAskMs:600000,webAskMs:600000,...options}),run=laned(api),done=async()=>{if(!given)await api.close()},token=randomBytes(32).toString('base64url'),expected=Buffer.from('Bearer '+token),startedAt=Date.now()
  const ours=()=>{try{return readFileSync(lock,'utf8')===String(process.pid)}catch{return false}}
- let port=0,stopping=null
+ let port=0,stopping=null,rpcAt=0
  const web=createWeb({dir:dirname(db),run:async m=>{const r=await run(m)??null;return api.resultText?api.resultText(r):JSON.stringify(r)},explain:e=>({error:e?.safe?String(e.message):publicError(e),...(e?.itemReason?{reason:e.itemReason}:{})})})
- const status=async()=>({version:VERSION,kind,web:'http://127.0.0.1:'+port,pid:process.pid,port,startedAt,node:process.version,platform:process.platform,arch:process.arch,memory:process.memoryUsage().rss,tasks:api.taskCounts()})
- const server=createServer(async(req,res)=>{
+ const status=async()=>({version:VERSION,kind,...(process.argv.includes('--while-used')?{temporary:true}:{}),web:'http://127.0.0.1:'+port,pid:process.pid,port,startedAt,node:process.version,platform:process.platform,arch:process.arch,memory:process.memoryUsage().rss,tasks:api.taskCounts()})
+ const extra=[],answer=async(req,res)=>{
   if(req.url!=='/rpc')return web.handle(req,res)
   res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff')
   const given=Buffer.from(String(req.headers.authorization??''))
   // 浏览器页面一律拒绝：带 Origin 或 Host 不是本机地址的请求都不是命令行发来的。
   if(req.method!=='POST'||req.headers.origin!==undefined||req.headers.host!=='127.0.0.1:'+port||given.length!==expected.length||!timingSafeEqual(given,expected)){req.resume();res.writeHead(403).end();return}
-  res.setHeader('Content-Type','application/json')
+  rpcAt=Date.now();res.setHeader('Content-Type','application/json')
   // 跑测试、审查等操作可能超过几分钟：定期送一个空白，避免客户端把等待当成断线。
   let body='';const alive=setInterval(()=>res.write(' '),20000);alive.unref?.()
   try{
@@ -63,7 +63,8 @@ export async function startDaemon({db=storagePath(),options={},log=()=>{},onStop
    res.end(JSON.stringify({result:result??null}))
   }catch(e){res.end(JSON.stringify({error:wireError(e)}))}
   finally{clearInterval(alive)}
- })
+ }
+ const server=createServer(answer)
  // 应用开着时后台跟着应用走，不能从别处关掉。
  function quit(){
   if(kind==='desktop')throw Object.assign(Error('后台由桌面应用提供，关掉应用就会停'),{safe:true,code:'desktop_host'})
@@ -71,7 +72,7 @@ export async function startDaemon({db=storagePath(),options={},log=()=>{},onStop
  }
  function stop(){
   return stopping??=(async()=>{
-   api.setHost?.(null);server.close();server.closeAllConnections?.()
+   api.setHost?.(null);for(const s of [server,...extra]){s.close();s.closeAllConnections?.()}
    try{if(readInfo(db)?.token===token)rmSync(infoPath(db),{force:true})}catch{}
    await done();if(ours())try{rmSync(lock,{force:true})}catch{}
    log('stopped');onStop()
@@ -79,17 +80,20 @@ export async function startDaemon({db=storagePath(),options={},log=()=>{},onStop
  }
  const listen=p=>new Promise((ok,no)=>{const bad=e=>{server.off('listening',good);no(e)},good=()=>{server.off('error',bad);ok()};server.once('error',bad);server.once('listening',good);server.listen(p,'127.0.0.1')})
  // 网页地址尽量不变，收藏了还能用；被别的程序占了就换一个。
- const ports=want!=null?[want]:[...(resolve(db)===resolve(storagePath())?[WEB_PORT]:[]),...(web.lastPort?[web.lastPort]:[]),0]
+ const ports=want!=null?[want]:[...(resolve(db)===resolve(storagePath())?[WEB_PORT]:[]),...web.ports.slice(0,1),0]
  try{while(true)try{await listen(ports.shift());break}catch(e){if(!ports.length)throw e;log('port taken: '+e.code)}}catch(e){await done();if(ours())rmSync(lock,{force:true});throw e}
  // 两个进程同时接管同一把旧锁时，只有锁里写着自己的那个继续。
  if(!ours()){server.close();await done();throw Object.assign(Error('后台服务已经在运行'),{safe:true,code:'already_running'})}
- port=server.address().port;web.listening(port);api.setHost?.({link:()=>web.link(),url:'http://127.0.0.1:'+port,kind})
+ port=server.address().port;web.listening(port)
+ // 以前的地址也接着听；被别的程序占了就算了。旧地址只给网页用，命令行的 Host 检查仍只认现在这个。
+ for(const p of web.ports.slice(1)){const s=createServer(answer);await new Promise(ok=>{s.once('error',ok);s.listen(p,'127.0.0.1',()=>{extra.push(s);ok()})})}
+ api.setHost?.({link:()=>web.link(),url:'http://127.0.0.1:'+port,kind})
  const temp=infoPath(db)+'.'+process.pid+'.tmp'
  writeFileSync(temp,JSON.stringify({version:VERSION,kind,pid:process.pid,port,token,startedAt}),{mode:0o600});renameSync(temp,infoPath(db))
  // 外部助手操作电脑要走的入口：没开应用时由这里提供，功能不少一块。
  if(!given)try{await api.startIpc()}catch{}
  log('listening on 127.0.0.1:'+port)
- return {api,port,token,stop,status,link:()=>web.link()}
+ return {api,port,token,stop,status,link:()=>web.link(),webUsed:()=>web.usedAt(),used:()=>Math.max(web.usedAt(),rpcAt)}
 }
 
 /** 别的后台正在退出时等它放手。 */
@@ -103,15 +107,16 @@ async function resumeTasks(api,ids){for(const id of ids)for(let i=0;i<10;i++)try
 export async function hostDesktop({db,api}){
  const other=await connect(db);let ids=[],back=false
  if(other){
-  if((await other.handle({op:'daemonStatus'})).kind==='desktop')return null
-  ids=await runningTasks(other);await other.handle({op:'daemonStop'});back=true
+  const s=await other.handle({op:'daemonStatus'});if(s.kind==='desktop')return null
+  ids=await runningTasks(other);await other.handle({op:'daemonStop'});back=!s.temporary
  }
- const host=await startWhenFree({db,api,kind:'desktop'},back?15000:0)
+ const host=await startWhenFree({db,api,kind:'desktop'},other?15000:0)
  if(ids.length)void resumeTasks(api,ids)
  return {...host,async leave(){
-  const mine=back?await runningTasks(api):[];await host.stop()
+  // 网页正开着时关掉应用，网页不该跟着断：留一个后台接着用，两小时没人用再自己退出。
+  const web=Date.now()-host.webUsed()<120000,mine=back||web?await runningTasks(api):[];await host.stop()
   // 隔一层再启动：应用退出时会连带结束自己的子进程。
-  if(back)spawn(process.execPath,[fileURLToPath(import.meta.url),'--relay','--db',db,'--resume',mine.join(',')],{detached:true,windowsHide:true,stdio:'ignore',cwd:dirname(db)}).unref()
+  if(back||web)spawn(process.execPath,[fileURLToPath(import.meta.url),'--relay',...(back?[]:['--while-used']),'--db',db,'--resume',mine.join(',')],{detached:true,windowsHide:true,stdio:'ignore',cwd:dirname(db)}).unref()
  }}
 }
 
@@ -148,13 +153,17 @@ export async function spawnDaemon(db=storagePath(),{waitMs=20000,env=process.env
 }
 if(process.argv[1]&&fileURLToPath(import.meta.url)===resolve(process.argv[1])){
  const at=process.argv.indexOf('--db'),db=at>0?resolve(process.argv[at+1]):process.env.PHARNESS_DB||storagePath(),log=s=>console.log(new Date().toISOString()+' '+s)
- const resume=process.argv.indexOf('--resume'),ids=resume>0?process.argv[resume+1].split(',').map(Number).filter(Number.isSafeInteger):[]
+ const resume=process.argv.indexOf('--resume'),ids=resume>0?process.argv[resume+1].split(',').map(Number).filter(n=>Number.isSafeInteger(n)&&n>0):[]
  if(process.argv.includes('--relay')){
   const out=openSync(join(dirname(db),'daemon.log'),'a',0o600)
-  spawn(process.execPath,[fileURLToPath(import.meta.url),'--db',db,'--wait',...(ids.length?['--resume',ids.join(',')]:[])],{detached:true,windowsHide:true,stdio:['ignore',out,out],cwd:dirname(db)}).unref()
+  spawn(process.execPath,[fileURLToPath(import.meta.url),'--db',db,'--wait',...(process.argv.includes('--while-used')?['--while-used']:[]),...(ids.length?['--resume',ids.join(',')]:[])],{detached:true,windowsHide:true,stdio:['ignore',out,out],cwd:dirname(db)}).unref()
  }else try{
   const d=await startWhenFree({db,log,onStop:()=>process.exit(0)},process.argv.includes('--wait')?20000:0)
   if(ids.length)void resumeTasks(d.api,ids)
+  if(process.argv.includes('--while-used')){
+   const born=Date.now()
+   setInterval(async()=>{if(Date.now()-Math.max(born,d.used())>2*3600_000&&!(await runningTasks(d.api)).length)d.stop()},60000).unref()
+  }
   for(const s of ['SIGTERM','SIGINT','SIGHUP'])process.on(s,()=>{if(s==='SIGHUP')return;d.stop()})
   // 单个请求里漏网的异常不该带走整个后台服务；记下来继续跑，任务状态由数据库兜底。
   process.on('unhandledRejection',e=>log('unhandled '+String(e?.message??e).slice(0,300)))

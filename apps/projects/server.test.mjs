@@ -59,12 +59,20 @@ test('口令两分钟过期，登录三十天不用就失效；重开后登录�
  const old=web.link().split('#k=')[1];clock+=2*60_000+1;assert.match((await call(web,'/login',{},JSON.stringify({ticket:old}))).body,/过期/)
  const token=JSON.parse((await call(web,'/login',{},JSON.stringify({ticket:web.link().split('#k=')[1]}))).body).result,auth={authorization:'Bearer '+token}
  clock+=20*86400_000;assert.equal((await call(web,'/api',auth,'{"op":"x"}')).status,200)
- const again=createWeb({dir,run:async()=>'1',explain:e=>({error:e.message}),now:()=>clock});assert.equal(again.lastPort,9)
+ const again=createWeb({dir,run:async()=>'1',explain:e=>({error:e.message}),now:()=>clock});assert.deepEqual(again.ports,[9])
  clock+=20*86400_000;assert.equal((await call(again,'/api',auth,'{"op":"x"}')).status,200,'一直在用就一直有效')
  clock+=31*86400_000;assert.equal((await call(again,'/api',auth,'{"op":"x"}')).status,401)
  rmSync(join(dir,'web.json'))
  const first=await startDaemon({db,options:quiet}),seen=await visit(first.link());await first.stop()
  const next=await startDaemon({db,options:quiet});stops.push(next.stop);assert.equal(next.port,first.port);assert.ok((await seen.call({op:'state'})).result)
+})
+
+test('换过端口：早先打开的页面用旧地址照样能用',async t=>{
+ const {db,stops}=folder(t),one=await startDaemon({db,options:quiet}),tab=await visit(one.link());await one.stop()
+ const two=await startDaemon({db,options:quiet,port:0});stops.push(two.stop);assert.notEqual(two.port,tab.port)
+ assert.ok((await tab.call({op:'state'})).result,'旧页面自己接上');assert.equal((await hit(tab.port,'/')).status,200)
+ assert.equal((await hit(tab.port,'/api',{method:'POST',headers:{...tab.base,origin:'http://127.0.0.1:'+two.port,authorization:'Bearer '+tab.token},body:'{"op":"state"}'})).status,403,'两个地址各认各的来源')
+ assert.equal(new URL(two.link()).port,String(two.port))
 })
 
 test('功能和应用一样全：模型、Bot、授权、工作台、连接器、备份都能用',async t=>{

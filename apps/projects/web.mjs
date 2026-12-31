@@ -18,14 +18,16 @@ const flat=e=>Object.assign(Error(e),{safe:true})
 /** run(msg) 执行一次请求并返回结果的 JSON 文本；explain(e) 把错误变成可以给用户看的 {error,...}。 */
 export function createWeb({dir,run,explain,now=Date.now}){
  const file=join(dir,'web.json'),tickets=new Map(),sessions=new Map()
- let port=null
+ // old：以前用过的地址。端口换过之后，早先打开的页面和收藏还找得到这里。
+ let port=null,old=[],used=0
  try{
   const saved=JSON.parse(readFileSync(file,'utf8'))
   if(Number.isSafeInteger(saved.port))port=saved.port
+  if(Array.isArray(saved.old))old=saved.old.filter(Number.isSafeInteger).slice(0,2)
   for(const [k,at] of Object.entries(saved.sessions??{}))if(Number.isFinite(at)&&now()-at<SESSION_MS)sessions.set(k,at)
  }catch{}
  // 磁盘上只有凭据的摘要，拿到这个文件也登录不了。
- const save=()=>{try{const temp=file+'.'+process.pid+'.tmp';writeFileSync(temp,JSON.stringify({port,sessions:Object.fromEntries(sessions)}),{mode:0o600});renameSync(temp,file)}catch{}}
+ const save=()=>{try{const temp=file+'.'+process.pid+'.tmp';writeFileSync(temp,JSON.stringify({port,old,sessions:Object.fromEntries(sessions)}),{mode:0o600});renameSync(temp,file)}catch{}}
  function link(){
   for(const [k,until] of tickets)if(until<now())tickets.delete(k)
   const k=token();tickets.set(hash(k),now()+TICKET_MS)
@@ -46,11 +48,11 @@ export function createWeb({dir,run,explain,now=Date.now}){
   return true
  }
  async function handle(req,res){
-  const host='127.0.0.1:'+port,deny=()=>{req.resume();res.writeHead(403).end()}
+  const at=req.socket?.localPort??port,host='127.0.0.1:'+at,deny=()=>{req.resume();res.writeHead(403).end()}
   res.setHeader('Content-Security-Policy',"default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
   res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer')
   // 手敲 localhost 的转到固定地址，登录才认得出来。
-  if(req.method==='GET'&&req.url==='/'&&req.headers.host==='localhost:'+port)return void res.writeHead(302,{Location:'http://'+host+'/'}).end()
+  if(req.method==='GET'&&req.url==='/'&&req.headers.host==='localhost:'+at)return void res.writeHead(302,{Location:'http://'+host+'/'}).end()
   if(req.headers.host!==host)return deny()
   const page=req.method==='GET'&&ROUTES.get(req.url)
   if(page){
@@ -62,6 +64,7 @@ export function createWeb({dir,run,explain,now=Date.now}){
   if(req.method!=='POST'||!['/api','/login'].includes(req.url)||req.headers.origin!=='http://'+host||req.headers['content-type']!=='application/json')return deny()
   res.setHeader('Content-Type','application/json')
   if(req.url==='/api'&&!known(req.headers.authorization)){req.resume();return void res.writeHead(401).end(JSON.stringify({error:'请从应用里或用 pharness web 打开网页版',code:'web_login'}))}
+  used=now()
   // 等模型或测试可能超过几分钟：定期送一个空白，避免浏览器当成断线。
   let body='';const alive=setInterval(()=>res.write(' '),20000);alive.unref?.()
   try{
@@ -72,5 +75,5 @@ export function createWeb({dir,run,explain,now=Date.now}){
   }catch(e){res.end(JSON.stringify(explain(e)))}
   finally{clearInterval(alive)}
  }
- return {handle,link,get lastPort(){return port},listening(p){if(p!==port){port=p;save()}}}
+ return {handle,link,get ports(){return [port,...old].filter(Boolean)},usedAt:()=>used,listening(p){if(p===port)return;old=[port,...old].filter(x=>x&&x!==p).slice(0,2);port=p;save()}}
 }
