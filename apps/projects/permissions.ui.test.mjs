@@ -92,7 +92,7 @@ test('a staged change that touches sensitive paths shows a warning but stays app
  setLangValue('en')
  const run={id:7,edits:{state:'pending',files:[{path:'package.json'}]}}
  const risky=editsCardHtml(run,{complete:true,risky:['package.json','.github/workflows/ci.yml'],files:[]})
- assert.match(risky,/package\.json、\.github\/workflows\/ci\.yml/)
+ assert.match(risky,/package\.json, \.github\/workflows\/ci\.yml/)
  assert.match(risky,/role="alert"/)
  assert.match(risky,/data-go="editsApply"/,'照常可以采用，没有被拦下')
  const clean=editsCardHtml(run,{complete:true,risky:[],files:[]})
