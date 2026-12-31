@@ -8,6 +8,7 @@ const text=n=>v=>typeof v==='string'?{v,max:n}:null
 const address=v=>typeof v==='string'?{v:v.replace(/([?&][^=&#]*(?:key|token|secret|passw|auth|sig)[^=&#]*=)[^&#]+/gi,'$1***'),max:300}:null
 const flag=v=>typeof v==='boolean'?{v}:null
 const count=v=>Number.isSafeInteger(v)&&v>=0?{v}:null
+const whole=v=>Number.isSafeInteger(v)?{v}:null
 const list=(items,n)=>v=>Array.isArray(v)?{list:v.filter(x=>typeof x==='string').slice(0,items),max:n,total:v.length}:null
 // 结构化短条目：每项按 shape 逐字段裁剪，只留界面要显示的那几项。
 const entries=(items,shape)=>v=>Array.isArray(v)?{items:v.filter(x=>x&&typeof x==='object'&&!Array.isArray(x)).slice(0,items),shape,total:v.length}:null
@@ -32,9 +33,9 @@ const SHAPES={
  command_finished:{program:text(60),ok:flag,code:text(40),ms:count,timedOut:flag,canceled:flag,verify:flag,copy:flag,hash:text(64)},
  todo_updated:{total:count,done:count,active:count},
  edits_ready:{files:count,risky:list(20,150)},
- // 本轮实际带进上下文的参考：摘要与伙伴索引条目。只记标题与时间，不记正文。
+ // 本轮实际带进上下文的参考：摘要、索引条目和用户在别处说过的话（编号为负）。只记标题与时间，不记正文。
  context_refs:{summaryTitle:text(120),summaryCovered:count,summaryChars:count,excluded:count,
-  recall:entries(10,{id:count,kind:text(20),title:text(120),at:text(40)})},
+  recall:entries(10,{id:whole,kind:text(20),title:text(120),at:text(40)})},
  executor_started:{executor:text(120)},
  executor_ended:{ok:flag,code:text(40),phase:text(20),chars:count,ms:count},
  // 协作只记派给谁、做什么标题和结果状态，不记任务正文与回答。

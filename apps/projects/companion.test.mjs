@@ -64,7 +64,7 @@ test('telling the companion to speed up its light changes the setting without a 
   await assert.rejects(()=>f.c('setTools',{glow:'warp'}),/工具设置无效/)
 })
 
-test('a local assistant answering as the companion can change settings too; in other chats it gets no such tool',async t=>{
+test('a local assistant answering as the companion can change settings too, and so can one in an ordinary chat once the light is mentioned',async t=>{
   const root=mkdtempSync(join(realpathSync.native(tmpdir()),'pharness-companion-')),seen=[]
   // 注入的假助手：按真实通道列工具、改设置，不启动本机程序。
   const ask=async(id,text,image,dir,meta)=>{
@@ -79,15 +79,16 @@ test('a local assistant answering as the companion can change settings too; in o
   }
   const api=service(undefined,join(root,'t.sqlite'),{ask,members:()=>({claude:{kind:'claude'}}),memberFacts:()=>({}),botAuto:false,permanentAuto:false,modelProbe:false,quotaFailover:false,memoryRoot:join(root,'memory')})
   t.after(async()=>{await api.close();rmSync(root,{recursive:true,force:true})})
-  const c=(op,a={})=>api.handle({op,...a}),say=async chat=>{
-    await c('ask',{project:null,chat,agent:'claude',text:'把流光调慢一点'})
+  const c=(op,a={})=>api.handle({op,...a}),say=async(chat,text='把流光调慢一点')=>{
+    await c('ask',{project:null,chat,agent:'claude',text})
     for(let i=0;i<2000;i++){const s=await c('state',{scope:'standalone',chat});if(!s.messages.some(m=>m.role==='pending'))return s.messages.at(-1).body;await new Promise(r=>setTimeout(r,5))}
     throw Error('timeout')
   }
   const plain=await c('newStandalone'),{chat}=await c('companionOpen')
-  assert.equal(await say(plain),'no tools');assert.equal((await c('activity')).glow,'normal')
+  assert.equal(await say(plain,'用一句话解释光合作用'),'no tools');assert.equal((await c('activity')).glow,'normal')
   assert.equal(await say(chat),'changed');assert.equal((await c('activity')).glow,'slow')
-  assert.deepEqual(seen,[1,1,'pharness'],'a running reply counts as one task')
+  await c('setTools',{glow:'normal'});assert.equal(await say(plain),'changed');assert.equal((await c('activity')).glow,'slow')
+  assert.deepEqual(seen,[1,1,'pharness',1,'pharness'],'a running reply counts as one task')
   assert.equal((await c('activity')).busy,0)
 })
 

@@ -28,6 +28,12 @@ Since v0.9, folder permissions control whether Pharness passes a local directory
 > [!IMPORTANT]
 > **No telemetry.** Pharness does not encrypt the database or Local Profile at rest. Folder grants only govern path sharing. A CLI assistant runs as your OS user and may send file contents to its own provider.
 
+### Memory shared between conversations
+
+- When something you say relates to what you wrote in another conversation, project or with your companion (Aevra), up to 3 short entries (about 500 characters) are sent along to the model in use. Unrelated messages add nothing.
+- The context note lists the entries used, and each can be removed. Projects do not share with each other by default. Text that looks like a credential is never included.
+- Deleting a conversation removes it from this memory. Turn memory off in Settings or with `/config memory off` to stop all of it.
+
 ### Network and Outbound Requests
 
 - The browser server and desktop IPC endpoint listen only on `127.0.0.1`, each on a random port by default. The desktop app enforces a strict CSP (`default-src 'self'`, etc.).

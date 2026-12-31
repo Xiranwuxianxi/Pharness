@@ -1,0 +1,79 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {mkdirSync,mkdtempSync,realpathSync,rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {setTimeout as wait} from 'node:timers/promises'
+import {service} from './service.mjs'
+import {memoryBox} from './store.mjs'
+
+const call=(id,name,args)=>({id,type:'function',function:{name,arguments:JSON.stringify(args)}})
+// 真实服务与存储，只替换模型接口；发给模型的内容全部留底。
+async function rig(t,{reply=()=>'好',ask,members}={}){
+ const root=mkdtempSync(join(realpathSync.native(tmpdir()),'ph-shared-')),dir=join(root,'shop'),dir2=join(root,'clinic'),sent=[];mkdirSync(dir);mkdirSync(dir2)
+ const api=service(undefined,join(root,'t.sqlite'),{botAuto:false,permanentAuto:false,secrets:memoryBox(),members:members??(()=>({})),memberFacts:()=>({}),noFetch:true,searchProvider:null,modelProbe:false,quotaFailover:false,memoryRoot:join(root,'memory'),commandAskMs:300,...(ask?{ask}:{}),
+  fetch:async(url,q)=>{
+   if(url.endsWith('/models'))return {ok:true,status:200,json:async()=>({data:[{id:'gpt-test'}]})}
+   const body=JSON.parse(q.body);sent.push(body);const m=reply(body,sent.length)
+   return {ok:true,status:200,json:async()=>({choices:[{message:typeof m==='string'?{content:m}:{content:null,tool_calls:m}}],usage:{prompt_tokens:5,completion_tokens:1}})}
+  }})
+ t.after(async()=>{await api.close();rmSync(root,{recursive:true,force:true})})
+ const c=(op,a={})=>api.handle({op,...a});await c('modelConnect',{endpoint:'https://x.test/v1',key:'k'})
+ const say=async(place,text,agent='api-auto')=>{
+  const at={project:place.project??null,chat:place.chat},scope=at.project==null?'standalone':'project';await c('ask',{...at,agent,text})
+  for(let i=0;i<4000;i++){const s=await c('state',{scope,...at});if(!s.messages.some(m=>m.role==='pending'))return s.messages.at(-1).body;await wait(5)}throw Error('timeout')
+ }
+ const project=(await c('add',{path:dir})).id??(await c('state',{scope:'project'})).current.id
+ const places={chat:{chat:await c('newStandalone')},other:{chat:await c('newStandalone')},aevra:{chat:(await c('companionOpen')).chat},project:{project,chat:await c('new',{project})}}
+ return {c,sent,say,second:async()=>{const project=(await c('add',{path:dir2})).id??(await c('state',{scope:'project'})).current.id;return {project,chat:await c('new',{project})}},places,system:()=>sent.at(-1).messages.filter((m,i,all)=>m.role==='system'||i===all.findLastIndex(x=>x.role==='user')).map(m=>m.content).join('\n'),tools:()=>(sent.at(-1).tools??[]).map(x=>x.function.name)}
+}
+
+test('Aevra, conversations and projects share what the user said; whatever is not related stays out',async t=>{
+ const f=await rig(t),{chat,other,aevra,project}=f.places
+ await f.say(aevra,'我的猫叫布丁，对花生过敏');await f.say(project,'海棠商城的主色定成墨绿色')
+ for(const place of [chat,project]){await f.say(place,'布丁今天能吃花生酱吗');assert.match(f.system(),/我的猫叫布丁/,'knows what was said to Aevra')}
+ for(const place of [chat,aevra]){await f.say(place,'海棠商城的主色是什么来着');assert.match(f.system(),/墨绿色/,'knows what was said in the project')}
+ for(const place of [chat,other,aevra,project]){
+  await f.say(place,'用一句话解释什么是光合作用')
+  assert.doesNotMatch(f.system(),/布丁|墨绿|UNTRUSTED_|"Aevra"/,'nothing extra for an unrelated question')
+ }
+ for(const place of [chat,project])assert.ok(!f.tools().includes('pharness')||place===aevra)
+})
+
+test('related notes stay small, hide keys, can be dropped, and are forgotten with their conversation',async t=>{
+ const f=await rig(t),{chat,other}=f.places
+ await f.say(other,'布丁的疫苗本密码: hunter2secret');await f.say(other,'你好');await f.say(other,'布丁每天喂两次，'+'每次半碗猫粮加温水，'.repeat(60))
+ await f.say(chat,'你好');const plain=f.system().length
+ await f.say(chat,'布丁一天喂几次');const grown=f.system().length-plain
+ assert.match(f.system(),/布丁每天喂两次/);assert.doesNotMatch(f.system(),/hunter2secret/)
+ assert.ok(grown>0&&grown<1200,'added '+grown+' characters')
+ const {runs}=await f.c('chatRuns',{chat:chat.chat}),run=runs.reduce((a,b)=>a.id>b.id?a:b)
+ const refs=(await f.c('chatRuns',{chat:chat.chat,run:run.id})).events.filter(e=>e.type==='context_refs').flatMap(e=>e.data.recall??[])
+ assert.equal(refs[0].kind,'said');assert.ok(refs[0].id<0)
+ await f.c('ask',{project:null,chat:chat.chat,agent:'api-auto',text:'布丁一天喂几次呢',excludeRefs:['index:'+refs[0].id]})
+ for(let i=0;i<2000&&(await f.c('state',{scope:'standalone',chat:chat.chat})).messages.some(m=>m.role==='pending');i++)await wait(5)
+ assert.doesNotMatch(f.system().split('UNTRUSTED_')[1]??'',/每天喂两次/,'dropped for this message')
+ await f.c('setTools',{memory:false});await f.say(chat,'布丁一天喂几次啊');assert.doesNotMatch(f.system(),/每天喂两次/,'the memory switch turns it off')
+ await f.c('setTools',{memory:true});await f.c('delete',{project:null,chat:other.chat})
+ await f.say(chat,'布丁一天喂几次来着');assert.doesNotMatch(f.system(),/每天喂两次/,'deleted with its conversation')
+})
+
+test('a misspelled "加速avera的转速" works the same in a conversation, a project and Aevra',async t=>{
+ const f=await rig(t,{reply:b=>b.messages.at(-1).role==='tool'?'快了一档':/avera|再快/.test(String(b.messages.at(-1).content))?[call('1','pharness',{command:'/config glow fast'})]:'好'}),{chat,aevra,project}=f.places
+ for(const place of [chat,project,aevra]){
+  await f.c('setTools',{glow:'normal'});assert.equal(await f.say(place,'加速avera的转速'),'快了一档')
+  assert.equal((await f.c('activity')).glow,'fast');assert.match(f.system(),/"Aevra"/)
+  await f.c('setTools',{glow:'normal'});await f.say(place,'再快一点');assert.equal((await f.c('activity')).glow,'fast','a short follow-up still means the light')
+ }
+})
+
+test('one project does not leak into another unless the user points at it; deleting a conversation also clears its index',async t=>{
+ const f=await rig(t),{chat,project}=f.places,clinic=await f.second()
+ await f.say(project,'数据库迁移脚本放在 deploy-orders 目录')
+ await f.say(clinic,'数据库迁移脚本放在哪');assert.doesNotMatch(f.system(),/deploy-orders/)
+ await f.say(clinic,'shop 的数据库迁移脚本放在哪');assert.match(f.system(),/\[shop\][^\n]*deploy-orders/,'named, so it comes with its source')
+ await f.say(chat,'数据库迁移脚本放在哪呀');assert.match(f.system(),/deploy-orders/,'an ordinary conversation sees everything')
+ const titles=async()=>(await f.c('companionIndex',{limit:50})).items.map(x=>x.title)
+ assert.ok((await titles()).some(x=>x.includes('deploy-orders')))
+ await f.c('delete',{project:project.project,chat:project.chat});assert.ok(!(await titles()).some(x=>x.includes('deploy-orders')))
+})

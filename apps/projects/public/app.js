@@ -395,7 +395,7 @@ export function collectRefs(events){
 export function refsPanelHtml(){
  const rows=refUi.refs.map(r=>{
   const off=refUi.excluded.has(r.key)
-  const kind=r.kind==='summary'?t('refs.summary'):t('refs.index',{kind:r.kind})
+  const kind=r.kind==='summary'?t('refs.summary'):r.kind==='said'?t('refs.said'):t('refs.index',{kind:r.kind})
   const meta=r.kind==='summary'?t('refs.covered',{n:r.covered}):String(r.at).slice(0,16).replace('T',' ')
   return '<li class="refs-item'+(off?' refs-off':'')+'"><span class="refs-kind">'+escape(kind)+'</span>'+
    '<span class="refs-title">'+escape(r.title||t('refs.untitled'))+'</span>'+
@@ -5478,7 +5478,7 @@ function paintCompanion(){
  }
 }
 // ===== 流光快慢：设置定基准，正在做的事越多转得越快；最快 1.2 秒一圈，不晃眼 =====
-const GLOW_SPEED={slow:.55,normal:1,fast:1.6},GLOW_TURN=4.5
+const GLOW_SPEED={slow:.55,normal:1,fast:1.6,max:2.5},GLOW_TURN=4.5
 export const glowRate=(glow,busy)=>Math.min(GLOW_TURN/1.2,(GLOW_SPEED[glow]??1)*(1+.35*Math.max(0,Number(busy)||0)))
 let glowBusy=0,glowAnim=null,glowPhase=null
 const glowNow=()=>state.settings?.tools?.glow??'normal'
@@ -5504,7 +5504,7 @@ async function pollGlow(){
 }
 export function glowSettingsHtml(tools={},name=companionNameOf()){
  const now=tools?.glow??'normal'
- return '<label>'+escape(t('glow.label',{name}))+'<select id="glow-mode">'+['off','slow','normal','fast'].map(v=>'<option value="'+v+'"'+(v===now?' selected':'')+'>'+escape(t('glow.'+v))+'</option>').join('')+'</select></label>'+
+ return '<label>'+escape(t('glow.label',{name}))+'<select id="glow-mode">'+['off','slow','normal','fast','max'].map(v=>'<option value="'+v+'"'+(v===now?' selected':'')+'>'+escape(t('glow.'+v))+'</option>').join('')+'</select></label>'+
   '<p class="glow-note"><small>'+escape(t('glow.note',{name}))+'</small><button type="button" class="link-btn" data-go="tellCompanion">'+escape(t('glow.tell'))+'</button></p>'
 }
 async function loadCompanion(){
@@ -5743,15 +5743,15 @@ export function projectHistoryHtml(st,collapsed=historyCollapsed){
 // 「对话」板块的紧凑工具行：左边新建对话（加号），右边像搜索框的按钮，点开全页搜索（openChatSearch）。
 export function historyToolsHtml(){
  const label=escape(t('search.placeholder'))
- return '<div class="history-tools">'+plus('newStandalone',t('nav.newStandalone'))+
-  '<button type="button" data-go="openChatSearch" class="search-entry" aria-haspopup="dialog" title="'+label+'" aria-label="'+label+'">'+icon('search')+'<span>'+escape(t('search.short'))+'</span></button></div>'
+ return '<div class="history-tools">'+
+  '<button type="button" data-go="openChatSearch" class="search-entry" aria-haspopup="dialog" title="'+label+'" aria-label="'+label+'">'+icon('search')+'<span>'+escape(t('search.short'))+'</span></button>'+plus('newStandalone',t('nav.newStandalone'))+'</div>'
 }
 // 侧栏：参数默认取当前界面状态；对话/项目作用域顶部放 Bot 入口（不占用三个命名导航位）。
 // 「对话」板块直接列独立对话历史（仅未归档）；项目板块列项目，非看板时附项目内对话历史。
 export function sidebarHtml(st=state,sec=section,md=mode,bots=botUi.bots){
  const p=st.current
  const cmpActive=isCompanionThread(st,companionUi.info)
- const nav='<div class="brand"><i>'+BRAND_MARK+'</i> Pharness</div>'+navigationHtml(cmpActive?'companion':st.thread?.kind==='bot'?'bot':sec)
+ const nav='<div class="brand"><i>'+BRAND_MARK+'</i> <span>Pharness</span>'+btn('newStandalone','','edit','small brand-new','',t('nav.newStandalone'))+'</div>'+navigationHtml(cmpActive?'companion':st.thread?.kind==='bot'?'bot':sec)
  if(sec==='knowledge')return nav
  const project=sec==='projects'
  const projects='<div class="section">'+escape(t('nav.projects'))+'<div class="group">'+plus('newProject',t('project.newTitle'))+(p?btn('projectUsage','','board','small','',t('usage.title')):'')+'</div>'+'</div><div class="projects">'+

@@ -92,6 +92,7 @@ You may already have several AI assistants installed and a few model providers c
 ### Memory and knowledge
 
 - Keep important facts and preferences and reuse them next time.
+- Your companion, conversations and projects share one memory: say it once and it is known everywhere. Only what is relevant is sent, so nothing is wasted.
 - Notes are plain Markdown files that open without Pharness.
 
 ### One set of data, three ways to use it

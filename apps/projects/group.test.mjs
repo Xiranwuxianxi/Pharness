@@ -131,7 +131,7 @@ test('a group chat belongs to its conversation and cannot be read from another o
 
 test('an attended turn offers the group tools; nothing is created without a call',async t=>{
  const f=await app(t)
- await f.c('ask',{project:null,chat:f.chat,agent:'api-auto',text:'你好'})
+ await f.c('ask',{project:null,chat:f.chat,agent:'api-auto',text:'拉个群让他们聊聊'})
  for(let i=0;i<6000;i++){const st=await f.c('state',{scope:'standalone',chat:f.chat});if(!st.messages.some(m=>m.role==='pending'))break;await new Promise(r=>setTimeout(r,5))}
  const names=(f.bodies[0]?.tools??[]).map(x=>x.function?.name??x.name)
  assert.ok(names.includes('group_roster'))

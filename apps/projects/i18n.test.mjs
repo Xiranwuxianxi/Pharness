@@ -27,6 +27,8 @@ import {createSlashUi} from './public/slash-ui.js'
 import {connectAddHtml,connectCardHtml,connectTitle,createConnectUi} from './public/connect-ui.js'
 import {replyHtml} from './public/reply.js'
 // 这几个文件的中文都写成 t('中文','English') 成对出现，由 commands.test.mjs 逐处核对，不再重复收进译文表。
+// 只有识别用的词表，没有给用户看的话。
+const VOCABULARY=new Set(['app-talk.mjs','recall.mjs'])
 const BILINGUAL=new Set(['commands.mjs','client.mjs','tui.mjs','tui-view.mjs','cli-text.mjs', 'connector-catalog.mjs'])
 
 const crewFixture = (state = 'proposed', patch = {}) => ({state, reason: null, hash: 'plan-<hash>"', summary: 'Crew <summary>', budget: {used: 2, limit: 12}, tasks: [
@@ -1121,8 +1123,9 @@ test('history is just the list: no heading, no archive filter, for both scopes',
     assert.doesNotMatch(side, /class="section"|new-standalone/, 'no heading and no full-width new chat button')
     const tools = historyToolsHtml()
     assert.ok(side.includes(tools), 'the compact tools row sits in the sidebar')
-    assert.deepEqual([...tools.matchAll(/data-go="(\w+)"/g)].map(m => m[1]), ['newStandalone', 'openChatSearch'])
-    assert.match(tools, /^<div class="history-tools"><button [^>]*data-go="newStandalone"[^>]*class="small"[^>]*title="[^"]+"/)
+    assert.deepEqual([...tools.matchAll(/data-go="(\w+)"/g)].map(m => m[1]), ['openChatSearch', 'newStandalone'])
+    assert.match(tools, /<\/button><button [^>]*data-go="newStandalone"[^>]*class="small"[^>]*title="[^"]+"[\s\S]*<\/div>$/, 'search first, new chat on its right')
+    assert.match(side, /^<div class="brand">.*?data-go="newStandalone"[^>]*title="[^"]+"/, 'new chat is also one click away at the top')
     assert.ok(tools.includes('<span>' + htmlEscape(t('search.short')) + '</span>'))
     assert.ok(side.indexOf('history-tools') < side.indexOf('class="history"'))
     const project = sidebarHtml({...st, view: 'project', chats}, 'projects', 'chat', [])
@@ -1641,6 +1644,7 @@ const DYNAMIC_FRAGMENTS = new Map([
 
 // Non-UI / internal / MCP schema / LLM prompt / exported note / data / Rust test literals with explicit reasons.
 const ALLOW = new Map([
+  ['Its "speed", "转速", "流光" or glow is that flowing light, now set to "', '给模型看的说明，不显示在界面上'],
   ['桌面', '按名字找常用文件夹时的中文叫法，不显示在界面上'],
   ['下载', '同上'],
   ['文档', '同上'],
@@ -1791,7 +1795,7 @@ test('backend & main.rs Chinese user-facing literals are all covered by BACKEND_
     .map(e => join(dir, e.name))
 
   const files = [
-    ...walk(here, n => n.endsWith('.mjs') && !n.endsWith('.test.mjs') && n !== 'test.mjs' && !BILINGUAL.has(n)),
+    ...walk(here, n => n.endsWith('.mjs') && !n.endsWith('.test.mjs') && n !== 'test.mjs' && !BILINGUAL.has(n) && !VOCABULARY.has(n)),
     ...walk(here, n => n.endsWith('.ps1')),
     ...walk(join(here, 'desktop'), n => /\.(mjs|ps1|js)$/.test(n)),
     join(root, 'src-tauri', 'src', 'main.rs'),

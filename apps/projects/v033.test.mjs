@@ -41,9 +41,9 @@ test('commands stay out of the tool table until the user turns them on',async t=
  await f.ask()
  await f.idle()
  assert.equal(f.toolNames(0).includes('run_command'),false)
- assert.equal(f.toolNames(0).includes('todo_write'),true)
- assert.equal(f.toolNames(0).includes('list_skills'),true)
- assert.equal(f.toolNames(0).includes('memory_list'),true)
+ // 清单、技能、记忆收在工具箱里，要用时再拿。
+ const box=f.bodies[0].tools.find(x=>x.function.name==='more_tools').function.parameters.properties.kits.items.enum
+ for(const kit of ['planning','skills','memory'])assert.ok(box.includes(kit)||f.toolNames(0).includes({planning:'todo_write'}[kit]),kit)
 })
 
 test('an allow-listed command waits for approval, runs once approved, and never stores the command line',async t=>{

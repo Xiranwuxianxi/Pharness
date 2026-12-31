@@ -59,6 +59,8 @@ table,th,td,time{font-variant-numeric:tabular-nums}
 #app{display:grid;grid-template-columns:242px minmax(0,1fr);flex:1;min-height:0}
 aside{display:flex;flex-direction:column;padding:16px 12px;background:var(--chrome);border-right:1px solid var(--line);overflow:auto}
 .brand{display:flex;align-items:center;gap:8px;padding:0 8px;font-size:14px;font-weight:600;letter-spacing:0;color:var(--ink)}
+.brand .brand-new{margin-left:auto;padding:5px;min-height:28px;border:0;background:none;color:var(--ink-2)}
+.brand .brand-new:hover{background:var(--hover);color:var(--ink)}
 .brand i{display:grid;place-items:center;color:var(--on-ink);background:var(--btn);border-radius:var(--r-2);font:700 13px/1 var(--mono);width:24px;height:24px}
 .section,.eyebrow,.foot,header,.bar,.top,footer,.crumb,.group{display:flex;align-items:center;gap:8px}
 .section{font-size:12px;font-weight:500;color:var(--ink-3);justify-content:space-between;text-align:left;margin:16px 4px 6px 8px}

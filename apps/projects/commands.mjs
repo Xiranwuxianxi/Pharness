@@ -125,7 +125,7 @@ const CONFIG={
  skills:{get:s=>s.tools.skills,set:(c,v)=>c.call('setTools',{skills:v==='on'}),values:['on','off']},
  memory:{get:s=>s.tools.memory,set:(c,v)=>c.call('setTools',{memory:v==='on'}),values:['on','off']},
  autocompact:{get:s=>s.tools.autoCompact,set:(c,v)=>c.call('setTools',{autoCompact:v==='on'}),values:['on','off']},
- glow:{get:s=>s.tools.glow,set:(c,v)=>c.call('setTools',{glow:v}),values:['off','slow','normal','fast']},
+ glow:{get:s=>s.tools.glow,set:(c,v)=>c.call('setTools',{glow:v}),values:['off','slow','normal','fast','max']},
  browser:{get:s=>s.tools.webOpen,set:(c,v)=>c.call('setTools',{webOpen:v}),values:['builtin','system']},
  concurrency:{host:'concurrency',number:true},heavy:{host:'heavy',number:true},prefer:{host:'prefer',list:true}
 }

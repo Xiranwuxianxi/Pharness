@@ -384,6 +384,8 @@ export function openStore(file,initial,options={}){
     CREATE TABLE IF NOT EXISTS companion_index(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL CHECK(kind IN ('run','task','note')),
       ref TEXT NOT NULL,title TEXT NOT NULL,summary TEXT NOT NULL,at INTEGER NOT NULL,UNIQUE(kind,ref));
     CREATE INDEX IF NOT EXISTS companion_index_at ON companion_index(at DESC);
+    CREATE TRIGGER IF NOT EXISTS companion_index_forget BEFORE DELETE ON chats BEGIN
+      DELETE FROM companion_index WHERE kind='run' AND ref IN (SELECT CAST(id AS TEXT) FROM harness_runs WHERE chat=OLD.id); END;
     CREATE TABLE IF NOT EXISTS companion_reports(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT NOT NULL,body TEXT NOT NULL,
       ref TEXT NOT NULL DEFAULT '',at INTEGER NOT NULL,seen INTEGER NOT NULL DEFAULT 0);
     -- v0.42 permanent: host-owned durable queue. One row per long job, one row per step event.
@@ -864,8 +866,8 @@ export function openStore(file,initial,options={}){
  const sandboxOn=()=>(one('SELECT sandbox FROM prefs WHERE id=1')?.sandbox??1)===1
  const lang=()=>one('SELECT lang FROM prefs WHERE id=1')?.lang==='zh'?'zh':'en'
  const browserProfile=()=>one('SELECT browser_profile FROM prefs WHERE id=1')?.browser_profile??'isolated'
- // 伙伴卡片边上那圈流光：关、慢、标准、快。
- const GLOWS=['off','slow','normal','fast']
+ // 伙伴卡片边上那圈流光：关、慢、标准、快、最快。
+ const GLOWS=['off','slow','normal','fast','max']
  const toolsSettings=()=>{const row=one('SELECT shell_mode,browser_profile,auto_compact,skills_on,memory_on,team_on,web_open,glow FROM prefs WHERE id=1')??{}
   return {shell:row.shell_mode??'off',browserProfile:row.browser_profile??'isolated',autoCompact:(row.auto_compact??1)===1,skills:(row.skills_on??1)===1,memory:(row.memory_on??1)===1,team:(row.team_on??1)===1,webOpen:row.web_open==='system'?'system':'builtin',glow:GLOWS.includes(row.glow)?row.glow:'normal'}}
  // 主 Agent 执行命令默认是“每次先问”；只有用户亲手关掉过才算关。
@@ -1803,6 +1805,14 @@ export function openStore(file,initial,options={}){
     run(`INSERT INTO companion_index(kind,ref,title,summary,at) VALUES(?,?,?,?,?)
       ON CONFLICT(kind,ref) DO UPDATE SET title=excluded.title,summary=excluded.summary,at=excluded.at`,kind,ref,title,summary,now)
     return {ok:true}
+  }
+  // 三处共用的记忆：直接读其他对话里用户自己说过的话，删掉对话就自然忘掉。
+  if(a.op==='said')return all(`SELECT m.id,substr(m.body,1,600) AS body,m.created AS at,m.chat,p.id AS projectId,p.name AS project FROM messages m
+    JOIN chats c ON c.id=m.chat LEFT JOIN projects p ON p.id=c.project
+    WHERE m.role='user' AND m.chat<>? AND (c.kind IS NULL OR c.kind='chat') ORDER BY m.id DESC LIMIT 2000`,Number(a.chat)||0)
+  if(a.op==='saidReply'){
+    const said=one('SELECT id,chat FROM messages WHERE id=?',Number(a.id)||0),next=said&&one("SELECT role,substr(body,1,600) AS body FROM messages WHERE chat=? AND id>? ORDER BY id LIMIT 1",said.chat,said.id)
+    return next&&!['user','pending','error'].includes(next.role)?next.body:''
   }
   if(a.op==='companionIndex'){
     const q=String(a.query??'').trim().slice(0,200),limit=Math.min(50,Math.max(1,Number(a.limit)||20))

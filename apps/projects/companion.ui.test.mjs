@@ -89,8 +89,8 @@ test('Aevra orbiting highlight and breathing glow honor prefers-reduced-motion',
 test('the light speeds up with running tasks, stays gentle at the top, and can be switched off',ctx=>{
  ctx.after(()=>setLangValue('en'))
  assert.equal(glowRate('normal',0),1)
- for(const [a,b] of [['slow','normal'],['normal','fast']])assert.ok(glowRate(a,0)<glowRate(b,0),a+' < '+b)
- for(const glow of ['slow','normal','fast'])assert.ok(glowRate(glow,1)<glowRate(glow,2),glow+' reacts to one more task')
+ for(const [a,b] of [['slow','normal'],['normal','fast'],['fast','max']])assert.ok(glowRate(a,0)<glowRate(b,0),a+' < '+b)
+ for(const glow of ['slow','normal','fast','max'])assert.ok(glowRate(glow,1)<glowRate(glow,2),glow+' reacts to one more task')
  assert.equal(glowRate('fast',99),4.5/1.2,'never faster than one turn in 1.2 seconds')
  assert.equal(glowRate('normal',undefined),1)
  assert.match(css,/\.aevra-rim::before\{[^}]*aevra-orbit 4\.5s linear/,'the standard turn matches the script')
@@ -98,7 +98,7 @@ test('the light speeds up with running tasks, stays gentle at the top, and can b
  for(const lang of ['en','zh']){
   setLangValue(lang)
   const html=glowSettingsHtml({glow:'fast'},'<Nova>')
-  for(const v of ['off','slow','normal','fast'])assert.ok(html.includes('value="'+v+'"')&&DICT[lang]['glow.'+v])
+  for(const v of ['off','slow','normal','fast','max'])assert.ok(html.includes('value="'+v+'"')&&DICT[lang]['glow.'+v])
   assert.ok(html.includes('value="fast" selected'))
   assert.ok(html.includes('data-go="tellCompanion"')&&html.includes('&lt;Nova&gt;')&&!html.includes('<Nova>'))
  }

@@ -7,7 +7,7 @@ import {brandIcon,brandOf} from './brand-icons.js'
 const escape=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 
 // ===== 工作步骤 =====
-const STEP_ICONS={read_file:'file',list_files:'folder',search_files:'search',search_notes:'search',web_search:'globe',open_page:'globe',show_page:'globe',write_file:'filePlus',edit_file:'fileEdit',move_file:'file',delete_file:'trash',run_command:'terminal',todo_write:'list2',delegate_tasks:'team',group_start:'team',group_roster:'team',connect_service:'plug',manage_work:'calendar',project_tasks:'board',compact_context:'archive',read_skill:'puzzle',list_skills:'puzzle',companion_recall:'clock',pharness:'gear'}
+const STEP_ICONS={read_file:'file',list_files:'folder',search_files:'search',search_notes:'search',web_search:'globe',open_page:'globe',show_page:'globe',write_file:'filePlus',edit_file:'fileEdit',move_file:'file',delete_file:'trash',run_command:'terminal',todo_write:'list2',delegate_tasks:'team',group_start:'team',group_roster:'team',connect_service:'plug',manage_work:'calendar',project_tasks:'board',compact_context:'archive',read_skill:'puzzle',list_skills:'puzzle',companion_recall:'clock',more_tools:'plus',pharness:'gear'}
 export function stepIcon(e){
  if(e?.type==='team_started'||e?.type==='team_finished')return 'team'
  if(e?.type==='egress_decision')return 'globe'

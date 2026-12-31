@@ -99,7 +99,7 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
   add('todo_write','Write the whole task list for the current request: one line per step, with its status. Send the complete list every time; the host keeps it and shows the progress. Mark an item in progress before you start it and completed only after you have done it and checked the result.',obj({items:{type:'array',maxItems:40,items:{type:'object',properties:{title:{type:'string',minLength:1,maxLength:200},status:{type:'string',enum:[...TODO_STATES]}},required:['title'],additionalProperties:false}}},['items']),{sideEffect:'plan'})
  }
  if(recall){
-  add('companion_recall','Search the host index of earlier runs, tasks and notes in this workspace. It returns short entries, not whole transcripts. Use it before answering questions about what happened before.',obj({query:str(200),limit:integer(1,50)}))
+  add('companion_recall','Search what the user said and got in all conversations and projects of this workspace. It returns short entries, not whole transcripts. Use it before answering questions about what happened before.',obj({query:str(200),limit:integer(1,50)}))
  }
  if(memory){
   add('memory_list','List the files in the shared memory folder (user notes and active tasks).',obj({}))
@@ -357,7 +357,8 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
   if(name==='companion_recall'){
   if(!recall)fail('not_authorized')
   const result=await recall({query:String(args.query??''),limit:Number(args.limit)||10},{signal:ctx.signal})
-  // 索引条目不是打开的页面，也不是读过的文件：不进来源。
+  // 索引条目不是打开的页面，也不是读过的文件：不进来源；但里面有以前的内容，之后上网要先问。
+  onMaterial('earlier_material')
   return output(true,'',String(result?.text??''),[],false,false)
  }
  if(MEMORY_TOOLS.has(name)){
