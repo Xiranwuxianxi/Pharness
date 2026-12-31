@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 272" role="img" aria-labelledby="title description">
-  <title id="title">Aevra 协作流程</title>
-  <desc id="description">你说目标，Aevra 拆活并派发，几位助手并行做，互相核对成果，最后由 Aevra 合并交付。</desc>
+  <title id="title">多智能体协作流程</title>
+  <desc id="description">你说目标，当前对话拆活并派发，几位助手并行做，互相核对成果，最后合并交付。</desc>
   <defs>
     <linearGradient id="surface" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox">
       <stop stop-color="#fbfcff"/><stop offset="1" stop-color="#f2f0fc"/>
@@ -45,8 +45,8 @@
 
   <text class="heading" x="102.5" y="139">你说目标</text>
   <text class="detail" x="102.5" y="161">说清想要的结果</text>
-  <text class="heading" x="285" y="139">Aevra 拆活</text>
-  <text class="detail" x="285" y="161">拆分任务并派活</text>
+  <text class="heading" x="285" y="139">拆活派发</text>
+  <text class="detail" x="285" y="161">任何对话都可以</text>
   <text x="480" y="71" font-size="15" font-weight="700">多位助手并行</text>
   <text x="488" y="103" font-size="14" font-weight="600">助手 A</text>
   <text x="488" y="147" font-size="14" font-weight="600">助手 B</text>

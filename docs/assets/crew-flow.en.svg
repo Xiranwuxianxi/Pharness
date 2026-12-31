@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 272" role="img" aria-labelledby="title description">
-  <title id="title">How Aevra coordinates the team</title>
-  <desc id="description">You set the goal. Aevra splits it into tasks for assistants working in parallel. They cross-check the results, then Aevra merges and delivers the work.</desc>
+  <title id="title">How a conversation shares the work</title>
+  <desc id="description">You set the goal. The conversation splits it into tasks for assistants working in parallel. They cross-check the results, which are then merged and delivered.</desc>
   <defs>
     <linearGradient id="surface" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox">
       <stop stop-color="#fbfcff"/><stop offset="1" stop-color="#f2f0fc"/>
@@ -45,8 +45,8 @@
 
   <text class="heading" x="102.5" y="139">Set the goal</text>
   <text class="detail" x="102.5" y="161">Describe the result</text>
-  <text class="heading" x="285" y="139">Aevra splits it</text>
-  <text class="detail" x="285" y="161">Plan and assign</text>
+  <text class="heading" x="285" y="139">Split the work</text>
+  <text class="detail" x="285" y="161">In any conversation</text>
   <text x="480" y="71" font-size="15" font-weight="700">Parallel work</text>
   <text x="488" y="103" font-size="14" font-weight="600">Assistant A</text>
   <text x="488" y="147" font-size="14" font-weight="600">Assistant B</text>

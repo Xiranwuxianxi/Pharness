@@ -11,23 +11,95 @@
 
 <a name="at-a-glance"></a>
 
-## Core Strengths
+## Why Pharness
 
-1. **One lead agent, a team at your fingertips.** By default, Pharness looks for AI assistants already on your computer, such as Claude Code, Codex, Gemini / Antigravity, Grok, Kimi, OpenCode, Pi, WorkBuddy and Qwen. Aevra, your lead agent, brings them together with the models you connect. It breaks down the goal, assigns work, checks the results and merges them into a deliverable. You can rename Aevra.
-2. **Aevra can do the work itself.** It can find files across your computer and read Word, PowerPoint, Excel, PDF and scans, within your access settings. It can stage file edits for review, run commands, browse, operate desktop apps and schedule work. Connectors, Skills and shared memory are available in the same workspace.
-3. **Local data, with delegation on your terms.** Workspace data lives on your machine, with no telemetry and zero third-party npm dependencies. [Fully Managed mode](#fully-managed-mode) is off by default. When you enable it, two different models have to agree before a risky step can proceed.
+You may already have several AI assistants installed and a few model providers connected. Usually each works alone and you copy things between them. Pharness puts them in one workspace: **you set the goal, they split the work, check each other and hand you the result.**
 
-## In the Workspace
+- **Every conversation can use a team of agents.** Your companion, standalone chats, project chats and Bots all work this way.
+- **Aevra, your companion, keeps the whole picture.** It sees every project, finds files anywhere on your computer and does hands-on work itself.
+- **Let go without losing control.** Two different models review risky steps, commands run in a sandbox, and your real files are backed up before they are touched.
+- **Everything stays on your computer.** No telemetry, zero third-party npm dependencies, no Docker.
 
-**Main workspace** — Talk to Aevra, switch projects and review work in progress.
+## Workspace
+
+**Main workspace** — The conversation is in the middle, files and web pages open on the right, and projects are on the left.
 
 ![Pharness main workspace](docs/assets/screen-main.png)
 
-**Team collaboration** — Follow assignments and review what each assistant hands back.
+**Working as a team** — See who got which part, who is still working and what each one returned.
 
-![Pharness team collaboration view](docs/assets/screen-crew.png)
+![Several agents working together in Pharness](docs/assets/screen-crew.png)
 
-> Screenshots use sample data. A demo model answered in the first one; in the second, the three lines were written by the real Claude, Codex and Gemini assistants on the machine.
+> The screenshots use sample data. A demo model answered in the web page example. In the team example, the three taglines were really written by Claude, Codex and Gemini running locally.
+
+## Features
+
+### Teams of agents, everywhere
+
+- **Any conversation.** Your companion, standalone chats, project chats and Bots split work when it helps, run the parts in parallel, then check and merge them. Simple jobs are just done, without a crowd.
+- **The assistants you already have.** Pharness finds Claude Code, Codex, Gemini / Antigravity, Grok, Kimi, OpenCode, Pi, WorkBuddy, Qwen and others on your computer and works with them alongside your connected models.
+- **One model is enough.** It gets a second, fresh context and acts as its own sub-agent for sharing and checking work.
+- **No stepping on toes.** Assistants that change files each work in their own copy. You see the differences before anything is merged.
+- **Work goes on.** When an assistant runs out of quota or fails, another model or assistant takes over.
+- **Group chat.** Let several models and assistants discuss a question in front of you. Join in at any time, or choose who leads.
+- **Nothing hidden.** Who is working, how far along, how long it took and what came back are all in the conversation.
+
+![You set the goal, the conversation splits it, several assistants work in parallel and check each other, and the result is merged](docs/assets/crew-flow.en.svg)
+
+### Aevra, your companion
+
+- Always at the top of the sidebar, looking after all projects and tasks. You can rename it.
+- No need to choose a folder first. Say "find last month's quote" and it searches the whole computer.
+- Reads and changes files, runs commands, browses the web, operates desktop apps and controls Pharness itself: creating projects, handing out tasks and changing settings.
+- It asks before steps that need your approval, or you can hand the job over in [Fully Managed mode](#fully-managed-mode).
+
+### Files
+
+- Drop a folder or any file into any conversation.
+- Reads Word, PowerPoint, Excel, EPUB, PDF, scans and images. Text recognition runs on your computer.
+- Changes go into a copy first. Review the differences, save them, and undo them later if you want.
+- Click a web page, document or image mentioned in an answer to open it. Web pages and Markdown open right beside the chat.
+
+### Web and browser
+
+- Decides by itself when to look something up, then searches, opens pages, follows links and cites its sources.
+- Built-in web panel. You sign in to websites yourself, and it never handles your password.
+- Clicks buttons and fills in forms for you, and asks before submitting.
+
+### Desktop control
+
+- Works in windows in the background, without taking your mouse, your keyboard or the foreground.
+- Password fields are off limits, sensitive parts of screenshots are blacked out, dangerous actions are blocked, and one click stops everything.
+
+### Models
+
+- Pick a provider template and enter only the key. Any OpenAI-style endpoint or local model works too.
+- Chooses a model by task difficulty. Connections that run out of quota wait aside until you bring them back with one click.
+- One click beside the message box improves your prompt, and undo brings the original back.
+
+### Connectors, Skills and MCP
+
+- One place and one search box. Sign in where sign-in is supported, with no addresses to type.
+- Search and install Skills from SkillHub and ClawHub, or import the ones your other tools already have.
+- To add a service, just ask in a conversation. Keys go through a separate private form, never into the chat.
+
+### Bots and scheduled work
+
+- Say "summarize the changes every Monday morning" and the task is set up. Change or stop it at any time.
+- Bots have their own role, long-term notes and goals. They can watch folders and progress and tell you when something is done.
+- For larger goals, a Bot leads by itself and shares the work among several assistants.
+
+### Memory and knowledge
+
+- Keep important facts and preferences and reuse them next time.
+- Notes are plain Markdown files that open without Pharness.
+
+### One set of data, three ways to use it
+
+- The **desktop app, browser and command line** share one local service and stay in sync.
+- The command line can chat, hand out tasks and run in scripts, and has a terminal interface.
+- The desktop app uses the system's own web view instead of shipping a browser engine, and shows real memory and CPU use at the bottom.
+- English and Chinese, with automatic updates.
 
 ## Quick Start
 
@@ -49,21 +121,15 @@ This opens the local workspace in your browser. If the desktop app is already ru
 
 Run `npm run agents` in the repository to see what Pharness found. Local CLI assistants need their own installation and sign-in. For a terminal or headless workflow, see the [CLI guide](docs/readme/cli.md).
 
-## How Aevra Coordinates the Team
-
-Give Aevra an outcome. It splits and assigns the work, runs independent tasks in parallel, brings the results back for cross-checks, then merges the verified work and hands it back to you.
-
-![You set the goal, Aevra splits the work, assistants work in parallel, results are cross-checked, and Aevra merges and delivers](docs/assets/crew-flow.en.svg)
-
-Pharness coordinates local assistants through its own Node.js `local-agent-cast` dispatcher. The [MIT notice and license](#acknowledgements-and-licensing) for the original agent-cast are kept in [`vendor/agent-cast`](vendor/agent-cast).
-
 ## Fully Managed Mode
 
 Fully Managed mode starts **off**. Once you explicitly enable it, eligible work proceeds without approval pop-ups at each step. Two different models independently review a risky step, then each checks the other's reasoning. The step runs only if both agree to approve it. Otherwise Pharness pauses and asks you.
 
 ![A risky step goes to two different models for independent review. They cross-check each other's reasoning. Two approvals allow execution. Otherwise Pharness stops and asks you.](docs/assets/managed-review.en.svg)
 
-Payments, publishing, pushes, privilege escalation and actions involving passwords always stay under your direct control. Pharness backs up files before changing them so you can restore the originals.
+Commands run in a **built-in sandbox**: nothing to install, no Docker, no resident process. It opens for a command in a throw-away copy, can read your computer, cannot change or delete files outside that copy, and is gone when the reply ends. Its file changes come back for review and can be undone. Commands that need the real folder, such as Git or installing packages, get an automatic backup first, with Restore one click away. One switch turns the sandbox on and off.
+
+Payments, publishing, pushes, privilege escalation and actions involving passwords always stay under your direct control. On Windows the sandbox cannot block network access or reading; macOS and Linux also cut off the internet and hide key folders.
 
 ## Guides
 

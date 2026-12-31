@@ -18,7 +18,7 @@ Since v0.9, folder permissions control whether Pharness passes a local directory
 - **Project permission** (4 levels): Follow global, Allow directly (default), Ask per conversation, Do not provide folder.
 - **Granting & Invalidation**: Under "Ask Each Chat" / "Ask per conversation", the first time a conversation uses a directory Pharness asks you to Allow or Deny (revocable anytime). Grants are stored per `(conversation, folder)` pair; changing the folder, clearing the project folder, or deleting the conversation immediately invalidates the grant. When no folder is provided or access is denied, local assistants run in an isolated temporary directory.
 - **Channels without folder access**: Pi direct calls do not read local folders and do not require folder authorization. API Auto Routing reads a local folder only after you granted it, and reads attached items only when you added them to the conversation.
-- **Attached items**: files and folders you drop into a conversation can be read by that conversation even without a folder grant; a standalone chat that has no folder takes the first folder you drop in as its working folder. The main agent (Aevra) needs no folder at all. See [Files and Folders](workspace.md#files-and-folders).
+- **Attached items**: files and folders you drop into a conversation can be read by that conversation even without a folder grant; a standalone chat that has no folder takes the first folder you drop in as its working folder. Your companion (Aevra) needs no folder at all. See [Files and Folders](workspace.md#files-and-folders).
 
 > [!WARNING]
 > **Folder permissions are not an OS sandbox.** They only govern whether Pharness passes a path to the assistant. Local assistants run under your current OS user account and may send files they read to their own cloud model services. For sensitive projects, select **Do not provide folder**.
@@ -57,6 +57,8 @@ Pharness also uses the following files in `<dataDir>` and a short-lived memory c
 - **Local Profile (`field -> value`)**: Stored in the `desktop_profile` table in `projects.sqlite` (**unencrypted**, protected by the same OS user-account boundary as the rest of the database). Audit records live in `desktop_audit` (up to 1,000 entries, clearable in Settings).
 - **Update staging**: `<dataDir>/updates/` (Unix `0700`) stores update state, staged installer metadata/files, and platform exit-install logs; staged files for completed upgrades are cleaned up on the next launch.
 - **Copies of dropped items**: `<dataDir>/dropped/<batch>/` holds copies of items whose original could not be found on this computer (one folder per dropped item, up to 300 MB per item); a copy is deleted a day after the last conversation using it lets go of it.
+- **Backups before a command runs**: in Fully Managed mode, before a command touches the real folder, the whole folder is saved to `<dataDir>/backups/` (Unix directories `0700`, files `0600`). This includes files such as `.env` and leaves out rebuildable folders such as `node_modules` and `dist`. Identical content is stored once; at most 20 backups, 14 days and 1 GB are kept, on this computer only.
+- **Sandbox copies**: throw-away copies in `<dataDir>/worker-copies/`, removed when the reply ends. Programs in the sandbox can read files on this computer. On Windows they cannot be kept off the network; macOS and Linux cut off the internet and hide key folders.
 
 ### Model API Key Protection
 
