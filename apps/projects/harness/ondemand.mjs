@@ -5,7 +5,8 @@ import {looksLikeWork} from '../workorder.mjs'
 const GROUPS={
  // core：正经说事时一直带着，只有打招呼那一句才收起来。
  files:{core:true,names:['list_files','search_files','read_file','write_file','edit_file','move_file','delete_file','run_command','local_files'],about:'read and change files, run commands'},
- app:{core:true,names:['pharness','computer'],about:'change settings of this app, operate programs on this computer'},
+ app:{core:true,names:['pharness'],about:'this app itself (Pharness), its companion and the light around it: settings and commands'},
+ computer:{core:true,names:['computer'],about:'operate programs on this computer'},
  connect:{names:['connect_service'],about:'connect an outside service or MCP server'},
  schedule:{names:['manage_work'],about:'reminders, scheduled and long-running work'},
  projects:{names:['project_tasks'],about:'start, check or stop background tasks in any project'},
@@ -30,9 +31,9 @@ const plain=s=>String(s).toLowerCase().replace(/[^\p{L}\p{N}]+/gu,'')
 
 /**
  * inner：createReadTools 的结果；text：用户这句话；want：宿主已经确定要用的组名；
- * recent：前几轮用过的组名；light：这句只是打招呼。返回同样接口的工具，外加 used()：这一轮用到或提到的组。
+ * recent：前几轮用过的组名；light：这句只是打招呼；rest：这次不必一直带的 core 组。返回同样接口的工具，外加 used()：这一轮用到或提到的组。
  */
-export function onDemand(inner,{text='',want=[],recent=[],light=false}={}){
+export function onDemand(inner,{text='',want=[],recent=[],light=false,rest=[]}={}){
  const said=String(text),groups=new Map()
  const all=inner.specs,mcp=all.filter(s=>server(s.name))
  for(const [id,g] of Object.entries(GROUPS)){const names=new Set(g.names),specs=all.filter(s=>names.has(s.name));if(specs.length)groups.set(id,{about:g.about,specs})}
@@ -42,7 +43,7 @@ export function onDemand(inner,{text='',want=[],recent=[],light=false}={}){
  }
  for(const g of groups.values())if(g.mcp){const short=g.specs.slice(0,4).map(s=>s.name.replace(/^mcp__.+?__/,''));g.about='connected server, '+g.specs.length+' tools: '+short.join(', ')+(g.specs.length>4?', ...':'')}
  const hit=id=>{const g=groups.get(id);return g.mcp?plain(id).length>1&&plain(said).includes(plain(id)):!!SAYS[id]?.(said)}
- const used=new Set([...groups.keys()].filter(id=>want.includes(id)||hit(id))),on=new Set([...used,...(light?[]:Object.keys(GROUPS).filter(id=>GROUPS[id].core)),...recent.filter(id=>groups.has(id))])
+ const used=new Set([...groups.keys()].filter(id=>want.includes(id)||hit(id))),on=new Set([...used,...(light?[]:Object.keys(GROUPS).filter(id=>GROUPS[id].core&&!rest.includes(id))),...recent.filter(id=>groups.has(id))])
  const hidden=()=>[...groups].filter(([id])=>!on.has(id))
  if(size(hidden().flatMap(([,g])=>g.specs))<WORTH)for(const id of groups.keys())on.add(id)
  const owner=name=>[...groups].find(([,g])=>g.specs.some(s=>s.name===name))?.[0]

@@ -8,7 +8,7 @@ const SUBDIRS=['00_protocol','10_user','30_tasks/active']
 const WRITABLE=['10_user','30_tasks/active']
 const MAX_READ=2097152
 const MAX_WRITE=200000
-const SEARCH_FILTER=/(密钥|密码|口令|身份证号|验证码|私钥|token\s*[:=]|api[ _-]?key\s*[:=]|password\s*[:=]|sk-[\w-]{12,}|bearer\s+\S+)/i
+export const SEARCH_FILTER=/(密钥|密码|口令|身份证号|验证码|私钥|token\s*[:=]|api[ _-]?key\s*[:=]|password\s*[:=]|sk-[\w-]{12,}|bearer\s+\S+)/i
 // 写入时只拦截明显的凭据形态，避免把普通笔记里的词误判成密钥。
 export const WRITE_FILTER=/(?:api[ _-]?key|password|passwd|token|secret)\s*[:=]\s*\S+|sk-[A-Za-z0-9_-]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|bearer\s+\S{10,}|(?:密码|口令|验证码|私钥)\s*[:：=]\s*\S+/i
 const RESERVED=/^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$)(\.|$)/i

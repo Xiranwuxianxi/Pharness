@@ -117,6 +117,18 @@ test('shared memory is read and written only through the constrained folders',as
  assert.match(tools[3],/10_user\/prefs\.md/)
 })
 
+test('a note can be added without reading first, and a long note is never cut by a full replace',async t=>{
+ const long='# 长笔记\n'+'- 一条旧内容\n'.repeat(2500)
+ const f=await app(t,[[call('1','memory_write',{path:'10_user/facts.md',content:'- 甲',append:true}),call('2','memory_write',{path:'10_user/facts.md',content:'- 乙',append:true}),call('3','memory_read',{path:'10_user/facts.md'}),
+  call('4','memory_write',{path:'10_user/long.md',content:long}),call('5','memory_write',{path:'10_user/long.md',content:'# 只剩开头'}),call('6','memory_write',{path:'10_user/long.md',content:'- 新的一条',append:true})],'好的'])
+ await f.ask()
+ await f.idle()
+ const tools=f.bodies.at(-1).messages.filter(m=>m.role==='tool').map(m=>m.content)
+ assert.match(tools[2],/- 甲\n- 乙/)
+ assert.match(tools[4],/too_large/)
+ assert.match(tools[5],/Saved/)
+})
+
 test('MCP servers are configured explicitly, secrets stay sealed and the raw reference is not reachable',async t=>{
  const f=await app(t,['好的'])
  const saved=await f.c('mcpSave',{name:'demo',command:'node',args:['server.js'],env:{TOKEN:'s3cret-value'}})

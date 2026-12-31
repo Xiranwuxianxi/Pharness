@@ -44,8 +44,8 @@ export function createPharnessTool({slash,ask,lang='zh',chat,careful=false}){
    if(policy.verdict==='never')return {ok:false,code:'not_available',text:'That command is only for the user. Tell them what to press or type instead.'}
    const base={line,lang,project:args.project??null,chat:args.chat??(args.project?null:chat)}
    const allowed=async detail=>{const v=await ask({title:'Pharness',action:line.slice(0,200),detail,key:null},signal);return v==='allow'}
-   // 不是伙伴自己的对话：只有看看和改小设置直接做，其他先问。
-   const small=args.project==null&&args.chat==null&&/^\/(?:help|status|config)\b/.test(line)
+   // 不是伙伴自己的对话：只有看看、调流光和换语言直接做，其他先问。
+   const small=args.project==null&&args.chat==null&&/^\/(?:help(?:\s+\S+)?|status|config(?:\s+[\w-]+)?|config\s+(?:glow|language)\s+\S+)\s*$/.test(line)
    if((policy.verdict==='ask'||careful&&!small)&&!await allowed(''))return {ok:false,code:'not_approved',text:'The user did not approve this.'}
    let out=await slash.run(base)
    // 有的命令一路问两次；每句都单独给用户看。

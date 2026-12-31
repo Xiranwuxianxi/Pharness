@@ -196,12 +196,22 @@ function looseHit(text) {
   return false;
 }
 
+// “流光溢彩”这类成语不算；转速、glow 在写代码或修机器时也常见，要整句就是在调它才算。
+function glowHit(s, loose) {
+  const bare = s.replace(/流光溢彩|溢彩流光|似水流光|流光似水|流光易逝|流光飞舞|浮翠流光/g, '');
+  if (bare.includes('流光') && !/文案|诗|作文|成语|歌词|意思/.test(bare)) return true;
+  if (!loose) return false;
+  const t = s.trim().replace(/[。.!！?？~～]+$/, '');
+  return /^(?:请|帮我|你|能不能|可以|把|将|\s)*(?:加速|加快|提高|降低|放慢|调快|调慢|关掉|打开)?(?:一下)?\s*(?:转速|glow|光圈)\s*(?:再|太)?(?:加速|加快|调快|调慢|放慢|调高|调低|快|慢|关掉|关了|打开)?(?:一?点|一些|了)?儿?(?:吧|啊)?$/i.test(t)
+    || /^(?:please |can you |could you )*(?:make|turn|set|speed up|slow down) (?:the |your )?glow(?: (?:a bit |a little )?(?:faster|slower|on|off))?(?: please)?$/i.test(t);
+}
+
 export function looksLikeApp(text, name = 'Aevra', opts = {}) {
   try {
     const s = asText(text);
     if (!s.trim()) return false;
     const loose = !!(opts && typeof opts === 'object' && opts.loose);
-    if (mentionsPharness(s) || s.includes('流光') || hasConfigCmd(s) || nameHit(s, name)) return true;
+    if (mentionsPharness(s) || glowHit(s, loose) || hasConfigCmd(s) || nameHit(s, name)) return true;
     if (loose && looseHit(s)) return true;
     return false;
   } catch {

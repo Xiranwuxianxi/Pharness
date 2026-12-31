@@ -104,7 +104,7 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
  if(memory){
   add('memory_list','List the files in the shared memory folder (user notes and active tasks).',obj({}))
   add('memory_read','Read one file from the shared memory folder, for example 10_user/preferences.md.',obj({path:str(300)},['path']))
-  add('memory_write','Create or replace one Markdown file in the shared memory folder (10_user/ or 30_tasks/active/ only). Use it for durable facts the user wants remembered across conversations. Never write secrets.',obj({path:str(300),content:{type:'string',minLength:1,maxLength:200000}},['path','content']),{sideEffect:'memory'})
+  add('memory_write','Save durable facts the user wants remembered, as Markdown in the shared memory folder (10_user/ or 30_tasks/active/ only). To add a note, set append true and write just the new line, for example to 10_user/facts.md; there is no need to list or read anything first. Without append the whole file is replaced. Never write secrets.',obj({path:str(300),content:{type:'string',minLength:1,maxLength:200000},append:{type:'boolean'}},['path','content']),{sideEffect:'memory'})
   add('memory_search','Search the shared memory folder for a word or phrase.',obj({query:str(200)},['query']))
  }
  if(skills){

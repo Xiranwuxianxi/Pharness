@@ -4,6 +4,10 @@ import { looksLikeApp, followsUp } from './app-talk.mjs';
 
 // [文本, 伙伴名, loose, 期望]
 const APP_POS = [
+  ['把 glow 调快一点', 'Aevra', true, true],
+  ['make the glow faster', 'Aevra', true, true],
+  ['加速转速', 'Aevra', true, true],
+  ['流光太快了', 'Aevra', false, true],
   ['Aevra 在吗', 'Aevra', false],
   ['问问 aevra 怎么改语言', 'Aevra', false],
   ['AEVRA 帮我看下侧栏', 'Aevra', false],
@@ -51,6 +55,11 @@ const APP_POS = [
 ];
 
 const APP_NEG = [
+  ['帮我写一段流光溢彩的宣传文案', 'Aevra', true, false],
+  ['似水流光是什么意思', 'Aevra', true, false],
+  ['电机转速太快怎么办', 'Aevra', true, false],
+  ['加速转速', 'Aevra', false, false],
+  ['add a glow effect to this button', 'Aevra', true, false],
   ['Avery called me yesterday', 'Aevra', false],
   ['need extra cheese on that', 'Aevra', false],
   ['the opera house is downtown', 'Aevra', false],

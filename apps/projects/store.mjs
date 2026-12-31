@@ -384,8 +384,6 @@ export function openStore(file,initial,options={}){
     CREATE TABLE IF NOT EXISTS companion_index(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL CHECK(kind IN ('run','task','note')),
       ref TEXT NOT NULL,title TEXT NOT NULL,summary TEXT NOT NULL,at INTEGER NOT NULL,UNIQUE(kind,ref));
     CREATE INDEX IF NOT EXISTS companion_index_at ON companion_index(at DESC);
-    CREATE TRIGGER IF NOT EXISTS companion_index_forget BEFORE DELETE ON chats BEGIN
-      DELETE FROM companion_index WHERE kind='run' AND ref IN (SELECT CAST(id AS TEXT) FROM harness_runs WHERE chat=OLD.id); END;
     CREATE TABLE IF NOT EXISTS companion_reports(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT NOT NULL,body TEXT NOT NULL,
       ref TEXT NOT NULL DEFAULT '',at INTEGER NOT NULL,seen INTEGER NOT NULL DEFAULT 0);
     -- v0.42 permanent: host-owned durable queue. One row per long job, one row per step event.
@@ -400,6 +398,9 @@ export function openStore(file,initial,options={}){
     CREATE TABLE IF NOT EXISTS permanent_events(job INTEGER NOT NULL REFERENCES permanent_jobs ON DELETE CASCADE,seq INTEGER NOT NULL,
       type TEXT NOT NULL,data TEXT NOT NULL,at INTEGER NOT NULL,PRIMARY KEY(job,seq));`)
    // v0.47 伙伴名字：可改、可持久、可备份；旧库与旧备份没有这一列时按默认名读取。
+   // 索引记下来自哪个对话：运行记录会按条数清理，只靠它就认不出该忘掉哪些。
+   if(!db.prepare('PRAGMA table_info(companion_index)').all().some(x=>x.name==='chat'))db.exec("ALTER TABLE companion_index ADD COLUMN chat INTEGER; UPDATE companion_index SET chat=(SELECT chat FROM harness_runs WHERE CAST(id AS TEXT)=companion_index.ref) WHERE kind='run'")
+   db.exec("CREATE TRIGGER IF NOT EXISTS companion_index_forget BEFORE DELETE ON chats BEGIN DELETE FROM companion_index WHERE kind='run' AND chat=OLD.id; END")
    if(!db.prepare('PRAGMA table_info(companion_state)').all().some(x=>x.name==='name'))db.exec('ALTER TABLE companion_state ADD COLUMN name TEXT')
    // v0.43：认领者、租约与代次。旧库补列，旧数据视为无主。
    const permanentColumns=new Set(db.prepare('PRAGMA table_info(permanent_jobs)').all().map(x=>x.name))
@@ -785,7 +786,7 @@ export function openStore(file,initial,options={}){
      // 长期伙伴：入口是本机单例，非空库不覆盖；索引按引用合并；报告不带原编号，也不当作新提醒。
      if(empty){for(const row of rows('companion_state'))insert('companion_state',{...row,chat:mapped(maps.chats,row.chat)},'INSERT OR REPLACE')}
      else count('skipped','companion_state',rows('companion_state').length)
-     for(const row of rows('companion_index'))insert('companion_index',row,'INSERT OR IGNORE')
+     for(const row of rows('companion_index'))insert('companion_index',{...row,chat:mapped(maps.chats,row.chat)},'INSERT OR IGNORE')
      for(const row of rows('companion_reports')){const {id:_drop,...rest}=row;insert('companion_reports',{...rest,seen:1})}
      // 长期任务：对话映射不到就跳过；运行标记清零，最早推进时间不早于导入时刻。
      for(const row of rows('permanent_jobs')){
@@ -1802,14 +1803,18 @@ export function openStore(file,initial,options={}){
     const kind=['run','task','note'].includes(a.kind)?a.kind:'note'
     const ref=String(a.ref??'').slice(0,120),title=String(a.title??'').replace(/\s+/g,' ').trim().slice(0,200),summary=String(a.summary??'').trim().slice(0,600)
     if(!ref||!title)throw Error('索引条目需要标题和引用')
-    run(`INSERT INTO companion_index(kind,ref,title,summary,at) VALUES(?,?,?,?,?)
-      ON CONFLICT(kind,ref) DO UPDATE SET title=excluded.title,summary=excluded.summary,at=excluded.at`,kind,ref,title,summary,now)
+    const from=Number(a.chat)||null
+    // 回答途中对话已被删掉：不再为它留任何东西。
+    if(from&&!one('SELECT id FROM chats WHERE id=?',from))return {ok:false}
+    run(`INSERT INTO companion_index(kind,ref,title,summary,at,chat) VALUES(?,?,?,?,?,?)
+      ON CONFLICT(kind,ref) DO UPDATE SET title=excluded.title,summary=excluded.summary,at=excluded.at,chat=excluded.chat`,kind,ref,title,summary,now,from)
     return {ok:true}
   }
   // 三处共用的记忆：直接读其他对话里用户自己说过的话，删掉对话就自然忘掉。
   if(a.op==='said')return all(`SELECT m.id,substr(m.body,1,600) AS body,m.created AS at,m.chat,p.id AS projectId,p.name AS project FROM messages m
     JOIN chats c ON c.id=m.chat LEFT JOIN projects p ON p.id=c.project
     WHERE m.role='user' AND m.chat<>? AND (c.kind IS NULL OR c.kind='chat') ORDER BY m.id DESC LIMIT 2000`,Number(a.chat)||0)
+  if(a.op==='saidText')return one("SELECT substr(body,1,600) AS body FROM messages WHERE id=? AND role='user'",Number(a.id)||0)?.body??''
   if(a.op==='saidReply'){
     const said=one('SELECT id,chat FROM messages WHERE id=?',Number(a.id)||0),next=said&&one("SELECT role,substr(body,1,600) AS body FROM messages WHERE chat=? AND id>? ORDER BY id LIMIT 1",said.chat,said.id)
     return next&&!['user','pending','error'].includes(next.role)?next.body:''

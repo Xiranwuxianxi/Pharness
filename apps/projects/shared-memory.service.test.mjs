@@ -77,3 +77,22 @@ test('one project does not leak into another unless the user points at it; delet
  assert.ok((await titles()).some(x=>x.includes('deploy-orders')))
  await f.c('delete',{project:project.project,chat:project.chat});assert.ok(!(await titles()).some(x=>x.includes('deploy-orders')))
 })
+
+test('outside Aevra only the light and the language change at once; other settings wait for the user',async t=>{
+ const f=await rig(t,{reply:b=>b.messages.at(-1).role==='tool'?'完成':/Aevra/.test(String(b.messages.at(-1).content))?[call('1','pharness',{command:'/config memory off'})]:'好'}),{chat}=f.places
+ const memory=async()=>(await f.c('state',{scope:'standalone',chat:chat.chat})).settings.tools.memory
+ await f.c('ask',{project:null,chat:chat.chat,agent:'api-auto',text:'把 Aevra 的记忆关了'})
+ let ask;for(let i=0;i<2000&&!(ask=(await f.c('chatRuns',{chat:chat.chat})).commandAsk);i++)await wait(5)
+ assert.equal(ask.kind,'host');assert.equal(await memory(),true)
+ await f.c('commandDecision',{chat:chat.chat,run:ask.run,allow:false})
+ for(let i=0;i<2000&&(await f.c('state',{scope:'standalone',chat:chat.chat})).messages.some(m=>m.role==='pending');i++)await wait(5)
+ assert.equal(await memory(),true)
+})
+
+test('a password said without a colon stays where it was said, and a reply that finishes late leaves no index',async t=>{
+ const f=await rig(t),{chat,other}=f.places
+ await f.say(other,'工作室 WiFi 密码是 Coffee2024');await f.say(other,'工作室 WiFi 的 password is Coffee2025')
+ await f.say(chat,'工作室 WiFi 怎么连');assert.doesNotMatch(f.system(),/Coffee/)
+ const gone=(await f.c('companionIndex',{limit:50})).items.length;await f.c('delete',{project:null,chat:other.chat})
+ assert.ok((await f.c('companionIndex',{limit:50})).items.length<=gone-2)
+})

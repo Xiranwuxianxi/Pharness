@@ -31,10 +31,10 @@ for (const [query, history] of unrelated) {
 }
 
 test('识别中英文回指，排除时间介词和备忘指令', () => {
-  for (const phrase of ['上次的部署', '之前我们讨论的', '昨天定的', '前几天说的', '刚才说的', '还记得吗', '我跟你说过', '继续之前的', '你之前提到的', 'Last time', 'What did we decide earlier?', 'Do you remember Alice?', 'As I said, set it aside.']) {
+  for (const phrase of ['上次的部署', '之前我们讨论的', '昨天定的', '前几天说的', '刚才说的', '刚刚跟你提到的', '刚才的方案', '还记得吗', '我跟你说过', '继续之前的', '你之前提到的', 'Last time', 'What did we decide earlier?', 'Do you remember Alice?', 'As I said, set it aside.']) {
     assert.equal(refersBack(phrase), true, phrase);
   }
-  for (const phrase of ['睡觉之前', '提交之前先测试', '在明天下班之前回家', 'Remember to sign the form.', 'Please remember not to overwrite it.', 'I took an earlier train.', 'Can we leave earlier than noon?', '记得要提交']) {
+  for (const phrase of ['睡觉之前', '提交之前先测试', '在明天下班之前回家', 'Remember to sign the form.', 'Please remember not to overwrite it.', 'I took an earlier train.', 'Can we leave earlier than noon?', '记得要提交', '刚刚好', '刚才吃了吗', '刚才呢', "I'll come earlier"]) {
     assert.equal(refersBack(phrase), false, phrase);
   }
 });
