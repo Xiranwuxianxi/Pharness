@@ -15,7 +15,7 @@ import {openStore} from './store.mjs'
 // v0.21 M2b：长对话采用「尾部渲染上限 200 条 + 顶部『加载更早』分页 prepend」（非固定行高虚拟化，故 window.mjs 只做测试输入、不入 app.js），
 // app.js 不新增 import（「no new imports」断言保持原样）；新增导出的窗口/分页/定位纯函数及断言见下方 M2b 测试块。
 import {stableHash as dkStableHash, appendOnly as dkAppendOnly} from './diffkit.mjs'
-import {goMode, BOT_RULE_ACTIONS, CHAT_PAGE_SIZE, CHAT_RENDER_LIMIT, QUEUE_DELAY_MS, anchoredScrollTop, appendLog, appendLogWindow, appendMessages, appendOnly, earlierBarHtml, chatWindowRange, chatWindowState, focusMessage, loadEarlierMessages, loadEarlierPage, loadEarlierStart, locateMessageWindow, locateScrollDelta, logInnerHtml, prependLogDom, renderWindowOf, runCardHtml, renderedMessages, resetRenderWindow, setRenderWindow, getRenderWindow, syncEarlierBar, windowedLogHtml, afterLogAppend, queueListHtml, langChoiceHtml, agentsButtonHtml, anyDialogOpen, archivedSectionHtml, backupActions, backupSectionHtml, botActions, botAvatarSrc, botAvatarValue, botDutyBarHtml, botEntryHtml, botHeaderHtml, botLessonsHtml, botLiveHtml, botNeeds, botMemoryHistoryHtml, botDispatchCardsHtml, botOverviewHtml, botPageHtml, botPageSchedulesHtml, botProposalCardsHtml, botQuotaState, botRelTime, botRulesFormHtml, botSeatsHtml, botSettingsHtml, botSettingsPaneHtml, botSidebarHtml, botTime, botWatchHtml, botWorkItemsHtml, chatSearchHtml, chatSearchResultsHtml, contextActions, contextPanelHtml, ctxLevel, ctxRingSvg, folderChip, folderDialogHtml, folderState, highlightSnippet, historyHtml, historyToolsHtml, chatSearchOrigin, closeChatSearch, projectHistoryHtml, sidebarMenuHtml, messages, moveFolderHtml, moveFolders, msgMenuHtml, navigationHtml, normalizeQuestions, optAnswers, optPick, optQuestionsHtml, optBarHtml, parseArchivedId, restoreView, sameJson, saveBackupFile, settingsButtonHtml, settingsHtml, sidebarHtml, stableHash, standaloneMain, submitContextLimits, thread, toggleBotList, botSidebarMenuHtml} from './public/app.js'
+import {goMode, BOT_RULE_ACTIONS, CHAT_PAGE_SIZE, CHAT_RENDER_LIMIT, QUEUE_DELAY_MS, anchoredScrollTop, appendLog, appendLogWindow, appendMessages, appendOnly, earlierBarHtml, chatWindowRange, chatWindowState, focusMessage, loadEarlierMessages, loadEarlierPage, loadEarlierStart, locateMessageWindow, locateScrollDelta, logInnerHtml, prependLogDom, renderWindowOf, runCardHtml, renderedMessages, resetRenderWindow, setRenderWindow, getRenderWindow, syncEarlierBar, windowedLogHtml, afterLogAppend, queueListHtml, langChoiceHtml, agentsButtonHtml, anyDialogOpen, archivedSectionHtml, backupActions, backupSectionHtml, botActions, botAvatarSrc, botAvatarValue, botDutyBarHtml, botEntryHtml, botHeaderHtml, botLessonsHtml, botLiveHtml, botNeeds, botMemoryHistoryHtml, botDispatchCardsHtml, botOverviewHtml, botPageHtml, botPageSchedulesHtml, botProposalCardsHtml, botQuotaState, botRelTime, botRulesFormHtml, botSeatsHtml, botSettingsHtml, botSettingsPaneHtml, botSidebarHtml, botTime, botWatchHtml, botWorkItemsHtml, chatSearchHtml, chatSearchResultsHtml, contextActions, contextPanelHtml, ctxLevel, ctxRingSvg, ctxTokens, folderChip, folderDialogHtml, folderState, highlightSnippet, historyHtml, historyToolsHtml, chatSearchOrigin, closeChatSearch, projectHistoryHtml, sidebarMenuHtml, messages, moveFolderHtml, moveFolders, msgMenuHtml, navigationHtml, normalizeQuestions, optAnswers, optPick, optQuestionsHtml, optBarHtml, parseArchivedId, restoreView, sameJson, saveBackupFile, settingsButtonHtml, settingsHtml, sidebarHtml, stableHash, standaloneMain, thread, toggleBotList, botSidebarMenuHtml} from './public/app.js'
 import {knowledgeView} from './public/knowledge.js'
 import {
   DICT, LANGS, applyDocumentLang, getLang, isUnknownOp,
@@ -2077,6 +2077,28 @@ function contextState(over = {}) {
   }
 }
 
+function contextView(over = {}) {
+  return {
+    model: 'demo',
+    window: 400000,
+    windowSource: 'known',
+    limit: 400000,
+    auto: true,
+    used: 194000,
+    parts: [
+      {key: 'messages', tokens: 128000},
+      {key: 'summary', tokens: 15060},
+      {key: 'tools', tokens: 28000},
+      {key: 'system', tokens: 11000},
+      {key: 'skills', tokens: 9932},
+      {key: 'memory', tokens: 2008},
+    ],
+    compacting: false,
+    compactedAt: Date.now() - 55 * 60000,
+    ...over,
+  }
+}
+
 // 最小 <dialog> 替身：记录 innerHTML/open，按选择器返回字段对象。
 function fakeDialog() {
   const fields = {textarea: {value: '', focus() {}}, '[role=alert]': {textContent: '', hidden: true}}
@@ -2106,105 +2128,118 @@ function harness(st, handlers = {}) {
   return {ui, calls, told, refreshed, opened, dialogs}
 }
 
-test('chat context panel shows summary, source, included messages, usage, omissions and warning in both languages', ctx => {
+test('chat context panel shows usage, segmented parts, auto-summarize and compacted time in both languages', ctx => {
   ctx.after(() => setLangValue('en'))
   for (const {id} of LANGS) {
     setLangValue(id)
     const st = contextState()
+    st.context = {...st.context, view: contextView()}
     const html = contextPanelHtml(st)
-    const usage = htmlEscape(t('ctx.usage', {used: 900, budget: 1000}))
-    // 默认收起；summary 是圆环，用量只在 title/aria-label 与展开正文里，不作为 summary 的可见文字。
-    assert.match(html, /^<details class="ctx-panel" id="ctx-panel"><summary class="ctx-ring ctx-high" /)
+    const pct = 49
+    const pair = ctxTokens(194000) + ' / ' + ctxTokens(400000)
+    assert.match(html, /^<details class="ctx-panel" id="ctx-panel"><summary class="ctx-ring ctx-ok" /)
     const summary = html.match(/<summary[^>]*>(.*?)<\/summary>/)
     assert.ok(summary, 'ring summary present')
-    const label = htmlEscape(t('ctx.title') + ' · ' + t('ctx.usage', {used: 900, budget: 1000}) + ' · ' + t('ctx.levelHigh'))
+    const label = htmlEscape(t('ctx.ringHint', {pct}))
     assert.ok(summary[0].includes(`title="${label}"`) && summary[0].includes(`aria-label="${label}"`))
-    assert.match(summary[1], /^<svg class="ctx-ring-svg" viewBox="0 0 20 20" aria-hidden="true"[^>]*><circle class="ctx-ring-track"[^>]*\/><circle class="ctx-ring-bar"[^>]*stroke-dasharray="90 100"[^>]*\/><\/svg>$/)
+    assert.match(summary[1], /^<svg class="ctx-ring-svg" viewBox="0 0 20 20" aria-hidden="true"[^>]*><circle class="ctx-ring-track"[^>]*\/><circle class="ctx-ring-bar"[^>]*stroke-dasharray="48.5 100"[^>]*\/><\/svg>$/)
     assert.doesNotMatch(summary[1], />[^<]+</, 'no visible text inside the ring')
-    assert.ok(html.includes('<p class="ctx-head"><span>' + htmlEscape(t('ctx.title')) + '</span>'))
-    assert.ok(html.includes('<small class="ctx-usage">' + usage + '</small>'), 'usage line inside the expanded body')
-    assert.ok(html.indexOf('ctx-usage') > html.indexOf('class="ctx-body"'))
-    assert.ok(html.includes(htmlEscape(t('ctx.source', {title: 'Old <chat>'}))))
-    assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'))
-    assert.equal(html.includes('<script>'), false, 'summary must be escaped')
-    assert.equal(html.includes('<b>world</b>'), false, 'message body must be escaped')
-    assert.ok(html.includes('hello &lt;b&gt;world&lt;/b&gt;'))
-    assert.ok(html.includes('answer second line'), 'message body shown on one line')
-    assert.ok(html.includes(htmlEscape(t('ctx.messagesHeading', {count: 2}))))
-    assert.equal((html.match(/class="cut"/g) || []).length, 1)
-    assert.ok(html.includes(htmlEscape(t('ctx.truncatedTag'))))
-    assert.ok(html.includes(htmlEscape(t('ctx.dropped', {count: 3}))))
-    assert.ok(html.includes(htmlEscape(t('ctx.summaryTruncated'))))
-    assert.ok(html.includes(htmlEscape(t('ctx.messageTruncated'))))
-    assert.ok(html.includes('class="ctx-warn" role="status">' + htmlEscape(t('ctx.warn'))))
-    assert.ok(html.includes(htmlEscape(t('chat.role.user'))))
-    assert.deepEqual([...html.matchAll(/data-go="(ctx\w+)"/g)].map(m => m[1]), ['ctxCompress', 'ctxEdit', 'ctxCarry', 'ctxRemove'])
+    assert.ok(html.includes('<p class="ctx-title">' + htmlEscape(t('ctx.title')) + '</p>'))
+    assert.ok(html.includes(htmlEscape(t('ctx.used', {pct}))))
+    assert.ok(html.includes('<span class="ctx-pair">' + htmlEscape(pair) + '</span>'))
+    assert.ok(html.includes('class="ctx-bar"'))
+    assert.ok(html.includes('<rect class="ctx-seg ctx-k-messages" x="0" y="0" width="32"'))
+    assert.doesNotMatch(html, / style=/, 'the page policy drops inline styles')
+    for (const key of ['messages', 'summary', 'tools', 'system', 'skills', 'memory']) {
+      assert.ok(html.includes(htmlEscape(t('ctx.part.' + key))), key)
+      assert.ok(html.includes('ctx-k-' + key), key + ' colour is not the only label')
+    }
+    assert.ok(html.includes(htmlEscape(t('ctx.free'))))
+    assert.ok(html.includes(htmlEscape(t('ctx.auto'))))
+    assert.ok(html.includes('title="' + htmlEscape(t('ctx.autoHint')) + '"'))
+    assert.ok(html.includes(htmlEscape(t('ctx.autoLimit', {limit: ctxTokens(400000)}))))
+    assert.match(html, /<select id="ctx-limit"/)
+    assert.deepEqual([...html.matchAll(/<option value="([^"]+)"/g)].map(m => m[1]), ['auto', '64000', '128000', '200000', '400000'])
+    assert.ok(html.includes(htmlEscape(t('ctx.ago.minutes', {n: 55}))))
+    assert.match(html, /data-go="ctxEdit"/)
+    assert.doesNotMatch(html, /ctx-warn|ctx-messages|ctxCompress|ctxCarry|ctxRemove|ctx\.noSummary/)
+    assert.equal(html.includes('<script>'), false, 'summary text is not listed in the panel')
+    assert.equal(html.includes('hello'), false, 'included messages are not listed')
     assert.doesNotMatch(html, /ctx\.\w+/, 'no raw i18n keys')
   }
+  setLangValue('zh')
+  assert.equal(ctxTokens(194000), '19.4万')
+  assert.equal(ctxTokens(400000), '40万')
+  const zh = contextPanelHtml((() => { const st = contextState(); st.context = {...st.context, view: contextView()}; return st })())
+  assert.ok(zh.includes('已使用 49%'))
+  assert.ok(zh.includes('19.4万 / 40万'))
   setLangValue('en')
-  // 无来源标题时显示来源对话编号；无摘要时没有编辑/承接/移除。
-  const noTitle = contextPanelHtml(contextState({summary: {summary: 'S', source: 9, sourceTitle: '', updated: 1}}), true)
-  assert.match(noTitle, /id="ctx-panel" open>/)
-  assert.ok(noTitle.includes(htmlEscape(t('ctx.sourceChat', {id: 9}))))
+  assert.equal(ctxTokens(194000), '194k')
+  assert.equal(ctxTokens(400000), '400k')
+  const opened = contextPanelHtml((() => { const st = contextState(); st.context = {...st.context, view: contextView()}; return st })(), true)
+  assert.match(opened, /id="ctx-panel" open>/)
   const quiet = contextState({summary: null})
-  quiet.context = {...quiet.context, meta: {...quiet.context.meta, droppedCount: 0, summaryTruncated: false, messageTruncated: false}, status: {...quiet.context.status, shouldWarn: false}}
+  quiet.context = {...quiet.context, view: contextView({compactedAt: null, parts: [{key: 'messages', tokens: 8000}], used: 8000})}
   const plain = contextPanelHtml(quiet)
-  assert.ok(plain.includes(htmlEscape(t('ctx.noSummary'))))
-  assert.doesNotMatch(plain, /ctx-warn|ctx-notes|ctx-source/)
-  assert.deepEqual([...plain.matchAll(/data-go="(ctx\w+)"/g)].map(m => m[1]), ['ctxCompress'])
-  // 超出预算换用对应提醒。
-  const over = contextState()
-  over.context = {...over.context, status: {...over.context.status, overBudget: true}}
-  assert.ok(contextPanelHtml(over).includes(htmlEscape(t('ctx.over'))))
-  // 归档对话只读；没有对话或没有上下文时不渲染。
-  assert.doesNotMatch(contextPanelHtml(contextState({thread: {id: 5, title: 'x', archived: 1}})), /data-go="ctx/)
+  assert.doesNotMatch(plain, /ctx-foot|ctxEdit|ctx\.compacting/)
+  const busy = contextState()
+  busy.context = {...busy.context, view: contextView({compacting: true})}
+  assert.ok(contextPanelHtml(busy).includes(htmlEscape(t('ctx.compacting'))))
+  const narrow = contextState()
+  narrow.context = {...narrow.context, view: contextView({window: 200000, limit: 200000, auto: false, used: 64000, parts: [{key: 'messages', tokens: 64000}]})}
+  assert.deepEqual([...contextPanelHtml(narrow).matchAll(/<option value="([^"]+)"/g)].map(m => m[1]), ['auto', '64000', '128000', '200000'])
+  assert.match(contextPanelHtml(narrow), /<option value="200000" selected>/)
+  // 没有 view 的旧数据退回 status.used/budget，不报错。
+  const legacy = contextPanelHtml(contextState())
+  assert.match(legacy, /<summary class="ctx-ring ctx-mid" /)
+  assert.ok(legacy.includes(htmlEscape(t('ctx.used', {pct: 90}))))
+  assert.doesNotMatch(legacy, /ctx-warn|ctx-messages/)
   assert.equal(contextPanelHtml(contextState({thread: null})), '')
   assert.equal(contextPanelHtml(contextState({context: null})), '')
-  // 没有消息时不提供压缩。
-  assert.doesNotMatch(contextPanelHtml(contextState({messages: [], summary: null})), /ctxCompress/)
 })
 
-test('context ring: three colour levels, SVG progress and placement next to the send button', ctx => {
+test('page markup never uses inline style attributes: the page policy drops them', () => {
+  assert.doesNotMatch(readFileSync(new URL('./public/app.js', import.meta.url), 'utf8'), /<[a-z][^<>]* style="/)
+})
+
+test('context ring: amber only from 80%, SVG progress and placement next to the send button', ctx => {
   ctx.after(() => setLangValue('en'))
-  // 档位阈值：overBudget 或 ratio ≥ 0.9 红；shouldWarn 琥珀；否则正常。
-  assert.equal(ctxLevel({}, 0), 'ok')
-  assert.equal(ctxLevel({shouldWarn: false}, 0.5), 'ok')
-  assert.equal(ctxLevel({shouldWarn: true}, 0.75), 'mid')
-  assert.equal(ctxLevel({shouldWarn: true}, 0.9), 'high')
-  assert.equal(ctxLevel({overBudget: true, shouldWarn: true}, 0.2), 'high')
-  assert.equal(ctxLevel({}, 0.95), 'high')
-  // 进度按 0–100 的 pathLength 写入 dasharray，越界截断；零用量只剩底环。
+  assert.equal(ctxLevel(0), 'ok')
+  assert.equal(ctxLevel(0.5), 'ok')
+  assert.equal(ctxLevel(0.79), 'ok')
+  assert.equal(ctxLevel(0.8), 'mid')
+  assert.equal(ctxLevel(0.95), 'mid')
+  assert.equal(ctxLevel(1.2), 'mid')
   assert.match(ctxRingSvg(0), /class="ctx-ring-track"[^>]*pathLength="100"/)
   assert.match(ctxRingSvg(0), /stroke-dasharray="0 100"/)
   assert.match(ctxRingSvg(0.0004), /stroke-dasharray="0 100"/)
   assert.match(ctxRingSvg(0.256), /stroke-dasharray="25.6 100"/)
   assert.match(ctxRingSvg(3), /stroke-dasharray="100 100"/)
   assert.match(ctxRingSvg(NaN), /stroke-dasharray="0 100"/)
-  const withStatus = (status, meta = {}) => {
-    const st = contextState()
-    st.context = {...st.context, meta: {...st.context.meta, ...meta}, status: {...st.context.status, ...status}}
+  const withView = view => {
+    const st = contextState({summary: null})
+    st.context = {...st.context, view: contextView({compactedAt: null, ...view})}
     return st
   }
   for (const {id} of LANGS) {
     setLangValue(id)
-    const low = contextPanelHtml(withStatus({used: 4, budget: 8000, ratio: 4 / 8000, shouldWarn: false, overBudget: false}, {used: 4, budget: 8000}))
+    const low = contextPanelHtml(withView({used: 4, limit: 8000, window: 8000, parts: [{key: 'messages', tokens: 4}]}))
     assert.match(low, /<summary class="ctx-ring ctx-ok" /)
     assert.match(low, /stroke-dasharray="0.1 100"/)
-    assert.ok(low.includes(htmlEscape(t('ctx.levelOk'))))
-    assert.doesNotMatch(low, /ctx-flag|ctx-warn/)
-    const mid = contextPanelHtml(withStatus({used: 700, ratio: 0.7, shouldWarn: true}, {used: 700}))
-    assert.match(mid, /<summary class="ctx-ring ctx-mid" /)
-    assert.ok(mid.includes(htmlEscape(t('ctx.nearLimit'))))
-    const over = contextPanelHtml(withStatus({used: 1200, ratio: 1.2, shouldWarn: true, overBudget: true}, {used: 1200}))
-    assert.match(over, /<summary class="ctx-ring ctx-high" /)
+    assert.ok(low.includes(htmlEscape(t('ctx.ringHint', {pct: 0}))))
+    const mid = contextPanelHtml(withView({used: 700, limit: 1000, window: 1000, parts: [{key: 'messages', tokens: 700}]}))
+    assert.match(mid, /<summary class="ctx-ring ctx-ok" /)
+    const high = contextPanelHtml(withView({used: 900, limit: 1000, window: 1000, parts: [{key: 'messages', tokens: 900}]}))
+    assert.match(high, /<summary class="ctx-ring ctx-mid" /)
+    const over = contextPanelHtml(withView({used: 1200, limit: 1000, window: 1000, parts: [{key: 'messages', tokens: 1200}]}))
+    assert.match(over, /<summary class="ctx-ring ctx-mid" /)
     assert.match(over, /stroke-dasharray="100 100"/)
-    // ratio 缺失时用 used/budget 推算。
-    const derived = contextPanelHtml(withStatus({ratio: undefined, shouldWarn: false}, {used: 250, budget: 1000}))
+    assert.doesNotMatch(over, /ctx-high|ctx-warn|var\(--danger\)/)
+    const derived = contextPanelHtml(withView({used: 250, limit: 1000, window: 1000, parts: [{key: 'messages', tokens: 250}]}))
     assert.match(derived, /<summary class="ctx-ring ctx-ok" [^>]*>.*stroke-dasharray="25 100"/)
-    for (const html of [low, mid, over]) assert.doesNotMatch(html, /ctx\.\w+/, 'no raw i18n keys')
+    for (const html of [low, mid, high, over]) assert.doesNotMatch(html, /ctx\.\w+/, 'no raw i18n keys')
   }
   setLangValue('en')
-  // 圆环在输入框底部按钮行里、紧挨发送按钮之前；消息区上方不再有横幅。
   const st = contextState()
   const html = thread(st)
   const compose = html.slice(html.indexOf('<div class="compose">'))
@@ -2212,26 +2247,27 @@ test('context ring: three colour levels, SVG progress and placement next to the 
   assert.ok(html.indexOf('id="ctx-panel"') > html.indexOf('<div id="log"'), 'no banner above the log')
   assert.match(compose, /<small id="saving"><\/small><details class="ctx-panel" id="ctx-panel">[\s\S]*?<\/details><button type="button" data-go="save"/)
   assert.match(html, /<\/header><div id="log" role="log">/)
-  // ctxOpen 默认关闭：首次渲染没有 open。
   assert.doesNotMatch(html, /id="ctx-panel" open/)
-  // 归档对话没有输入框，也就没有圆环；没有 context 时不渲染圆环。
   assert.doesNotMatch(thread(contextState({thread: {id: 5, title: 'x', archived: 1}})), /ctx-panel|ctx-ring/)
   assert.doesNotMatch(thread(contextState({context: null})), /ctx-panel|ctx-ring/)
-  // Bot 长会话同样可用。
   assert.match(thread({...contextState(), thread: {id: 5, title: 'Bot', archived: 0, kind: 'bot'}, bot: null}), /<details class="ctx-panel" id="ctx-panel"><summary class="ctx-ring/)
-  // 展开状态在重绘后保持（捕获阶段 toggle 监听）；浮层能用 Esc/外部点击收起。
+  const quietThread = thread(contextState({summary: null, context: {summary: null, messages: [], meta: {budget: 8000, used: 4}, status: {used: 4, budget: 8000, ratio: 4 / 8000, shouldWarn: false, overBudget: false}}}))
+  assert.match(quietThread, /<details class="ctx-panel" id="ctx-panel"><summary class="ctx-ring ctx-ok"/, 'ring stays visible without a summary or warning')
   const app = stripJsComments(readFileSync(join(here, 'public/app.js'), 'utf8'))
   assert.ok(app.includes("let activeKb=null,section='projects',lastProject,scopeChange=Promise.resolve(),ctxOpen=false"))
   assert.ok(app.includes("document.addEventListener('toggle',e=>{if(e.target?.id==='ctx-panel')ctxOpen=e.target.open},true)"))
-  assert.ok(app.includes("contextPanelHtml(st,ctxOpen):'')+goButtonHtml()"))
-  // 浮层样式：绝对定位、宽高受限、可滚动、不超出输入框宽度；三档颜色。
+  assert.ok(app.includes("contextPanelHtml(st,ctxOpen)+goButtonHtml()"))
+  assert.ok(app.includes("e.target?.id!=='ctx-limit'"))
+  assert.ok(app.includes("op:'setContextLimits'"))
   const css = readFileSync(join(here, 'public/style.css'), 'utf8')
   assert.match(css, /\.compose\{position:relative\}/)
-  assert.match(css, /\.ctx-body\{position:absolute;[^}]*bottom:calc\(100% \+ 6px\);width:min\(400px,100%\);[^}]*max-height:min\(46vh,420px\);overflow:auto/)
+  assert.match(css, /\.ctx-body\{position:absolute;[^}]*bottom:calc\(100% \+ 6px\);width:min\(360px,100%\);[^}]*overflow:auto/)
   assert.match(css, /\.ctx-ring-svg\{width:20px;height:20px/)
   assert.match(css, /\.ctx-ring\{[^}]*color:var\(--accent\)/)
   assert.match(css, /\.ctx-ring\.ctx-mid\{color:var\(--warn\)\}/)
-  assert.match(css, /\.ctx-ring\.ctx-high\{color:var\(--danger\)\}/)
+  assert.doesNotMatch(css, /\.ctx-ring\.ctx-high/)
+  assert.match(css, /\.ctx-qty,.ctx-pct\{[^}]*tabular-nums[^}]*text-align:right/)
+  assert.match(css, /prefers-reduced-motion:reduce\)\{\.ctx-ring-bar\{transition:none\}/)
   assert.match(css, /\.ctx-ring::-webkit-details-marker\{display:none\}/)
   assert.doesNotMatch(css, /\.compose small\{display:none\}/, 'narrow screens must not hide the panel body text')
 })
@@ -2336,60 +2372,33 @@ test('clarify answers: options and custom input are exclusive and collected as "
   assert.match(css, /\.opt-choice\[aria-pressed=true\]\{/)
   assert.match(css, /\.opt-questions \[hidden\]\{display:none\}/)
   // 新增键 en/zh 对等。
-  for (const k of ['opt.ownAnswer', 'ctx.levelOk', 'ctx.levelHigh']) {
+  for (const k of ['opt.ownAnswer', 'ctx.ringHint', 'ctx.autoHint']) {
     assert.ok(Object.hasOwn(DICT.en, k) && Object.hasOwn(DICT.zh, k), k)
     assert.equal(HAN.test(DICT.en[k]), false, k)
   }
 })
 
-test('compress to summary previews in a dialog, saves the edited text and refreshes', async ctx => {
+test('changing the auto-summarize limit calls setContextLimits and refreshes', async ctx => {
   ctx.after(() => setLangValue('en'))
   setLangValue('en')
-  const st = contextState({summary: null})
-  const h = harness(st, {
-    compressSummary: () => ({summary: '## Goal\n- ship <it>'}),
-    saveSummary: msg => ({summary: msg.summary, source: null, sourceTitle: '', updated: 2}),
-  })
-  const button = {disabled: false, textContent: 'Compress to Summary'}
-  const pending = h.ui.compress(button)
-  assert.equal(button.disabled, true)
-  assert.equal(button.textContent, t('ctx.compressing'))
-  const d = await pending
-  assert.deepEqual(h.calls[0], {op: 'compressSummary', project: 7, chat: 5})
-  assert.deepEqual(button, {disabled: false, textContent: 'Compress to Summary'})
-  assert.equal(d, h.dialogs[0])
-  assert.equal(d.open, true)
-  assert.match(d.innerHTML, /<textarea id="summary-text"[^>]*>## Goal\n- ship &lt;it&gt;<\/textarea>/)
-  assert.ok(d.innerHTML.includes(htmlEscape(t('ctx.previewTitle'))))
-  assert.match(d.innerHTML, /data-sum="cancel".*data-sum="save"/)
-  assert.equal(h.calls.length, 1, 'preview must not save')
-  // 空文本不保存。
-  d.fields.textarea.value = '   '
-  await d.click('save')
-  assert.equal(h.calls.length, 1)
-  assert.equal(d.fields['[role=alert]'].textContent, t('ctx.empty'))
-  d.fields.textarea.value = '## Goal\n- edited'
-  await d.click('save')
-  assert.deepEqual(h.calls[1], {op: 'saveSummary', project: 7, chat: 5, summary: '## Goal\n- edited'})
-  assert.equal(d.open, false)
+  const h = harness(contextState(), {setContextLimits: msg => ({settings: {context: {budget: msg.budget, maxMessages: msg.maxMessages}}})})
+  await h.ui.setLimit('128000')
+  assert.deepEqual(h.calls, [{op: 'setContextLimits', budget: 128000, maxMessages: null}])
   assert.deepEqual(h.refreshed, [5])
-  assert.equal(h.told.at(-1), t('ctx.saved'))
+  await h.ui.setLimit('auto')
+  assert.deepEqual(h.calls[1], {op: 'setContextLimits', budget: null, maxMessages: null})
+  await h.ui.setLimit('100')
+  assert.equal(h.calls.length, 2, 'out-of-range values never reach the backend')
+  const archived = harness(contextState({thread: {id: 5, title: 'x', archived: 1}}), {})
+  await archived.ui.setLimit('64000')
+  assert.deepEqual(archived.calls, [])
 })
 
-test('compress errors are shown, keep the button usable and open no dialog; save errors keep the dialog open', async () => {
-  const st = contextState({summary: null})
-  const h = harness(st, {compressSummary: () => { throw Error('No model is available') }})
-  const button = {disabled: false, textContent: 'Compress'}
-  assert.equal(await h.ui.compress(button), undefined)
-  assert.deepEqual(button, {disabled: false, textContent: 'Compress'})
-  assert.deepEqual(h.told, ['No model is available'])
-  assert.equal(h.dialogs.length, 0)
-
+test('saving a summary from the editor keeps the dialog open on error', async () => {
   const h2 = harness(contextState(), {
-    compressSummary: () => ({summary: 'draft'}),
     saveSummary: () => { throw Error('Summary cannot be empty.') },
   })
-  const d = await h2.ui.compress()
+  const d = h2.ui.edit()
   d.fields.textarea.value = 'x'
   await d.click('save')
   assert.equal(d.open, true)
@@ -2412,6 +2421,7 @@ test('editing a summary keeps its source; removing asks first and clears it', as
   })
   const d = h.ui.edit()
   assert.ok(d.innerHTML.includes('# Goal\n&lt;script&gt;'))
+  assert.match(d.innerHTML, /data-sum="remove"/)
   d.fields.textarea.value = 'new text'
   await d.click('save')
   assert.deepEqual(h.calls[0], {op: 'saveSummary', scope: 'standalone', chat: 9, summary: 'new text', source: 3, sourceTitle: 'Old <chat>'})
@@ -2423,81 +2433,28 @@ test('editing a summary keeps its source; removing asks first and clears it', as
   assert.deepEqual(h.calls[1], {op: 'clearSummary', scope: 'standalone', chat: 9})
   assert.deepEqual(h.refreshed, [9, 9])
   assert.equal(h.told.at(-1), t('ctx.removed'))
+  const fromDialog = harness(st, {
+    clearSummary: () => undefined,
+    ask: async () => true,
+  })
+  const editor = fromDialog.ui.edit()
+  await editor.click('remove')
+  assert.deepEqual(fromDialog.calls, [{op: 'clearSummary', scope: 'standalone', chat: 9}])
   // 归档对话不允许编辑或移除。
   const ro = harness(contextState({thread: {id: 5, title: 'x', archived: 1}}), {})
   assert.equal(ro.ui.edit(), null)
   await ro.ui.remove()
-  await ro.ui.compress()
   assert.deepEqual(ro.calls, [])
 })
 
-test('new chat with summary creates a chat in the current scope and saves the summary with its source', async ctx => {
-  ctx.after(() => setLangValue('en'))
-  setLangValue('en')
-  const saved = msg => ({summary: msg.summary, source: msg.source, sourceTitle: msg.sourceTitle, updated: 4})
-  const project = harness(contextState(), {new: () => 11, saveSummary: saved})
-  await project.ui.carry()
-  assert.deepEqual(project.calls, [
-    {op: 'new', project: 7, chat: 5},
-    {op: 'saveSummary', project: 7, chat: 11, summary: '# Goal\n<script>alert(1)</script>', source: 5, sourceTitle: 'Plan <A>'},
-  ])
-  assert.deepEqual(project.opened, [{chat: 11, standalone: false}])
-  assert.equal(project.told.at(-1), t('ctx.carried'))
-
-  const solo = harness(contextState({view: 'standalone', current: null, thread: {id: 9, title: 'Solo', archived: 0}}), {newStandalone: () => 12, saveSummary: saved})
-  await solo.ui.carry()
-  assert.deepEqual(solo.calls, [
-    {op: 'newStandalone'},
-    {op: 'saveSummary', scope: 'standalone', chat: 12, summary: '# Goal\n<script>alert(1)</script>', source: 9, sourceTitle: 'Solo'},
-  ])
-  assert.deepEqual(solo.opened, [{chat: 12, standalone: true}])
-
-  // 承接后的对话显示来源标签。
-  const carried = contextPanelHtml(contextState({thread: {id: 12, title: 'New', archived: 0}, summary: {summary: 'S', source: 9, sourceTitle: 'Solo', updated: 5}}))
-  assert.ok(carried.includes(htmlEscape(t('ctx.source', {title: 'Solo'}))))
-
-  // 新建失败：只提示，不切换；保存失败：仍切到新对话并刷新，提示原因。
-  const failNew = harness(contextState(), {new: () => { throw Error('Project does not exist.') }})
-  await failNew.ui.carry()
-  assert.deepEqual(failNew.opened, [])
-  assert.deepEqual(failNew.told, ['Project does not exist.'])
-  const failSave = harness(contextState(), {new: () => 13, saveSummary: () => { throw Error('Disk full') }})
-  await failSave.ui.carry()
-  assert.deepEqual(failSave.opened, [{chat: 13, standalone: false}])
-  assert.equal(failSave.told.at(-1), t('ctx.carryFailed', {reason: 'Disk full'}))
-})
-
-test('settings general tab edits the context budget and submits setContextLimits', async ctx => {
+test('settings general tab no longer hosts the context limits form', ctx => {
   ctx.after(() => setLangValue('en'))
   for (const {id} of LANGS) {
     setLangValue(id)
     const html = settingsHtml('general', false, {settings: {context: {budget: 8000, maxMessages: 8}}})
-    assert.match(html, /id="lang-select".*id="update-section".*<details class="bot-fold">.*id="context-form"/)
-    assert.match(html, /name="budget" type="number" min="100" max="200000" step="1" inputmode="numeric" placeholder="[^"]+" value="8000"/)
-    assert.match(html, /name="maxMessages" type="number" min="1" max="200" step="1" inputmode="numeric" placeholder="[^"]+" value="8"/)
-    assert.ok(html.includes(htmlEscape(t('ctx.budgetField'))))
-    assert.ok(html.includes(htmlEscape(t('ctx.maxField'))))
+    assert.match(html, /id="lang-select".*id="update-section".*id="backup-section"/)
+    assert.doesNotMatch(html, /id="context-form"|name="budget"|name="maxMessages"/)
   }
-  setLangValue('en')
-  const calls = [], refreshed = []
-  const rpc = async msg => { calls.push(msg); return {settings: {context: {budget: msg.budget, maxMessages: msg.maxMessages}}} }
-  const r = await submitContextLimits({budget: '5000', maxMessages: ' 12 '}, {rpc, refresh: async v => refreshed.push(v)})
-  assert.deepEqual(calls, [{op: 'setContextLimits', budget: 5000, maxMessages: 12}])
-  assert.deepEqual(r, {settings: {context: {budget: 5000, maxMessages: 12}}})
-  assert.deepEqual(refreshed, [r])
-  for (const [v, key] of [
-    [{budget: '99', maxMessages: '8'}, 'ctx.budgetInvalid'],
-    [{budget: '200001', maxMessages: '8'}, 'ctx.budgetInvalid'],
-    [{budget: '1.5', maxMessages: '8'}, 'ctx.budgetInvalid'],
-    [{budget: '8000', maxMessages: '0'}, 'ctx.maxInvalid'],
-    [{budget: '8000', maxMessages: '201'}, 'ctx.maxInvalid'],
-  ]) {
-    await assert.rejects(submitContextLimits(v, {rpc}), {message: t(key)})
-  }
-  assert.equal(calls.length, 1, 'invalid values never reach the backend')
-  await submitContextLimits({budget: '', maxMessages: ' '}, {rpc})
-  assert.deepEqual(calls[1], {op: 'setContextLimits', budget: null, maxMessages: null}, 'blank means automatic')
-  assert.match(settingsHtml('general', false, {settings: {context: {budget: 32000, maxMessages: 200, auto: true}}}), /name="budget"[^>]*value=""/)
 })
 
 // ---- 9. Data backup & migration (settings general tab) ----
@@ -2507,7 +2464,7 @@ test('settings general tab renders the backup section with export, file input an
   for (const {id} of LANGS) {
     setLangValue(id)
     const html = settingsHtml('general', false, {settings: {context: {budget: 8000, maxMessages: 8}}})
-    assert.match(html, /id="update-section".*id="archived-section".*id="backup-section".*id="context-form"/)
+    assert.match(html, /id="update-section".*id="archived-section".*id="backup-section"/)
     assert.ok(html.includes(backupSectionHtml()))
     assert.match(html, /<input type="checkbox" id="backup-keys">/, 'keys option must be unchecked by default')
     assert.match(html, /id="backup-keys-warn" role="alert" hidden>/)

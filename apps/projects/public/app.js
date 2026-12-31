@@ -1523,7 +1523,7 @@ export function thread(st=state,embedded=false,dock=''){
  // v0.21 M2b：短对话（<= 上限）输出与旧 messages(st) 逐字一致；长对话只渲染尾部窗口并在顶部带「加载更早」。
  const logHtml=(st.messages||[]).length<=CHAT_RENDER_LIMIT?messages(st):windowedLogHtml(st)
  return '<div class="thread'+(bot?' bot-thread':cmp?' companion-thread':'')+'">'+(embedded?'':head)+overview+'<div id="log" role="log">'+logHtml+'</div><div class="to-bottom"><button type="button" id="to-bottom" data-go="toBottom" hidden title="'+escape(t('chat.toBottom'))+'" aria-label="'+escape(t('chat.toBottom'))+'">'+icon('down')+'</button></div>'+
- (st.messages?.length||bot||th.archived?'':cmp?'<div id="crew-start">'+crewStartHtml(agents,localizeName)+'</div>':startersHtml(ideasFor(th.id)))+'<div id="todo-dock"></div><div id="toc-slot"></div>'+dock+'<div id="group-panels">'+groupPanelsHtml()+'</div>'+(th.archived?'':('<div class="compose"><div id="extra-slot"></div><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="slash-box" class="slash-box" hidden></div><div id="slash-chip"></div><div id="refs-pill-slot" class="refs-pill"></div><div id="message-queue" aria-live="polite"></div><header>'+chip+permChip(st)+picker+btn('optimize','','wand','icon-only','',t('chat.optimizeHint'))+btn('attach','','paperclip','icon-only','',t('attach.hint'))+'<small id="saving"></small>'+(ctxOpen||st.summary||st.context?.status?.shouldWarn||st.context?.status?.overBudget?contextPanelHtml(st,ctxOpen):'')+goButtonHtml()+'</header></div>'))+'</div>'
+ (st.messages?.length||bot||th.archived?'':cmp?'<div id="crew-start">'+crewStartHtml(agents,localizeName)+'</div>':startersHtml(ideasFor(th.id)))+'<div id="todo-dock"></div><div id="toc-slot"></div>'+dock+'<div id="group-panels">'+groupPanelsHtml()+'</div>'+(th.archived?'':('<div class="compose"><div id="extra-slot"></div><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="slash-box" class="slash-box" hidden></div><div id="slash-chip"></div><div id="refs-pill-slot" class="refs-pill"></div><div id="message-queue" aria-live="polite"></div><header>'+chip+permChip(st)+picker+btn('optimize','','wand','icon-only','',t('chat.optimizeHint'))+btn('attach','','paperclip','icon-only','',t('attach.hint'))+'<small id="saving"></small>'+contextPanelHtml(st,ctxOpen)+goButtonHtml()+'</header></div>'))+'</div>'
 }
 // ===== 连接器面板：已接入的在最前，其余按类别排；点“连接”就在面板里填私密表单 =====
 export const connUi={catalog:null,servers:[],q:'',cat:'',probes:{}}
@@ -1892,7 +1892,7 @@ function groupPaint(){
 function groupAvatarHtml(avatar,name){
  const a=groupUi.avatars.find(x=>x.id===avatar)
  if(!a)return '<span class="gav">'+escape(String(name||'?').slice(0,1))+'</span>'
- return '<span class="gav" style="--gav:'+escape(a.color)+'" title="'+escape(a.label)+'"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+escape(a.path)+'"/></svg></span>'
+ return '<span class="gav" title="'+escape(a.label)+'"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+escape(a.path)+'"/></svg></span>'
 }
 function groupPanelHtml(g,view){
  if(!g)return ''
@@ -1927,13 +1927,9 @@ async function groupAction(action,id){
  await groupLoad();groupPaint()
 }
 
-// 「本轮上下文」：发送按钮旁的小圆环（<summary>），点击展开靠近输入框的浮层（.ctx-body）。
-// 圆环颜色三档：正常 ctx-ok（蓝）、status.shouldWarn 时 ctx-mid（琥珀）、overBudget 或用量比 ≥ 0.9 时 ctx-high（红）。
-// 用量文字不常驻，只放在圆环 title/aria-label 和展开后的面板首行。摘要与消息都按不可信文本转义。
-export function ctxLevel(status={},ratio=0){
- // 只看 token 真正用了多少：短对话再多条也不算“满”。
- if(status.overBudget||ratio>=0.9)return 'high'
- return status.shouldWarn?'mid':'ok'
+// 发送旁圆环：低于 80% 保持默认色，满了也只用琥珀，不催用户操作。
+export function ctxLevel(ratio=0){
+ return (Number(ratio)||0)>=0.8?'mid':'ok'
 }
 export function ctxRingSvg(ratio){
  const pct=Math.round(Math.min(1,Math.max(0,Number(ratio)||0))*1000)/10
@@ -1941,62 +1937,99 @@ export function ctxRingSvg(ratio){
   '<circle class="ctx-ring-bar" cx="10" cy="10" r="8" pathLength="100" stroke-dasharray="'+pct+' 100" transform="rotate(-90 10 10)"/></svg>'
 }
 const oneLine=(s,max=240)=>{const v=String(s??'').replace(/\s+/g,' ').trim();return v.length>max?v.slice(0,max)+'…':v}
+const CTX_KEYS=['messages','summary','tools','system','skills','memory']
+const CTX_LIMITS=[64000,128000,200000,400000,1000000]
+const CTX_AUTO_CAP=400000
+const ctxNum=n=>{const v=Number(n);return Number.isFinite(v)?Math.max(0,v):0}
+export function ctxTokens(n){
+ const v=Math.round(ctxNum(n))
+ if(getLang()==='zh'){
+  if(v>=10000){const w=Math.round(v/1000)/10;return (Number.isInteger(w)?String(w):w.toFixed(1))+'\u4e07'}
+  return v.toLocaleString('zh-CN')
+ }
+ if(v>=1e6){const m=Math.round(v/1e5)/10;return (Number.isInteger(m)?String(m):m.toFixed(1))+'M'}
+ if(v>=1000){const k=Math.round(v/100)/10;return (Number.isInteger(k)?String(k):k.toFixed(1))+'k'}
+ return String(v)
+}
+function ctxAgo(ms,now=Date.now()){
+ const diff=Math.max(0,now-(Number(ms)||0))
+ if(diff<60000)return t('ctx.ago.now')
+ const mins=Math.floor(diff/60000)
+ if(mins<60)return t('ctx.ago.minutes',{n:mins})
+ const hours=Math.floor(mins/60)
+ if(hours<24)return t('ctx.ago.hours',{n:hours})
+ return t('ctx.ago.days',{n:Math.floor(hours/24)})
+}
+function ctxPct(part,limit,digits=0){
+ if(!(limit>0))return digits?((0).toFixed(digits)+'%'):'0%'
+ const n=part/limit*100
+ return (digits?n.toFixed(digits):String(Math.round(n)))+'%'
+}
+// 没有 view 的旧数据退回 status/meta 的 used 与 budget，避免面板空白或抛错。
+function ctxViewOf(st){
+ const ctx=st?.context||{},view=ctx.view
+ if(view&&typeof view==='object'){
+  const limit=ctxNum(view.limit)||ctxNum(view.window)
+  const window=ctxNum(view.window)||limit
+  const parts=Array.isArray(view.parts)?view.parts.filter(p=>p&&CTX_KEYS.includes(p.key)&&ctxNum(p.tokens)>0).map(p=>({key:p.key,tokens:ctxNum(p.tokens)})):[]
+  const used=ctxNum(view.used)||parts.reduce((s,p)=>s+p.tokens,0)
+  return {used,limit,window,auto:view.auto!==false,parts,compacting:!!view.compacting,compactedAt:view.compactedAt??st.summary?.updated??null}
+ }
+ const status=ctx.status||{},meta=ctx.meta||{}
+ const used=ctxNum(status.used??meta.used),limit=ctxNum(status.budget??meta.budget)
+ return {used,limit,window:limit,auto:true,parts:used?[{key:'messages',tokens:used}]:[],compacting:false,compactedAt:st.summary?.updated??null}
+}
 export function contextPanelHtml(st,open=false){
  const th=st?.thread,ctx=st?.context
  if(!th||!ctx)return ''
- const meta=ctx.meta||{},status=ctx.status||{},sum=st.summary,list=ctx.messages||[]
- const roleLabel=r=>r==='user'?t('chat.role.user'):assistantLabel(r)
- const used=Number(meta.used??status.used??0)||0,budget=Number(meta.budget??status.budget??0)||0
- const usage=t('ctx.usage',{used,budget})
- const ratio=Number.isFinite(status.ratio)?status.ratio:budget>0?used/budget:0
- const level=ctxLevel(status,ratio)
- const ringLabel=t('ctx.title')+' · '+usage+' · '+t(level==='high'?'ctx.levelHigh':level==='mid'?'ctx.nearLimit':'ctx.levelOk')
- const flag=status.shouldWarn?'<b class="ctx-flag">'+escape(t('ctx.nearLimit'))+'</b>':''
- const notes=[]
- if(meta.droppedCount>0)notes.push(t('ctx.dropped',{count:meta.droppedCount}))
- if(meta.summaryTruncated)notes.push(t('ctx.summaryTruncated'))
- if(meta.messageTruncated)notes.push(t('ctx.messageTruncated'))
- const warn=status.shouldWarn?'<p class="ctx-warn" role="status">'+escape(t(status.overBudget?'ctx.over':'ctx.warn'))+'</p>':''
- const source=sum&&sum.source!=null?'<b class="ctx-source">'+escape(sum.sourceTitle?t('ctx.source',{title:localizeChatTitle(sum.sourceTitle)}):t('ctx.sourceChat',{id:sum.source}))+'</b>':''
- const summary=sum?'<div class="ctx-meta">'+source+(sum.updated?'<small>'+escape(t('ctx.updated',{time:fmt(sum.updated)}))+'</small>':'')+'</div><pre class="ctx-text" tabindex="0">'+escape(sum.summary)+'</pre>':'<small>'+escape(t('ctx.noSummary'))+'</small>'
- const items=list.map(m=>'<li'+(m.truncated?' class="cut"':'')+'><span class="ctx-role">'+escape(roleLabel(m.role))+'</span><span class="ctx-line" title="'+escape(oneLine(m.body,400))+'">'+escape(oneLine(m.body))+'</span>'+(m.truncated?'<b>'+escape(t('ctx.truncatedTag'))+'</b>':'')+'</li>').join('')
- const hasMessages=(st.messages||[]).some(m=>m.role!=='pending'&&m.role!=='error')
- const actions=th.archived?'':(hasMessages?btn('ctxCompress',t('ctx.compress'),'','small','',t('ctx.compressHint')):'')+
-  (sum?btn('ctxEdit',t('ctx.editSummary'),'','small')+btn('ctxCarry',t('ctx.carry'),'','small','',t('ctx.carryHint'))+btn('ctxRemove',t('ctx.removeSummary'),'','small danger'):'')
+ const view=ctxViewOf(st),limit=view.limit,used=view.used
+ const ratio=limit>0?used/limit:0,pct=Math.round(ratio*100),level=ctxLevel(ratio)
+ const ringLabel=t('ctx.ringHint',{pct})
+ const pair=ctxTokens(used)+' / '+ctxTokens(limit)
+ // 页面安全策略不许内联样式，宽度只能写成 SVG 属性。
+ const scale=Math.max(limit,used,1),wide=n=>Math.round(n/scale*10000)/100
+ let at=0
+ const segs=view.parts.map(p=>{const x=at;at+=p.tokens;return '<rect class="ctx-seg ctx-k-'+p.key+'" x="'+wide(x)+'" y="0" width="'+wide(p.tokens)+'" height="6"/>'}).join('')
+ const free=Math.max(0,limit-used)
+ const rows=view.parts.map(p=>'<li class="ctx-row"><i class="ctx-swatch ctx-k-'+p.key+'" aria-hidden="true"></i><span class="ctx-name">'+escape(t('ctx.part.'+p.key))+'</span><span class="ctx-qty">'+escape(ctxTokens(p.tokens))+'</span><span class="ctx-pct">'+escape(ctxPct(p.tokens,limit,1))+'</span></li>').join('')
+  +'<li class="ctx-row ctx-free"><i class="ctx-swatch ctx-k-free" aria-hidden="true"></i><span class="ctx-name">'+escape(t('ctx.free'))+'</span><span class="ctx-qty">'+escape(ctxTokens(free))+'</span><span class="ctx-pct">'+escape(ctxPct(free,limit,1))+'</span></li>'
+ const autoCap=Math.min(view.window||CTX_AUTO_CAP,CTX_AUTO_CAP)
+ const chosen=view.auto?'auto':String(Math.round(limit)||'')
+ const opts=[['auto',t('ctx.autoLimit',{limit:ctxTokens(autoCap)})]]
+ for(const n of CTX_LIMITS)if(!view.window||n<=view.window)opts.push([String(n),ctxTokens(n)])
+ if(chosen!=='auto'&&chosen&&!opts.some(([v])=>v===chosen)&&(!view.window||Number(chosen)<=view.window))opts.push([chosen,ctxTokens(chosen)])
+ const select='<select id="ctx-limit" aria-label="'+escape(t('ctx.limitLabel'))+'">'+opts.map(([v,label])=>'<option value="'+escape(v)+'"'+(v===chosen?' selected':'')+'>'+escape(label)+'</option>').join('')+'</select>'
+ const foot=view.compacting?'<p class="ctx-foot" role="status">'+escape(t('ctx.compacting'))+'</p>'
+  :(view.compactedAt||st.summary)?'<button type="button" class="ctx-foot" data-go="ctxEdit">'+escape(t('ctx.compactedAgo',{time:ctxAgo(view.compactedAt||st.summary?.updated||Date.now())}))+'</button>':''
  return '<details class="ctx-panel" id="ctx-panel"'+(open?' open':'')+'><summary class="ctx-ring ctx-'+level+'" title="'+escape(ringLabel)+'" aria-label="'+escape(ringLabel)+'">'+ctxRingSvg(ratio)+'</summary>'+
-  '<div class="ctx-body"><p class="ctx-head"><span>'+escape(t('ctx.title'))+'</span>'+flag+'<small class="ctx-usage">'+escape(usage)+'</small></p>'+warn+
-  '<section class="ctx-part"><h3>'+escape(t('ctx.summaryHeading'))+'</h3>'+summary+'</section>'+
-  '<section class="ctx-part"><h3>'+escape(t('ctx.messagesHeading',{count:list.length}))+'</h3>'+(items?'<ol class="ctx-messages">'+items+'</ol>':'<small>'+escape(t('ctx.noMessages'))+'</small>')+'</section>'+
-  (notes.length?'<ul class="ctx-notes">'+notes.map(n=>'<li>'+escape(n)+'</li>').join('')+'</ul>':'')+
-  (actions?'<div class="ctx-actions">'+actions+'</div>':'')+'</div></details>'
+  '<div class="ctx-body"><p class="ctx-title">'+escape(t('ctx.title'))+'</p>'+
+  '<p class="ctx-meter"><span>'+escape(t('ctx.used',{pct}))+'</span><span class="ctx-pair">'+escape(pair)+'</span></p>'+
+  '<svg class="ctx-bar" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label="'+escape(t('ctx.used',{pct})+' · '+pair)+'">'+segs+'</svg>'+
+  '<ul class="ctx-parts">'+rows+'</ul>'+
+  '<div class="ctx-auto"><span class="tip" title="'+escape(t('ctx.autoHint'))+'">'+escape(t('ctx.auto'))+'</span>'+select+'</div>'+
+  foot+'</div></details>'
 }
-// 摘要操作：压缩预览 → 编辑确认 → 保存；编辑、移除、新会话承接。依赖由调用方注入，便于测试。
-// dialog() 返回一个新的 <dialog>（或 null 表示已有摘要对话框打开）；refresh(chat) 刷新状态；afterNew({chat,standalone}) 切到新对话。
-export function contextActions({rpc,state,tell,ask,dialog,refresh,afterNew}){
+// 摘要编辑与移除；上限下拉改完即提交。dialog() 在已有摘要框时返回 null。
+export function contextActions({rpc,state,tell,ask,dialog,refresh}){
  const scoped=(st,op,extra={})=>({op,...(st.view==='standalone'?{scope:'standalone'}:{project:st.current?.id}),chat:st.thread?.id,...extra})
  const message=e=>localize(e?.message||String(e))
  const editable=()=>{const st=state();return st?.thread&&!st.thread.archived?st:null}
- const hold=(button,label)=>{
-  if(!button)return ()=>{}
-  const prev=button.textContent
-  button.disabled=true
-  if(label)button.textContent=label
-  return ()=>{button.disabled=false;if(label)button.textContent=prev}
- }
- function editor(title,text,save){
+ function editor(title,text,save,onRemove){
   const d=dialog()
   if(!d)return null
   d.className='summary-dialog'
   d.innerHTML='<div class="summary-body"><header><h2>'+escape(title)+'</h2></header>'+
    '<label>'+escape(t('ctx.dialogField'))+'<textarea id="summary-text" maxlength="100000">'+escape(text)+'</textarea></label>'+
    '<small class="danger" role="alert" hidden></small>'+
-   '<footer><button type="button" data-sum="cancel">'+escape(t('common.cancel'))+'</button><button type="button" data-sum="save" class="primary">'+escape(t('ctx.save'))+'</button></footer></div>'
+   '<footer>'+(onRemove?'<button type="button" data-sum="remove">'+escape(t('ctx.removeSummary'))+'</button>':'')+
+   '<button type="button" data-sum="cancel">'+escape(t('common.cancel'))+'</button><button type="button" data-sum="save" class="primary">'+escape(t('ctx.save'))+'</button></footer></div>'
   const showError=msg=>{const el=d.querySelector('[role=alert]');if(el){el.textContent=msg;el.hidden=!msg}}
   let saving=false
   d.onclick=async ev=>{
    const b=ev.target?.closest?.('[data-sum]')
    if(!b)return
    if(b.dataset.sum==='cancel')return d.close()
+   if(b.dataset.sum==='remove'){d.close();return onRemove?.()}
    if(saving)return
    const value=d.querySelector('textarea')?.value??''
    if(!value.trim())return showError(t('ctx.empty'))
@@ -2011,21 +2044,6 @@ export function contextActions({rpc,state,tell,ask,dialog,refresh,afterNew}){
   d.querySelector('textarea')?.focus?.()
   return d
  }
- async function compress(button){
-  const st=editable()
-  if(!st)return
-  const chat=st.thread.id,release=hold(button,t('ctx.compressing'))
-  let r
-  try{r=await rpc(scoped(st,'compressSummary'))}
-  catch(e){tell(message(e));return}
-  finally{release()}
-  if(state()?.thread?.id!==chat)return tell(t('ctx.chatChanged'))
-  return editor(t('ctx.previewTitle'),String(r?.summary??''),async summary=>{
-   await rpc(scoped(st,'saveSummary',{summary,...(Number.isSafeInteger(r?.covered)?{covered:r.covered}:{})}))
-   await refresh(chat)
-   tell(t('ctx.saved'))
-  })
- }
  function edit(){
   const st=editable()
   if(!st?.summary)return null
@@ -2036,7 +2054,7 @@ export function contextActions({rpc,state,tell,ask,dialog,refresh,afterNew}){
    await rpc(scoped(st,'saveSummary',{summary,...keep}))
    await refresh(chat)
    tell(t('ctx.saved'))
-  })
+  },()=>remove())
  }
  async function remove(){
   const st=editable()
@@ -2047,23 +2065,16 @@ export function contextActions({rpc,state,tell,ask,dialog,refresh,afterNew}){
   await refresh(st.thread.id)
   tell(t('ctx.removed'))
  }
- async function carry(button){
+ async function setLimit(value){
   const st=editable()
-  if(!st?.summary)return
-  const standalone=st.view==='standalone',release=hold(button)
-  const summary=st.summary.summary,source=st.thread.id,sourceTitle=st.thread.title||''
-  let chat
-  try{chat=await rpc(standalone?{op:'newStandalone'}:scoped(st,'new'))}
+  if(!st)return
+  const budget=value==null||value===''||value==='auto'?null:Number(value)
+  if(budget!==null&&(!Number.isInteger(budget)||budget<8000||budget>2000000))return
+  try{await rpc({op:'setContextLimits',budget,maxMessages:null})}
   catch(e){tell(message(e));return}
-  finally{release()}
-  let failed
-  try{await rpc(scoped({...st,thread:{id:chat}},'saveSummary',{summary,source,sourceTitle}))}
-  catch(e){failed=e}
-  // 无论摘要是否保存成功都切到新对话并重新拉取状态，界面与服务端保持一致。
-  await afterNew({chat,standalone})
-  tell(failed?t('ctx.carryFailed',{reason:message(failed)}):t('ctx.carried'))
+  await refresh(st.thread.id)
  }
- return {compress,edit,remove,carry}
+ return {edit,remove,setLimit}
 }
 function summaryDialog(){
  if($('summary-dialog'))return null
@@ -2075,13 +2086,7 @@ function summaryDialog(){
 }
 const ctxActions=contextActions({
  rpc,state:()=>state,tell,ask:askConfirm,dialog:summaryDialog,
- refresh:chat=>refresh(state.current?.id,false,chat),
- afterNew:async({chat,standalone})=>{
-  dropQueue()
-  if(standalone){section='conversations';view='standalone'}
-  mode='chat';q='';composing=false
-  await refresh(state.current?.id,false,chat)
- }
+ refresh:chat=>refresh(state.current?.id,false,chat)
 })
 // ===== 数据备份与迁移：设置「常规」里的导出整包、选择备份文件、预览冲突后导入 =====
 const BACKUP_CHOICES=['overwrite','keep','skip']
@@ -6002,7 +6007,7 @@ function updateSectionHtml(){
   '<div class="update-meta"><span>'+escape(t('update.currentVersion',{version:u.current||''}))+'</span>'+
   (u.lastChecked>0?'<span>'+escape(t('update.lastChecked',{time:fmt(u.lastChecked)}))+'</span>':'')+'</div>'+
   '<div class="update-status'+statusCls+'">'+escape(updateStatusText(u))+'</div>'+
-  (pct!==null?'<div class="update-progress" aria-hidden="true"><span style="width:'+pct+'%"></span></div>':'')+
+  (pct!==null?'<svg class="update-progress" viewBox="0 0 100 5" preserveAspectRatio="none" aria-hidden="true"><rect x="0" y="0" width="'+pct+'" height="5"/></svg>':'')+
   extra+
   '<div class="update-controls">'+
   '<label class="update-toggle"><input type="checkbox" id="update-enabled"'+(u.enabled?' checked':'')+'><span>'+escape(t('update.autoToggle'))+'</span></label>'+
@@ -6344,7 +6349,7 @@ function settingsBody(tab,isDesktop,st){
   glowSettingsHtml(st?.settings?.tools)+
   '<section id="project-root"><h3>'+tip('project.rootTitle','project.rootHint')+'</h3><p data-role="root">'+escape(t('common.loading'))+'</p>'+
   '<div class="group">'+btn('rootChange',t('project.rootChange'),'folder')+btn('rootReset',t('project.rootReset'))+'</div></section>'+
-  '<div id="update-section"></div>'+archivedSectionHtml()+backupSectionHtml()+'<details class="bot-fold"><summary>'+escape(t('bot.advanced'))+'</summary>'+contextLimitsHtml(st?.settings?.context)+'</details>'
+  '<div id="update-section"></div>'+archivedSectionHtml()+backupSectionHtml()
 }
 // ===== 全托管：只由用户亲手开，开之前把会怎样、什么仍然要问说清楚 =====
 let sandboxBusy=false,sandboxSeq=0
@@ -6467,7 +6472,6 @@ async function loadSecurityCheck(slot){
   if(slot.isConnected)slot.innerHTML=securityCheckHtml(check)
  }catch(x){if(slot.isConnected)slot.innerHTML=securityCheckHtml({error:x?.message||''})}
 }
-// 上下文预算设置：与后端 setContextLimits 校验范围一致，先在前端拦下明显错误。
 // 默认项目目录：只显示状态，改动由后端校验。
 async function loadProjectRoot(box){
   if(!box)return
@@ -6476,37 +6480,6 @@ async function loadProjectRoot(box){
     const info=await rpc({op:'projectRoot'})
     line.textContent=info.root+(info.custom?'':' · '+t('project.rootDefault'))
   }catch(e){line.textContent=String(e?.message??e)}
-}
-function contextLimitsHtml(lim={}){
- // 自动时留空：不把默认数字摆出来让人猜要不要改。
- const auto=lim?.auto===true
- const num=(name,label,min,max,v)=>'<label>'+escape(label)+'<input name="'+name+'" type="number" min="'+min+'" max="'+max+'" step="1" inputmode="numeric" placeholder="'+escape(t('ctx.autoPlaceholder'))+'" value="'+escape(auto?'':v??'')+'"></label>'
- return '<form id="context-form" class="ctx-limits"><h3>'+tip('ctx.settingsHeading','ctx.settingsNote')+'</h3><div class="group">'+
-  num('budget',t('ctx.budgetField'),100,200000,lim?.budget)+num('maxMessages',t('ctx.maxField'),1,200,lim?.maxMessages)+'</div>'+
-  submitRow(t('ctx.settingsSave'))+'</form>'
-}
-export async function submitContextLimits(v,{rpc,refresh}){
- // 留空 = 自动（null）。
- const read=x=>{const s=String(x??'').trim();return s?Number(s):null}
- const budget=read(v?.budget),maxMessages=read(v?.maxMessages)
- if(budget!==null&&(!Number.isInteger(budget)||budget<100||budget>200000))throw Error(t('ctx.budgetInvalid'))
- if(maxMessages!==null&&(!Number.isInteger(maxMessages)||maxMessages<1||maxMessages>200))throw Error(t('ctx.maxInvalid'))
- const r=await rpc({op:'setContextLimits',budget,maxMessages})
- if(refresh)await refresh(r)
- return r
-}
-function bindContextForm(form){
- if(!form)return
- form.onsubmit=async e=>{
-  e.preventDefault()
-  const button=form.querySelector('[type=submit]')
-  button.disabled=true
-  try{
-   await submitContextLimits(Object.fromEntries(new FormData(form)),{rpc,refresh:()=>refresh()})
-   tell(t('ctx.settingsSaved'))
-  }catch(err){fail(err)}
-  finally{button.disabled=false}
- }
 }
 function submitRow(label,extra=''){
  return '<footer>'+extra+'<button class="primary" type="submit">'+escape(label)+'</button></footer>'
@@ -6544,7 +6517,6 @@ function openSettings(tab='general'){
  }
  d.querySelector('[aria-pressed=true]').focus()
  if(tab==='general'){
-  bindContextForm($('context-form'))
   loadProjectRoot($('project-root'))
   loadArchived()
   renderUpdateSection()
@@ -7246,10 +7218,7 @@ async function perform(action,id,source){
    for(const k of ['m-name','m-quality','m-cost'])if($(k))$(k).value=''
    tell(t('models.addedManual'))
    break}
- case 'ctxCompress':await ctxActions.compress(document.querySelector('[data-go=ctxCompress]'));break
  case 'ctxEdit':ctxActions.edit();break
- case 'ctxRemove':await ctxActions.remove();break
- case 'ctxCarry':await ctxActions.carry(document.querySelector('[data-go=ctxCarry]'));break
  case 'newStandalone':dropQueue();await rpc({op:'newStandalone'});section='conversations';view='standalone';mode='chat';q='';await refresh();$('draft')?.focus();break
  case 'clearWorkdir':{
    if(th?.kind==='bot'){
@@ -7734,9 +7703,14 @@ document.addEventListener('toggle',e=>{if(e.target?.id==='ctx-panel')ctxOpen=e.t
 // 上下文浮层：点击浮层外或在浮层内按 Esc 收起（对话框打开时不处理，避免和对话框交互冲突）。
 document.addEventListener('click',e=>{const p=$('ctx-panel');if(p?.open&&e.target?.isConnected&&!p.contains(e.target)&&!document.querySelector('dialog[open]'))p.open=false})
 document.addEventListener('keydown',e=>{
- if(e.key!=='Escape')return
- const p=e.target?.closest?.('#ctx-panel')
+ if(e.key!=='Escape'||document.querySelector('dialog[open]'))return
+ const p=$('ctx-panel')
  if(p?.open){p.open=false;p.querySelector('summary')?.focus()}
+})
+document.addEventListener('change',e=>{
+ if(e.target?.id!=='ctx-limit')return
+ ctxOpen=true
+ ctxActions.setLimit(e.target.value).catch(fail)
 })
 document.addEventListener('compositionstart',e=>{if(e.target.id==='query')composing=true})
 document.addEventListener('compositionend',e=>{
