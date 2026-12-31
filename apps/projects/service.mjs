@@ -5,6 +5,8 @@ import {learning} from './learning.mjs'
 import {assembleContext,botLimits,estimateTokens,buildSummaryMessages,normalizeSummary,planCompaction,DEFAULT_SUMMARY_BUDGET} from './context.mjs'
 import {parseSchedule,nextRun,describeSchedule} from './schedule.mjs'
 import {optimizePrompt} from './prompt-optimizer.mjs'
+import {createIdeas} from './ideas.mjs'
+import {asksWeather,createWeather,createWeatherTool} from './weather.mjs'
 import {webSearch} from './websearch.mjs'
 import {openStore,storagePath,secretBox,memoryBox,dispatchHash,PS_SYSTEM_FIRST} from './store.mjs'
 import {projectUsage} from './diskusage.mjs'
@@ -547,6 +549,7 @@ export function service(initial,file=storagePath(),options={}){
  }
  // ===== v0.28 共享执行内核：普通对话、项目对话与 Bot 的 API 回合都走这里 =====
  const harnessOn=options.harness!==false&&process.env.PHARNESS_TOOLS!=='0'
+ const weather=options.weather??createWeather()
  const turnControllers=new Map(),webTools=new Set()
  // 等待用户批准的查询，只在内存里；运行结束、关闭联网或退出即作废。
  const webAsks=new Map()
@@ -747,7 +750,9 @@ export function service(initial,file=storagePath(),options={}){
    const asksConnect=!worker&&!unattended&&['chat','project','bot'].includes(origin)&&looksLikeConnect(text,SERVICE_NAMES)
    // 主 Agent 能看整台电脑，但没有人在场时不行；其他对话只看用户拖进来的那几处。
    const reach=worker?false:companion&&!unattended?access.mode!=='none':store.chatPaths(chat).length>0
-   const guided=harnessOn&&!!(root||web||companion||reach||asksWork||asksConnect||asksApp||looksBack)
+   // 查天气只发城市级的位置，不带对话内容，所以定时运行也能用；关掉联网就都不查。
+   const forecast=store.webSearchOn()&&asksWeather(text)
+   const guided=harnessOn&&!!(root||web||companion||reach||asksWork||asksConnect||asksApp||looksBack||forecast)
    let pendingFiles=[]
    try{pendingFiles=store.runs.pendingEdits(chat)?.edits?.files??[]}catch{}
    const sessionOpts={...opts,preferTools:!!root||companion||reach,microRules:projectRules(root,pendingFiles),toolGuide:({names,model})=>runtimeGuide({names,model,root:!!root,unattended,date:new Date().toLocaleDateString('en-CA'),text})+(companion?'\n'+COMPANION_GUIDE:'')+(managedOn({chat,origin,worker,unattended})?'\n'+MANAGED_GUIDE:''),get toolReminder(){return root&&!isGreeting(text)?'You have file tools for the folder the user chose, right now. If the request is about the project, folder or a file, call list_files or read_file first; never say you cannot access it and never describe it from memory. Use only relative paths.':''}}
@@ -840,6 +845,8 @@ export function service(initial,file=storagePath(),options={}){
      open:(target,signal)=>openOnComputer(target,{signal,ask:(path,sig)=>askUser({title:'Pharness',action:path,detail:'',key:null},sig)}),
      permit:signal=>permitComputer(chat,askUser,signal,!!council&&store.managed.of(chat))}):null
    ].filter(Boolean):[]
+   if(usable&&(web||forecast))host.push(createWeatherTool({weather,lang:store.lang(),
+     said:()=>[text,...shared.map(x=>x.text),...(unattended?[]:history.filter(m=>m.role==='user').map(m=>m.body))].join('\n')}))
    if(usable&&reach){const all=companion&&!unattended;host.push(createLocalFilesTool({files,roots:all?()=>store.access(project,chat).mode==='none'?[]:null:()=>store.chatPaths(chat).map(p=>p.path),workIn:all&&canEdit&&!readOnly?p=>workIn(p):null}))}
    // 工具用到才带：说明很长的那些先收着，话里提到、上一轮用过或模型来要时再给。
    const allTools=()=>createReadTools({docs:(path,o)=>files.text(path,null,{...o,trusted:true}),root,authorized,edits,webAllowed,approveWeb,onMaterial,onLinks,search:web?findOnWeb:null,openPage:web?openPage:null,browserAct:browserActTools,compact,shell:shellHere(),todo,skills,memory,mcp,group,team,work,connect,dispatch,host,recall:toolPrefs.memory&&(companion||looksBack)?recallFor:null,evidenceVersion:()=>evidenceVersions.get(chat)??'',limits:{timeoutMs:45000,webTimeoutMs:90000}})
@@ -975,6 +982,17 @@ export function service(initial,file=storagePath(),options={}){
      return request(helper.id,prompt,'','',{signal:AbortSignal.timeout(180000),policy:'read',dispatch:true})
    }
  }
+ // 首页点子：按用户自己说过的话想出来，关了记忆就只用内置的。
+ const homeIdeas=createIdeas({
+   load:()=>store.call({op:'ideas'}),save:ideas=>store.call({op:'ideasSave',ideas}),lang:()=>store.lang(),
+   // 跟软件本身有关的话（调流光、改设置）不是用户手头的事。
+   said:chat=>{if(!store.toolsSettings().memory)return null;const {name}=store.call({op:'companionState'});return saidElsewhere(chat).filter(x=>!looksLikeApp(x.text,name))},
+   ready:()=>models.info().count>0,
+   write:async({system,user})=>{
+     const res=await models.complete({system,messages:[{role:'user',content:user}],maxTokens:4000,routeBy:'写几句简短的建议',signal:AbortSignal.timeout(120000)})
+     try{const l=models.info().last;tokenLedger.record({model:res.model,provider:l?.provider||'',input:l?.input||0,output:l?.output||0,cached:l?.cached||0})}catch{}
+     return res.text
+   }})
  // 附上最近 4 条消息，“它”“上面那个”才有着落；从新到旧装，总共不超过 2000 字。
  function optimizeContext(a){
    const given=a.context??''
@@ -3644,6 +3662,8 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    if(a.op==='attachDone')return attachments.done(a)
    if(a.op==='attachDrop')return attachments.drop(a)
    // 只编辑提示词：不写对话历史、不创建 pending；草稿由界面替换。
+   if(a.op==='ideas')return homeIdeas.show({chat:a.chat,more:a.more===true,wait:a.wait===true})
+   if(a.op==='ideaUsed')return homeIdeas.use(a.title)
    if(a.op==='optimizePrompt')return optimizePrompt({text:a.text,context:optimizeContext(a),answers:a.answers,final:a.final===true},{complete:optimizeComplete,search:promptSearch})
    if(a.op==='compressSummary'){
      const chat=a.chat,project=a.project??null

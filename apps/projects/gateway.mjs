@@ -45,7 +45,7 @@ function address(input){
  const loop=['127.0.0.1','localhost','[::1]'].includes(url.hostname)
  if(url.protocol!=='https:'&&!(loop&&url.protocol==='http:'))throw Error('请使用 HTTPS 或本机回环地址')
  if(url.password||url.username||url.search||url.hash)throw Error('请将凭据单独放在密钥栏')
- return url.href.replace(/\/+$/,'').replace(/\/(models|chat\/completions)$/,'')
+ return url.href.replace(/\/+$/,'').replace(/\/(models|chat\/completions|responses|messages|api\/chat|api\/tags)$/,'')
 }
 const named=base=>{const u=new URL(base);return (u.host+u.pathname).replace(/\/+$/,'')}
 // safe=true 的错误信息不含密钥与原始响应，可直接展示或写入对话历史。
@@ -95,6 +95,7 @@ export async function parseChatStream(responseBody,{onDelta,signal}={}){
      if(typeof part.id==='string'&&part.id)call.id=part.id
      if(typeof part.function?.name==='string')call.function.name+=part.function.name
      if(typeof part.function?.arguments==='string')call.function.arguments+=part.function.arguments
+     if(part.extra_content)call.extra_content=part.extra_content
      calls.set(index,call)
    }
  }
@@ -156,6 +157,7 @@ export const CONTEXT_TOO_LONG='本次内容超出模型上下文上限。请开�
 
 import {envRef,isEnvRef,readEnvKey} from './envkey.mjs'
 import {pickNextApiPlan} from './quota-failover.mjs'
+import {PROTOCOLS,cleanBase,decodeChat,decodeModels,decodeStream,encodeChat,guessProtocol,modelsRequest} from './protocols.mjs'
 // 自动换连接：每次请求最多切换几次；一时太频繁的连接在本次请求里冷却多久。
 const MAX_PLAN_SWITCHES=4
 const RATE_COOLDOWN_MS=60000
@@ -176,15 +178,18 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
  // 额度用完的连接：有别的连接可用时先绕开，到恢复时间（未知则 10 分钟）后再试。
  const spent=new Map()
  const modelKey=(entry,c)=>c.base+'\n'+entry.name
- async function http(base,key,path,body,signal,onDelta){
+ // wire：连接的地址与协议。内部一律用 OpenAI 对话格式，只在收发这一处翻译。
+ async function http(wire,key,path,body,signal,onDelta){
    if(signal?.aborted)throw abortError()
+   const base=wire.base,protocol=PROTOCOLS.includes(wire.protocol)?wire.protocol:'openai',native=protocol!=='openai'
+   const packed=!native?null:body?encodeChat(protocol,body,key):modelsRequest(protocol,key)
    let response
    // Anthropic 的模型列表只认它自己的请求头；对话接口兼容 Bearer。
-   const claude=!body&&hostOf(base)==='api.anthropic.com'
+   const claude=!native&&!body&&hostOf(base)==='api.anthropic.com'
    const auth=!key?{}:claude?{'x-api-key':key,'anthropic-version':'2023-06-01'}:{Authorization:'Bearer '+key}
    try{
-     response=await send(base+path+(claude?'?limit=1000':''),{method:body?'POST':'GET',headers:{...auth,'Content-Type':'application/json'},
-       redirect:'error',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(90000)]):AbortSignal.timeout(body?90000:12000),body:body?JSON.stringify(body):undefined})
+     response=await send(base+(packed?.path??path+(claude?'?limit=1000':'')),{method:body?'POST':'GET',headers:{...(packed?.headers??auth),'Content-Type':'application/json'},
+       redirect:'error',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(90000)]):AbortSignal.timeout(body?90000:12000),body:body?JSON.stringify(packed?.body??body):undefined})
    }catch(e){if(signal?.aborted)throw abortError();throw safe(e?.name==='TimeoutError'?'模型服务响应超时，已保留本地列表。':'无法连接模型服务，请检查网络或地址；已保留本地列表。',{network:true})}
    if(!response.ok){
      // 只识别错误类别，不回显原始响应（可能含凭据或用户内容）。
@@ -197,7 +202,7 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
          throw safe(CONTEXT_TOO_LONG,{status:response.status,contextLength:true})
        if(checkStream&&/(?:^|[^a-z])stream(?:ing)?(?:$|[^a-z])/i.test(detail+' '+(error?.param??''))){
          const {stream,...plain}=body
-         return http(base,key,path,plain,signal,onDelta)
+         return http(wire,key,path,plain,signal,onDelta)
        }
        toolsUnsupported=!!body.tools&&/tool|function/i.test(detail)&&/not support|unsupported|unrecognized|unknown (?:field|param)|not (?:allowed|permitted|available)|不支持/i.test(detail)
      }
@@ -211,13 +216,19 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
      throw safe('模型服务 HTTP '+response.status,{status:response.status,toolsUnsupported})
    }
    try{
+     if(native&&typeof onDelta==='function'&&body?.stream&&/event-stream|ndjson/i.test(response.headers?.get?.('content-type')??'')&&response.body)
+       return await decodeStream(protocol,response.body,{onDelta:(delta,full)=>notify(onDelta,delta,full),signal,maxBytes:MAX_STREAM_BYTES}).catch(e=>{
+         if(e?.name==='AbortError')throw e
+         throw e?.status===429||e?.status===402?limitError(e.status,e.providerError):safe('模型服务返回了无法解析的内容',{code:'SSE_ERROR'})
+       })
      if(typeof onDelta==='function'&&/text\/event-stream/i.test(response.headers?.get?.('content-type'))&&
        (typeof response.body?.getReader==='function'||typeof response.body?.[Symbol.asyncIterator]==='function')){
        const {message,usage}=await parseChatStream(response.body,{onDelta,signal})
        return {choices:[{message}],usage}
      }
-     const data=await response.json()
+     let data=await response.json()
      if(signal?.aborted)throw abortError()
+     if(native)data=body?decodeChat(protocol,data):decodeModels(protocol,data)
      const content=data?.choices?.[0]?.message?.content
      if(typeof content==='string'&&content)notify(onDelta,content,content)
      return data
@@ -253,8 +264,8 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    return safe(status?'模型服务拒绝了保存的凭据（HTTP '+status+'），「'+c.label+'」已移入等待区并停止使用，密钥仍然保留。可在「模型与助手」一键恢复或删除。'
      :'无法读取「'+c.label+'」保存的密钥，连接已移入等待区。可在「模型与助手」重新导入 Key。',{status,expired:true})
  }
- async function discover(base,key){
-   const result=await http(base,key,'/models')
+ async function discover(wire,key){
+   const {base}=wire,result=await http(wire,key,'/models')
    for(const m of Array.isArray(result?.data)?result.data:[]){
      const size=m.contextWindow??m.context_window??m.context_length
      const k=base+'\n'+String(m.id).trim()
@@ -265,8 +276,8 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    return (Array.isArray(result?.data)?result.data:[]).flatMap(profile).filter(m=>!names.has(m.id)&&names.add(m.id))
  }
  // 服务不提供列表时用给定的模型名：新填的逐个真发一次，已保存的只确认一个。
- async function listFor(base,key,names,known=false){
-   try{return await discover(base,key)}
+ async function listFor(wire,key,names,known=false){
+   try{return await discover(wire,key)}
    catch(e){
      if(!noList(e))throw e
      if(!names?.length)throw safe('这个服务不提供模型列表，请填写要用的模型名。',{status:e.status,needsModel:true,code:'model_name_needed'})
@@ -274,7 +285,7 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
      let missing
      for(const model of known?names.slice(0,3):names){
        try{
-         const r=await http(base,key,'/chat/completions',{model,messages:[{role:'user',content:'ping'}],max_tokens:16})
+         const r=await http(wire,key,'/chat/completions',{model,messages:[{role:'user',content:'ping'}],max_tokens:16})
          if(!r?.choices?.[0]?.message)throw safe('服务没有按对话格式回答，请检查地址。')
          if(known)return names.map(n=>estimate(n))
        }catch(x){
@@ -290,7 +301,7 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
  // 启用的排前面：确认连接时不会卡在一个已停用、可能早就下架的模型上。
  const saved=c=>catalog.models().filter(m=>m.connection===c.id).sort((a,b)=>b.enabled-a.enabled).map(m=>m.name)
  function info(){
-   const connections=catalog.connections().map(c=>({id:c.id,base:c.base,label:c.label,status:c.status,updated:c.updated,hasKey:!!c.secret,count:0,
+   const connections=catalog.connections().map(c=>({id:c.id,base:c.base,protocol:c.protocol||'openai',label:c.label,status:c.status,updated:c.updated,hasKey:!!c.secret,count:0,
      pickAll:c.pick_all!==0,
      retired:c.status==='active'?null:{reason:c.retired_reason||'key',at:c.retired_at||c.updated,retryAt:c.retired_retry_at||0,
        dismissed:!!c.retired_dismissed,readyAt:c.retired_ready_at||0}}))
@@ -313,9 +324,29 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    if(list.length!==1)throw Error('请选择模型连接')
    return list[0]
  }
+ // 没说协议就沿用原来的；自动时先按地址猜，列不出模型再换一种协议问，都问不到就按猜的来。
+ async function settle(endpoint,protocol,key,names){
+   const typed=address(endpoint),old=catalog.byBase(typed)
+   if(protocol!=null&&protocol!==''&&protocol!=='auto'&&!PROTOCOLS.includes(protocol))throw Error('不支持这种接口协议')
+   const wire=p=>({base:p==='openai'?typed:address(cleanBase(p,typed)),protocol:p})
+   if(protocol!=='auto'){const w=wire(protocol||old?.protocol||'openai');return {wire:w,list:await listFor(w,await key(w),names)}}
+   const first=guessProtocol(typed)
+   let failed
+   for(const p of [first,...['openai','anthropic','gemini','ollama'].filter(x=>x!==first)]){
+     const w=wire(p)
+     try{const list=await discover(w,await key(w));if(list.length)return {wire:w,list}}
+     catch(e){
+       if(e?.name==='AbortError'||e?.network||e?.quota)throw e
+       // 第一种最像：都不行时报它的错。
+       if(!failed)failed=e
+     }
+   }
+   if(failed&&!noList(failed))throw failed
+   const w=wire(first);return {wire:w,list:await listFor(w,await key(w),names)}
+ }
  // models 传入时只导入所选模型，并记下“只导入所选”，之后的刷新不再自动加回其他模型。
- async function connect({endpoint,key,label,models}={}){
-   const base=address(endpoint)
+ async function connect({endpoint,key,label,models,protocol}={}){
+   address(endpoint)
    const env=envRef(key),typed=env?await readEnvKey(env):String(key??'').trim()
    if(/[\r\n]/.test(typed)||typed.length>4096)throw Error('API Key 格式不正确')
    let picked=null
@@ -323,22 +354,21 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
      if(!Array.isArray(models)||models.length>500||models.some(m=>typeof m!=='string'||!m.trim()||m.length>200))throw Error('选择的模型列表不正确')
      picked=new Set(listNames(models))
    }
-   const old=catalog.byBase(base)
-   const name=String(label??'').trim().slice(0,80)||old?.label||named(base)
-   const use=typed||(old?.secret?await keyFor(old):'')
-   let list
-   try{list=await listFor(base,use,picked?[...picked]:[])}
+   let old=catalog.byBase(address(endpoint)),use='',list,wire
+   const keyOf=async w=>{old=catalog.byBase(w.base);return use=typed||(old?.secret?await keyFor(old):'')}
+   try{({wire,list}=await settle(endpoint,protocol,keyOf,picked?[...picked]:[]))}
    catch(e){
      if(denied(e)&&!typed&&old?.secret)throw await expire(old,e.status)
      if(denied(e))throw safe('模型服务拒绝了这个 Key（HTTP '+e.status+'），已保存的列表未改动。',{status:e.status})
      throw e
    }
    if(!list.length)throw Error('未发现可用的文本模型，请确认接口兼容 /models；已保存的列表未改动')
+   const base=wire.base,name=String(label??'').trim().slice(0,80)||old?.label||named(base)
    const chosen=picked?list.filter(m=>picked.has(m.id)):list
    if(picked&&!chosen.length)throw safe('没有选中任何可用的模型，已保存的列表未改动。')
    const ref=env||(typed?await secrets.seal(typed):old?.secret||'')
    let result
-   try{result=catalog.save({base,label:name,secret:ref,pickAll:!picked},chosen)}
+   try{result=catalog.save({base,protocol:wire.protocol,label:name,secret:ref,pickAll:!picked},chosen)}
    catch(e){if(typed)await forget(ref);throw e}
    if(typed&&old?.secret&&old.secret!==ref)await forget(old.secret)
    keys.set(result.id,{ref,value:Promise.resolve(use)})
@@ -346,20 +376,19 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    return {...info(),connection:result.id,added:result.added,removed:result.removed}
  }
  // 导入前测试：只探测地址与 Key，不保存连接、模型或密钥。
- async function test({endpoint,key,models}={}){
-   const base=address(endpoint)
+ async function test({endpoint,key,models,protocol}={}){
+   address(endpoint)
    const env=envRef(key),typed=env?await readEnvKey(env):String(key??'').trim()
    if(/[\r\n]/.test(typed)||typed.length>4096)throw Error('API Key 格式不正确')
-   const old=catalog.byBase(base)
-   const use=typed||(old?.secret?await keyFor(old):'')
-   let list
-   try{list=await listFor(base,use,Array.isArray(models)?listNames(models.filter(m=>typeof m==='string'&&m.trim()&&m.length<=200)):[])}
+   const keyOf=async w=>{const old=catalog.byBase(w.base);return typed||(old?.secret?await keyFor(old):'')}
+   let list,wire
+   try{({wire,list}=await settle(endpoint,protocol,keyOf,Array.isArray(models)?listNames(models.filter(m=>typeof m==='string'&&m.trim()&&m.length<=200)):[]))}
    catch(e){
      if(denied(e))throw safe('模型服务拒绝了这个 Key（HTTP '+e.status+'），已保存的列表未改动。',{status:e.status})
      throw e
    }
    if(!list.length)throw Error('未发现可用的文本模型，请确认接口兼容 /models；已保存的列表未改动')
-   return {ok:true,count:list.length,total:list.length,sample:list.slice(0,5).map(m=>m.id),
+   return {ok:true,protocol:wire.protocol,count:list.length,total:list.length,sample:list.slice(0,5).map(m=>m.id),
      // 完整清单给界面勾选导入；只给名字与能力，不含任何密钥。
      models:list.slice(0,500).map(m=>({name:m.id,vision:!!m.vision,reasoning:!!m.reasoning,tools:!!m.tools,quality:m.quality,cost:m.cost}))}
  }
@@ -371,7 +400,7 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    if(c.status!=='active')throw safe('「'+c.label+'」已停用。请先在等待区恢复后再刷新。')
    const key=await keyFor(c)
    let list
-   try{list=await listFor(c.base,key,saved(c),true)}
+   try{list=await listFor(c,key,saved(c),true)}
    catch(e){if(denied(e))throw await expire(c,e.status);throw e}
    if(!list.length)throw safe('服务没有返回文本模型，已保留本地列表。')
    const now=catalog.byBase(c.base)
@@ -387,7 +416,7 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
  async function usable(c,key,list){
    if((c.retired_reason||'')!=='quota')return
    const own=catalog.models().find(x=>x.connection===c.id&&x.enabled)
-   await http(c.base,key,'/chat/completions',{model:own?.name||list[0].id,messages:[{role:'user',content:'ping'}],max_tokens:1})
+   await http(c,key,'/chat/completions',{model:own?.name||list[0].id,messages:[{role:'user',content:'ping'}],max_tokens:1})
  }
  // 一键恢复：整组回到可用；密钥还在就直接试，也可以同时给新 Key。
  async function restore({connection,key}={}){
@@ -399,7 +428,7 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    const use=typed||(c.secret?await keyFor(c,expect):'')
    if(!use)throw safe('「'+c.label+'」没有保存的密钥，请重新导入 Key。')
    let list
-   try{list=await listFor(c.base,use,saved(c),true);await usable(c,use,list)}
+   try{list=await listFor(c,use,saved(c),true);await usable(c,use,list)}
    catch(e){
      if(denied(e)){retire(c,{reason:'key',dismissed:c.retired_dismissed,expect});throw safe('模型服务仍然拒绝这个 Key（HTTP '+e.status+'），「'+c.label+'」仍在等待区。',{status:e.status})}
      if(e?.quota){retire(c,{reason:'quota',retryAt:e.until||Date.now()+PROBE_BACKOFF_MS,dismissed:c.retired_dismissed,expect});throw safe('「'+c.label+'」的额度还没恢复，仍在等待区。',{status:e.status})}
@@ -447,7 +476,7 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
      const expect=snapshot(c)
      try{
        const key=await keyFor(c,expect)
-       const found=await listFor(c.base,key,saved(c),true)
+       const found=await listFor(c,key,saved(c),true)
        if(!found.length)throw Error('empty')
        await usable(c,key,found)
        if(catalog.markReady(c.id,Date.now(),{expect}))ready.push({id:c.id,label:c.label})
@@ -549,7 +578,7 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    const start=Date.now(),round=generation
    let response
    const streaming=typeof onDelta==='function'
-   try{response=await http(c.base,key,'/chat/completions',streaming?{...body,stream:true}:body,signal,onDelta)}
+   try{response=await http(c,key,'/chat/completions',streaming?{...body,stream:true}:body,signal,onDelta)}
    catch(e){
      if(e.quota){spent.set(c.id,e.until||Date.now()+600000);retire(c,{reason:'quota',retryAt:e.until||Date.now()+600000})}
      if(denied(e))throw await expire(c,e.status)
@@ -724,7 +753,7 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
  // 提示词优化等自定义系统提示词的多轮调用。固定路由文本要求推理与权衡，确保选到质量足够的模型；
  // 没有推理模型时沿用 route 的回退规则。不改变 answer 的既有行为。
  const OPTIMIZE_ROUTE='提示词优化：深入分析这段提示词的目标、要求与缺口，权衡歧义并做最小改写，需要推理。'
- async function complete({system,messages,maxTokens=4096,signal,onDelta,modelId}={}){
+ async function complete({system,messages,maxTokens=4096,signal,onDelta,modelId,routeBy=OPTIMIZE_ROUTE}={}){
    if(typeof system!=='string'||!system.trim()||system.length>80000)throw Error('系统提示词必须是非空字符串，且不超过 80000 字')
    if(!Array.isArray(messages)||!messages.length||messages.length>20)throw Error('消息列表必须是非空数组，且不超过 20 条')
    let total=0
@@ -740,7 +769,7 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
      const body={model:entry.name,messages:sent,max_tokens:outputLimit(entry,c,sent,[],tokens)}
      return chat(entry,c,body,choice,'提示词优化；',{signal,onDelta:emit})
    }
-   return withFailover(select(OPTIMIZE_ROUTE,{modelId}),attempt,connection=>select(OPTIMIZE_ROUTE,{connection}),{signal,onDelta,pinned:Number.isSafeInteger(modelId)})
+   return withFailover(select(routeBy,{modelId}),attempt,connection=>select(routeBy,{connection}),{signal,onDelta,pinned:Number.isSafeInteger(modelId)})
  }
  return {hasOther:()=>new Set(catalog.models().filter(m=>m.enabled&&m.status==='active'&&!(spent.get(m.connection)>Date.now())).map(m=>m.connection)).size>0,connect,test,refresh,restore,dismiss,snooze,probeRetired,add,update,remove,disconnect,answer,session,complete,context,info}
 }

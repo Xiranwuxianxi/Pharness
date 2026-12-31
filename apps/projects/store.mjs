@@ -410,7 +410,7 @@ export function openStore(file,initial,options={}){
    }
    for(const [name,type] of [['shell_mode',"TEXT CHECK(shell_mode IS NULL OR shell_mode IN ('off','ask','auto'))"],
     ['browser_profile',"TEXT CHECK(browser_profile IS NULL OR browser_profile IN ('isolated','shared'))"],
-    ['auto_compact','INTEGER'],['skills_on','INTEGER'],['memory_on','INTEGER'],['team_on','INTEGER'],['web_open','TEXT'],['sandbox','INTEGER'],['glow','TEXT']])
+    ['auto_compact','INTEGER'],['skills_on','INTEGER'],['memory_on','INTEGER'],['team_on','INTEGER'],['web_open','TEXT'],['sandbox','INTEGER'],['glow','TEXT'],['ideas','TEXT']])
     if(!db.prepare('PRAGMA table_info(prefs)').all().some(x=>x.name===name))db.exec('ALTER TABLE prefs ADD COLUMN '+name+' '+type)
    db.exec('COMMIT')
  }catch(e){db.exec('ROLLBACK');db.close();throw e}
@@ -746,7 +746,7 @@ export function openStore(file,initial,options={}){
        const old=existingConnections.get(row.base)
        if(old){
          if(!overwrite('connection',row.base)){count('skipped','model_connections');continue}
-         run("UPDATE model_connections SET label=?,updated=?,status='active',secret=? WHERE id=?",row.label,row.updated,row.secret||old.secret,old.id)
+         run("UPDATE model_connections SET label=?,updated=?,status='active',secret=?,protocol=? WHERE id=?",row.label,row.updated,row.secret||old.secret,row.protocol||'openai',old.id)
          maps.connections.set(String(row.id),old.id);count('updated','model_connections')
        }else maps.connections.set(String(row.id),insert('model_connections',row))
      }
@@ -868,8 +868,8 @@ export function openStore(file,initial,options={}){
  const sandboxOn=()=>(one('SELECT sandbox FROM prefs WHERE id=1')?.sandbox??1)===1
  const lang=()=>one('SELECT lang FROM prefs WHERE id=1')?.lang==='zh'?'zh':'en'
  const browserProfile=()=>one('SELECT browser_profile FROM prefs WHERE id=1')?.browser_profile??'isolated'
- // 伙伴卡片边上那圈流光：关、慢、标准、快、最快。
- const GLOWS=['off','slow','normal','fast','max']
+ // 伙伴卡片边上那圈流光：关、极慢、慢、标准、快、极快。
+ const GLOWS=['off','min','slow','normal','fast','max']
  const toolsSettings=()=>{const row=one('SELECT shell_mode,browser_profile,auto_compact,skills_on,memory_on,team_on,web_open,glow FROM prefs WHERE id=1')??{}
   return {shell:row.shell_mode??'off',browserProfile:row.browser_profile??'isolated',autoCompact:(row.auto_compact??1)===1,skills:(row.skills_on??1)===1,memory:(row.memory_on??1)===1,team:(row.team_on??1)===1,webOpen:row.web_open==='system'?'system':'builtin',glow:GLOWS.includes(row.glow)?row.glow:'normal'}}
  // 主 Agent 执行命令默认是“每次先问”；只有用户亲手关掉过才算关。
@@ -926,7 +926,7 @@ export function openStore(file,initial,options={}){
  // result 只说明结果的可信程度：运行结束仅代表助手交了答复，不代表已核验。
  const runRow=r=>r?{...r,executor:r.executor??'api-auto',visibility:r.visibility??'native_tools',result:r.status==='completed'?'reported':'unknown',sources:jsonValue(r.sources,[]),usage:jsonValue(r.usage,null),budget:jsonValue(r.budget,null),materials:jsonValue(r.materials,null),edits:jsonValue(r.edits,null),owner_pid:undefined,owner_start:undefined}:null
  // 只读，不占写锁。
- const READS=new Set(['state','said','saidText','saidReply','companionIndex'])
+ const READS=new Set(['ideas','state','said','saidText','saidReply','companionIndex'])
  const runs={
    start({chat,message=null,botRun=null,origin,model='',budget=null,executor='api-auto',visibility='native_tools',policy=null,item=null,materials=null}){
      return transact(()=>{
@@ -1817,6 +1817,8 @@ export function openStore(file,initial,options={}){
   if(a.op==='said')return all(`SELECT m.id,substr(m.body,1,600) AS body,m.created AS at,m.chat,p.id AS projectId,p.name AS project FROM messages m
     JOIN chats c ON c.id=m.chat LEFT JOIN projects p ON p.id=c.project
     WHERE m.role='user' AND m.chat<>? AND (c.kind IS NULL OR c.kind='chat') ORDER BY m.id DESC LIMIT 2000`,Number(a.chat)||0)
+  if(a.op==='ideas')return jsonValue(one('SELECT ideas FROM prefs WHERE id=1')?.ideas||'null',null)??{}
+  if(a.op==='ideasSave'){prefsSet({ideas:JSON.stringify(a.ideas)});return {ok:true}}
   if(a.op==='saidText')return one("SELECT substr(body,1,600) AS body FROM messages WHERE id=? AND role='user'",Number(a.id)||0)?.body??''
   if(a.op==='saidReply'){
     const said=one('SELECT id,chat FROM messages WHERE id=?',Number(a.id)||0),next=said&&one("SELECT role,substr(body,1,600) AS body FROM messages WHERE chat=? AND id>? ORDER BY id LIMIT 1",said.chat,said.id)
@@ -2297,6 +2299,9 @@ export function modelCatalog(db,statements=createStatementCache(db)){
  // 旧库补列：pick_all=0 表示用户只导入了所选模型，刷新时不再自动加回其他模型。
  if(!all('PRAGMA table_info(model_connections)').some(r=>r.name==='pick_all'))
   db.exec('ALTER TABLE model_connections ADD COLUMN pick_all INTEGER NOT NULL DEFAULT 1')
+ // 旧连接都是 OpenAI 对话格式。
+ if(!all('PRAGMA table_info(model_connections)').some(r=>r.name==='protocol'))
+  db.exec("ALTER TABLE model_connections ADD COLUMN protocol TEXT NOT NULL DEFAULT 'openai'")
  if(!all('PRAGMA table_info(model_entries)').some(r=>r.name==='specialties'))
   db.exec("ALTER TABLE model_entries ADD COLUMN specialties TEXT NOT NULL DEFAULT '[]'")
  function transact(fn){
@@ -2345,15 +2350,15 @@ export function modelCatalog(db,statements=createStatementCache(db)){
    },
    // 写入连接并按服务返回的列表对账：消失的自动发现模型删除，手动模型保留。
    // pickAll=false 记下“只导入了所选模型”，之后的刷新不会把没选过的模型加回来。
-   save({base,label,secret,pickAll,expect},list){
+   save({base,label,secret,pickAll,expect,protocol},list){
      return transact(()=>{
        const now=Date.now(),old=one('SELECT * FROM model_connections WHERE base=?',base)
        // 带快照的写入只允许落在发起请求时的同一条连接上；连接已删或已变，整体作废。
        if(expect!==undefined&&(!old||fingerprintOf(old,retiredOf(old.id))!==expect))throw staleError()
        const pick=old?(pickAll===undefined?old.pick_all:(pickAll?1:0)):(pickAll===false?0:1)
-       const id=old?old.id:run("INSERT INTO model_connections(base,label,secret,status,pick_all,updated) VALUES(?,?,?,'active',?,?)",base,label,secret,pick,now).lastInsertRowid
+       const id=old?old.id:run("INSERT INTO model_connections(base,label,secret,status,pick_all,updated,protocol) VALUES(?,?,?,'active',?,?,?)",base,label,secret,pick,now,protocol??'openai').lastInsertRowid
        // 写入即复活：状态回到可用，废弃记录一并清掉。
-       if(old)run("UPDATE model_connections SET label=?,secret=?,status='active',pick_all=?,updated=? WHERE id=?",label,secret,pick,now,id)
+       if(old)run("UPDATE model_connections SET label=?,secret=?,status='active',pick_all=?,updated=?,protocol=? WHERE id=?",label,secret,pick,now,protocol??old.protocol,id)
        run('DELETE FROM model_retired WHERE connection=?',id)
        const seen=new Map(list.map(m=>[m.id,m]))
        let added=0,removed=0,updated=0

@@ -60,7 +60,8 @@ test('列表分组、引用、目录、常用开头',()=>{
  const body=quoteText('第一行\n第二行','为什么？');assert.deepEqual(splitQuote(body),{quote:'第一行\n第二行',text:'为什么？'})
  assert.deepEqual(splitQuote('> 只是引用'),{quote:'',text:'> 只是引用'})
  const items=tocItems([1,2,3,4].map(id=>({id,role:'user',body:body})).concat({id:9,role:'codex',body:'x'}));assert.equal(items.length,4);assert.equal(items[0].text,'为什么？')
- assert.match(tocHtml(items),/data-go="tocGo"/);assert.equal(tocHtml(items.slice(1)),'');assert.equal(startersHtml().match(/data-go="starter"/g).length,4)
+ assert.match(tocHtml(items),/data-go="tocGo"/);assert.equal(tocHtml(items.slice(1)),'');assert.equal(startersHtml().match(/idea ghost/g).length,4)
+ const ideas=startersHtml({items:[{title:'<b>',prompt:'a"b',fresh:true},{title:'t2',prompt:'p2'}]});assert.equal(ideas.match(/data-go="starter"/g).length,2);assert.equal(ideas.match(/<i>/g).length,1);assert.ok(!ideas.includes('<b>'));assert.match(ideas,/data-go="ideasMore"/)
 })
 test('常用开头和重发带的是文字编号，点击时不能当成数字',()=>{
  const line=readFileSync(new URL('./public/app.js',import.meta.url),'utf8').split('\n').find(l=>l.includes('keepRaw=['))

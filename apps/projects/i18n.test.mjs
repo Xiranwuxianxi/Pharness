@@ -29,7 +29,7 @@ import {replyHtml} from './public/reply.js'
 // 这几个文件的中文都写成 t('中文','English') 成对出现，由 commands.test.mjs 逐处核对，不再重复收进译文表。
 // 只有识别用的词表，没有给用户看的话。
 const VOCABULARY=new Set(['app-talk.mjs','recall.mjs'])
-const BILINGUAL=new Set(['commands.mjs','client.mjs','tui.mjs','tui-view.mjs','cli-text.mjs', 'connector-catalog.mjs'])
+const BILINGUAL=new Set(['commands.mjs','client.mjs','tui.mjs','tui-view.mjs','cli-text.mjs', 'connector-catalog.mjs','weather.mjs','ideas.mjs'])
 
 const crewFixture = (state = 'proposed', patch = {}) => ({state, reason: null, hash: 'plan-<hash>"', summary: 'Crew <summary>', budget: {used: 2, limit: 12}, tasks: [
   {key: 'a', title: 'Inspect <files>', brief: 'Read <only>\nall files', seat: 'codex', scene: 'check', after: [], state: 'waiting', attempt: 0},
@@ -1144,7 +1144,7 @@ test('history is just the list: no heading, no archive filter, for both scopes',
     assert.deepEqual([...folder.matchAll(/data-action="(\w+)"/g)].map(m=>m[1]),['open','new','board','path'])
     // 独立对话页：没有面包屑、页面标题和搜索栏，直接是对话。
     const page = standaloneMain({view: 'standalone', current: null, messages: [], thread: {id: 12, title: 'test <chat>', archived: 0, draft: ''}, bot: null})
-    assert.match(page, /^<div class="workspace chat-page"><div class="thread"><header><strong>test &lt;chat&gt;<\/strong>/)
+    assert.match(page, /^<div class="workspace chat-page"><div class="thread"><header><button type="button" data-go="new(?:Standalone)?"[^>]*class="icon new-chat"[^]*?<\/button><strong>test &lt;chat&gt;<\/strong>/)
     assert.doesNotMatch(page, /class="crumb"|<h1|class="bar"|id="query"/)
     assert.ok(!page.includes(htmlEscape(t('nav.standalone'))), 'no "standalone chats" label')
     const empty = standaloneMain({view: 'standalone', current: null, messages: [], thread: null})
@@ -1388,7 +1388,7 @@ test('model import has a Test button that calls modelTest without submitting the
   const app = stripJsComments(readFileSync(join(here, 'public/app.js'), 'utf8'))
   assert.ok(app.includes("<small id=\"model-test-result\" role=\"status\"></small>'+btn('modelTest',t('models.testBtn'))"))
   assert.ok(app.includes("case 'modelTest':{"))
-  assert.ok(app.includes("rpc({op:'modelTest',endpoint,key,label,models})"))
+  assert.ok(app.includes("rpc({op:'modelTest',...values,models})"))
   assert.ok(app.includes("button.textContent=t('models.testing')"))
   assert.ok(app.includes("t('models.testOk',{count:r?.count??0,sample:names?t('models.testSample',{names}):''})"))
   assert.ok(app.includes('.slice(0,3)'), 'at most three sample names')
@@ -1645,6 +1645,7 @@ const DYNAMIC_FRAGMENTS = new Map([
 // Non-UI / internal / MCP schema / LLM prompt / exported note / data / Rust test literals with explicit reasons.
 const ALLOW = new Map([
   ['Its "speed", "转速", "流光" or glow is that flowing light, now set to "', '给模型看的说明，不显示在界面上'],
+  ['写几句简短的建议', '只用来挑一个便宜的模型，不显示也不发出去'],
   ['桌面', '按名字找常用文件夹时的中文叫法，不显示在界面上'],
   ['下载', '同上'],
   ['文档', '同上'],
@@ -3273,7 +3274,7 @@ test('Bot chat header shows the Bot avatar, name, status and quick actions; ordi
   for (const {id} of LANGS) {
     setLangValue(id)
     const html = thread(botState)
-    assert.match(html, /<div class="thread bot-thread"><header><div class="bot-head"><img class="bot-avatar bot-head-avatar" src="avatars\/bot-1\.svg"[^>]*><strong>Daily &lt;digest&gt;<\/strong>/)
+    assert.match(html, /<div class="thread bot-thread"><header><button type="button" data-go="newStandalone"[^>]*class="icon new-chat"[^]*?<\/button><div class="bot-head"><img class="bot-avatar bot-head-avatar" src="avatars\/bot-1\.svg"[^>]*><strong>Daily &lt;digest&gt;<\/strong>/)
     assert.equal(html.includes('bot-tag'), false, 'no extra Bot label in front of the name')
     assert.ok(html.includes('<strong>Daily &lt;digest&gt;</strong>'))
     assert.ok(html.includes('<b class="bot-badge paused">' + htmlEscape(t('bot.paused')) + '</b>'))
@@ -3297,7 +3298,7 @@ test('Bot chat header shows the Bot avatar, name, status and quick actions; ordi
   assert.doesNotMatch(running, /data-bot="run"/)
   // 普通对话没有 Bot 头部。
   const plain = thread({...base, thread: {id: 5, title: 'Plan <A>', archived: 0, draft: ''}, bot: null})
-  assert.match(plain, /^<div class="thread"><header><strong>Plan &lt;A&gt;<\/strong>/)
+  assert.match(plain, /^<div class="thread"><header><button[^>]*class="icon new-chat"[^]*?<\/button><strong>Plan &lt;A&gt;<\/strong>/)
   assert.doesNotMatch(plain, /bot-head|data-bot=/)
   assert.equal(botHeaderHtml({thread: {id: 5, kind: 'chat', title: 'x'}}), '')
   assert.equal(botHeaderHtml({thread: null}), '')

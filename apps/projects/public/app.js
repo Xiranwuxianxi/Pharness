@@ -1455,6 +1455,25 @@ export function agentsButtonHtml(sel=selected){
  return '<details class="bot-menu pick-menu"><summary title="'+escape(label+' · '+note)+'" aria-label="'+escape(label+' · '+note)+'">'+icon('team')+escape(label)+'</summary><div class="bot-menu-list">'+
   agents.map(a=>btn('pickAgent',a.id==='api-auto'?t('assistant.autoRoute'):localizeName(a.label)+(['missing','broken','login','exhausted'].includes(a.card?.block?.code)?' · '+t('cap.short.'+a.card.block.code):''),'',a.id===sel?'on':'',escape(a.id))).join('')+btn('agents',t('assistant.manage'),'','muted')+'</div></details>'
 }
+// 首页点子：每个空白对话给一组，重绘时不变；后台想好新的，内置的那组才换掉。
+let ideas={chat:null,view:null}
+function ideasFor(chat){
+ if(ideas.chat!==chat){ideas={chat,view:null};loadIdeas(chat)}
+ return ideas.view
+}
+function paintIdeas(){const el=document.querySelector('.starters');if(el&&ideas.chat===state.thread?.id)el.outerHTML=startersHtml(ideas.view)}
+async function loadIdeas(chat,more=false){
+ const mine=()=>ideas.chat===chat
+ try{
+  let r=await rpc({op:'ideas',chat,more})
+  if(!mine())return
+  ideas.view={...r,busy:more&&r.thinking};paintIdeas()
+  if(!r.thinking||r.mine&&!more)return
+  r=await rpc({op:'ideas',chat,wait:true})
+  if(mine()&&r.mine)ideas.view=r
+ }catch{}
+ if(mine()&&ideas.view){ideas.view={...ideas.view,busy:false};paintIdeas()}
+}
 // 打开就能聊：沿用上次选的助手，没有就选第一个能用的；不需要用户先去设置。
 async function loadAssistants(){
  try{
@@ -1486,12 +1505,14 @@ export function thread(st=state,embedded=false,dock=''){
  const picker=bot?botModelChipHtml(modelId,botUi.agents):agentsButtonHtml(selected)
  // 主 Agent 能看整台电脑，不用先选文件夹。
  const chip=bot||cmp?'':folderChip(st)
- const head='<header>'+(bot?botHeaderHtml(st,botUi.bots,botUi.busy):cmp?'<div id="aevra-overview-slot">'+companionOverviewHtml(companionUi.info)+'</div>':'<strong>'+escape(th.title)+'</strong>')+webButtonHtml()+'<details class="bot-menu"><summary title="'+escape(t('bot.menu'))+'" aria-label="'+escape(t('bot.menu'))+'">'+icon('more')+'</summary><div class="bot-menu-list">'+chatActionsHtml(th)+'</div></details></header>'
+ // 对话左上角随手新建：在项目里建项目对话，其他地方建独立对话。
+ const fresh=st.view==='project'&&!bot&&!cmp?btn('new','','compose','icon new-chat','',t('nav.newChat')):btn('newStandalone','','compose','icon new-chat','',t('nav.newChat'))
+ const head='<header>'+fresh+(bot?botHeaderHtml(st,botUi.bots,botUi.busy):cmp?'<div id="aevra-overview-slot">'+companionOverviewHtml(companionUi.info)+'</div>':'<strong>'+escape(th.title)+'</strong>')+webButtonHtml()+'<details class="bot-menu"><summary title="'+escape(t('bot.menu'))+'" aria-label="'+escape(t('bot.menu'))+'">'+icon('more')+'</summary><div class="bot-menu-list">'+chatActionsHtml(th)+'</div></details></header>'
  const overview=cmp&&embedded?'<div id="aevra-overview-slot">'+companionOverviewHtml(companionUi.info)+'</div>':''
  // v0.21 M2b：短对话（<= 上限）输出与旧 messages(st) 逐字一致；长对话只渲染尾部窗口并在顶部带「加载更早」。
  const logHtml=(st.messages||[]).length<=CHAT_RENDER_LIMIT?messages(st):windowedLogHtml(st)
  return '<div class="thread'+(bot?' bot-thread':cmp?' companion-thread':'')+'">'+(embedded?'':head)+overview+'<div id="log" role="log">'+logHtml+'</div><div class="to-bottom"><button type="button" id="to-bottom" data-go="toBottom" hidden title="'+escape(t('chat.toBottom'))+'" aria-label="'+escape(t('chat.toBottom'))+'">'+icon('down')+'</button></div>'+
- (st.messages?.length||bot||th.archived?'':cmp?'<div id="crew-start">'+crewStartHtml(agents,localizeName)+'</div>':startersHtml())+'<div id="todo-dock"></div><div id="toc-slot"></div>'+dock+'<div id="group-panels">'+groupPanelsHtml()+'</div>'+(th.archived?'':('<div class="compose"><div id="extra-slot"></div><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="slash-box" class="slash-box" hidden></div><div id="slash-chip"></div><div id="refs-pill-slot" class="refs-pill"></div><div id="message-queue" aria-live="polite"></div><header>'+chip+permChip(st)+picker+btn('optimize','','wand','icon-only','',t('chat.optimizeHint'))+btn('attach','','paperclip','icon-only','',t('attach.hint'))+'<small id="saving"></small>'+(ctxOpen||st.summary||st.context?.status?.shouldWarn||st.context?.status?.overBudget?contextPanelHtml(st,ctxOpen):'')+goButtonHtml()+'</header></div>'))+'</div>'
+ (st.messages?.length||bot||th.archived?'':cmp?'<div id="crew-start">'+crewStartHtml(agents,localizeName)+'</div>':startersHtml(ideasFor(th.id)))+'<div id="todo-dock"></div><div id="toc-slot"></div>'+dock+'<div id="group-panels">'+groupPanelsHtml()+'</div>'+(th.archived?'':('<div class="compose"><div id="extra-slot"></div><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="slash-box" class="slash-box" hidden></div><div id="slash-chip"></div><div id="refs-pill-slot" class="refs-pill"></div><div id="message-queue" aria-live="polite"></div><header>'+chip+permChip(st)+picker+btn('optimize','','wand','icon-only','',t('chat.optimizeHint'))+btn('attach','','paperclip','icon-only','',t('attach.hint'))+'<small id="saving"></small>'+(ctxOpen||st.summary||st.context?.status?.shouldWarn||st.context?.status?.overBudget?contextPanelHtml(st,ctxOpen):'')+goButtonHtml()+'</header></div>'))+'</div>'
 }
 // ===== 连接器面板：已接入的在最前，其余按类别排；点“连接”就在面板里填私密表单 =====
 export const connUi={catalog:null,servers:[],q:'',cat:'',probes:{}}
@@ -5477,9 +5498,9 @@ function paintCompanion(){
   if(nav?.querySelector('[role=switch]'))nav.outerHTML=navigationHtml('companion')
  }
 }
-// ===== 流光快慢：设置定基准，正在做的事越多转得越快；最快 1.2 秒一圈，不晃眼 =====
-const GLOW_SPEED={slow:.55,normal:1,fast:1.6,max:2.5},GLOW_TURN=4.5
-export const glowRate=(glow,busy)=>Math.min(GLOW_TURN/1.2,(GLOW_SPEED[glow]??1)*(1+.35*Math.max(0,Number(busy)||0)))
+// ===== 流光快慢：设置定一圈几秒，正在做的事越多转得越快。极快再快就看不清是一道光了，所以封顶 =====
+const GLOW_SECONDS={min:45,slow:12,normal:4.5,fast:1.4,max:.4},GLOW_TURN=4.5,GLOW_BEST=.25
+export const glowRate=(glow,busy)=>Math.min(GLOW_TURN/GLOW_BEST,GLOW_TURN/(GLOW_SECONDS[glow]??GLOW_TURN)*(1+.35*Math.max(0,Number(busy)||0)))
 let glowBusy=0,glowAnim=null,glowPhase=null
 const glowNow=()=>state.settings?.tools?.glow??'normal'
 function tuneGlow(){
@@ -5504,7 +5525,7 @@ async function pollGlow(){
 }
 export function glowSettingsHtml(tools={},name=companionNameOf()){
  const now=tools?.glow??'normal'
- return '<label>'+escape(t('glow.label',{name}))+'<select id="glow-mode">'+['off','slow','normal','fast','max'].map(v=>'<option value="'+v+'"'+(v===now?' selected':'')+'>'+escape(t('glow.'+v))+'</option>').join('')+'</select></label>'+
+ return '<label>'+escape(t('glow.label',{name}))+'<select id="glow-mode">'+['off','min','slow','normal','fast','max'].map(v=>'<option value="'+v+'"'+(v===now?' selected':'')+'>'+escape(t('glow.'+v))+'</option>').join('')+'</select></label>'+
   '<p class="glow-note"><small>'+escape(t('glow.note',{name}))+'</small><button type="button" class="link-btn" data-go="tellCompanion">'+escape(t('glow.tell'))+'</button></p>'
 }
 async function loadCompanion(){
@@ -5751,7 +5772,7 @@ export function historyToolsHtml(){
 export function sidebarHtml(st=state,sec=section,md=mode,bots=botUi.bots){
  const p=st.current
  const cmpActive=isCompanionThread(st,companionUi.info)
- const nav='<div class="brand"><i>'+BRAND_MARK+'</i> <span>Pharness</span>'+btn('newStandalone','','edit','small brand-new','',t('nav.newStandalone'))+'</div>'+navigationHtml(cmpActive?'companion':st.thread?.kind==='bot'?'bot':sec)
+ const nav='<div class="brand"><i>'+BRAND_MARK+'</i> <span>Pharness</span>'+'</div>'+navigationHtml(cmpActive?'companion':st.thread?.kind==='bot'?'bot':sec)
  if(sec==='knowledge')return nav
  const project=sec==='projects'
  const projects='<div class="section">'+escape(t('nav.projects'))+'<div class="group">'+plus('newProject',t('project.newTitle'))+(p?btn('projectUsage','','board','small','',t('usage.title')):'')+'</div>'+'</div><div class="projects">'+
@@ -6596,7 +6617,9 @@ export function modelConnectHtml(info={connections:[]},region=connectRegion||(in
  const group=p?providerGroups(p.region).find(g=>g[0].name===p.name):[]
  const plans=group.length>1?'<div class="cn-cats provider-plans" role="group" aria-label="'+escape(t('models.plan'))+'">'+group.map(x=>'<button type="button" class="cn-cat'+(x.id===p.id?' on':'')+'" data-go="providerPick" data-id="'+x.id+'" aria-pressed="'+(x.id===p.id)+'">'+escape(planName(x,zh)||t('models.planPay'))+'</button>').join('')+'</div>':''
  const saved=p?(info.connections||[]).find(c=>c.base===p.base):null
- const place='<label>'+escape(t('models.endpointField'))+'<input name="endpoint" required maxlength="400" autocomplete="off" spellcheck="false" placeholder="https://" value="'+escape(p?.base||'')+'"></label>'+
+ const kinds=['auto','openai','responses','anthropic','gemini','ollama'],now=saved?.protocol||(p?'openai':'auto')
+ const wire='<label>'+escape(t('models.protocolField'))+'<select name="protocol">'+kinds.map(k=>'<option value="'+k+'"'+(k===now?' selected':'')+'>'+escape(t('models.protocol.'+k))+'</option>').join('')+'</select></label>'
+ const place='<label>'+escape(t('models.endpointField'))+'<input name="endpoint" required maxlength="400" autocomplete="off" spellcheck="false" placeholder="https://" value="'+escape(p?.base||'')+'"></label>'+wire+
   '<label>'+escape(t('models.labelField'))+'<input name="label" maxlength="80" autocomplete="off" placeholder="'+escape(t('models.labelPlaceholder'))+'" value="'+escape(saved?.label&&!/[./]/.test(saved.label)?saved.label:providerName(p,zh))+'"></label>'
  const local=p?.region==='local'
  const key='<label>'+escape(t(local||custom?'models.keyOptional':saved?.hasKey?'models.keyField':'models.keyOnly'))+'<input type="password" autocomplete="off" name="key"></label>'+
@@ -6608,7 +6631,7 @@ export function modelConnectHtml(info={connections:[]},region=connectRegion||(in
 }
 const MANY_MODELS=30
 const typedNames=form=>String(form.elements.names?.value??'').split(/[\s,，、;；]+/).filter(Boolean)
-const connectValues=form=>({endpoint:form.elements.endpoint?.value??'',key:form.elements.key?.value??'',label:form.elements.label?.value??''})
+const connectValues=form=>({endpoint:form.elements.endpoint?.value??'',key:form.elements.key?.value??'',label:form.elements.label?.value??'',...(form.elements.protocol?{protocol:form.elements.protocol.value}:{})})
 function modelNote(msg,ok){const out=$('model-test-result');if(!out)return;out.textContent=msg;out.classList.toggle('ok',ok);out.classList.toggle('danger',!ok)}
 function modelConnectFailed(e){
  modelNote(localize(e?.message||String(e)),false)
@@ -6955,10 +6978,11 @@ async function perform(action,id,source){
  case 'crewPick':setDraft(t('crew.pick',{name:id}));break
  case 'starter':{
   const box=$('draft');if(!box)break
-  box.value=t('start.'+id+'.text');box.dispatchEvent(new Event('input',{bubbles:true}));box.focus()
-  // 要改的那几个字直接选中，打字就能替换。
-  const at=box.value.indexOf('____');if(at>=0)box.setSelectionRange(at,at+4)
+  const idea=ideas.view?.items[Number(id)];if(!idea)break
+  box.value=idea.prompt;box.dispatchEvent(new Event('input',{bubbles:true}));box.focus()
+  rpc({op:'ideaUsed',title:idea.title}).catch(()=>{})
   break}
+ case 'ideasMore':if(ideas.chat===state.thread?.id)await loadIdeas(ideas.chat,true);break
  case 'aside':if(aside.from!=null){dockView='aside';syncDock();paintAside()}break
  case 'quoteUse':if(picked){setExtra({quote:picked});getSelection()?.removeAllRanges();$('select-bar')?.remove();$('draft')?.focus()}break
  case 'quoteAside':if(picked){const q=picked;getSelection()?.removeAllRanges();$('select-bar')?.remove();openAside(q)}break
@@ -7160,10 +7184,10 @@ async function perform(action,id,source){
  case 'modelTest':{
    const button=document.querySelector('[data-go=modelTest]'),form=$('model-connect')
    if(!form||button.disabled)break
-   const {endpoint,key,label}=connectValues(form),models=typedNames(form)
+   const values=connectValues(form),models=typedNames(form)
    button.disabled=true;button.textContent=t('models.testing');modelNote('',true)
    try{
-     const r=await rpc({op:'modelTest',endpoint,key,label,models})
+     const r=await rpc({op:'modelTest',...values,models})
      const names=(Array.isArray(r?.sample)?r.sample:[]).slice(0,3).map(String).filter(Boolean).join(', ')
      modelNote(t('models.testOk',{count:r?.count??0,sample:names?t('models.testSample',{names}):''}),true)
      // 列出完整清单让用户勾选导入。

@@ -256,3 +256,17 @@ test('a permanent job travels with a backup, without the running flag of the oth
     assert.equal(jobs[0].title,'一致性')
   }finally{source.close();target.close()}
 })
+
+test('an unattended run can look up the weather for where the computer is, and nowhere the task did not name',async t=>{
+  const asked=[],weather={forecast:async o=>{asked.push(o.place);return {ok:true,text:'晴 20°C'}}}
+  const f=await boot(t,{script:[[call('1','weather',{place:'火星'})],[call('2','weather',{})],step('progress')],opts:{weather}})
+  const {id}=await f.create({goal:'每天早上播报天气'})
+  await f.c('permanentTick',{job:id})
+  const names=f.bodies[0].tools.map(x=>x.function.name)
+  assert.ok(names.includes('weather'));assert.ok(!names.includes('web_search'))
+  assert.deepEqual(asked,[undefined],'the guessed city never leaves the computer')
+  assert.match(JSON.stringify(f.bodies.at(-1).messages),/晴 20°C/)
+  await f.c('setWebSearch',{on:false})
+  await f.c('permanentTick',{job:id})
+  assert.ok(!(f.bodies.at(-1).tools??[]).some(x=>x.function.name==='weather'),'turning web access off turns the weather off too')
+})

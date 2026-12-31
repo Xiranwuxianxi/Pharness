@@ -443,6 +443,7 @@ export const BACKEND_EN = {
 
   // gateway.mjs
   '请输入完整的 API 基础地址': 'Please enter a complete API base URL.',
+  '不支持这种接口协议': 'This API format is not supported.',
   '请使用 HTTPS 或本机回环地址': 'Please use HTTPS or a localhost loopback URL.',
   '请将凭据单独放在密钥栏': 'Please enter credentials in the API Key field instead of the URL.',
   '模型服务响应超时，已保留本地列表。': 'Model service timed out. Your local list has been kept.',

@@ -125,7 +125,7 @@ const CONFIG={
  skills:{get:s=>s.tools.skills,set:(c,v)=>c.call('setTools',{skills:v==='on'}),values:['on','off']},
  memory:{get:s=>s.tools.memory,set:(c,v)=>c.call('setTools',{memory:v==='on'}),values:['on','off']},
  autocompact:{get:s=>s.tools.autoCompact,set:(c,v)=>c.call('setTools',{autoCompact:v==='on'}),values:['on','off']},
- glow:{get:s=>s.tools.glow,set:(c,v)=>c.call('setTools',{glow:v}),values:['off','slow','normal','fast','max']},
+ glow:{get:s=>s.tools.glow,set:(c,v)=>c.call('setTools',{glow:v}),values:['off','min','slow','normal','fast','max']},
  browser:{get:s=>s.tools.webOpen,set:(c,v)=>c.call('setTools',{webOpen:v}),values:['builtin','system']},
  concurrency:{host:'concurrency',number:true},heavy:{host:'heavy',number:true},prefer:{host:'prefer',list:true}
 }
@@ -244,12 +244,14 @@ cmd('quota','model','','Which accounts can be used now','各账户当前额度�
 cmd('route','model','[order...]','Show or set preferred agents for tasks','查看或设置自动分配的偏好顺序',async(c,a)=>{if(a.order)await setConfig(c,'prefer',a.order==='auto'?'auto':a.order.split(/[\s,]+/).join(','));const [h,list]=await Promise.all([c.call('hostConfigGet'),c.call('taskAgents')]);return {data:{prefer:h.prefer,agents:list},text:c.t('偏好：','Preferred: ')+(h.prefer.join(' > ')||c.t('自动','automatic'))+'\n'+table(list.map(x=>[x.id,x.label,x.modes.join('/'),x.shaky?c.t('最近失败，排到最后','failed recently, tried last'):'']))}},{risk:'write',example:'/route claude api-auto'})
 cmd('login','model','[provider] [label] [models...]','Connect a model service: a provider name, or any address','连接模型服务：写厂商名，或自己的地址；服务不列模型时在最后写模型名',async(c,a)=>{
  const zh=c.lang==='zh',p=providerById(String(a.provider??'').toLowerCase())
- if(!a.provider)return {data:PROVIDERS.map(x=>({id:x.id,name:x.name,base:x.base})),text:table(PROVIDERS.map(x=>[x.id,providerName(x,zh)]))+'\n\n'+c.t('用 /login 加上面的名字，例如 /login deepseek；也可以写自己的地址','Use /login with a name above, such as /login deepseek, or your own address')}
- if(!p&&!/^https?:\/\//i.test(a.provider))fail(c.t('没有这个厂商，输入 /login 看全部，或写完整地址','Unknown provider. Run /login to list them, or give a full address'),'not_found')
+ if(!a.provider)return {data:PROVIDERS.map(x=>({id:x.id,name:x.name,base:x.base})),text:table(PROVIDERS.map(x=>[x.id,providerName(x,zh)]))+'\n\n'+c.t('用 /login 加上面的名字，例如 /login deepseek；也可以写自己的地址，协议自动识别；要点名就写成 anthropic+https://… 或 responses+https://…','Use /login with a name above, such as /login deepseek, or your own address. The protocol is detected; to name it, write anthropic+https://… or responses+https://…')}
+ // 自己的地址默认自动认协议；要点名就写在前面，例如 responses+https://…
+ const [,wire='',address='']=/^(?:(openai|responses|anthropic|gemini|ollama)\+)?(https?:\/\/.+)$/i.exec(a.provider)??[]
+ if(!p&&!address)fail(c.t('没有这个厂商，输入 /login 看全部，或写完整地址','Unknown provider. Run /login to list them, or give a full address'),'not_found')
  const key=await c.secret((p?.keys?c.t('取密钥：','Get a key: ')+p.keys+'\n':'')+c.t('API Key（输入不显示，本地服务可留空；也可以填 $环境变量名）：','API key (hidden; leave empty for a local service, or type $ENV_NAME): '))
  const models=String(a.models??'').split(/[\s,]+/).filter(Boolean)
  let r
- try{r=await c.call('modelConnect',{endpoint:p?.base??a.provider,key,label:a.label??(p?providerName(p,zh):undefined),...(models.length?{models}:{})})}
+ try{r=await c.call('modelConnect',{endpoint:p?.base??address,...(p?{}:{protocol:wire.toLowerCase()||'auto'}),key,label:a.label??(p?providerName(p,zh):undefined),...(models.length?{models}:{})})}
  catch(e){if(e?.code==='model_name_needed')fail(c.t('这个服务不提供模型列表，请在最后写上模型名：/login '+a.provider+' 名称 模型名','This service lists no models. Add model names at the end: /login '+a.provider+' label model-name'),'model_name_needed');throw e}
  return {data:{connection:r.connection,models:r.count},text:c.t('已连接，可用模型 ','Connected. Models: ')+r.count}
 },{shell:['provider add'],risk:'write',example:'/login deepseek',when:c=>c.secret?'':c.t('这里不能安全输入密钥，请在终端里运行','A key cannot be typed safely here. Use a terminal.')})

@@ -25,13 +25,13 @@ export function commandPolicy(line){
 const usable=()=>commandList().filter(x=>commandPolicy('/'+x.name).name===x.name&&!x.terminal&&!NEVER.has(x.name))
 export const pharnessDescription=()=>'Run Pharness itself for the user: settings, projects, conversations, models, agents, background tasks, Skills, MCP, permissions, memory and staged changes. '+
  'command is one slash command. Send "/help <name>" first when unsure of the arguments. Set project (id) or chat (id) to act on another project or conversation. '+
- 'The host asks the user before anything that widens permissions, connects a program or writes back files; a refusal is final. The light flowing around your own card in the sidebar is "/config glow off|slow|normal|fast|max"; it also speeds up with the number of running tasks. Commands: '+usable().map(x=>'/'+x.name+(x.args?' '+x.args:'')).join('; ')+'.'
+ 'The host asks the user before anything that widens permissions, connects a program or writes back files; a refusal is final. The light flowing around your own card in the sidebar is "/config glow off|min|slow|normal|fast|max"; it also speeds up with the number of running tasks. Commands: '+usable().map(x=>'/'+x.name+(x.args?' '+x.args:'')).join('; ')+'.'
 
 /** 提到软件自己或伙伴时才附加的说明；没提到就不带，省 token。 */
 export function appGuide({name='Aevra',glow='normal',self=false}={}){
  const who=JSON.stringify(name)
  return 'This conversation runs inside the Pharness app. '+(self?'You are '+who+', its companion':who+' is its companion')+': the card at the top of the sidebar with light flowing around it. A slightly misspelled name still means '+who+', unless the user clearly means something else. '+
-  'Its "speed", "转速", "流光" or glow is that flowing light, now set to "'+glow+'" (off, slow, normal, fast, max; faster means one step up; it also speeds up with running tasks). '+
+  'Its "speed", "转速", "流光" or glow is that flowing light, now set to "'+glow+'" (off, min, slow, normal, fast, max; min is barely moving, max is a blur; faster means one step up; it also speeds up with running tasks). '+
   'When the user asks to change it or another Pharness setting, do it right away with the pharness tool, for example command "/config glow fast", then confirm in one short sentence. That tool is allowed even when other external changes are not. Do not ask which product they mean. '+
   'If you do not have that tool, tell the user to send "/config glow fast" in this chat.'
 }

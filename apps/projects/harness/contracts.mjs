@@ -42,11 +42,13 @@ export function parseToolCalls(message,options={}){
  for(const call of raw){try{if(typeof call?.id==='string'&&call.id.trim())reserved.add(call.id)}catch{}}
  const calls=[]
  for(let i=0;i<raw.length;i++){
-  let id='',name='',args=null,error='',nameLength=0
+  let id='',name='',args=null,error='',nameLength=0,extra=null
   try{
    const c=raw[i]
    if(typeof c?.id==='string'&&c.id.trim()&&c.id.length<=200)id=c.id
    if(typeof c?.function?.name==='string')name=c.function.name
+   // 有的服务要求把它给的签名原样带回下一轮。
+   if(object(c?.extra_content)&&JSON.stringify(c.extra_content).length<=64000)extra=c.extra_content
    if(name.length>128){nameLength=name.length;name='';error='name_too_long'}
    if(!error&&id&&used.has(id))error='duplicate_id'
    if(id)used.add(id)
@@ -66,7 +68,7 @@ export function parseToolCalls(message,options={}){
    while(reserved.has(id)||used.has(id))id+='_'
    used.add(id)
   }
-  calls.push({id,name,args:error?null:args,error,...(nameLength?{nameLength}:{})})
+  calls.push({id,name,args:error?null:args,error,...(extra?{extra}:{}),...(nameLength?{nameLength}:{})})
  }
  return {calls}
 }

@@ -98,7 +98,7 @@ export async function runLoop({turn,tools,messages,plain,signal,emit=()=>{},limi
    }
    // 每个调用都要有配对的结果，否则下一次请求会被提供方拒绝；重复编号改用新编号。
    const used=new Set(),paired=calls.map((c,i)=>{let id=c.id,n=i;while(used.has(id))id=c.id+'_'+(++n);used.add(id);return {...c,id}})
-   thread.push({role:'assistant',content:text||null,tool_calls:paired.map(c=>({id:c.id,type:'function',function:{name:c.name||'invalid',arguments:c.args?JSON.stringify(c.args):'{}'}}))})
+   thread.push({role:'assistant',content:text||null,tool_calls:paired.map(c=>({id:c.id,type:'function',function:{name:c.name||'invalid',arguments:c.args?JSON.stringify(c.args):'{}'},...(c.extra?{extra_content:c.extra}:{})}))})
    for(const call of paired){
     stop()
     const over=closing||budget.check()

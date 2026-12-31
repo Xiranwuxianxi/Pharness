@@ -7,7 +7,7 @@ import {brandIcon,brandOf} from './brand-icons.js'
 const escape=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 
 // ===== 工作步骤 =====
-const STEP_ICONS={read_file:'file',list_files:'folder',search_files:'search',search_notes:'search',web_search:'globe',open_page:'globe',show_page:'globe',write_file:'filePlus',edit_file:'fileEdit',move_file:'file',delete_file:'trash',run_command:'terminal',todo_write:'list2',delegate_tasks:'team',group_start:'team',group_roster:'team',connect_service:'plug',manage_work:'calendar',project_tasks:'board',compact_context:'archive',read_skill:'puzzle',list_skills:'puzzle',companion_recall:'clock',more_tools:'plus',pharness:'gear'}
+const STEP_ICONS={read_file:'file',list_files:'folder',search_files:'search',search_notes:'search',web_search:'globe',open_page:'globe',weather:'cloud',show_page:'globe',write_file:'filePlus',edit_file:'fileEdit',move_file:'file',delete_file:'trash',run_command:'terminal',todo_write:'list2',delegate_tasks:'team',group_start:'team',group_roster:'team',connect_service:'plug',manage_work:'calendar',project_tasks:'board',compact_context:'archive',read_skill:'puzzle',list_skills:'puzzle',companion_recall:'clock',more_tools:'plus',pharness:'gear'}
 export function stepIcon(e){
  if(e?.type==='team_started'||e?.type==='team_finished')return 'team'
  if(e?.type==='egress_decision')return 'globe'
@@ -170,9 +170,15 @@ export function previewHtml(view){
 /** 网页里有没有要从别处加载的脚本、样式、图片或字体。 */
 export const usesOutside=html=>/<(?:script|link|img)\b[^>]*\b(?:src|href)\s*=\s*["']?(?:https?:)?\/\//i.test(html)||/(?:@import\s+(?:url\()?|url\()\s*["']?(?:https?:)?\/\//i.test(html)
 
-// ===== 新对话的常用开头 =====
-export const STARTERS=[['page','palette'],['research','search'],['data','sheet'],['write','pen']]
-export const startersHtml=()=>'<div class="starters"><h2>'+escape(t('chat.emptyLog'))+'</h2><div>'+STARTERS.map(([id,ico])=>'<button type="button" data-go="starter" data-id="'+id+'">'+icon(ico)+'<span>'+escape(t('start.'+id))+'</span></button>').join('')+'</div></div>'
+// ===== 新对话的点子 =====
+/** view 还没到时先占好位置，卡片出来不会把输入框顶走。 */
+export function startersHtml(view){
+ const items=view?.items??[]
+ return '<div class="starters"><h2>'+escape(t('chat.emptyLog'))+'</h2><div class="idea-grid">'+
+  (items.length?items.map((x,i)=>'<button type="button" class="idea" data-go="starter" data-id="'+i+'" title="'+escape(x.prompt)+'"><strong><span>'+escape(x.title)+'</span>'+(x.fresh?'<i>'+escape(t('start.fresh'))+'</i>':'')+'</strong><small>'+escape(x.prompt)+'</small></button>').join('')
+   :'<span class="idea ghost"></span>'.repeat(4))+'</div>'+
+  (items.length?'<button type="button" class="idea-more" data-go="ideasMore"'+(view.busy?' disabled':'')+'>'+icon('refresh')+escape(t(view.busy?'start.thinking':'start.more'))+'</button>':'')+'</div>'
+}
 
 // ===== 对话列表按时间分组 =====
 /** 固定的在最前，其余按最后更新的日子分：今天、最近 7 天、更早。 */

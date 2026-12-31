@@ -1,6 +1,7 @@
 // 工具用到才带：平时只留常用的，其余收进一个很短的工具箱。
 // 每个工具的说明每轮都要付 token；没提到的就不发，模型需要时自己拿，不减少任何能力。
 import {looksLikeWork} from '../workorder.mjs'
+import {asksWeather} from '../weather.mjs'
 
 const GROUPS={
  // core：正经说事时一直带着，只有打招呼那一句才收起来。
@@ -13,6 +14,7 @@ const GROUPS={
  group:{names:['group_roster','group_start'],about:'open a group chat between agents'},
  memory:{names:['memory_list','memory_read','memory_write','memory_search'],about:'read or save what the user wants remembered'},
  skills:{names:['list_skills','read_skill'],about:'installed step-by-step skills for documents, slides, design, research and more'},
+ weather:{names:['weather'],about:'weather and which city the user is in, found automatically'},
  planning:{names:['todo_write','compact_context'],about:'visible checklist, compress a long conversation'}
 }
 const SAYS={
@@ -21,6 +23,7 @@ const SAYS={
  group:s=>/群聊|拉个?群|圆桌|(?:一起|互相|他们|大家).{0,6}(?:聊|讨论|辩论)|\b(?:group chat|round ?table|debate)\b/i.test(s),
  memory:s=>/记住|记下|记得|记忆|忘(?:掉|了|记)|偏好|习惯|以后(?:都|就|别|不要|请)|\b(?:remember|forget|memory|memories|preferences?|from now on)\b/i.test(s),
  skills:s=>/技能|ppt|幻灯|表格|文档|报告|海报|视频|简历|论文|设计|\b(?:skills?|slides?|deck|spreadsheet|excel|word|pdf|docx?|report|poster|video|resume|paper|design)\b/i.test(s),
+ weather:asksWeather,
  planning:s=>s.length>160
 }
 // 小到这个程度就不值得多绕一步。
