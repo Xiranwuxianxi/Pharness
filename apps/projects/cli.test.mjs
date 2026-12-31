@@ -68,8 +68,20 @@ test('new 与 chats：命令行建对话，列表里立刻看得到',async t=>{
   const made=await f.run(['new','--json'])
   assert.equal(made.code,0)
   const id=JSON.parse(made.out).chat
-  const list=await f.run(['chats','--json'])
-  assert.ok(JSON.parse(list.out).some(c=>c.id===id))
+  const own=await f.call('newStandalone'),title='后台服务已经在运行'
+  const named=await f.run(['rename',title,'--chat',String(own),'--lang','en'])
+  assert.equal(named.code,0)
+  assert.equal(named.out,title+'\n')
+  for(const [lang,shown] of [['en','New chat'],['zh','新对话']]){
+    const list=await f.run(['chats','--lang',lang])
+    assert.equal(list.code,0)
+    assert.ok(list.out.split('\n').includes(id+'\t'+shown))
+    assert.ok(list.out.split('\n').includes(own+'\t'+title))
+  }
+  const list=await f.run(['chats','--lang','en','--json'])
+  assert.equal(JSON.parse(list.out).find(c=>c.id===id).title,'新对话')
+  const search=await f.run(['session','search','新对话','--lang','en','--json'])
+  assert.equal(JSON.parse(search.out).data.find(c=>c.id===id).title,'新对话')
 })
 
 test('ask：终端发消息，答案写回同一份对话数据',async t=>{

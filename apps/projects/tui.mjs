@@ -6,6 +6,7 @@ import {createContext,loadSession,openHost,projectAt,saveSession} from './client
 import {spawnDaemon} from './daemon.mjs'
 import {ensureChat,findCommand,runCommand,runSlash,unavailable} from './commands.mjs'
 import {inLang} from './cli-text.mjs'
+import {localizeChatTitle} from './public/i18n.js'
 import {THEMES,argHint,clean,painter,render,suggest} from './tui-view.mjs'
 
 const KEYS={'\r':'enter','\n':'newline','\t':'tab','\x7f':'backspace','\b':'backspace','\x1b':'esc','\x1b\r':'newline','\x1b\n':'newline','\x1b[13;2u':'newline','\x1b[27;2;13~':'newline','\x1b[A':'up','\x1b[B':'down','\x1b[C':'right','\x1b[D':'left','\x1bOA':'up','\x1bOB':'down','\x1bOC':'right','\x1bOD':'left','\x1b[H':'home','\x1b[F':'end','\x1bOH':'home','\x1bOF':'end','\x1b[1~':'home','\x1b[4~':'end','\x1b[3~':'delete','\x1b[5~':'pageup','\x1b[6~':'pagedown','\x1b[Z':'shift-tab','\x1b[1;5C':'word-right','\x1b[1;5D':'word-left','\x1bb':'word-left','\x1bf':'word-right','\x17':'delete-word','\x15':'delete-line','\x01':'home','\x05':'end'}
@@ -38,7 +39,7 @@ export function createDecoder(emit){
   }
  }
 }
-const PICK={session:{cmd:'resume',title:['Conversations','会话'],item:x=>({label:'#'+x.id+' '+x.title,detail:[x.projectName,new Date(x.updated).toLocaleString('sv-SE').slice(5,16)].filter(Boolean).join(' · '),value:String(x.id)})},
+const PICK={session:{cmd:'resume',title:['Conversations','会话'],item:(x,lang)=>({label:'#'+x.id+' '+localizeChatTitle(x.title,lang),detail:[x.projectName,new Date(x.updated).toLocaleString('sv-SE').slice(5,16)].filter(Boolean).join(' · '),value:String(x.id)})},
  model:{cmd:'model',title:['Models','模型'],first:{label:'auto',detail:'',value:'auto'},item:x=>({label:x.name,detail:[x.provider,x.tools&&'tools',x.vision&&'vision',x.reasoning&&'reasoning'].filter(Boolean).join(' · '),value:String(x.id)})},
  project:{cmd:'project',title:['Projects','项目'],item:x=>({label:x.name,detail:x.path,value:String(x.id)})},
  agent:{cmd:'agent',title:['Agents','Agent'],first:{label:'auto',detail:'',value:'auto'},item:x=>({label:x.label,detail:x.id+' · '+x.modes.join('/'),value:x.id})}}
@@ -50,7 +51,7 @@ export function createTui({api,db,session={},lang='en',forceLang=null,themeName=
  const s={lang,entries:[],live:null,tasks:[],panel:true,input:'',cursor:0,menu:null,ask:null,secret:null,running:null,scroll:0,frame:0,flash:'',queued:0,concurrency:0,host:!!api.remote,projectName:null,chat:null,agent:'auto',modelName:null,effort:null,readOnly:!!session.readOnly,context:null}
  const queue=[],notes=[];let messages=[],files=[],filesOf=null,agents=[],approvals=[],dismissed=false,at=history.length,draft='',quit=0,closed=false,busy=null,modal=null,stopping=false,flashUntil=0,sig='',refreshing=null,skin=painter(themeName,depth)
  const flash=(text,ms=4000)=>{s.flash=inLang(clean(text).split('\n')[0],s.lang);flashUntil=now()+ms}
- const note=(body,role='note')=>{if(body)notes.push({after:messages.at(-1)?.id??0,role,body:inLang(clean(body),s.lang)});rebuild();s.scroll=0}
+ const note=(body,role='note',literalText=false)=>{if(body)notes.push({after:messages.at(-1)?.id??0,role,body:literalText?clean(body):inLang(clean(body),s.lang)});rebuild();s.scroll=0}
  const label=role=>agents.find(a=>a.id===role)?.label??(role==='api-auto'?'Pharness':role)
  function rebuild(){
   const out=[],pend=[...notes];const put=id=>{while(pend.length&&pend[0].after<=id)out.push(pend.shift())}
@@ -112,7 +113,7 @@ export function createTui({api,db,session={},lang='en',forceLang=null,themeName=
  const insert=text=>setInput(s.input.slice(0,s.cursor)+text+s.input.slice(s.cursor),s.cursor+text.length)
  // ---- 选择器 ----
  function openPick(kind,list){
-  const k=PICK[kind],items=[...(k.first?[k.first]:[]),...list.map(k.item)]
+  const k=PICK[kind],items=[...(k.first?[k.first]:[]),...list.map(x=>k.item(x,s.lang))]
   s.menu={kind:'pick',pick:k.cmd,all:items,items,index:0,query:'',base:t(k.title[1],k.title[0]),title:t(k.title[1],k.title[0]),hint:t('输入筛选 · 回车选择 · Esc 关闭','Type to filter · Enter picks · Esc closes')}
  }
  function filterPick(q){const m=s.menu;m.query=q;const low=q.toLowerCase();m.items=m.all.filter(x=>(x.label+' '+x.detail).toLowerCase().includes(low));m.index=0;m.title=m.base+(q?' / '+q:'')}
@@ -135,7 +136,7 @@ export function createTui({api,db,session={},lang='en',forceLang=null,themeName=
   if(e==='copy'){write('\x1b]52;c;'+Buffer.from(r.copy).toString('base64')+'\x07');flash(r.text);return}
   if(e==='send'){queue.unshift(r.send);sync();return}
   if(e==='clear'){if(r.text)flash(r.text);return}
-  if(r?.text)note(r.text)
+  if(r?.text)note(r.text,'note',r.literalText)
  }
  async function send(text){
   try{

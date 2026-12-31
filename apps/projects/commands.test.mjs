@@ -69,6 +69,27 @@ test('执行：会话改名、分支、导出不覆盖、归档与检查点',asy
  await f.run('/remember 用 tabs 缩进');assert.match(JSON.stringify((await f.run('/recall tabs')).data),/tabs/)
  await f.run('/archive');assert.equal((await f.run('/sessions')).data.some(x=>x.id===f.session.chat),false)
 })
+test('会话命令按语言显示多级分支，返回数据保留库里的标题',async t=>{
+ const f=rig(t),chat=await f.call('newStandalone')
+ f.session.chat=chat
+ await f.call('message',{chat,text:'保留正文'})
+ await f.run('/rename 新对话')
+ const branch=(await f.run('/fork')).data.chat
+ const nested=(await f.run('/fork')).data.chat
+ const own=await f.call('newStandalone'),title='后台服务已经在运行'
+ await f.call('rename',{chat:own,title})
+ for(const [lang,shown] of [['en','Branch · Branch · New chat'],['zh','分支 · 分支 · 新对话']]){
+  f.c.lang=lang
+  for(const line of ['/resume '+nested,'/status','/session '+nested,'/sessions','/search 保留正文','/tree']){
+   const result=await f.run(line)
+   assert.ok(result.text.includes(shown),line+' '+lang)
+   if(Array.isArray(result.data))assert.equal(result.data.find(x=>x.id===nested).title,'分支 · 分支 · 新对话')
+  }
+  assert.equal((await f.run('/resume '+own)).text,'#'+own+' '+title)
+ }
+ assert.equal((await f.call('chatSnapshot',{chat:branch})).thread.title,'分支 · 新对话')
+})
+
 test('执行：设置写入真实生效；放宽权限要确认，拒绝则不变',async t=>{
  const f=rig(t);await f.run('/config commands ask');assert.equal((await f.call('state',{scope:'standalone'})).settings.tools.shell,'ask')
  assert.deepEqual(await f.call('activity'),{busy:0,glow:'normal'});await f.run('/config glow fast');assert.equal((await f.call('activity')).glow,'fast');assert.equal(f.asked.length,0)

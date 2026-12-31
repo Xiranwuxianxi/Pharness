@@ -5301,6 +5301,12 @@ test('the default chat title follows the interface language at display time; use
     assert.equal(localizeChatTitle(null), '')
     const item = {id: chat, title: stored, updated: 1, project: null}
     const own = {...item, title: mine}
+    const branch = {...item, title: '分支 · 分支 · 新对话'}
+    const branchShown = id === 'zh' ? branch.title : 'Branch · Branch · New chat'
+    assert.equal(localizeChatTitle(branch.title), branchShown)
+    assert.equal(localizeChatTitle('分支 · ' + backendish), (id === 'zh' ? '分支 · ' : 'Branch · ') + backendish)
+    assert.equal(localizeChatTitle('计划分支 · 新对话'), '计划分支 · 新对话')
+    assert.ok(thread({thread: branch, messages: []}).includes('<strong>' + branchShown + '</strong>'))
     const html = [
       historyHtml({chats: [item], thread: item}),
       thread({thread: item, messages: []}),

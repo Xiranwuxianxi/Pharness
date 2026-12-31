@@ -8,6 +8,7 @@ import {createContext,hostControl,loadSession,openHost,projectAt,saveSession} fr
 import {commandList,ensureChat,findCommand,findShell,parseArgs,runCommand,statusText,table,unavailable} from './commands.mjs'
 import {storagePath} from './store.mjs'
 import {inLang,usageText} from './cli-text.mjs'
+import {localizeChatTitle} from './public/i18n.js'
 
 export const EXIT=Object.freeze({ok:0,failed:1,usage:2,approval:3,notFound:4,canceled:5,timeout:6,unavailable:7})
 const CODES={usage:2,bad_args:2,bad_tasks:2,bad_deps:2,project_required:2,no_project:2,no_chat:2,approval_required:3,declined:3,folder_access:3,not_found:4,canceled:5,timeout:6,unavailable:7,host_unreachable:7,host_failed:7,desktop_host:7,no_host:7}
@@ -147,7 +148,7 @@ export async function runCli(argv,{api,stdout=process.stdout,stderr=process.stde
     const chats=(st.chats??[]).map(c=>({id:c.id,title:c.title,updated:c.updated,workdir:c.workdir??''}))
     if(json)return emit(chats)
     if(!chats.length){write('no conversations\n');return 0}
-    for(const c of chats)write(`${c.id}\t${c.title}\n`)
+    for(const c of chats)write(`${c.id}\t${localizeChatTitle(c.title,lang)}\n`)
     return 0
   }
 
@@ -226,7 +227,7 @@ async function runNew(argv,{api,stdout,stderr,interactive,dbPath,flags,pos,cwd=p
   let asker=null
   const done=(name,r,code=0)=>{
     if(json)line({type:'result',command:name,ok:code===0,...(r.data!==undefined?{data:r.data}:r.text!==undefined?{data:{text:r.text}}:{})})
-    else if(r.text)say(inLang(r.text,lang).replace(/\n+$/,'')+'\n')
+    else if(r.text)say((r.literalText?r.text:inLang(r.text,lang)).replace(/\n+$/,'')+'\n')
     return code
   }
   try{
