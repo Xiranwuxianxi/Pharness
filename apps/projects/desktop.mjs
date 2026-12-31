@@ -144,7 +144,7 @@ export function desktop(store,options={}){
  // 对话不存在时由存储层抛出「当前对话不存在」。
  function levelOf(chat,mode){
    const {level}=store.call({op:'desktopGrantGet',chat})
-   return mode==='off'?null:level??(mode==='ask'?null:mode)
+   return mode==='off'||level==='none'?null:level??(mode==='ask'?null:mode)
  }
  // 动作已经发生时，审计写入失败不能反过来让调用报错；关闭后的迟到写入同样忽略。
  function audit(chat,{op,risk,decision,target='',detail='',via=''}){

@@ -282,6 +282,8 @@ export function openStore(file,initial,options={}){
   }catch(e){db.exec('ROLLBACK');db.close();throw e}
  }
   db.exec('PRAGMA foreign_keys=ON;'+schema+indexes+desktopTables+botTables)
+ // 默认放行时，单个对话也能明确关掉：off=1 表示这个对话不允许。
+ if(!db.prepare('PRAGMA table_info(desktop_grants)').all().some(x=>x.name==='off'))try{db.exec('ALTER TABLE desktop_grants ADD COLUMN off INTEGER NOT NULL DEFAULT 0')}catch(e){if(!/duplicate column/i.test(e.message))throw e}
  // 向后兼容补列：owner_start 记录所有者进程启动时间（毫秒），prefs.lang 记录界面语言，NULL 表示旧版本写入。
  // 可空列不提升 user_version：旧版本不含此列的 INSERT/SELECT 仍能正常读写。
  // 必须放在所有迁移之后：v1→v2 的 CREATE TABLE IF NOT EXISTS 不会改已有表，这里统一补上。
@@ -1500,7 +1502,7 @@ export function openStore(file,initial,options={}){
    const row=one('SELECT desktop,desktop_risk,desktop_image,desktop_drive,onboarded,close_action FROM prefs WHERE id=1')
    return {desktop:row?.desktop??'ask',risk:row?.desktop_risk??'guard',image:row?.desktop_image??'redacted',drive:row?.desktop_drive==='on'?'on':'off',onboarded:!!row?.onboarded,
      closeAction:row?.close_action==='quit'?'quit':'minimize',
-     grants:all('SELECT chat,level,updated FROM desktop_grants ORDER BY chat'),profile:profileNames()}
+     grants:all("SELECT chat,CASE WHEN off THEN 'none' ELSE level END AS level,updated FROM desktop_grants ORDER BY chat"),profile:profileNames()}
  }
  const desktopOps={
    desktopPrefs,
@@ -1516,13 +1518,13 @@ export function openStore(file,initial,options={}){
      return desktopPrefs()
    },
    desktopGrantSet(a){
-     const id=desktopChat(a.chat),level=oneOf(a.level,['read','control',null],'桌面授权级别无效')
+     const id=desktopChat(a.chat),level=oneOf(a.level,['read','control','none',null],'桌面授权级别无效')
      if(level===null)run('DELETE FROM desktop_grants WHERE chat=?',id)
-     else run(`INSERT INTO desktop_grants(chat,level,updated) VALUES(?,?,?)
-       ON CONFLICT(chat) DO UPDATE SET level=excluded.level,updated=excluded.updated`,id,level,Date.now())
+     else run(`INSERT INTO desktop_grants(chat,level,updated,off) VALUES(?,?,?,?)
+       ON CONFLICT(chat) DO UPDATE SET level=excluded.level,updated=excluded.updated,off=excluded.off`,id,level==='none'?'read':level,Date.now(),+(level==='none'))
      return {chat:id,level}
    },
-   desktopGrantGet(a){return {level:one('SELECT level FROM desktop_grants WHERE chat=?',desktopChat(a.chat))?.level??null}},
+   desktopGrantGet(a){const row=one('SELECT level,off FROM desktop_grants WHERE chat=?',desktopChat(a.chat));return {level:row?.off?'none':row?.level??null}},
    // 动作名用 action 传入：op 已是命令名，同一对象里放不下两个。读取时仍以 op 返回。
    desktopAuditAdd(a){
      const bad='桌面审计记录无效',text=(v,max)=>Array.from(String(v??'')).slice(0,max).join('')
@@ -2303,7 +2305,7 @@ export function modelCatalog(db,statements=createStatementCache(db)){
        return {id:Number(id),added,removed,updated}
      })
    },
-   // 整组停用并移入废弃区：密钥保留（否则无法一键恢复），原因与下次试探时间一并记下。
+   // 整组停用并移入等待区：密钥保留（否则无法一键恢复），原因与下次试探时间一并记下。
    expire(id,{reason='key',retryAt=0,dismissed=0,keepAt=false,expect}={}){
      return transact(()=>{
        const c=one('SELECT * FROM model_connections WHERE id=?',id)
@@ -2331,7 +2333,7 @@ export function modelCatalog(db,statements=createStatementCache(db)){
        return true
      })
    },
-   // 不再询问：不再提示也不再试探，直到用户自己去废弃区恢复。
+   // 不再询问：不再提示也不再试探，直到用户自己去等待区恢复。
    dismissRetired(id){
      return transact(()=>{
        const changed=run('UPDATE model_retired SET dismissed=1,ready_at=0 WHERE connection=?',Number(id)||0).changes>0

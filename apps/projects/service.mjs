@@ -19,7 +19,7 @@ import {addressOf,isLocal} from './browser-tabs.mjs'
 import {AVATARS,memberKey,moderatorPrompt,speakerPrompt,parseModerator,nextByRoundRobin,normalizeBody} from './group.mjs'
 import {CONNECTORS,connectorBySlug,installPlan,normalizeSlug} from './connectors.mjs'
 import {probeAgentVoice} from './localprobe.mjs'
-import {ask,discover,memberFacts,seatMembers,quotaPeers,withQuota,taskPackagePrompt,WRITE_TIMEOUT_MS} from './cast.mjs'
+import {ask,discover,openLogin,memberFacts,seatMembers,quotaPeers,withQuota,taskPackagePrompt,WRITE_TIMEOUT_MS} from './cast.mjs'
 import {desktop} from './desktop.mjs'
 import {checkChanges,takeSnapshot,evidenceHead,normalizePaths,IGNORED_DIRS} from './evidence.mjs'
 import {createUpdater} from './updater.mjs'
@@ -278,7 +278,7 @@ export function service(initial,file=storagePath(),options={}){
  const tokenLedger=createTokenLedger({db:tokenDb,now:()=>Date.now()})
  const streamBuffers=new Map()
  const models=gateway(options.fetch,{catalog:store.models,secrets,onPlanSwitch:recordSwitch})
- // 废弃区试探：最多每 5 分钟一次，只记下“可以恢复”，从不自动恢复；不阻塞任何请求。
+ // 等待区试探：最多每 5 分钟一次，只记下“可以恢复”，从不自动恢复；不阻塞任何请求。
  const PROBE_EVERY_MS=5*60*1000
  let probeAt=0,probing=null,probeTimer=null
  function probeRetired(){
@@ -1079,7 +1079,7 @@ export function service(initial,file=storagePath(),options={}){
      return {ok:false,code:WORKBENCH_ERRORS.has(e.code)?e.code:'workbench_failed'}
    }
  }
- function desktopLevel(chat){try{const mode=store.call({op:'desktopPrefs'}).desktop;return mode==='off'?null:store.call({op:'desktopGrantGet',chat}).level??(mode==='ask'?null:mode)}catch{return null}}
+ function desktopLevel(chat){try{const mode=store.call({op:'desktopPrefs'}).desktop;if(mode==='off')return null;const {level}=store.call({op:'desktopGrantGet',chat});return level==='none'?null:level??(mode==='ask'?null:mode)}catch{return null}}
  // 第一次操作电脑时在对话里问一次，同意后这个对话一直有效；随时可在权限里收回。
  async function permitComputer(chat,ask,signal){
    if(desktopLevel(chat)==='control')return true
@@ -3216,6 +3216,15 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      if(models.info().count)list.unshift({id:'api-auto',label:'自动路由',mode:'API'})
      const card=cards()
      return {...result,agents:list.map(x=>{const c=card(x.id);return c?{...x,card:c}:x})}
+   }
+   if(a.op==='agentLogin'){
+     const configured=members(),id=String(a.id??'')
+     if(!Object.hasOwn(configured,id))throw Object.assign(Error('请重新扫描本机助手'),{safe:true})
+     const done=await (options.openLogin??openLogin)(id,{members:configured})
+     // 登录后不用再等冷却，下一次对话直接重试；额度用完的记录不动。
+     const peers=quotaPeers(id,configured)
+     if(store.quota.status(id,peers,now()).kind==='auth')store.quota.retry(id,peers,now())
+     return done
    }
    if(a.op==='ask'){
      // Bot 会话只用 Bot 自己的模型（忽略前端传入的助手），模型不存在时按原有错误提示，不回落全局模型。
