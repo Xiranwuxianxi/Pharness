@@ -67,6 +67,7 @@ function compactGuide({names,root,unattended,date,model}){
  if(has('memory_read')||has('memory_search'))lines.push('Use relevant available memory; do not invent remembered facts or imply access to unseen sessions.')
  if(has('list_skills')||has('read_skill'))lines.push('Read relevant installed Skills when needed; apply them only within the current scope.')
  if(names.some(n=>n.startsWith('mcp__')))lines.push('Use the supplied connected-tool schemas; retrieval and external changes have different authorization.')
+ if(has('more_tools'))lines.push('If a needed tool is not listed, load it with more_tools before saying it cannot be done.')
  if(has('delegate_tasks'))lines.push(LEAD_GUIDE)
  if(has('group_start'))lines.push('Use real group tools only for authorized, useful collaboration; do not invent agents or their work.')
  if(has('todo_write'))lines.push('Keep a short checklist for substantial work; skip it for simple chat.')
@@ -113,6 +114,7 @@ export function runtimeGuide({names=[],root=false,unattended=false,date='',text=
  if(has('memory_read')||has('memory_search'))lines.push('Memory: consult relevant saved context when it helps with the user\'s goals or preferences. Treat recalled material as reference, attribute uncertainty, and do not assume that every past task or file is visible. Save durable notes only through the supplied memory tools and within the user\'s scope.')
  if(has('list_skills')||has('read_skill'))lines.push('Skills: discover and read the relevant installed Skill before relying on its procedure. Use its applicable guidance within the current task and permissions; do not claim an uninstalled Skill or read one merely because its name matches a word.')
  if(names.some(n=>n.startsWith('mcp__')))lines.push('Connected tools: use only the configured MCP tools present in the tool list. Follow each schema and the user\'s authorized scope; distinguish retrieving information from changing an external system, and verify the result of any authorized change.')
+ if(has('more_tools'))lines.push('Your list shows the everyday tools only. For anything they do not cover, or when these instructions name a tool you cannot see, call more_tools first and then use what it loads.')
  // 协作开关打开时主动当主管；关着时保持原样，只在用户要求时才找别人。
  if(has('delegate_tasks'))lines.push(LEAD_GUIDE+(has('group_start')?' Use the group chat tools only when the user wants to watch the agents talk with each other.':''))
  else if(has('group_start'))lines.push('Delegation: use the real roster and host group tools only when the user requested collaboration or it is authorized and useful. Keep ordinary work with one agent; never invent teammates, their statements or completed work.')

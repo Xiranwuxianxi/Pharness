@@ -110,7 +110,7 @@ export async function runLoop({turn,tools,messages,plain,signal,emit=()=>{},limi
      // 无法执行的调用只记“被拒绝”，不先声称已开始。
      const version=tools.evidenceVersion?.()??''
      // 已被封锁的调用（同一证据版本下原地打转过）不再执行；证据版本变了才放行。
-     const code=call.error||(specs.some(s=>s.function.name===call.name)?'':'unknown_tool')||(guard.isBlocked(call.name,call.args??{},version)?'loop_blocked':'')
+     const code=call.error||(specs.some(s=>s.function.name===call.name)||specs.length&&tools.reachable?.(call.name)?'':'unknown_tool')||(guard.isBlocked(call.name,call.args??{},version)?'loop_blocked':'')
      if(code)emit('tool_rejected',{id:call.id,name:call.name,code,nameLength:call.nameLength})
      else emit('tool_started',{id:call.id,name:call.name,args:call.args})
      if(onTool)try{onTool({phase:'call',id:call.id,name:call.name,args:call.args})}catch{}

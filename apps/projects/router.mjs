@@ -2,6 +2,8 @@
 // 路由只选择模型与回答深度；可执行工具由宿主在组装真实请求时决定。
 import {normalizeSpecialties,taskGuidance,taskProfile} from './prompts.mjs'
 
+// 只是打招呼或道谢，没有别的事。
+export const isGreeting = text => GREETING.test(String(text ?? '').trim());
 const GREETING = /^(你好|您好|嗨|哈喽|哈啰|在吗|在么|早上好|早安|中午好|下午好|晚上好|晚安|谢谢|多谢|感谢|再见|拜拜|hi|hello|hey|yo|thanks|thank you|thx|good (morning|afternoon|evening|night)|bye)[\s!！。.,，~～?？呀啊呢哦哈]*$/i;
 
 const CODE = /```|\b(function|class|def|import|return|const|let|var|async|await|struct|impl|fn|public|private|select|insert|update|delete)\b|=>|[{};]\s*$|代码|编程|程序|函数|算法|实现|重构|调试|报错|异常|bug|接口|\bapi\b|sql|正则|编译|脚本|python|javascript|typescript|\bjava\b|c\+\+|golang|rust|node\.?js|react|vue/im;
