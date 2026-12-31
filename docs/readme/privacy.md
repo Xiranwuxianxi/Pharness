@@ -34,6 +34,17 @@ Since v0.9, folder permissions control whether Pharness passes a local directory
 - The context note lists the entries used, and each can be removed. Projects do not share with each other by default. Text that looks like a credential is never included.
 - Deleting a conversation removes it from this memory. Turn memory off in Settings or with `/config memory off` to stop all of it.
 
+### Ideas on a new conversation
+
+- The ideas come from the model you are connected to. Up to 12 of your recent messages (72 characters each at most) and up to 8 project names are sent, automatically at most once every six hours.
+- Text that looks like a credential is never included. With memory off nothing is sent and only built-in ideas appear.
+
+### Weather and location
+
+- Your location is looked up only when you ask about the weather or which city you are in, or when a scheduled task reports the weather. Windows location is tried first; otherwise `ipwho.is` or `get.geojs.io` is asked which city your connection comes from, so they see your IP address.
+- Forecasts come from `open-meteo.com`, which receives coordinates rounded to about 10 km or a place you named. Scheduled runs can do this too, but still cannot search or open pages.
+- The location stays in memory for six hours and is not written to the database; a city named in an answer stays in that conversation. Turning web access off stops all of it.
+
 ### Network and Outbound Requests
 
 - The browser server and desktop IPC endpoint listen only on `127.0.0.1`, each on a random port by default. The desktop app enforces a strict CSP (`default-src 'self'`, etc.).

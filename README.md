@@ -62,6 +62,7 @@ You may already have several AI assistants installed and a few model providers c
 
 ### Web and browser
 
+- Ask about the weather without naming a city. It finds out where you are, and scheduled reports work too.
 - Decides by itself when to look something up, then searches, opens pages, follows links and cites its sources.
 - Built-in web panel. You sign in to websites yourself, and it never handles your password.
 - Clicks buttons and fills in forms for you, and asks before submitting.
@@ -73,7 +74,7 @@ You may already have several AI assistants installed and a few model providers c
 
 ### Models
 
-- Pick a provider template and enter only the key. Any OpenAI-style endpoint or local model works too.
+- Pick a provider template and enter only the key. For your own endpoint the API format is detected: OpenAI Chat, OpenAI Responses, Anthropic, Gemini or Ollama.
 - Chooses a model by task difficulty. Connections that run out of quota wait aside until you bring them back with one click.
 - One click beside the message box improves your prompt, and undo brings the original back.
 
