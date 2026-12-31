@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1440" height="360" viewBox="0 0 1440 360" role="img" aria-labelledby="title description">
-  <title id="title">Pharness — Your personal agent companion</title>
+  <title id="title">Pharness — Your personal multi-agent workspace</title>
   <desc id="description">The Pharness mark on a stack of indigo tiles, connected to a folder, a terminal, a database and a pointer.</desc>
   <defs>
     <linearGradient id="night" x2="1" y2=".3">
@@ -41,7 +41,7 @@
   <rect width="1440" height="360" rx="22" fill="url(#grid)"/>
   <g font-family="Segoe UI, Helvetica, Arial, sans-serif">
     <text x="88" y="190" font-size="128" font-weight="700" letter-spacing="-5" fill="#f7faff">Pharness</text>
-    <text x="96" y="254" font-size="37" fill="#bfd5ff">Your personal agent companion</text>
+    <text x="96" y="254" font-size="37" fill="#bfd5ff">Your personal multi-agent workspace</text>
   </g>
 
   <!-- Paired traces on an isometric grid -->

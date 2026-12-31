@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 272" role="img" aria-labelledby="title description">
+  <title id="title">How Aevra coordinates the team</title>
+  <desc id="description">You set the goal. Aevra splits it into tasks for assistants working in parallel. They cross-check the results, then Aevra merges and delivers the work.</desc>
+  <defs>
+    <linearGradient id="surface" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#fbfcff"/><stop offset="1" stop-color="#f2f0fc"/>
+    </linearGradient>
+    <linearGradient id="signal" x1="34" y1="0" x2="926" y2="0" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#4e55da"/><stop offset=".48" stop-color="#2d9ce0"/><stop offset="1" stop-color="#a07bf5"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 8 8" markerWidth="7" markerHeight="7" refX="7" refY="4" orient="auto">
+      <path d="M1 1L6.5 4L1 7" fill="none" stroke="#727ebe" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+  <style>
+    text{font-family:system-ui,-apple-system,"Segoe UI","Microsoft YaHei UI","PingFang SC","Noto Sans CJK SC",sans-serif;fill:#23294c;text-anchor:middle}
+    .heading{font-size:19px;font-weight:700}
+    .detail{font-size:14px;fill:#515b7f}
+    .route{fill:none;stroke:#8a94c9;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+    .card{fill:#fff;stroke:#d9dff0}
+    .advance{marker-end:url(#arrow)}
+  </style>
+
+  <rect x="1" y="1" width="958" height="270" rx="24" fill="url(#surface)" stroke="#d8dcef"/>
+  <path d="M34 24H926" stroke="url(#signal)" stroke-width="2" stroke-linecap="round" opacity=".68"/>
+  <path class="route advance" d="M173 142H203"/>
+  <path class="route advance" d="M366 142H386"/>
+  <path class="route advance" d="M573 142H593"/>
+  <path class="route advance" d="M754 142H781"/>
+  <path class="route" d="M541 98H553Q561 98 561 106V134Q561 142 569 142H573 M541 142H569 M541 184H553Q561 184 561 176V150Q561 142 569 142"/>
+
+  <rect class="card" x="32" y="99" width="141" height="86" rx="16"/>
+  <rect x="204" y="99" width="162" height="86" rx="16" fill="#eeefff" stroke="#b4baf0"/>
+  <rect x="207" y="102" width="156" height="80" rx="13" fill="none" stroke="#fafaff"/>
+  <rect class="card" x="394" y="50" width="172" height="173" rx="20" fill-opacity=".48"/>
+  <path class="route" d="M386 142H419 M395 142V106Q395 98 403 98H419 M395 142V176Q395 184 403 184H419 M541 98H553Q561 98 561 106V134Q561 142 569 142 M541 142H573 M541 184H553Q561 184 561 176V150Q561 142 569 142"/>
+  <rect x="418" y="82" width="124" height="32" rx="10" fill="#eef0ff" stroke="#d6dbf6"/>
+  <rect x="418" y="126" width="124" height="32" rx="10" fill="#eaf6fc" stroke="#d1e8f7"/>
+  <rect x="418" y="168" width="124" height="32" rx="10" fill="#f3edff" stroke="#e3d7f7"/>
+  <circle cx="432" cy="98" r="3.5" fill="#4e55da"/>
+  <circle cx="432" cy="142" r="3.5" fill="#2d9ce0"/>
+  <circle cx="432" cy="184" r="3.5" fill="#a07bf5"/>
+  <rect class="card" x="594" y="99" width="160" height="86" rx="16"/>
+  <rect x="782" y="99" width="146" height="86" rx="16" fill="#eff6fd" stroke="#c7dfef"/>
+
+  <text class="heading" x="102.5" y="139">Set the goal</text>
+  <text class="detail" x="102.5" y="161">Describe the result</text>
+  <text class="heading" x="285" y="139">Aevra splits it</text>
+  <text class="detail" x="285" y="161">Plan and assign</text>
+  <text x="480" y="71" font-size="15" font-weight="700">Parallel work</text>
+  <text x="488" y="103" font-size="14" font-weight="600">Assistant A</text>
+  <text x="488" y="147" font-size="14" font-weight="600">Assistant B</text>
+  <text x="488" y="189" font-size="14" font-weight="600">Assistant C</text>
+  <text class="heading" x="674" y="139">Cross-check</text>
+  <text class="detail" x="674" y="161">Verify the results</text>
+  <text class="heading" x="855" y="139" style="font-size:17px">Merge &amp; deliver</text>
+  <text class="detail" x="855" y="161">Return the result</text>
+</svg>

@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 310" role="img" aria-labelledby="title description">
+  <title id="title">Fully Managed mode review</title>
+  <desc id="description">Two different models independently review a risky step, then check each other's reasoning. Execute only if both approve. Otherwise pause and ask the user.</desc>
+  <defs>
+    <linearGradient id="surface" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#fbfcff"/><stop offset="1" stop-color="#f2f0fc"/>
+    </linearGradient>
+    <linearGradient id="signal" x1="34" y1="0" x2="926" y2="0" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#4e55da"/><stop offset=".48" stop-color="#2d9ce0"/><stop offset="1" stop-color="#a07bf5"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 8 8" markerWidth="7" markerHeight="7" refX="7" refY="4" orient="auto">
+      <path d="M1 1L6.5 4L1 7" fill="none" stroke="#727ebe" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+  <style>
+    text{font-family:system-ui,-apple-system,"Segoe UI","Microsoft YaHei UI","PingFang SC","Noto Sans CJK SC",sans-serif;fill:#23294c;text-anchor:middle}
+    .heading{font-size:19px;font-weight:700}
+    .detail{font-size:14px;fill:#515b7f}
+    .route{fill:none;stroke:#8a94c9;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+    .card{fill:#fff;stroke:#d9dff0}
+    .advance{marker-end:url(#arrow)}
+  </style>
+
+  <rect x="1" y="1" width="958" height="308" rx="24" fill="url(#surface)" stroke="#d8dcef"/>
+  <path d="M34 24H926" stroke="url(#signal)" stroke-width="2" stroke-linecap="round" opacity=".68"/>
+  <path class="route" d="M191 160H214"/>
+  <path class="route advance" d="M214 160V112Q214 101 225 101H246"/>
+  <path class="route advance" d="M214 160V209Q214 220 225 220H246"/>
+  <path class="route advance" d="M416 101H433Q444 101 444 112V135H465"/>
+  <path class="route advance" d="M416 220H433Q444 220 444 209V185H465"/>
+  <path class="route" d="M646 160H676"/>
+  <path class="route advance" d="M676 160V112Q676 101 687 101H750"/>
+  <path class="route advance" d="M676 160V209Q676 220 687 220H750"/>
+  <circle cx="214" cy="160" r="4" fill="#a07bf5" stroke="#fff" stroke-width="1.5"/>
+  <circle cx="676" cy="160" r="4" fill="#4e55da" stroke="#fff" stroke-width="1.5"/>
+
+  <rect class="card" x="32" y="117" width="159" height="86" rx="16"/>
+  <rect x="247" y="60" width="169" height="82" rx="16" fill="#edf0ff" stroke="#cbd2f2"/>
+  <rect x="247" y="179" width="169" height="82" rx="16" fill="#f3edff" stroke="#dfd1f7"/>
+  <rect class="card" x="466" y="111" width="180" height="98" rx="16"/>
+  <rect x="751" y="60" width="177" height="82" rx="16" fill="#ebf6fc" stroke="#c8e1f0"/>
+  <rect x="751" y="179" width="177" height="82" rx="16" fill="#f8f1fc" stroke="#e4d8f1"/>
+  <path d="M267 76h25 M267 195h25 M771 76h25 M771 195h25" stroke-width="2.5" stroke-linecap="round" stroke="url(#signal)"/>
+
+  <text class="heading" x="111.5" y="156">Risky step</text>
+  <text class="detail" x="111.5" y="179">Needs review</text>
+  <text class="heading" x="331.5" y="100">Model A</text>
+  <text class="detail" x="331.5" y="123">Independent review</text>
+  <text class="heading" x="331.5" y="219">Model B</text>
+  <text class="detail" x="331.5" y="242">Independent review</text>
+  <text class="heading" x="556" y="149">Cross-check</text>
+  <text class="detail" x="556" y="172">Review each other’s</text>
+  <text class="detail" x="556" y="189">reasoning</text>
+  <text class="detail" x="839.5" y="98">Both approve</text>
+  <text class="heading" x="839.5" y="121">Continue</text>
+  <text class="detail" x="839.5" y="217">Otherwise</text>
+  <text class="heading" x="839.5" y="240">Pause and ask</text>
+</svg>
