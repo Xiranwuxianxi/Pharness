@@ -545,8 +545,11 @@ test('工具只收用户说过的地名，猜的城市挡回去', async () => {
   assert.equal((await tool.run({ place: '杭州市' })).ok, true);
   assert.equal((await tool.run({})).ok, true);
   assert.deepEqual(asked, ['杭州市', undefined]);
-  for (const s of ['明天要带伞吗', '我在哪个城市', 'will it rain today', '每天给我播报每日天气']) assert.ok(asksWeather(s), s);
-  for (const s of ['改一下标题', '训练神经网络', 'explain brain drain']) assert.ok(!asksWeather(s), s);
+  const strict = createWeatherTool({ weather: { forecast: async () => assert.fail('不该发出去') }, said: () => 'discuss hunter2xyz in D:/项目_a/b', on: () => true });
+  for (const place of ['hunter2xyz', 'us', '项目_a', 'D:/项目']) assert.equal((await strict.run({ place })).code, 'bad_args', place);
+  assert.equal((await createWeatherTool({ weather: {}, said: () => '', on: () => false }).run({})).code, 'web_off');
+  for (const s of ['明天要带伞吗', '我在哪个城市', 'will it rain today', '每天给我播报每日天气', '明天穿什么', 'should I wear a coat tomorrow']) assert.ok(asksWeather(s), s);
+  for (const s of ['改一下标题', '训练神经网络', 'explain brain drain', 'sales forecast for Q4', '这个角是几度', 'CPU 现在多少度', '经济降温了吗', 'where am i in the codebase']) assert.ok(!asksWeather(s), s);
   assert.deepEqual(placeNames('New York'), ['New York']);
   assert.deepEqual(placeNames('北京市'), ['北京市', '北京']);
 });

@@ -746,7 +746,7 @@ export function openStore(file,initial,options={}){
        const old=existingConnections.get(row.base)
        if(old){
          if(!overwrite('connection',row.base)){count('skipped','model_connections');continue}
-         run("UPDATE model_connections SET label=?,updated=?,status='active',secret=?,protocol=? WHERE id=?",row.label,row.updated,row.secret||old.secret,row.protocol||'openai',old.id)
+         run("UPDATE model_connections SET label=?,updated=?,status='active',secret=?,protocol=? WHERE id=?",row.label,row.updated,row.secret||old.secret,row.protocol||(row.secret?'openai':old.protocol),old.id)
          maps.connections.set(String(row.id),old.id);count('updated','model_connections')
        }else maps.connections.set(String(row.id),insert('model_connections',row))
      }

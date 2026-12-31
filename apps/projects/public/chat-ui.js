@@ -176,8 +176,8 @@ export function startersHtml(view){
  const items=view?.items??[]
  return '<div class="starters"><h2>'+escape(t('chat.emptyLog'))+'</h2><div class="idea-grid">'+
   (items.length?items.map((x,i)=>'<button type="button" class="idea" data-go="starter" data-id="'+i+'" title="'+escape(x.prompt)+'"><strong><span>'+escape(x.title)+'</span>'+(x.fresh?'<i>'+escape(t('start.fresh'))+'</i>':'')+'</strong><small>'+escape(x.prompt)+'</small></button>').join('')
-   :'<span class="idea ghost"></span>'.repeat(4))+'</div>'+
-  (items.length?'<button type="button" class="idea-more" data-go="ideasMore"'+(view.busy?' disabled':'')+'>'+icon('refresh')+escape(t(view.busy?'start.thinking':'start.more'))+'</button>':'')+'</div>'
+   :'<span class="idea ghost" aria-hidden="true"></span>'.repeat(4))+'</div>'+
+  (items.length?'<button type="button" class="idea-more" data-go="ideasMore"'+(view.busy?' aria-disabled="true"':'')+'>'+icon('refresh')+escape(t(view.busy?'start.thinking':'start.more'))+'</button>':'')+'</div>'
 }
 
 // ===== 对话列表按时间分组 =====

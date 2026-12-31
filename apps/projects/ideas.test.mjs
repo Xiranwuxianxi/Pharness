@@ -132,7 +132,7 @@ test('builtinIdeas zh/en structure, length, coverage',()=>{
 
 // 一个假的首页：时间、往事和模型都由测试给。
 function home({said=['给我的作品集换首屏图片','复习数据结构第三章','整理下载夹里的安装包'],answer}={}){
- let saved=null,calls=0,at=1e12;const h={rows:said?.map((text,i)=>({text,at,where:'chat',project:null,id:i}))??null}
+ let saved=null,calls=0,at=1e12;const h={rows:said?.map((text,i)=>({text,at,where:'chat',project:null,id:said.length-i}))??null}
  const names=n=>Array.from({length:9},(_,i)=>({kind:i%3===2?'fresh':'known',title:'第'+n+'批点子'+'甲乙丙丁戊己庚辛壬'[i],prompt:zhPrompt}))
  h.ideas=createIdeas({load:()=>saved,save:s=>{saved=JSON.parse(JSON.stringify(s))},lang:()=>'zh',said:()=>h.rows,ready:()=>true,now:()=>at,
   write:async p=>{h.prompt=p;calls++;return answer??JSON.stringify(names(calls))}})
@@ -160,4 +160,14 @@ test('createIdeas：关了记忆、话太少或模型胡说时，都只用内置
  bad.ideas.show({more:true});assert.equal(bad.calls(),1,'刚失败过先不重试')
  const on=home();on.ideas.show();await on.ideas.show({wait:true});on.rows=null
  assert.equal(on.ideas.show().mine,false,'关掉记忆后，之前按记忆想的也收起来')
+})
+
+test('createIdeas：想到一半关了记忆，结果不留也不再等；没有新话就不再问',async()=>{
+ const h=home();h.ideas.show();const rows=h.rows;h.rows=null
+ assert.equal(h.ideas.show({wait:true}).thinking,false)
+ await new Promise(r=>setTimeout(r,5));h.rows=rows
+ assert.equal((h.saved().pool??[]).length,0)
+ const calm=home();calm.ideas.show();await calm.ideas.show({wait:true});calm.pass(30*3600000);calm.ideas.show()
+ assert.equal(calm.calls(),1,'一天后没有新话，还有没看过的，就不再花用量')
+ const chatter=home({said:['你好','好的','谢谢','继续']});chatter.ideas.show();assert.equal(chatter.calls(),0,'寒暄不算')
 })

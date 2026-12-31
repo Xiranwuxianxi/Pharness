@@ -1232,8 +1232,10 @@ details[open]:not(.bot-menu,.ctx-panel,.sent-file,.bot-live-row,.todo-card)>summ
 .idea strong span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .idea strong i{flex:none;padding:0 7px;border-radius:999px;background:var(--accent-soft);color:var(--accent);font-size:11px;font-style:normal;font-weight:500;line-height:18px}
 .idea small{display:-webkit-box;overflow:hidden;color:var(--ink-3);font-size:12.5px;line-height:1.5;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+.idea:focus-visible small{-webkit-line-clamp:unset}
 .thread .starters .idea.ghost{border-color:transparent;background:var(--panel);box-shadow:none}
 .thread .starters .idea-more{display:flex;margin:12px auto 0;color:var(--ink-3);font-size:12.5px}
+.thread .starters .idea-more[aria-disabled]{opacity:.6;cursor:default}
 .idea-more svg{width:14px;height:14px}
 @media(prefers-reduced-motion:reduce){.thread .starters button.idea:hover{transform:none}}
 .thread:has(>.starters)>.compose{margin-bottom:auto}
@@ -1831,8 +1833,9 @@ dialog section{min-height:0}
 .crew-stack .bicon{border-radius:50%;box-shadow:0 0 0 2px var(--bg)}.crew-stack .bicon+.bicon{margin-left:-6px}
 .crew-stack small{margin-left:5px;color:var(--ink-3)}
 #crew-start{display:contents}
-.crew-start>div{display:flex!important;flex-wrap:wrap;justify-content:center}
-.thread .crew-start button{min-height:38px;padding:6px 14px 6px 8px;border-radius:19px}
+.crew-start>div{display:flex;flex-wrap:wrap;justify-content:center;gap:10px}
+.thread .crew-start button{display:flex;align-items:center;justify-content:center;gap:8px;min-height:38px;padding:6px 14px 6px 8px;border:1px solid var(--line);border-radius:19px;background:var(--bg);box-shadow:var(--shadow-1);color:var(--ink-2);font-size:13px}
+.thread .crew-start button:hover{border-color:#C9D1F2;background:var(--bg);color:var(--ink)}
 .thread:has(.crew-start)>#log,.thread:has(.crew-start)>.to-bottom{display:none}
 .thread:has(.crew-start)>.compose{margin-bottom:auto}
 @media(prefers-reduced-motion:reduce){.crew [data-state=busy] i{animation:none}}

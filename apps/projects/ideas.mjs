@@ -271,18 +271,20 @@ const HOUR=3600000
  * said(chat) 返回 null 表示用户关了记忆：不读往事，也不调用模型。
  */
 export function createIdeas({load,save,lang,said,ready,write,now=Date.now,random=Math.random}){
- let busy=null
+ let busy=null,stop=null
  const stored=()=>{
   const s=load()??{},l=langOf(lang()),mine=s.lang===l&&Array.isArray(s.pool)
-  return {lang:l,made:mine?s.made||0:0,tried:s.tried||0,pool:mine?s.pool:[],seen:Array.isArray(s.seen)?s.seen:[],used:Array.isArray(s.used)?s.used:[]}
+  return {lang:l,made:mine?s.made||0:0,tried:s.tried||0,last:s.last||0,pool:mine?s.pool:[],seen:Array.isArray(s.seen)?s.seen:[],used:Array.isArray(s.used)?s.used:[]}
  }
  async function cook(rows){
   const s=stored()
-  save({...s,tried:now()})
+  save({...s,tried:now(),last:rows[0].id})
   const names=[...new Set(rows.filter(x=>x.project!=null).map(x=>x.where))].map(name=>({name}))
   const used=[...new Set([...s.used,...s.pool.map(x=>x.title)])].slice(-24)
   const prompt=ideaPrompt({said:rows.slice(0,60).reverse().map(x=>({text:x.text,where:x.project==null?'':x.where,at:new Date(x.at).toISOString().slice(0,10)})),projects:names,used:used.toReversed(),lang:s.lang,today:new Date(now()).toISOString().slice(0,10),nonce:Math.floor(random()*1e9).toString(36)})
-  const list=parseIdeas(await write(prompt),{used,projects:names,lang:s.lang})
+  const list=parseIdeas(await write(prompt,stop.signal),{used,projects:names,lang:s.lang})
+  // 想的这会儿用户关了记忆：结果不留。
+  if(!said(0)||langOf(lang())!==s.lang)return false
   // 想得太少就留着旧的，下次再试。
   if(list.length<4)return false
   const cur=stored(),keep=cur.pool.filter(x=>!cur.seen.includes(x.title)&&!cur.used.includes(x.title))
@@ -290,23 +292,27 @@ export function createIdeas({load,save,lang,said,ready,write,now=Date.now,random
   return true
  }
  function show({chat=0,more=false,wait=false}={}){
-  if(wait&&busy)return busy.then(()=>show({chat}))
-  const s=stored(),rows=said(chat)
+  const rows=said(chat)
+  if(!rows&&busy)stop.abort()
+  if(rows&&wait&&busy)return busy.then(()=>show({chat}))
+  const s=stored()
   const mine=rows?s.pool.filter(x=>!s.used.includes(x.title)):[],left=mine.filter(x=>!s.seen.includes(x.title))
-  const age=now()-s.made,since=now()-s.tried
-  const due=left.length<4||age>20*HOUR
-  if(!busy&&rows?.length>=3&&ready()&&due&&since>(more?2*60000:6*HOUR))
-   busy=cook(rows).catch(()=>false).finally(()=>{busy=null})
+  const since=now()-s.tried
+  // 没聊过新的事，手头的也没看完，就不必再想。
+  const due=left.length<4||now()-s.made>20*HOUR&&rows?.[0]?.id!==s.last
+  if(!busy&&rows&&due&&since>(more?2*60000:6*HOUR)&&takeSaid(rows).length>=3&&ready()){
+   stop=new AbortController();busy=cook(rows).catch(()=>false).finally(()=>{busy=null})
+  }
   // 自己的新方向用完了，拿内置的补上那一个。
   const pool=mine.length?[...mine,...(mine.some(x=>x.kind==='fresh'&&!s.seen.includes(x.title))?[]:builtinIdeas(s.lang))]:builtinIdeas(s.lang)
   const items=pickIdeas(pool,{count:4,seed:Math.floor(random()*2**31),seen:s.seen}).items
   // 上面可能刚记了“问过模型”，要在最新的那份上改。
   save({...stored(),seen:[...s.seen.filter(t=>!items.some(x=>x.title===t)),...items.map(x=>x.title)].slice(-40)})
-  return {items:items.map(x=>({title:x.title,prompt:x.prompt,project:x.project||'',fresh:!!mine.length&&x.kind==='fresh'})),mine:mine.length>0,thinking:!!busy}
+  return {items:items.map(x=>({title:x.title,prompt:x.prompt,project:x.project||'',fresh:!!mine.length&&x.kind==='fresh'})),mine:mine.length>0,thinking:!!rows&&!!busy}
  }
  function use(title){
   const s=stored(),t=clip(clean(title),60)
-  if(t)save({...s,used:[...s.used.filter(x=>x!==t),t].slice(-60)})
+  if(t&&said(0))save({...s,used:[...s.used.filter(x=>x!==t),t].slice(-60)})
   return {ok:true}
  }
  return {show,use}

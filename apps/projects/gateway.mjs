@@ -45,7 +45,7 @@ function address(input){
  const loop=['127.0.0.1','localhost','[::1]'].includes(url.hostname)
  if(url.protocol!=='https:'&&!(loop&&url.protocol==='http:'))throw Error('请使用 HTTPS 或本机回环地址')
  if(url.password||url.username||url.search||url.hash)throw Error('请将凭据单独放在密钥栏')
- return url.href.replace(/\/+$/,'').replace(/\/(models|chat\/completions|responses|messages|api\/chat|api\/tags)$/,'')
+ return url.href.replace(/\/+$/,'').replace(/\/(models|chat\/completions)$/,'')
 }
 const named=base=>{const u=new URL(base);return (u.host+u.pathname).replace(/\/+$/,'')}
 // safe=true 的错误信息不含密钥与原始响应，可直接展示或写入对话历史。
@@ -139,7 +139,7 @@ async function providerError(response,checkStream=false){
 const errorDetail=error=>typeof error==='string'?error:[error?.code,error?.type,error?.message].filter(v=>typeof v==='string').join(' ')
 function limitError(status,error,retryAfter){
  const wait=Number(retryAfter),until=Number.isFinite(wait)&&wait>0&&wait<366*86400?Date.now()+wait*1000:0
- if(status===402||/insufficient[_ ]?quota|quota.{0,40}(?:exhaust|exceed|used up)|balance|billing|arrears|额度|余额|欠费/i.test(errorDetail(error))){
+ if(status===402||!soonAgain(error)&&/insufficient[_ ]?quota|quota.{0,40}(?:exhaust|exceed|used up)|balance|billing|arrears|额度|余额|欠费/i.test(errorDetail(error))){
    const at=until?new Date(until):null
    return safe('模型服务额度已用完'+(at?'，预计 '+(at.getMonth()+1)+' 月 '+at.getDate()+' 日恢复':'')+'。请换用本机助手，或连接其他模型服务。',{status,quota:true,until})
  }
@@ -150,6 +150,9 @@ const gone=e=>e?.status===404||e?.status===410
 // 有的服务没有模型列表接口：不算连不上，由用户给出模型名，再真发一次最小请求确认。
 // 只认“Key 本身不对”的说法；例如“这类 Key 不能列模型”不算，否则会误停还能用的连接。
 const BAD_KEY=/(?:invalid|incorrect|wrong|expired|missing|valid)[^.\n]{0,30}api[ _-]?key|api[ _-]?key[^.\n]{0,30}(?:invalid|incorrect|not valid|expired|not found|missing)/i
+const TOO_LONG=/context[_ -]?(length[_ -]?exceeded|window|too[_ -]?long)|maximum context length|exceeds the maximum number of tokens|too many (?:input )?tokens|prompt.{0,30}(?:too long|token limit)|上下文.{0,12}(?:超|长)/i
+// 限流也会在正文里提到 billing；写明几十秒后能再试的，不算额度用完。
+const soonAgain=error=>{const list=Array.isArray(error?.details)?error.details:[],wait=parseFloat(list.find(d=>d?.retryDelay)?.retryDelay);return wait>0&&wait<=120&&!/PerDay/i.test(JSON.stringify(list))}
 const noList=e=>[404,405,501].includes(e?.status)
 const listNames=models=>[...new Set(models.map(m=>m.trim()))]
 const optional=v=>v===''||v==null?undefined:v
@@ -198,8 +201,10 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
        const checkStream=body.stream&&response.status===400
        const error=await providerError(response,checkStream)
        const detail=errorDetail(error)
-       if(response.status===413||/context[_ -]?(length[_ -]?exceeded|window|too[_ -]?long)|maximum context length|too many (?:input )?tokens|prompt.{0,30}(?:too long|token limit)|上下文.{0,12}(?:超|长)/i.test(detail))
+       if(response.status===413||TOO_LONG.test(detail))
          throw safe(CONTEXT_TOO_LONG,{status:response.status,contextLength:true})
+       // Gemini 对话时也用 400 表示 Key 不对。
+       if(protocol==='gemini'&&response.status===400&&BAD_KEY.test(detail))throw safe('模型服务 HTTP 401',{status:401})
        if(checkStream&&/(?:^|[^a-z])stream(?:ing)?(?:$|[^a-z])/i.test(detail+' '+(error?.param??''))){
          const {stream,...plain}=body
          return http(wire,key,path,plain,signal,onDelta)
@@ -219,7 +224,11 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
      if(native&&typeof onDelta==='function'&&body?.stream&&/event-stream|ndjson/i.test(response.headers?.get?.('content-type')??'')&&response.body)
        return await decodeStream(protocol,response.body,{onDelta:(delta,full)=>notify(onDelta,delta,full),signal,maxBytes:MAX_STREAM_BYTES}).catch(e=>{
          if(e?.name==='AbortError')throw e
-         throw e?.status===429||e?.status===402?limitError(e.status,e.providerError):safe('模型服务返回了无法解析的内容',{code:'SSE_ERROR'})
+         // 开始输出后才报的错只有文字代号，和 HTTP 状态归到同一套说法。
+         const why=errorDetail(e?.providerError)
+         if(TOO_LONG.test(why))throw safe(CONTEXT_TOO_LONG,{status:400,contextLength:true})
+         if(e?.status===429||e?.status===402||/rate[_ ]?limit|quota|resource[_ ]?exhausted/i.test(why))throw limitError(e.status===402?402:429,e.providerError)
+         throw safe('模型服务返回了无法解析的内容',{code:'SSE_ERROR'})
        })
      if(typeof onDelta==='function'&&/text\/event-stream/i.test(response.headers?.get?.('content-type'))&&
        (typeof response.body?.getReader==='function'||typeof response.body?.[Symbol.asyncIterator]==='function')){
@@ -326,11 +335,12 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
  }
  // 没说协议就沿用原来的；自动时先按地址猜，列不出模型再换一种协议问，都问不到就按猜的来。
  async function settle(endpoint,protocol,key,names){
-   const typed=address(endpoint),old=catalog.byBase(typed)
+   const raw=String(endpoint).trim(),typed=address(raw),old=catalog.byBase(typed)
    if(protocol!=null&&protocol!==''&&protocol!=='auto'&&!PROTOCOLS.includes(protocol))throw Error('不支持这种接口协议')
-   const wire=p=>({base:p==='openai'?typed:address(cleanBase(p,typed)),protocol:p})
+   const wire=p=>({base:p==='openai'?typed:address(cleanBase(p,raw)),protocol:p})
    if(protocol!=='auto'){const w=wire(protocol||old?.protocol||'openai');return {wire:w,list:await listFor(w,await key(w),names)}}
-   const first=guessProtocol(typed)
+   // 贴的是完整接口地址时，结尾就说明了协议。
+   const first=(/\/responses\/*$/.test(raw)&&'responses')||(/\/messages\/*$/.test(raw)&&'anthropic')||(/\/api\/(?:chat|tags)\/*$/.test(raw)&&'ollama')||guessProtocol(raw)
    let failed
    for(const p of [first,...['openai','anthropic','gemini','ollama'].filter(x=>x!==first)]){
      const w=wire(p)

@@ -570,7 +570,8 @@ export function createWeather({
       }
       loc = {
         name: cleanName(hit.name) || q,
-        country: cleanName(hit.country),
+        // 同名的地方不少，带上省份，查错了看得出来。
+        country: [hit.admin1, hit.country].map((v) => cleanName(v)).filter((v) => v && v !== cleanName(hit.name)).join(', '),
         latitude: roundCoord(lat),
         longitude: roundCoord(lon),
         source: 'query',
@@ -616,13 +617,31 @@ export function createWeather({
   return { place, forecast };
 }
 
-const SAYS_WEATHER = /天气|气温|几度|多少度|下雨|下雪|降温|带伞|冷不冷|热不热|我(?:现在)?在哪(?:里|儿|个城市)?|\b(?:weather|forecast|temperature outside|rain(?:ing)?|snow(?:ing)?|umbrella|where am i)\b/i;
+const SAYS_WEATHER = new RegExp([
+  '天气|气温|下雨|下雪|带伞',
+  '(?:今天|明天|后天|周末|这周|最近|外面|出门|早上|晚上).{0,6}(?:几度|多少度|降温|冷不冷|热不热|穿什么|穿多少)',
+  '我(?:现在)?在哪(?:里|儿|个城市)?[?？。!！]*$',
+  '\\b(?:weather|raining|rainy|snowing|snowy|will it (?:rain|snow)|(?:need|bring|take) an umbrella)\\b',
+  '\\b(?:temperature|how (?:hot|cold|warm)|wear)\\b.{0,20}\\b(?:outside|today|tonight|tomorrow)\\b',
+  '\\b(?:wh(?:at|ich) city am i in|where am i(?: now)?[?.!]*$)',
+].join('|'), 'i');
 export const asksWeather = (text) => SAYS_WEATHER.test(String(text ?? ''));
+
+// 地名只有文字：带数字、斜杠、下划线的是口令、路径或代号。英文要整个词对上。
+const named = (name, text) => {
+  if (!/^\p{L}[\p{L}\p{M}\s.,，'’·-]*$/u.test(name)) return false;
+  const low = text.toLowerCase();
+  return placeNames(name.toLowerCase()).slice(0, 2).some((n) => {
+    for (let i = low.indexOf(n); i >= 0; i = low.indexOf(n, i + 1))
+      if (!/[a-z]/.test(n) || (!/[\p{L}\p{N}_]/u.test(low[i - 1] ?? '') && !/[\p{L}\p{N}_]/u.test(low[i + n.length] ?? ''))) return true;
+    return false;
+  });
+};
 
 /**
  * said：用户自己写过的话。地名只收用户说过的：模型会随口猜一个城市，内容也不会借地名流出去。
  */
-export function createWeatherTool({ weather, said, lang = 'zh' }) {
+export function createWeatherTool({ weather, said, on = () => true, lang = 'zh' }) {
   return {
     name: 'weather',
     description:
@@ -640,8 +659,8 @@ export function createWeatherTool({ weather, said, lang = 'zh' }) {
     },
     async run({ place, days } = {}, { signal } = {}) {
       const name = String(place ?? '').trim();
-      const words = said().toLowerCase();
-      if (name && !placeNames(name.toLowerCase()).slice(0, 2).some((n) => words.includes(n)))
+      if (!on()) return { ok: false, code: 'web_off', text: 'Web access is turned off in Settings, so the weather cannot be looked up.' };
+      if (name && !named(name, said()))
         return { ok: false, code: 'bad_args', text: 'The user did not name this place. Call again without place to use where they are, or copy the place exactly as they wrote it.' };
       const r = await weather.forecast({ place: name || undefined, days, signal, lang });
       return { ok: r.ok, code: r.code ?? '', text: r.text };

@@ -75,3 +75,34 @@ test('协议跟着连接存进数据库',async()=>{
   assert.equal(store.models.connections()[0].protocol,'gemini')
  }finally{store.close()}
 })
+
+test('贴完整接口地址也认得协议；旧的 OpenAI 地址不改写',async()=>{
+ const s=serve('responses'),api=gateway(s.fetch,{secrets:secrets()})
+ const info=await api.connect({endpoint:SERVICES.responses.base+'/responses',key:'k1',protocol:'auto'})
+ assert.equal(info.connections[0].protocol,'responses');assert.equal(info.connections[0].base,SERVICES.responses.base)
+ const urls=[],plain=gateway(async url=>{urls.push(url);return reply({data:[{id:'m1'}]})},{secrets:secrets()})
+ await plain.connect({endpoint:'https://p.example/tenant/messages',key:'k1',protocol:'openai'})
+ assert.deepEqual(urls,['https://p.example/tenant/messages/models'])
+})
+
+test('Gemini：几十秒后能再试的限流不算额度用完，每天的才算；对话时 Key 失效也认得',async()=>{
+ const violation=id=>({code:429,message:'You exceeded your current quota, please check your plan and billing details',details:[{violations:[{quotaId:id}]},{retryDelay:'34s'}]})
+ const go=async(error,status)=>{
+  const s=serve('gemini'),api=gateway((url,req)=>req.body?reply({error},status):s.fetch(url,req),{secrets:secrets()})
+  await api.connect({endpoint:SERVICES.gemini.base,key:'k1',protocol:'gemini'})
+  await assert.rejects(api.complete({system:'s',messages:[{role:'user',content:'x'}]}));return api.info().connections[0].retired?.reason??null
+ }
+ assert.equal(await go(violation('GenerateRequestsPerMinutePerProject'),429),null)
+ assert.equal(await go(violation('GenerateRequestsPerDayPerProject'),429),'quota')
+ assert.equal(await go({code:400,status:'INVALID_ARGUMENT',message:'API key not valid. Please pass a valid API key.'},400),'key')
+})
+
+test('流到一半报错：上下文过长和限流有各自的说法',async()=>{
+ const go=async code=>{
+  const s=serve('responses'),api=gateway((url,req)=>req.body?sse([{type:'error',code,message:code}]):s.fetch(url,req),{secrets:secrets()})
+  await api.connect({endpoint:SERVICES.responses.base,key:'k1',protocol:'responses'})
+  return api.complete({system:'s',messages:[{role:'user',content:'x'}],onDelta(){}}).then(()=>null,e=>e)
+ }
+ assert.equal((await go('context_length_exceeded')).contextLength,true)
+ assert.equal((await go('rate_limit_exceeded')).status,429)
+})

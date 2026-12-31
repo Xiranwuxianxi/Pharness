@@ -1456,14 +1456,22 @@ export function agentsButtonHtml(sel=selected){
   agents.map(a=>btn('pickAgent',a.id==='api-auto'?t('assistant.autoRoute'):localizeName(a.label)+(['missing','broken','login','exhausted'].includes(a.card?.block?.code)?' · '+t('cap.short.'+a.card.block.code):''),'',a.id===sel?'on':'',escape(a.id))).join('')+btn('agents',t('assistant.manage'),'','muted')+'</div></details>'
 }
 // 首页点子：每个空白对话给一组，重绘时不变；后台想好新的，内置的那组才换掉。
-let ideas={chat:null,view:null}
+let ideas={chat:null,view:null,turn:0}
 function ideasFor(chat){
- if(ideas.chat!==chat){ideas={chat,view:null};loadIdeas(chat)}
+ if(ideas.chat!==chat){ideas={chat,view:null,turn:ideas.turn};loadIdeas(chat)}
  return ideas.view
 }
-function paintIdeas(){const el=document.querySelector('.starters');if(el&&ideas.chat===state.thread?.id)el.outerHTML=startersHtml(ideas.view)}
+function paintIdeas(){
+ const el=document.querySelector('.starters:not(.crew-start)');if(!el||ideas.chat!==state.thread?.id)return
+ // 键盘正停在这里的话，重画后还停在同一个按钮上。
+ const at=[...el.querySelectorAll('button')].indexOf(document.activeElement)
+ el.outerHTML=startersHtml(ideas.view)
+ if(at>=0)document.querySelectorAll('.starters button')[at]?.focus()
+}
 async function loadIdeas(chat,more=false){
- const mine=()=>ideas.chat===chat
+ // 只认最后一次请求，先发的晚到了也不会盖掉新的。
+ const turn=++ideas.turn,mine=()=>ideas.chat===chat&&ideas.turn===turn
+ if(more&&ideas.view){ideas.view={...ideas.view,busy:true};paintIdeas()}
  try{
   let r=await rpc({op:'ideas',chat,more})
   if(!mine())return
@@ -1472,7 +1480,10 @@ async function loadIdeas(chat,more=false){
   r=await rpc({op:'ideas',chat,wait:true})
   if(mine()&&r.mine)ideas.view=r
  }catch{}
- if(mine()&&ideas.view){ideas.view={...ideas.view,busy:false};paintIdeas()}
+ if(!mine())return
+ if(ideas.view){ideas.view={...ideas.view,busy:false};paintIdeas()}
+ // 第一次就没取到：下次重画再试。
+ else ideas.chat=null
 }
 // 打开就能聊：沿用上次选的助手，没有就选第一个能用的；不需要用户先去设置。
 async function loadAssistants(){
@@ -6979,10 +6990,14 @@ async function perform(action,id,source){
  case 'starter':{
   const box=$('draft');if(!box)break
   const idea=ideas.view?.items[Number(id)];if(!idea)break
-  box.value=idea.prompt;box.dispatchEvent(new Event('input',{bubbles:true}));box.focus()
+  // 已经写了字就先问一声；用插入代替赋值，还能按 Ctrl+Z 找回来。
+  if(box.value.trim()&&!ideas.view.items.some(x=>x.prompt===box.value.trim())&&!await askConfirm(t('start.replace'),''))break
+  box.focus();box.select()
+  if(!document.execCommand('insertText',false,idea.prompt))box.value=idea.prompt
+  box.dispatchEvent(new Event('input',{bubbles:true}))
   rpc({op:'ideaUsed',title:idea.title}).catch(()=>{})
   break}
- case 'ideasMore':if(ideas.chat===state.thread?.id)await loadIdeas(ideas.chat,true);break
+ case 'ideasMore':if(ideas.chat===state.thread?.id&&!ideas.view?.busy)await loadIdeas(ideas.chat,true);break
  case 'aside':if(aside.from!=null){dockView='aside';syncDock();paintAside()}break
  case 'quoteUse':if(picked){setExtra({quote:picked});getSelection()?.removeAllRanges();$('select-bar')?.remove();$('draft')?.focus()}break
  case 'quoteAside':if(picked){const q=picked;getSelection()?.removeAllRanges();$('select-bar')?.remove();openAside(q)}break

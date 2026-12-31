@@ -845,7 +845,7 @@ export function service(initial,file=storagePath(),options={}){
      open:(target,signal)=>openOnComputer(target,{signal,ask:(path,sig)=>askUser({title:'Pharness',action:path,detail:'',key:null},sig)}),
      permit:signal=>permitComputer(chat,askUser,signal,!!council&&store.managed.of(chat))}):null
    ].filter(Boolean):[]
-   if(usable&&(web||forecast))host.push(createWeatherTool({weather,lang:store.lang(),
+   if(usable&&(web||forecast))host.push(createWeatherTool({weather,lang:store.lang(),on:()=>{try{return !closed&&store.webSearchOn()}catch{return false}},
      said:()=>[text,...shared.map(x=>x.text),...(unattended?[]:history.filter(m=>m.role==='user').map(m=>m.body))].join('\n')}))
    if(usable&&reach){const all=companion&&!unattended;host.push(createLocalFilesTool({files,roots:all?()=>store.access(project,chat).mode==='none'?[]:null:()=>store.chatPaths(chat).map(p=>p.path),workIn:all&&canEdit&&!readOnly?p=>workIn(p):null}))}
    // 工具用到才带：说明很长的那些先收着，话里提到、上一轮用过或模型来要时再给。
@@ -988,8 +988,8 @@ export function service(initial,file=storagePath(),options={}){
    // 跟软件本身有关的话（调流光、改设置）不是用户手头的事。
    said:chat=>{if(!store.toolsSettings().memory)return null;const {name}=store.call({op:'companionState'});return saidElsewhere(chat).filter(x=>!looksLikeApp(x.text,name))},
    ready:()=>models.info().count>0,
-   write:async({system,user})=>{
-     const res=await models.complete({system,messages:[{role:'user',content:user}],maxTokens:4000,routeBy:'写几句简短的建议',signal:AbortSignal.timeout(120000)})
+   write:async({system,user},stop)=>{
+     const res=await models.complete({system,messages:[{role:'user',content:user}],maxTokens:4000,routeBy:'写几句简短的建议',signal:AbortSignal.any([stop,AbortSignal.timeout(120000)])})
      try{const l=models.info().last;tokenLedger.record({model:res.model,provider:l?.provider||'',input:l?.input||0,output:l?.output||0,cached:l?.cached||0})}catch{}
      return res.text
    }})
