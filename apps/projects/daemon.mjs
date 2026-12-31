@@ -116,7 +116,7 @@ export async function hostDesktop({db,api}){
   // 网页正开着时关掉应用，网页不该跟着断：留一个后台接着用，两小时没人用再自己退出。
   const web=Date.now()-host.webUsed()<120000,mine=back||web?await runningTasks(api):[];await host.stop()
   // 隔一层再启动：应用退出时会连带结束自己的子进程。
-  if(back||web)spawn(process.execPath,[fileURLToPath(import.meta.url),'--relay',...(back?[]:['--while-used']),'--db',db,'--resume',mine.join(',')],{detached:true,windowsHide:true,stdio:'ignore',cwd:dirname(db)}).unref()
+  if(back||web)spawn(process.execPath,[fileURLToPath(import.meta.url),'--relay',...(back?[]:['--while-used']),'--db',db,'--after',String(process.pid),'--resume',mine.join(',')],{detached:true,windowsHide:true,stdio:'ignore',cwd:dirname(db)}).unref()
  }}
 }
 
@@ -156,8 +156,11 @@ if(process.argv[1]&&fileURLToPath(import.meta.url)===resolve(process.argv[1])){
  const resume=process.argv.indexOf('--resume'),ids=resume>0?process.argv[resume+1].split(',').map(Number).filter(n=>Number.isSafeInteger(n)&&n>0):[]
  if(process.argv.includes('--relay')){
   const out=openSync(join(dirname(db),'daemon.log'),'a',0o600)
-  spawn(process.execPath,[fileURLToPath(import.meta.url),'--db',db,'--wait',...(process.argv.includes('--while-used')?['--while-used']:[]),...(ids.length?['--resume',ids.join(',')]:[])],{detached:true,windowsHide:true,stdio:['ignore',out,out],cwd:dirname(db)}).unref()
+  spawn(process.execPath,[fileURLToPath(import.meta.url),'--db',db,'--wait','--after',process.argv[process.argv.indexOf('--after')+1],...(process.argv.includes('--while-used')?['--while-used']:[]),...(ids.length?['--resume',ids.join(',')]:[])],{detached:true,windowsHide:true,stdio:['ignore',out,out],cwd:dirname(db)}).unref()
  }else try{
+  // 应用还没完全退出时数据库可能锁着，等它走了再开。
+  const after=process.argv.indexOf('--after'),last=after>0?Number(process.argv[after+1]):0
+  for(let i=0;last>0&&i<200&&exists(last);i++)await sleep(100)
   const d=await startWhenFree({db,log,onStop:()=>process.exit(0)},process.argv.includes('--wait')?20000:0)
   if(ids.length)void resumeTasks(d.api,ids)
   if(process.argv.includes('--while-used')){

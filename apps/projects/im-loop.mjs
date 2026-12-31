@@ -235,8 +235,9 @@ export function createImTaskLoop({
     throw makeError(IM_LOOP_ERROR_CODES.bad_args)
   }
   if (ownsDb && dbPath !== ':memory:') {
-    conn.exec('PRAGMA journal_mode = WAL')
+    // Set the wait first: switching the journal mode must also wait while another process closes this database.
     conn.exec('PRAGMA busy_timeout = 5000')
+    conn.exec('PRAGMA journal_mode = WAL')
   }
   conn.exec(SCHEMA)
 

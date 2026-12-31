@@ -274,7 +274,7 @@ export function service(initial,file=storagePath(),options={}){
   now:()=>Date.now()
  })
  const runtimeBridges=createRuntimeBridges({secrets:options.runtimeSecrets||connectorSecrets,fetchImpl:options.fetch||fetch,now:()=>Date.now()})
- const tokenDb=new DatabaseSync(file===':memory:'?':memory:':join(dataDir,'token-ledger.sqlite'))
+ const tokenDb=new DatabaseSync(file===':memory:'?':memory:':join(dataDir,'token-ledger.sqlite'),{timeout:5000})
  const tokenLedger=createTokenLedger({db:tokenDb,now:()=>Date.now()})
  const streamBuffers=new Map()
  const models=gateway(options.fetch,{catalog:store.models,secrets,onPlanSwitch:recordSwitch})
