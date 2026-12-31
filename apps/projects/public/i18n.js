@@ -1428,6 +1428,7 @@ export const DICT = {
     'chat.sendConfirmDirNote': 'Working directory is {dir}, and the assistant can read its contents. ',
     'chat.sendConfirmOk': 'Send',
     'chat.renameTitle': 'Rename Conversation',
+    'chat.defaultTitle': 'New chat',
     'chat.deleteTitle': 'Delete Conversation',
     'chat.deleteConfirm': 'Permanently delete this conversation and all its messages? Linked tasks will be kept.',
     'chat.exportTitle': 'Export Conversation',
@@ -3565,6 +3566,7 @@ export const DICT = {
     'chat.sendConfirmDirNote': '工作目录为 {dir}，助手可以读取其中内容。',
     'chat.sendConfirmOk': '继续发送',
     'chat.renameTitle': '重命名对话',
+    'chat.defaultTitle': '新对话',
     'chat.deleteTitle': '删除对话',
     'chat.deleteConfirm': '永久删除这条对话及全部消息？关联任务将保留。',
     'chat.exportTitle': '导出对话',
@@ -4345,6 +4347,12 @@ export function localeTag() {
 
 /** 助手名：有英文名就换，用户自己起的名字原样保留。 */
 export const localizeName = text => currentLang !== 'zh' && Object.hasOwn(BACKEND_EN, String(text)) ? BACKEND_EN[text] : String(text ?? '')
+
+/** 对话标题：只有建库时写死的默认标题按界面语言显示（与 store.mjs 写入的值一致），用户自己起的标题原样保留。 */
+export const localizeChatTitle = text => {
+  const s = String(text ?? '')
+  return s === DICT.zh['chat.defaultTitle'] ? t('chat.defaultTitle') : s
+}
 
 export function localizeRouteReason(text) {
   const s = String(text ?? '')

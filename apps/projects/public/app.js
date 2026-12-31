@@ -12,7 +12,7 @@ import {linkFiles} from './file-links.js'
 import {managedCommand,helperIcon,reviewsOf,reviewsHtml,crewHtml,crewOf,crewStackHtml,crewStartHtml,stepsOf,stepsHtml,durationText,unansweredId,madeHtml,canRead,fileNamesHtml,canPreview,previewHtml,usesOutside,fileKind,startersHtml,groupChats,quoteText,userBodyHtml,quoteChipHtml,selectBarHtml,pathText,splitFiles,baseName,tocItems,tocHtml,attachmentsHtml,paletteHtml,IMAGE_TYPES,IMAGE_LIMIT,IMAGE_BYTES,QUOTE_MAX} from './chat-ui.js'
 import {attachItems,dropItems,fileItems} from './drop.js'
 import {brandIcon,brandOf,hasBrand} from './brand-icons.js'
-import {LANGS,getLang,setLangValue,t,localize,applyDocumentLang,isUnknownOp,needsModelName,needsOtherAssistant,internalRequest,localeTag,localizeRouteReason,localizeReplyNotice,localizeName} from './i18n.js'
+import {LANGS,getLang,setLangValue,t,localize,applyDocumentLang,isUnknownOp,needsModelName,needsOtherAssistant,internalRequest,localeTag,localizeRouteReason,localizeReplyNotice,localizeName,localizeChatTitle} from './i18n.js'
 // diffkit（stableHash/appendOnly）内联于本文件（与 apps/projects/diffkit.mjs 同算法，i18n.test 校验一致）。
 const $=id=>document.getElementById(id)
 const escape=v=>String(v??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]))
@@ -1518,7 +1518,7 @@ export function thread(st=state,embedded=false,dock=''){
  const chip=bot||cmp?'':folderChip(st)
  // 对话左上角随手新建：在项目里建项目对话，其他地方建独立对话。
  const fresh=st.view==='project'&&!bot&&!cmp?btn('new','','compose','icon new-chat','',t('nav.newChat')):btn('newStandalone','','compose','icon new-chat','',t('nav.newChat'))
- const head='<header>'+fresh+(bot?botHeaderHtml(st,botUi.bots,botUi.busy):cmp?'<div id="aevra-overview-slot">'+companionOverviewHtml(companionUi.info)+'</div>':'<strong>'+escape(th.title)+'</strong>')+webButtonHtml()+'<details class="bot-menu"><summary title="'+escape(t('bot.menu'))+'" aria-label="'+escape(t('bot.menu'))+'">'+icon('more')+'</summary><div class="bot-menu-list">'+chatActionsHtml(th)+'</div></details></header>'
+ const head='<header>'+fresh+(bot?botHeaderHtml(st,botUi.bots,botUi.busy):cmp?'<div id="aevra-overview-slot">'+companionOverviewHtml(companionUi.info)+'</div>':'<strong>'+escape(localizeChatTitle(th.title))+'</strong>')+webButtonHtml()+'<details class="bot-menu"><summary title="'+escape(t('bot.menu'))+'" aria-label="'+escape(t('bot.menu'))+'">'+icon('more')+'</summary><div class="bot-menu-list">'+chatActionsHtml(th)+'</div></details></header>'
  const overview=cmp&&embedded?'<div id="aevra-overview-slot">'+companionOverviewHtml(companionUi.info)+'</div>':''
  // v0.21 M2b：短对话（<= 上限）输出与旧 messages(st) 逐字一致；长对话只渲染尾部窗口并在顶部带「加载更早」。
  const logHtml=(st.messages||[]).length<=CHAT_RENDER_LIMIT?messages(st):windowedLogHtml(st)
@@ -1957,7 +1957,7 @@ export function contextPanelHtml(st,open=false){
  if(meta.summaryTruncated)notes.push(t('ctx.summaryTruncated'))
  if(meta.messageTruncated)notes.push(t('ctx.messageTruncated'))
  const warn=status.shouldWarn?'<p class="ctx-warn" role="status">'+escape(t(status.overBudget?'ctx.over':'ctx.warn'))+'</p>':''
- const source=sum&&sum.source!=null?'<b class="ctx-source">'+escape(sum.sourceTitle?t('ctx.source',{title:sum.sourceTitle}):t('ctx.sourceChat',{id:sum.source}))+'</b>':''
+ const source=sum&&sum.source!=null?'<b class="ctx-source">'+escape(sum.sourceTitle?t('ctx.source',{title:localizeChatTitle(sum.sourceTitle)}):t('ctx.sourceChat',{id:sum.source}))+'</b>':''
  const summary=sum?'<div class="ctx-meta">'+source+(sum.updated?'<small>'+escape(t('ctx.updated',{time:fmt(sum.updated)}))+'</small>':'')+'</div><pre class="ctx-text" tabindex="0">'+escape(sum.summary)+'</pre>':'<small>'+escape(t('ctx.noSummary'))+'</small>'
  const items=list.map(m=>'<li'+(m.truncated?' class="cut"':'')+'><span class="ctx-role">'+escape(roleLabel(m.role))+'</span><span class="ctx-line" title="'+escape(oneLine(m.body,400))+'">'+escape(oneLine(m.body))+'</span>'+(m.truncated?'<b>'+escape(t('ctx.truncatedTag'))+'</b>':'')+'</li>').join('')
  const hasMessages=(st.messages||[]).some(m=>m.role!=='pending'&&m.role!=='error')
@@ -5267,7 +5267,7 @@ function onboardHtml(){
  if(step===0)body='<p>'+escape(t('desktop.onboard.step0Body'))+'</p>'
  if(step===1)body='<ul class="desktop-cards">'+[1,2,3,4,5,6,7].map(i=>'<li>'+escape(t('desktop.onboard.card'+i))+'</li>').join('')+'</ul>'
  if(step===2)body='<label>'+escape(t('desktop.onboard.initialMode'))+'<select id="onboard-mode">'+desktopModeOptions().map(([v,l])=>'<option value="'+v+'"'+(d.mode===v?' selected':'')+'>'+escape(l)+'</option>').join('')+'</select></label>'+
-  (state.thread?'<label>'+escape(t('desktop.onboard.chatGrant',{title:state.thread.title}))+'<select id="onboard-grant"><option value=""'+(!d.level?' selected':'')+'>'+escape(t('desktop.level.none'))+'</option><option value="read"'+(d.level==='read'?' selected':'')+'>'+escape(t('desktop.level.read'))+'</option><option value="control"'+(d.level==='control'?' selected':'')+'>'+escape(t('desktop.level.control'))+'</option></select></label>':'<small class="desktop-note">'+escape(t('desktop.onboard.noChatNote'))+'</small>')+
+  (state.thread?'<label>'+escape(t('desktop.onboard.chatGrant',{title:localizeChatTitle(state.thread.title)}))+'<select id="onboard-grant"><option value=""'+(!d.level?' selected':'')+'>'+escape(t('desktop.level.none'))+'</option><option value="read"'+(d.level==='read'?' selected':'')+'>'+escape(t('desktop.level.read'))+'</option><option value="control"'+(d.level==='control'?' selected':'')+'>'+escape(t('desktop.level.control'))+'</option></select></label>':'<small class="desktop-note">'+escape(t('desktop.onboard.noChatNote'))+'</small>')+
   ''
  if(step===3)body='<p>'+escape(t('desktop.onboard.step3Body'))+'</p>'
  return '<div class="desktop-body"><header><h2>'+escape(t('desktop.onboard.title'+step))+'</h2>'+btn('onboardClose','','close','small','',t('desktop.onboard.closeHint'))+'</header>'+
@@ -5761,8 +5761,10 @@ export function connectorsButtonHtml(){
 let historyCollapsed=false
 export function historyHtml({chats,thread}){
  const row=c=>{
-  const label=escape(t('history.actions',{title:c.title}))
-  return '<div class="chat-row" data-chat="'+c.id+'"><button data-go="open" data-id="'+c.id+'" class="'+(thread?.id===c.id?'on':'')+'" title="'+escape(c.title)+'"><span>'+(c.pin?icon('pin'):'')+escape(c.title)+'</span><small>'+fmt(c.updated)+'</small></button>'+
+  // 库里存着的默认标题按界面语言显示，用户改过的标题原样。
+  const title=localizeChatTitle(c.title)
+  const label=escape(t('history.actions',{title}))
+  return '<div class="chat-row" data-chat="'+c.id+'"><button data-go="open" data-id="'+c.id+'" class="'+(thread?.id===c.id?'on':'')+'" title="'+escape(title)+'"><span>'+(c.pin?icon('pin'):'')+escape(title)+'</span><small>'+fmt(c.updated)+'</small></button>'+
    '<button type="button" class="row-more" aria-haspopup="menu" aria-label="'+label+'" title="'+label+'">'+icon('more')+'</button></div>'
  }
  const rows=groupChats(chats).map(([id,list])=>'<h4>'+escape(t('history.group.'+id))+'</h4>'+list.map(row).join('')).join('')
@@ -6096,7 +6098,7 @@ export function archivedSectionHtml(items=null,error=''){
   const key=escape(String(c?.id??'')+':'+String(c?.project??''))
   const owner=c?.project!=null?(c.projectName||t('nav.project')):t('nav.standalone')
   const meta=escape(owner)+(c?.updated?' · '+escape(fmt(c.updated)):'')
-  return '<li><div class="archived-main"><strong>'+escape(c?.title)+'</strong><small>'+meta+'</small></div><div class="archived-actions">'+
+  return '<li><div class="archived-main"><strong>'+escape(localizeChatTitle(c?.title))+'</strong><small>'+meta+'</small></div><div class="archived-actions">'+
    btn('previewArchive',t('history.preview'),'','small',key)+btn('archivedRestore',t('archive.restore'),'','small',key,t('archive.restoreHint'))+btn('archivedDelete',t('common.delete'),'','small danger',key,t('archive.deleteHint'))+'</div></li>'
  }).join('')+'</ul>'
  return '<div class="archived-section" id="archived-section"><h3>'+escape(t('archive.heading'))+'</h3>'+body+'</div>'
@@ -6112,8 +6114,8 @@ async function previewArchive(id){
  if(!snapshot.thread.archived)return loadArchived()
  const d=document.createElement('dialog')
  d.className='wide archive-preview'
- d.setAttribute('aria-label',snapshot.thread.title)
- d.innerHTML='<header><h2>'+escape(snapshot.thread.title)+'</h2><button type="button" aria-label="'+escape(t('common.close'))+'">'+icon('close')+'</button></header><div class="archive-log">'+messages(snapshot)+'</div>'
+ d.setAttribute('aria-label',localizeChatTitle(snapshot.thread.title))
+ d.innerHTML='<header><h2>'+escape(localizeChatTitle(snapshot.thread.title))+'</h2><button type="button" aria-label="'+escape(t('common.close'))+'">'+icon('close')+'</button></header><div class="archive-log">'+messages(snapshot)+'</div>'
  d.querySelector('button').onclick=()=>d.close()
  d.addEventListener('close',()=>d.remove(),{once:true})
  document.body.append(d)
@@ -6193,7 +6195,7 @@ export function chatSearchResultsHtml(items=null,query='',error=''){
   const owner=c?.project!=null?(c.projectName||t('nav.project')):t('nav.standalone')
   const meta=escape(owner)+(c?.updated?' · '+escape(fmt(c.updated)):'')
   const snippet=c?.snippet?'<span class="search-snippet">'+highlightSnippet(oneLine(c.snippet,320),query)+'</span>':''
-  return '<li><button type="button" data-go="openSearchResult" data-id="'+key+'" class="search-item"><strong>'+(c?.pin?'★ ':'')+highlightSnippet(c?.title,query)+'</strong><small>'+meta+'</small>'+snippet+'</button></li>'
+  return '<li><button type="button" data-go="openSearchResult" data-id="'+key+'" class="search-item"><strong>'+(c?.pin?'★ ':'')+highlightSnippet(localizeChatTitle(c?.title),query)+'</strong><small>'+meta+'</small>'+snippet+'</button></li>'
  }).join('')+'</ul>'
 }
 const CHAT_SEARCH_OPEN_MS=220,CHAT_SEARCH_CLOSE_MS=160
@@ -7496,7 +7498,7 @@ export function sidebarMenuHtml(folder,item){
   ?open+entry('new','nav.newChat','plus')+entry('board','nav.board','board')+'<hr>'+entry('path','history.copyPath','copy')
   :open+entry('pin',item.pin?'chat.unpin':'chat.pin','pin')+entry('rename','chat.rename','edit')+entry('title','history.copyTitle','copy')+
    '<hr>'+entry('archive','chat.archive','archive')+'<hr>'+entry('delete','common.delete','trash')
- return '<div class="msg-menu sidebar-menu" id="msg-menu" role="menu" aria-label="'+escape(item.name??item.title)+'">'+links+'</div>'
+ return '<div class="msg-menu sidebar-menu" id="msg-menu" role="menu" aria-label="'+escape(item.name??localizeChatTitle(item.title))+'">'+links+'</div>'
 }
 async function sidebarAction(action,folder,item,project){
  if(busy)return tell(t('common.saving'))
@@ -7536,7 +7538,7 @@ async function chatAction(action,item,target){
  }
 }
 function confirmChatDelete(title){
- return askConfirm(t('chat.deleteTitle'),title+' — '+t('chat.deleteConfirm'),t('common.delete'))
+ return askConfirm(t('chat.deleteTitle'),localizeChatTitle(title)+' — '+t('chat.deleteConfirm'),t('common.delete'))
 }
 function openSidebarMenu(row,x,y){
  const folder=row.matches('.project')

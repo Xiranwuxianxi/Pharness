@@ -19,7 +19,7 @@ import {goMode, BOT_RULE_ACTIONS, CHAT_PAGE_SIZE, CHAT_RENDER_LIMIT, QUEUE_DELAY
 import {knowledgeView} from './public/knowledge.js'
 import {
   DICT, LANGS, applyDocumentLang, getLang, isUnknownOp,
-  localize, localizeName, localizeReplyNotice, localizeRouteReason, setLangValue, t,
+  localize, localizeChatTitle, localizeName, localizeReplyNotice, localizeRouteReason, setLangValue, t,
   internalRequest,
 } from './public/i18n.js'
 import {BACKEND_EN, BACKEND_PATTERNS} from './public/backend-en.js'
@@ -610,7 +610,7 @@ function frontHarness({langChosen = true, language = 'en-GB', rpc: handler, ask 
     async ask(...args) { confirms.push(args); return ask(...args) },
   }
   const sandbox = {document, navigator: {language}, __hooks: hooks, __initial: initial,
-    ...icons, ...brands, ...chatUi, ...dropUi, createSlashUi, replyHtml, connectAddHtml, connectCardHtml, connectTitle, createConnectUi, LANGS, getLang, setLangValue, t, localize, localizeName, isUnknownOp, localizeRouteReason, localizeReplyNotice,
+    ...icons, ...brands, ...chatUi, ...dropUi, createSlashUi, replyHtml, connectAddHtml, connectCardHtml, connectTitle, createConnectUi, LANGS, getLang, setLangValue, t, localize, localizeChatTitle, localizeName, isUnknownOp, localizeRouteReason, localizeReplyNotice,
     applyDocumentLang: () => { document.documentElement.lang = getLang() === 'zh' ? 'zh-CN' : 'en' },
     Date: class extends Date { static now() { return now } },
     setTimeout(fn, ms) { const id = ++timerId; timers.set(id, {fn, at: now + ms}); return id },
@@ -5279,4 +5279,49 @@ test('a failed Bot run fades from the overview after a day or once acknowledged,
   const menu = botSidebarMenuHtml({id: 11, name: 'W <b>', paused: true})
   assert.deepEqual([...menu.matchAll(/data-bot="(\w+)"/g)].map(m => m[1]), ['open', 'edit', 'pause', 'settings', 'delete'])
   assert.match(menu, /aria-label="W &lt;b&gt;"/)
+})
+
+// 默认标题只在显示时按界面语言换，库里存的值不动；用户自己起的标题一律原样。
+test('the default chat title follows the interface language at display time; user titles are never translated', ctx => {
+  ctx.after(() => setLangValue('en'))
+  const dir = mkdtempSync(join(TMP_BASE, 'pharness-title-'))
+  const db = openStore(join(dir, 'state.sqlite'))
+  ctx.after(() => { db.close(); rmSync(dir, {recursive: true, force: true}) })
+  const chat = db.call({op: 'newStandalone'})
+  const stored = db.call({op: 'state'}).thread.title
+  assert.equal(stored, DICT.zh['chat.defaultTitle'], 'the stored default title matches the dictionary sentinel')
+  // 用户自己起的标题：中文原样；和后端某条提示一字不差也不翻译。
+  const mine = '我的对话', backendish = '后台服务已经在运行'
+  for (const {id} of LANGS) {
+    setLangValue(id)
+    const shown = id === 'zh' ? stored : t('chat.defaultTitle')
+    assert.equal(localizeChatTitle(stored), shown)
+    assert.equal(localizeChatTitle(mine), mine)
+    assert.equal(localizeChatTitle(backendish), backendish)
+    assert.equal(localizeChatTitle(null), '')
+    const item = {id: chat, title: stored, updated: 1, project: null}
+    const own = {...item, title: mine}
+    const html = [
+      historyHtml({chats: [item], thread: item}),
+      thread({thread: item, messages: []}),
+      archivedSectionHtml([item]),
+      chatSearchResultsHtml([item], ''),
+      sidebarMenuHtml(false, item),
+    ]
+    for (const h of html) assert.ok(h.includes(htmlEscape(shown)), id + ': default title is shown as ' + shown)
+    assert.ok(html[0].includes('title="' + htmlEscape(shown) + '"><span>' + htmlEscape(shown) + '</span>'), 'sidebar row')
+    assert.ok(html[1].includes('<strong>' + htmlEscape(shown) + '</strong>'), 'chat header')
+    const ownHtml = [
+      historyHtml({chats: [own], thread: own}),
+      thread({thread: own, messages: []}),
+      archivedSectionHtml([own]),
+      chatSearchResultsHtml([own], ''),
+    ]
+    for (const h of ownHtml) {
+      assert.ok(h.includes(mine), id + ': a user title is kept as it is')
+      assert.equal(h.includes(stored), false, id + ': the default title never leaks into a user title')
+    }
+    if (id === 'en') for (const h of html) assert.equal(HAN.test(h), false, 'no Han left in the English interface')
+  }
+  assert.equal(db.call({op: 'state'}).thread.title, stored, 'display-time only: the stored value is untouched')
 })
