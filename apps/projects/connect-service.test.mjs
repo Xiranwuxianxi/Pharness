@@ -10,7 +10,7 @@ import {memoryBox} from './store.mjs'
 const KEY='sk-REAL-9f8e7d6c',json=(v,status=200)=>new Response(JSON.stringify(v),{status,headers:{'content-type':'application/json'}})
 const call=(id,name,args)=>({id,type:'function',function:{name,arguments:JSON.stringify(args)}})
 // 真实服务与存储；只替换模型接口与外部 MCP 服务，两边收到的内容都留底。
-async function app(t,{reply=()=>({content:'ok'}),accept=true}={}){
+async function app(t,{reply=()=>({content:'ok'}),accept=true,extra={}}={}){
  const root=mkdtempSync(join(realpathSync.native(tmpdir()),'ph-connect-')),file=join(root,'t.sqlite'),model=[],calls=[]
  const remote=async(url,init={})=>{
   const auth=new Headers(init.headers).get('authorization'),q=JSON.parse(init.body||'{}')
@@ -25,7 +25,7 @@ async function app(t,{reply=()=>({content:'ok'}),accept=true}={}){
   const body=JSON.parse(req.body);model.push(body)
   return json({choices:[{message:{role:'assistant',...await reply(body,model.length)}}],usage:{prompt_tokens:5,completion_tokens:1}})
  }
- const api=service(undefined,file,{botAuto:false,permanentAuto:false,secrets:memoryBox(),members:()=>({}),modelProbe:false,searchProvider:null,memoryRoot:join(root,'m'),fetch,mcpHttp:{fetchImpl:remote,guard:async()=>true},commandAskMs:4000})
+ const api=service(undefined,file,{botAuto:false,permanentAuto:false,secrets:memoryBox(),members:()=>({}),modelProbe:false,searchProvider:null,memoryRoot:join(root,'m'),fetch,mcpHttp:{fetchImpl:remote,guard:async()=>true},commandAskMs:4000,...extra})
  t.after(async()=>{await api.close();rmSync(root,{recursive:true,force:true})})
  const c=(op,a={})=>api.handle({op,...a});await c('modelConnect',{endpoint:'https://x.test/v1',key:'k'})
  const chat=await c('newStandalone'),state=()=>c('state',{scope:'standalone',chat})
@@ -81,4 +81,24 @@ test('连点两次只连一次；保存前最后一刻取消，什么都不留�
  await f.c('mcpRemove',{name:(await f.c('mcpServers'))[0].name})
  const b=await open(),going=f.c('connectSubmit',{id:b.id,values});await f.c('connectCancel',{id:b.id})
  assert.equal((await going).ok,false);assert.deepEqual(await f.c('mcpServers'),[])
+})
+test('GitHub 点一下登录：一次性码给界面，令牌只进本机加密存储；中途取消不留连接',async t=>{
+ const opened=[];let finish
+ const login={available:()=>true,start:async({signal})=>({code:'AB12-CD34',url:'https://github.com/login/device',wait:new Promise((yes,no)=>{finish=()=>yes(KEY);signal.addEventListener('abort',()=>no(Object.assign(Error('aborted'),{code:'aborted'})))})})}
+ const f=await app(t,{extra:{githubLogin:login,openUrl:async u=>{opened.push(u)}}})
+ assert.equal((await f.c('connectorCatalog')).services.find(s=>s.slug==='github').quick,'github')
+ const card=await f.c('connectOpen',{service:'github'});assert.equal(card.quick,'github')
+ const first=await f.c('connectSignin',{id:card.id});assert.deepEqual([first.ok,first.code],[true,'AB12-CD34'])
+ const stopped=f.c('connectSubmit',{id:card.id,values:{},signin:true})
+ assert.equal((await f.c('connectCard',{id:card.id})).code,'AB12-CD34','重新打开还能看到一次性码')
+ await f.c('connectCancel',{id:card.id});assert.deepEqual(await stopped,{ok:false,code:'aborted'});assert.deepEqual(await f.c('mcpServers'),[])
+ await f.c('connectSignin',{id:card.id});const going=f.c('connectSubmit',{id:card.id,values:{},signin:true});finish()
+ const r=await going;assert.deepEqual([r.ok,r.tools],[true,2]);assert.ok(!JSON.stringify([first,r,await f.c('mcpList')]).includes(KEY));assert.ok(!f.disk().includes(KEY))
+ assert.deepEqual(opened,['https://github.com/login/device','https://github.com/login/device'])
+})
+test('这台电脑没有免密钥的办法时，GitHub 照旧填令牌',async t=>{
+ const f=await app(t,{extra:{githubLogin:{available:()=>false}}})
+ assert.equal((await f.c('connectorCatalog')).services.find(s=>s.slug==='github').quick,undefined)
+ const card=await f.c('connectOpen',{service:'github'});assert.equal(card.quick,undefined);assert.equal(card.fields.length,1)
+ await assert.rejects(f.c('connectSignin',{id:card.id}))
 })

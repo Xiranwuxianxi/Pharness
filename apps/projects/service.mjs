@@ -1286,7 +1286,7 @@ export function service(initial,file=storagePath(),options={}){
    return out
  }
  const connects=createConnectService({store,secrets,oauth:oauthConnectors,readSecret:name=>store.call({op:'mcpEnvRef',name,token:internalToken}),
-   httpOptions:options.mcpHttp||{},stdioOptions:options.mcpStdio||{},...(options.connectStartMs?{timeoutMs:options.connectStartMs}:{}),
+   httpOptions:options.mcpHttp||{},stdioOptions:options.mcpStdio||{},...(options.connectStartMs?{timeoutMs:options.connectStartMs}:{}),...(options.githubLogin?{github:options.githubLogin}:{}),...(options.openUrl?{openUrl:options.openUrl}:{}),
    clients:{peek:name=>mcpClients.get(name)??null,
      adopt(row,{client,token,tools,spec,vars,redact}){
        mcpClients.get(row.name)?.client?.close?.()
@@ -3741,7 +3741,8 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    }
    // ===== 一句话接入：表单的提交与取消；填写的内容只在这一次调用里出现，不进日志、不回传 =====
    if(a.op==='connectOpen')return a.text!==undefined?connectPaste(a.text):connects.card(connects.propose({service:String(a.service??'')}).id)
-   if(a.op==='connectSubmit')return await connects.submit(a.id,a.values)
+   if(a.op==='connectSubmit')return await connects.submit(a.id,a.values,{signin:a.signin===true})
+   if(a.op==='connectSignin')return await connects.signin(a.id)
    if(a.op==='connectCancel')return connects.cancel(a.id)
    if(a.op==='connectReopen')return connects.reopen(a.id)
    if(a.op==='connectCard')return connects.card(a.id)
@@ -3860,7 +3861,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      return await skillsViewResult(a.project)
   }
    // ===== 连接器：目录由服务层给出；安装只是写一条 MCP 配置，从不自动下载或安装任何包 =====
-  if(a.op==='connectorCatalog')return {categories:SERVICE_CATEGORIES,services:SERVICES.map(({slug,name,nameZh,category,summary,summaryZh,auth,transport,command})=>({slug,name,nameZh,category,summary,summaryZh,auth,transport,runs:transport==='stdio'&&!command.startsWith('pharness:')?command:''})),connectors:CONNECTORS}
+  if(a.op==='connectorCatalog')return {categories:SERVICE_CATEGORIES,services:SERVICES.map(({slug,name,nameZh,category,summary,summaryZh,auth,transport,command,quick})=>({...(quick&&connects.quick(quick)?{quick}:{}),slug,name,nameZh,category,summary,summaryZh,auth,transport,runs:transport==='stdio'&&!command.startsWith('pharness:')?command:''})),connectors:CONNECTORS}
   // 本地安全体检：只读扫描连接器目录、安装状态与当前项目的永久授权；不联网、不读密钥明文。
   if(a.op==='securityCheck'){
     // 只查真正接入了的：目录里没用到的服务不算风险。

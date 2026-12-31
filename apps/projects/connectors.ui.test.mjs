@@ -96,3 +96,11 @@ test('失败说人话：缺哪项、登录被拒、没见过的错误码都有�
  assert.match(connectErrorText({code:'oauth_denied'},card),/declined/)
  assert.match(connectErrorText({code:'weird',detail:'boom'},card),/weird.*boom/)
 })
+test('能登录的只要点登录，密钥收在下面；目录里免密钥的排前面，可以单独看',()=>{
+ setLangValue('en');const q={...card,known:true,quick:'github',filled:[],docs:'https://x.test'},html=connectCardHtml(q)
+ assert.match(html,/data-connect="signin"/);assert.match(html,/<details class="connect-more"><summary>Use a key instead/);assert.match(html,/data-connect-code role="status" hidden/)
+ assert.match(connectCardHtml({...q,status:'busy',code:'AB12-CD34'}),/<code>AB12-CD34<\/code>/)
+ reset();connUi.catalog={...catalog,services:[{slug:'aaa',name:'Aaa',category:'mail',auth:'form',summary:''},{slug:'bbb',name:'Bbb',category:'mail',auth:'login',summary:''}]}
+ const all=groupsOf(connPanelHtml()).mail;assert.ok(all.indexOf('Bbb')<all.indexOf('Aaa'));assert.match(all,/Needs a mail authorization code/)
+ connUi.cat='easy';const easy=connPanelHtml();assert.match(easy,/Bbb/);assert.doesNotMatch(easy,/Aaa/);reset()
+})

@@ -1245,11 +1245,14 @@ function connProbeHtml(entry){
 /** 目录里的一项：名称、能做什么、要不要填东西，外加一个按钮。 */
 export function connCardHtml(entry){
  const name=connText(entry,'name'),local=entry.local===true
- return '<article class="cn-card" title="'+escape(connText(entry,'summary'))+'"><header>'+connAvatar(entry.slug,entry.category,name)+'<div class="cn-head"><h4>'+escape(name)+'</h4><small class="cn-state">'+escape(t(local?'conn.auth.local':'conn.auth.'+entry.auth))+'</small></div></header>'+
+ return '<article class="cn-card" title="'+escape(connText(entry,'summary'))+'"><header>'+connAvatar(entry.slug,entry.category,name)+'<div class="cn-head"><h4>'+escape(name)+'</h4><small class="cn-state">'+escape(t(local?'conn.auth.local':'conn.auth.'+(entry.quick?'login':entry.auth==='form'&&entry.category==='mail'?'mail':entry.auth)))+'</small></div></header>'+
   connProbeHtml(entry)+
   '<footer><span class="cn-actions">'+
-  (local?connBtn('probe',entry.slug,t('conn.btn.probe'))+connBtn('install',entry.slug,t('conn.btn.connect'),'primary'):connBtn('connect',entry.slug,t('conn.btn.connect'),'primary'))+'</span></footer></article>'
+  (local?connBtn('probe',entry.slug,t('conn.btn.probe'))+connBtn('install',entry.slug,t('conn.btn.connect'),'primary'):connBtn('connect',entry.slug,t(entry.quick||entry.auth==='login'?'conn.btn.login':'conn.btn.connect'),'primary'))+'</span></footer></article>'
 }
+// 点一下就能用的排前面，要去后台登记或找密钥的排后面。
+const connEffort=e=>e.local||e.quick||e.auth==='login'||e.auth==='none'?0:e.auth==='client'?1:2
+const inConnCat=e=>!connUi.cat||(connUi.cat==='easy'?connEffort(e)===0:e.category===connUi.cat)
 /** 已接入的一项：连没连上照实写，失败把原因带出来；地址与密钥从不显示。 */
 export function connMineHtml(row){
  const name=(inZh()&&row.titleZh)||row.title||row.name,bad=row.status==='error'||row.status==='auth_expired'
@@ -1263,14 +1266,14 @@ export function connPanelHtml(){
  const words=connUi.q.trim().toLowerCase().split(/\s+/).filter(Boolean)
  const hit=(...texts)=>{const all=texts.join(' ').toLowerCase();return words.every(x=>all.includes(x))}
  const cats=connUi.catalog?.categories||[],used=new Set(connUi.servers.map(r=>r.service||r.name.replace(/^cx-/,'')))
- const mine=connUi.servers.filter(r=>(!connUi.cat||r.category===connUi.cat)&&hit(r.name,r.title,r.titleZh||''))
- const rest=(connUi.catalog?.services||[]).filter(e=>!used.has(e.slug)&&(!connUi.cat||e.category===connUi.cat)&&hit(e.slug,e.name,e.nameZh||'',e.summary,e.summaryZh||''))
- const own=(connUi.catalog?.connectors||[]).filter(e=>(!connUi.cat||e.category===connUi.cat)&&hit(e.slug,connText(e,'name'),connText(e,'summary')))
+ const mine=connUi.servers.filter(r=>(!connUi.cat||connUi.cat==='easy'||r.category===connUi.cat)&&hit(r.name,r.title,r.titleZh||''))
+ const rest=(connUi.catalog?.services||[]).filter(e=>!used.has(e.slug)&&inConnCat(e)&&hit(e.slug,e.name,e.nameZh||'',e.summary,e.summaryZh||'')).sort((a,b)=>connEffort(a)-connEffort(b))
+ const own=(connUi.catalog?.connectors||[]).filter(e=>inConnCat(e)&&hit(e.slug,connText(e,'name'),connText(e,'summary')))
  // 搜索时不分类，名字对得上的排最前。
  const near=e=>{const n=[e.slug,e.name,e.nameZh||''].join(' ').toLowerCase();return words.every(w=>n.includes(w))?0:1}
  const section=(id,title,body)=>body?'<section class="cn-group" data-conn-group="'+id+'"><h3>'+escape(title)+'</h3>'+body+'</section>':''
  const grid=html=>html?'<div class="cn-grid">'+html+'</div>':''
- const chips='<div class="cn-cats" role="group" aria-label="'+escape(t('conn.cats'))+'">'+['',...cats].map(c=>'<button type="button" class="cn-cat'+(connUi.cat===c?' on':'')+'" data-conn-cat="'+c+'" aria-pressed="'+(connUi.cat===c)+'">'+escape(t('conn.cat.'+(c||'all')))+'</button>').join('')+'</div>'
+ const chips='<div class="cn-cats" role="group" aria-label="'+escape(t('conn.cats'))+'">'+['','easy',...cats].map(c=>'<button type="button" class="cn-cat'+(connUi.cat===c?' on':'')+'" data-conn-cat="'+c+'" aria-pressed="'+(connUi.cat===c)+'">'+escape(t('conn.cat.'+(c||'all')))+'</button>').join('')+'</div>'
  const body=section('mine',t('conn.group.mine'),grid(mine.map(connMineHtml).join('')))+
   (words.length?section('found',t('conn.group.found'),grid([...rest,...own.filter(e=>e.local&&!used.has(e.slug))].sort((a,b)=>near(a)-near(b)).map(connCardHtml).join(''))):
   cats.map(c=>section(c,t('conn.cat.'+c),grid(rest.filter(e=>e.category===c).map(connCardHtml).join('')+own.filter(e=>e.local&&e.category===c&&!used.has(e.slug)).map(connCardHtml).join('')))).join(''))+
@@ -1538,7 +1541,10 @@ async function openCaps(){
   try{
    if(action==='back'){capsUi.card=null;await capsLoadTab(capsUi.tab);capsPaint();return}
    if(action==='ask'){await askAssistant(t('connect.add.say',{text:connUi.q.trim()}));return}
-   if(action==='connect'){capsUi.card=await rpc({op:'connectOpen',service:slug});capsPaint();d.querySelector('[data-connect-form] input,[data-connect-form] button')?.focus();return}
+   if(action==='connect'){capsUi.card=await rpc({op:'connectOpen',service:slug});capsPaint()
+    // 点的就是“登录”，内置目录里的直接打开浏览器，不再多点一次。
+    const c=capsUi.card,form=d.querySelector('[data-connect-form]');if(form&&c.known&&c.auth==='login'&&!c.fields.length&&!c.replaces){connectUi.submit(form).catch(fail);return}
+    d.querySelector('[data-connect-form] input,[data-connect-form] button')?.focus();return}
    if(action==='probe'){connUi.probes[slug]=await rpc({op:'connectorProbe',slug});connPaint();return}
    if(action==='install')await rpc({op:'connectorInstall',slug})
    else if(action==='test')await mcpCheck(slug)

@@ -55,6 +55,7 @@
       "../apps/projects/connector-catalog.mjs": "apps/projects/connector-catalog.mjs",
       "../apps/projects/mail-mcp.mjs": "apps/projects/mail-mcp.mjs",
       "../apps/projects/service-mcp.mjs": "apps/projects/service-mcp.mjs",
+      "../apps/projects/github-login.mjs": "apps/projects/github-login.mjs",
       "../apps/projects/public/brand-icons.js": "apps/projects/public/brand-icons.js",
       "../apps/projects/public/icons.js": "apps/projects/public/icons.js",
       "../apps/projects/cli.mjs": "apps/projects/cli.mjs",

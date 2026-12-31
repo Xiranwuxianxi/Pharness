@@ -16,6 +16,8 @@ const mail=(slug,name,nameZh,vendor,provider,docs,help,helpZh)=>({...base(slug,n
  auth:'form',transport:'stdio',command:'pharness:mail',args:[],docs,env:{MAIL_ADDRESS:'${MAIL_ADDRESS}',MAIL_PASSWORD:'${MAIL_PASSWORD}',...(provider?{MAIL_PROVIDER:provider}:{MAIL_IMAP_HOST:'${MAIL_IMAP_HOST}',MAIL_IMAP_PORT:'${MAIL_IMAP_PORT}'})},
  fields:[F('MAIL_ADDRESS','Email address','邮箱地址','','',{secret:false}),F('MAIL_PASSWORD','App password','应用专用密码 / 授权码',help,helpZh),
   ...(provider?[]:[F('MAIL_IMAP_HOST','IMAP server','IMAP 服务器','For example imap.example.com','例如 imap.example.com',{secret:false}),F('MAIL_IMAP_PORT','Port','端口','Leave empty for 993','不填就用 993',{secret:false,optional:true})])]})
+/** 有现成的登录办法时不用填密钥；密钥那一栏留着，想限制权限的人还能用。 */
+const quick=kind=>service=>({...service,quick:kind})
 /** 同样随包自带的小服务：官方只给了接口、没有现成服务的几家。 */
 const own=(...a)=>(provider,fields,docs)=>local(...a)('pharness:service',[provider],fields,Object.fromEntries(fields.map(f=>[f.key,'${'+f.key+'}'])),docs)
 const GOOGLE_HELP='In Google Cloud console: enable the matching API, then APIs & Services > Credentials > Create OAuth client ID > Desktop app.'
@@ -37,7 +39,7 @@ export const SERVICES=Object.freeze([
  mail('alimail','Alibaba Mail','阿里企业邮箱','cn','alimail','https://qiye.aliyun.com/','Turn on IMAP in the mailbox settings. Create a client password if your company requires one.','阿里企业邮箱网页版 → 设置里开启 IMAP；公司要求时使用第三方客户端安全密码。'),
  mail('icloud-mail','iCloud Mail','iCloud 邮箱','global','icloud','https://support.apple.com/102654','Create an app-specific password at account.apple.com > Sign-In and Security.','account.apple.com → 登录与安全 → App 专用密码。'),
  mail('yahoo-mail','Yahoo Mail','雅虎邮箱','global','yahoo','https://help.yahoo.com/kb/SLN15241.html','Yahoo account security > Generate app password.','雅虎账号安全 → 生成应用密码。'),
- mail('fastmail','Fastmail','','global','fastmail','https://www.fastmail.com/help/articles/360058752854/','Settings > Privacy & Security > App passwords, with IMAP access.','设置 → 隐私与安全 → 应用密码，权限选 IMAP。'),
+ login('fastmail','Fastmail','','global','mail','Search and read mail, calendars and contacts.','搜索和阅读邮件、日历与联系人。')('https://api.fastmail.com/mcp'),
  mail('imap-mail','Other mailbox (IMAP)','其他邮箱（IMAP）','global','','','Most providers want an app password or authorization code here, not your login password.','多数服务商要填应用专用密码或授权码，不是登录密码。'),
 
  // —— Google：先在自己的 Google Cloud 项目里登记一个桌面客户端，填一次，几项服务共用 ——
@@ -92,7 +94,7 @@ export const SERVICES=Object.freeze([
  local('microsoft-365','Microsoft 365 (Work IQ)','Microsoft 365（工作账号）','global','work','Ask about work mail, meetings, files and Teams. Your administrator must approve it first.','查询工作邮件、会议、文件和 Teams；需要管理员先批准。')('npx',['-y','@microsoft/workiq','mcp'],[],{},'https://github.com/microsoft/work-iq'),
 
  // —— 代码与开发 ——
- token('github','GitHub','','global','dev','Repositories, issues, pull requests and actions.','仓库、问题、合并请求和自动化。')('https://api.githubcopilot.com/mcp/',[F('GITHUB_TOKEN','Personal access token','个人访问令牌','GitHub > Settings > Developer settings > Fine-grained tokens. Grant only the repositories you need.','GitHub → Settings → Developer settings → Fine-grained tokens，只勾选需要的仓库。')],undefined,'https://github.com/settings/personal-access-tokens'),
+ quick('github')(token('github','GitHub','','global','dev','Repositories, issues, pull requests and actions.','仓库、问题、合并请求和自动化。')('https://api.githubcopilot.com/mcp/',[F('GITHUB_TOKEN','Personal access token','个人访问令牌','GitHub > Settings > Developer settings > Fine-grained tokens. Grant only the repositories you need.','GitHub → Settings → Developer settings → Fine-grained tokens，只勾选需要的仓库。')],undefined,'https://github.com/settings/personal-access-tokens')),
  token('gitee','Gitee','码云 Gitee','cn','dev','Repositories, issues and pull requests.','仓库、任务和合并请求。')('https://api.gitee.com/mcp',[F('GITEE_TOKEN','Personal access token','私人令牌','Gitee > Settings > Personal access tokens.','Gitee → 设置 → 私人令牌。')],undefined,'https://gitee.com/profile/personal_access_tokens'),
  login('gitlab','GitLab','','global','dev','Projects, issues and merge requests on GitLab.com.','GitLab.com 上的项目、问题和合并请求。')('https://gitlab.com/api/v4/mcp'),
  login('sentry','Sentry','','global','dev','Errors, issues and traces.','错误、问题和链路。')('https://mcp.sentry.dev/mcp'),
@@ -118,7 +120,7 @@ export const SERVICES=Object.freeze([
  token('render','Render','','global','cloud','Services, deployments and logs.','服务、部署和日志。')('https://mcp.render.com/mcp',[F('RENDER_API_KEY','API key','API 密钥','Render dashboard > Account Settings > API Keys.','Render 控制台 → Account Settings → API Keys。')],undefined,'https://render.com/docs/mcp-server'),
  local('aliyun','Alibaba Cloud','阿里云','cn','cloud','Manage ECS, networks and monitoring. Use a limited RAM key.','管理云服务器、网络和监控；请用权限受限的 RAM 密钥。')('uvx',['alibaba-cloud-ops-mcp-server@latest'],[F('ALIBABA_CLOUD_ACCESS_KEY_ID','AccessKey ID','AccessKey ID','Create a RAM user with only the permissions you need.','在 RAM 控制台新建用户，只给需要的权限。'),F('ALIBABA_CLOUD_ACCESS_KEY_SECRET','AccessKey secret','AccessKey Secret','Shown once when the key is created.','创建密钥时只显示一次。')],{},'https://ram.console.aliyun.com/'),
  local('tencent-cos','Tencent Cloud COS','腾讯云对象存储','cn','cloud','Upload, find and process files in a bucket.','上传、查找和处理存储桶里的文件。')('npx',['-y','cos-mcp','--Region=${COS_REGION}','--Bucket=${COS_BUCKET}','--SecretId=${COS_SECRET_ID}','--SecretKey=${COS_SECRET_KEY}'],[F('COS_REGION','Region','地域','For example ap-guangzhou.','例如 ap-guangzhou。',{secret:false}),F('COS_BUCKET','Bucket','存储桶','Name with the number, such as demo-1250000000.','带数字的完整名称，如 demo-1250000000。',{secret:false}),F('COS_SECRET_ID','Secret ID','SecretId','Tencent Cloud console > Access keys.','腾讯云控制台 → 访问管理 → API 密钥。'),F('COS_SECRET_KEY','Secret key','SecretKey','On the same page.','在同一个页面。')],{},'https://console.cloud.tencent.com/cam/capi'),
- local('edgeone-pages','EdgeOne Pages','','cn','cloud','Publish web pages to Tencent EdgeOne.','把网页发布到腾讯 EdgeOne。')('npx',['-y','edgeone-pages-mcp@latest'],[F('EDGEONE_PAGES_API_TOKEN','API token','API 令牌','EdgeOne Pages console > API Token.','EdgeOne Pages 控制台 → API Token。')],{},'https://github.com/TencentEdgeOne/edgeone-pages-mcp'),
+ open('edgeone-pages','EdgeOne Pages','','cn','cloud','Publish one web page and get a public link. Anyone with the link can see it.','发布一个网页并得到公开链接，拿到链接的人都能看。')('https://mcp-on-edge.edgeone.site/mcp-server'),
  login('datadog','Datadog','','global','cloud','Metrics, logs and incidents (US1 site).','指标、日志和故障（US1 站点）。')('https://mcp.datadoghq.com/api/unstable/mcp-server/mcp'),
  login('grafana','Grafana Cloud','','global','cloud','Dashboards, metrics and alerts.','仪表盘、指标和告警。')('https://mcp.grafana.com/mcp'),
  login('honeycomb','Honeycomb','','global','cloud','Traces and queries.','链路和查询。')('https://mcp.honeycomb.io/mcp'),
@@ -129,7 +131,8 @@ export const SERVICES=Object.freeze([
  local('database','Database (Postgres, MySQL, SQL Server…)','数据库（Postgres、MySQL、SQL Server 等）','global','data','Read tables and run SQL. It can write if the account can: use a read-only account.','查看表结构、运行 SQL。账号能写它就能写，建议用只读账号。')('npx',['-y','@bytebase/dbhub@latest','--transport','stdio','--dsn','${DATABASE_URL}'],[F('DATABASE_URL','Connection string','连接串','For example postgres://user:password@host:5432/name or mysql://…','例如 postgres://用户:密码@地址:5432/库名，或 mysql://…')],{},'https://dbhub.ai'),
  local('mongodb','MongoDB','','global','data','Explore collections and run queries. Read-only.','浏览集合、运行查询，只读。')('npx',['-y','mongodb-mcp-server@latest','--readOnly'],[F('MONGODB_URL','Connection string','连接串','For example mongodb+srv://user:password@cluster/name','例如 mongodb+srv://用户:密码@集群/库名')],{MDB_MCP_CONNECTION_STRING:'${MONGODB_URL}'},'https://github.com/mongodb-js/mongodb-mcp-server'),
  local('redis','Redis','','global','data','Read and write keys.','读写键值。')('uvx',['--from','redis-mcp-server@latest','redis-mcp-server','--url','${REDIS_URL}'],[F('REDIS_URL','Connection string','连接串','For example redis://user:password@host:6379/0','例如 redis://用户:密码@地址:6379/0')],{},'https://github.com/redis/mcp-redis'),
- local('clickhouse','ClickHouse','','global','data','Browse tables and run queries. Read-only by default.','浏览表、运行查询，默认只读。')('uvx',['mcp-clickhouse'],[F('CLICKHOUSE_HOST','Host','主机','',''),F('CLICKHOUSE_USER','User','用户名','','',{secret:false}),F('CLICKHOUSE_PASSWORD','Password','密码','','')],{},'https://github.com/ClickHouse/mcp-clickhouse'),
+ login('clickhouse-cloud','ClickHouse Cloud','','global','data','Browse services and run queries.','浏览服务、运行查询。')('https://mcp.clickhouse.cloud/mcp'),
+ local('clickhouse','ClickHouse (your own server)','ClickHouse（自建）','global','data','Browse tables and run queries. Read-only by default.','浏览表、运行查询，默认只读。')('uvx',['mcp-clickhouse'],[F('CLICKHOUSE_HOST','Host','主机','',''),F('CLICKHOUSE_USER','User','用户名','','',{secret:false}),F('CLICKHOUSE_PASSWORD','Password','密码','','')],{},'https://github.com/ClickHouse/mcp-clickhouse'),
  local('qdrant','Qdrant','','global','data','Store and find information in a vector collection.','在向量集合里存取信息。')('uvx',['mcp-server-qdrant'],[F('QDRANT_URL','Server address','服务地址','',''),F('QDRANT_API_KEY','API key','API 密钥','Leave empty for a server without one.','没有就不填。',{optional:true}),F('COLLECTION_NAME','Collection','集合名','','',{secret:false})],{},'https://github.com/qdrant/mcp-server-qdrant'),
  login('supabase','Supabase','','global','data','Tables, SQL and project settings.','数据表、SQL 和项目设置。')('https://mcp.supabase.com/mcp'),
  login('neon','Neon','','global','data','Postgres projects and branches.','Postgres 项目和分支。')('https://mcp.neon.tech/mcp'),
@@ -214,5 +217,5 @@ export function serviceSpec(s){
  const zh=new Map((s.fields??[]).map(f=>[f.key,f]))
  if(s.auth==='client'){delete spec.headers.Authorization;spec.fields=s.fields.map(f=>({key:f.key,label:f.label,help:f.help,secret:f.secret!==false,optional:f.optional===true}))}
  spec.fields=spec.fields.map(f=>({...f,labelZh:zh.get(f.key)?.labelZh??'',helpZh:zh.get(f.key)?.helpZh??''}))
- return {...spec,titleZh:s.nameZh,known:true,auth:s.auth,...(s.scopes?{scopes:s.scopes}:{}),...(s.extra?{extra:s.extra}:{})}
+ return {...spec,titleZh:s.nameZh,known:true,auth:s.auth,...(s.quick?{quick:s.quick}:{}),...(s.scopes?{scopes:s.scopes}:{}),...(s.extra?{extra:s.extra}:{})}
 }

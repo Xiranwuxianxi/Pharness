@@ -4,6 +4,8 @@ import {fileURLToPath} from 'node:url'
 import {createMcpClient} from './mcp.mjs'
 import {createHttpMcpClient} from './mcp-http.mjs'
 import {checkValues,connectView,createRedactor,normalizeProposal,parsePastedConfig,resolveSpec} from './connect-request.mjs'
+import {createGithubLogin} from './github-login.mjs'
+import {launch} from './steward.mjs'
 import {findServices,serviceBySlug,serviceSpec} from './connector-catalog.mjs'
 
 // 随包自带的 MCP 服务：用自带的 Node 启动，配置里只写名字，换版本换位置都不受影响。
@@ -12,10 +14,12 @@ export const CONNECT_START_MS=120000
 const fault=(code,extra={})=>Object.assign(Error(code),{code,...extra})
 const refused=e=>['bad_args'].includes(e?.code)&&e.why
 
-export function createConnectService({store,secrets,oauth,readSecret,clients,httpOptions={},stdioOptions={},timeoutMs=CONNECT_START_MS}){
+export function createConnectService({store,secrets,oauth,readSecret,clients,httpOptions={},stdioOptions={},timeoutMs=CONNECT_START_MS,github=createGithubLogin(),openUrl=launch}){
  const busy=new Map()
  // 从文档粘贴进来的真实值只留在内存里给表单预填，半小时后丢掉，从不写盘。
  const prefill=new Map()
+ // 正在进行的 GitHub 登录：令牌到手就交给提交那一步，不经过界面。
+ const signins=new Map()
  const rows=()=>store.call({op:'mcpServers'})
  const rowOf=name=>rows().find(r=>r.name===name)??null
 
@@ -39,7 +43,7 @@ export function createConnectService({store,secrets,oauth,readSecret,clients,htt
   const r=store.call({op:'connectGet',id})
   if(!r?.spec)return {gone:true}
   const row=rowOf(r.spec.name),live=busy.get(id)
-  return {...connectView(r.spec),id:r.id,status:live?'busy':r.status,tools:r.tools,replaces:r.status==='open'&&!!row,connected:!!row?.enabled,filled:[...new Set([...Object.keys(prefill.get(id)??{}),...(kept(r.spec)?.spec.fields??[]).map(f=>f.key)])].filter(k=>r.spec.fields.some(f=>f.key===k))}
+  return {...connectView(r.spec),...(quick(r.spec.quick)?{quick:r.spec.quick}:{}),id:r.id,...(signins.get(id)?.code?{code:signins.get(id).code}:{}),status:live?'busy':r.status,tools:r.tools,replaces:r.status==='open'&&!!row,connected:!!row?.enabled,filled:[...new Set([...Object.keys(prefill.get(id)??{}),...(kept(r.spec)?.spec.fields??[]).map(f=>f.key)])].filter(k=>r.spec.fields.some(f=>f.key===k))}
  }
  function create(spec,chat=null,filled=null){
   store.call({op:'connectTidy'})
@@ -60,7 +64,20 @@ export function createConnectService({store,secrets,oauth,readSecret,clients,htt
  }
  function paste(text){const {spec,values:filled}=parsePastedConfig(text);return card(create(ownName(spec),null,filled))}
 
- async function submit(id,input){
+ /** 这台电脑上现在能不能免密钥登录。 */
+ const quick=kind=>kind==='github'&&github.available()
+ /** 不填密钥，直接登录：已经登录过就没有验证码，否则返回要在浏览器里输入的那一串。 */
+ async function signin(id){
+  const r=store.call({op:'connectGet',id})
+  if(!quick(r?.spec?.quick)||!['open','failed'].includes(r.status)||busy.has(id))throw Error('这张表单已经处理过了')
+  signins.get(id)?.stop.abort()
+  const stop=new AbortController(),mine={stop};signins.set(id,mine)
+  try{Object.assign(mine,await github.start({signal:stop.signal}))}catch(e){if(signins.get(id)===mine)signins.delete(id);return {ok:false,code:e?.code??'oauth_failed'}}
+  if(mine.code)await openUrl(mine.url).catch(()=>{})
+  return {ok:true,code:mine.code,url:mine.url??''}
+ }
+
+ async function submit(id,input,{signin:signed=false}={}){
   const r=store.call({op:'connectGet',id})
   if(!r?.spec||!['open','failed'].includes(r.status))throw Error('这张表单已经处理过了')
   if(busy.has(id))throw Error('正在连接，请稍候')
@@ -71,8 +88,14 @@ export function createConnectService({store,secrets,oauth,readSecret,clients,htt
   let vars
   try{
    const filled={...(saved?await values(saved.name):{}),...prefill.get(id)}
+   if(signed){
+    const at=signins.get(id);if(!at?.wait)throw fault('oauth_failed')
+    filled[spec.fields[0].key]=await at.wait
+    if(mark.canceled)throw fault('aborted')
+   }
    vars=checkValues(spec,{...filled,...Object.fromEntries(Object.entries(input??{}).filter(([,v])=>v!==''))})}
-  catch(e){busy.delete(id);return {ok:false,code:e.why||'connect_value',field:e.field??''}}
+  catch(e){busy.delete(id);return signed&&!e.why?{ok:false,code:e?.code??'oauth_failed'}:{ok:false,code:e.why||'connect_value',field:e.field??''}}
+  finally{signins.delete(id)}
   let redact=createRedactor(spec,vars)
   const signedIn=spec.auth==='login'||spec.auth==='client'
   try{
@@ -106,6 +129,7 @@ export function createConnectService({store,secrets,oauth,readSecret,clients,htt
  }
  /** 连接中点取消是停下这一次，表单还在；没在连接时是不接了。 */
  function cancel(id){
+  signins.get(id)?.stop.abort()
   const mark=busy.get(id)
   if(mark){mark.canceled=true;const r=store.call({op:'connectGet',id});oauth.cancelLogin(r.spec.name);mark.client?.close?.();return {canceled:true}}
   const r=store.call({op:'connectGet',id})
@@ -143,7 +167,7 @@ export function createConnectService({store,secrets,oauth,readSecret,clients,htt
   return {ok:true,text:(made.spec.auth==='login'?'A "Sign in" button':'A private form')+' for "'+made.spec.title+'" is shown under your reply.'+
    (need.length?' It asks for: '+need.join('; ')+'.':'')+' You will not see what the user enters. In one or two sentences say where to find these values, then stop. Do not say it is connected yet; its tools appear after the user finishes.'}
  }
- return {propose,paste,submit,cancel,reopen,card,tool,values,makeClient,rowOf}
+ return {propose,paste,quick,signin,submit,cancel,reopen,card,tool,values,makeClient,rowOf}
 }
 const HINTS={
  connect_command:'command must be one of npx, uvx, bunx, uv, node, python, python3, deno or docker with a published package or an existing script in args; inline code is refused.',
