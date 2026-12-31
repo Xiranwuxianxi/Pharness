@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,realpathSync,rmSync,statSync,symlinkSync,utimesSync,writeFileSync} from 'node:fs'
 import {homedir,tmpdir} from 'node:os'
-import {join} from 'node:path'
+import {join,parse} from 'node:path'
 import {createBackups} from './backups.mjs'
 
 const code=c=>e=>e.code===c
@@ -163,7 +163,7 @@ test('tampered manifest path ../x is refused',async t=>{
 test('drive root and home folder are refused',async t=>{
  const f=setup(t)
  await assert.rejects(f.bak.save(realpathSync.native(homedir())),code('too_wide'))
- const drive=realpathSync.native(f.project).slice(0,3)
+ const drive=parse(realpathSync.native(f.project)).root
  await assert.rejects(f.bak.save(drive),code('too_wide'))
 })
 

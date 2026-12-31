@@ -467,7 +467,8 @@ export function createBackups(dir,options={}){
   for(const name of manNames)if(MAN_TMP.test(name))await unlink(join(mans,name)).catch(()=>{})
  }
  async function sweepNow(){
-  await ensureStore().catch(()=>{})
+  // 从没备份过就什么都不建。
+  if(!await lstat(store).catch(()=>null))return
   const now=Date.now()
   let items=(await listManifests()).sort((a,b)=>b.at-a.at||order(b.id,a.id))
   const keepDays=cfg.keepDays

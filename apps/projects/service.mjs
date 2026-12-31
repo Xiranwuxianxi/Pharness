@@ -379,7 +379,7 @@ export function service(initial,file=storagePath(),options={}){
  // 内存数据库（测试）用临时目录，不能碰用户真实的副本。
  const localDir=file===':memory:'?join(tmpdir(),'pharness-memory-'+process.pid):dataDir,copiesDir=join(localDir,'worker-copies')
  const sandbox=options.sandbox??createSandbox({dir:copiesDir})
- const copies=workCopies(copiesDir,{wipe:dir=>sandbox.clean(dir)}),boxes=createBoxes({copies,sandbox}),backups=createBackups(join(localDir,'backups'))
+ const copies=workCopies(copiesDir,{wipe:dir=>sandbox.clean(dir)}),boxes=createBoxes({copies,sandbox}),backups=createBackups(join(localDir,'folder-backups'))
  let runningVersion=0
  const responseTexts=new WeakMap(),botCaches=new Map()
  const displayCache=compute=>({cache:createVersionCache({compute,serialize:JSON.stringify}),version:-1,value:undefined})
