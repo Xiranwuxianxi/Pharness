@@ -7,7 +7,7 @@ import {checkValues,connectView,createRedactor,normalizeProposal,parsePastedConf
 import {findServices,serviceBySlug,serviceSpec} from './connector-catalog.mjs'
 
 // 随包自带的 MCP 服务：用自带的 Node 启动，配置里只写名字，换版本换位置都不受影响。
-const BUILTIN={'pharness:mail':'./mail-mcp.mjs'}
+const BUILTIN={'pharness:mail':'./mail-mcp.mjs','pharness:service':'./service-mcp.mjs'}
 export const CONNECT_START_MS=120000
 const fault=(code,extra={})=>Object.assign(Error(code),{code,...extra})
 const refused=e=>['bad_args'].includes(e?.code)&&e.why

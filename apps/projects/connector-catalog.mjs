@@ -16,6 +16,8 @@ const mail=(slug,name,nameZh,vendor,provider,docs,help,helpZh)=>({...base(slug,n
  auth:'form',transport:'stdio',command:'pharness:mail',args:[],docs,env:{MAIL_ADDRESS:'${MAIL_ADDRESS}',MAIL_PASSWORD:'${MAIL_PASSWORD}',...(provider?{MAIL_PROVIDER:provider}:{MAIL_IMAP_HOST:'${MAIL_IMAP_HOST}',MAIL_IMAP_PORT:'${MAIL_IMAP_PORT}'})},
  fields:[F('MAIL_ADDRESS','Email address','邮箱地址','','',{secret:false}),F('MAIL_PASSWORD','App password','应用专用密码 / 授权码',help,helpZh),
   ...(provider?[]:[F('MAIL_IMAP_HOST','IMAP server','IMAP 服务器','For example imap.example.com','例如 imap.example.com',{secret:false}),F('MAIL_IMAP_PORT','Port','端口','Leave empty for 993','不填就用 993',{secret:false,optional:true})])]})
+/** 同样随包自带的小服务：官方只给了接口、没有现成服务的几家。 */
+const own=(...a)=>(provider,fields,docs)=>local(...a)('pharness:service',[provider],fields,Object.fromEntries(fields.map(f=>[f.key,'${'+f.key+'}'])),docs)
 const GOOGLE_HELP='In Google Cloud console: enable the matching API, then APIs & Services > Credentials > Create OAuth client ID > Desktop app.'
 const GOOGLE_HELP_ZH='在 Google Cloud 控制台启用对应的 API，再到「API 和服务 → 凭据 → 创建 OAuth 客户端 ID → 桌面应用」。'
 const G='https://www.googleapis.com/auth/'
@@ -62,6 +64,7 @@ export const SERVICES=Object.freeze([
  login('mem','Mem','','global','docs','Search and save notes.','搜索和记录笔记。')('https://mcp.mem.ai/mcp'),
  login('readwise','Readwise','','global','docs','Highlights and saved articles.','划线、摘录与稍后读。')('https://mcp2.readwise.io/mcp'),
  login('raindrop','Raindrop.io','','global','docs','Search and organize bookmarks.','搜索和整理书签。')('https://api.raindrop.io/rest/v2/ai/mcp'),
+ own('openviking','OpenViking (this computer)','OpenViking（本机）','cn','docs','Long-term memory and documents from OpenViking running on this computer.','使用本机 OpenViking 里的长期记忆和资料。')('openviking',[F('OPENVIKING_KEY','User key','用户密钥','Start OpenViking first. Leave empty if it runs in dev mode.','先启动 OpenViking；开发模式下不用填。',{optional:true})],'https://github.com/volcengine/OpenViking'),
  login('dropbox','Dropbox','','global','docs','Find, read and share files.','查找、读取和分享文件。')('https://mcp.dropbox.com/mcp'),
  login('gamma','Gamma','','global','docs','Generate presentations and pages.','生成演示文稿和网页。')('https://mcp.gamma.app/mcp'),
  login('granola','Granola','','global','docs','Search meeting notes.','搜索会议笔记。')('https://mcp.granola.ai/mcp'),
@@ -71,6 +74,8 @@ export const SERVICES=Object.freeze([
  login('dida','Dida365','滴答清单','cn','work','Read and manage tasks.','查看和管理任务。')('https://mcp.dida365.com'),
  login('ticktick','TickTick','','global','work','Read and manage tasks.','查看和管理任务。')('https://mcp.ticktick.com'),
  local('dingtalk','DingTalk','钉钉','cn','work','Contacts, calendar and to-dos through your own DingTalk app.','通过你自己的钉钉应用使用通讯录、日程和待办。')('npx',['-y','dingtalk-mcp@latest'],[F('DINGTALK_CLIENT_ID','Client ID','Client ID','DingTalk developer console > your internal app > Credentials.','钉钉开放平台 → 企业内部应用 → 凭证与基础信息。',{secret:false}),F('DINGTALK_CLIENT_SECRET','Client secret','Client Secret','On the same page.','在同一个页面。')],{DINGTALK_Client_ID:'${DINGTALK_CLIENT_ID}',DINGTALK_Client_Secret:'${DINGTALK_CLIENT_SECRET}',ACTIVE_PROFILES:'dingtalk-contacts,dingtalk-calendar'},'https://github.com/open-dingtalk/dingtalk-mcp'),
+ own('dingtalk-bot','DingTalk group robot','钉钉群机器人','cn','work','Send notifications to a DingTalk group. It cannot read the chat.','往钉钉群里发通知，不能读取聊天。')('dingtalk-bot',[F('DINGTALK_TOKEN','access_token','access_token','Group settings > Robots > Custom. Copy the part after access_token= in the webhook address.','钉钉群设置 → 机器人 → 自定义，复制 Webhook 地址里 access_token= 后面那一段。'),F('DINGTALK_SECRET','Signing secret','加签密钥','Turn on signing in the robot\'s security settings; it starts with SEC.','机器人安全设置里勾选“加签”，以 SEC 开头。')],'https://open.dingtalk.com/document/orgapp/custom-robot-access'),
+ own('wecom','WeCom group robot','企业微信群机器人','cn','work','Send notifications to a WeCom group. It cannot read the chat.','往企业微信群里发通知，不能读取聊天。')('wecom-bot',[F('WECOM_KEY','Robot key','机器人 key','Group settings > Group robot. Copy the part after key= in the webhook address.','企业微信群设置 → 群机器人，复制 Webhook 地址里 key= 后面那一段。')],'https://developer.work.weixin.qq.com/document/path/91770'),
  token('slack','Slack','','global','work','Search channels, read threads and send messages.','搜索频道、阅读讨论、发送消息。')('https://mcp.slack.com/mcp',[F('SLACK_USER_TOKEN','User token','用户令牌','Your own Slack app > OAuth & Permissions > User OAuth Token (starts with xoxp-).','自己的 Slack 应用 → OAuth & Permissions → User OAuth Token，以 xoxp- 开头。')],undefined,'https://docs.slack.dev/ai/slack-mcp-server/'),
  login('linear','Linear','','global','work','Issues, projects and cycles.','事项、项目和迭代。')('https://mcp.linear.app/mcp'),
  login('jira','Jira','','global','work','Search, read and update issues.','搜索、查看和更新事项。')('https://mcp.atlassian.com/v1/mcp'),
@@ -153,6 +158,7 @@ export const SERVICES=Object.freeze([
  token('bocha','Bocha Search','博查搜索','cn','web','Search the Chinese web.','搜索中文网页。')('https://mcp.bochaai.com/mcp',[F('BOCHA_API_KEY','API key','API 密钥','open.bochaai.com > API Key.','博查开放平台 → API Key。')],undefined,'https://open.bochaai.com/'),
  local('brave-search','Brave Search','','global','web','Web, news and image search.','网页、新闻和图片搜索。')('npx',['-y','@brave/brave-search-mcp-server','--transport','stdio'],[F('BRAVE_API_KEY','API key','API 密钥','brave.com/search/api > API Keys.','brave.com/search/api → API Keys。')],{},'https://brave.com/search/api/'),
  login('tavily','Tavily','','global','web','Search and extract web pages.','搜索和提取网页。')('https://mcp.tavily.com/mcp'),
+ open('parallel','Parallel','','global','web','Search and read web pages. Free use is limited.','搜索和阅读网页，免费额度有限。')('https://mcp.parallel.ai/mcp'),
  open('exa','Exa','','global','web','Search the web and code. Free use is limited.','搜索网页和代码，免费额度有限。')('https://mcp.exa.ai/mcp'),
  open('firecrawl','Firecrawl','','global','web','Read and crawl web pages. Free use is limited.','读取和抓取网页，免费额度有限。')('https://mcp.firecrawl.dev/v2/mcp'),
  login('perplexity','Perplexity','','global','web','Ask questions with sources.','带来源的问答搜索。')('https://api.perplexity.ai/mcp'),
@@ -169,6 +175,7 @@ export const SERVICES=Object.freeze([
  login('paypal','PayPal','','global','business','Invoices, orders and transactions.','账单、订单和交易。')('https://mcp.paypal.com/mcp'),
  login('square','Square','','global','business','Orders, catalog and customers.','订单、商品和客户。')('https://mcp.squareup.com/mcp'),
  login('intercom','Intercom','','global','business','Conversations and customers.','客服会话和客户。')('https://mcp.intercom.com/mcp'),
+ own('hubspot','HubSpot','','global','business','Look up companies and contacts, add contacts.','查公司和联系人、添加联系人。')('hubspot',[F('HUBSPOT_TOKEN','Private app token','私有应用令牌','HubSpot > Settings > Integrations > Private apps. Allow reading companies and reading and writing contacts.','HubSpot → 设置 → 集成 → 私有应用，勾选读取公司、读写联系人。')],'https://developers.hubspot.com/docs/apps/legacy-apps/authentication/intro-to-auth'),
  login('attio','Attio','','global','business','CRM records and notes.','客户关系记录和备注。')('https://mcp.attio.com/mcp'),
  login('close','Close','','global','business','Leads and sales activity.','线索和销售活动。')('https://mcp.close.com/mcp'),
  login('apollo','Apollo.io','','global','business','Find companies and contacts.','查找公司和联系人。')('https://mcp.apollo.io/mcp'),

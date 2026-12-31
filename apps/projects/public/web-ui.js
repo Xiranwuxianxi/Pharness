@@ -1,5 +1,6 @@
 // 网页面板：真正的网页由后台浏览器运行，这里显示它的画面，并把鼠标、键盘和输入法的动作送回去。
-const ICONS={back:'M15 5l-7 7 7 7',forward:'M9 5l7 7-7 7',reload:'M20 11a8 8 0 1 0-2.300 6M20 5v6h-6',stop:'M6 6l12 12M18 6L6 18',plus:'M12 5v14M5 12h14',external:'M14 4h6v6M20 4l-9 9M18 14v5H5V6h5',globe:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18'}
+import {icon} from './icons.js'
+const ICONS={reload:'retry',stop:'close'}
 const MIN_LAYOUT=900
 const BUTTONS=['left','middle','right']
 const PRINTABLE=e=>e.key.length===1&&!e.ctrlKey&&!e.metaKey&&!e.altKey
@@ -24,7 +25,7 @@ export function webTabsHtml(view,{t,escapeHtml:x}){
   return '<div class="wb-tab web-tab'+(on?' on':'')+(tab.loading?' loading':'')+'" role="tab" aria-selected="'+on+'"><button type="button" class="wb-tab-name" data-web="select" data-tab="'+x(tab.id)+'" title="'+x(tab.url?name+'\n'+tab.url:name)+'"><i></i><span>'+x(name)+'</span></button><button type="button" class="wb-tab-x" data-web="close" data-tab="'+x(tab.id)+'" title="'+x(t('web.close'))+'" aria-label="'+x(t('web.close')+' '+name)+'">&#xd7;</button></div>'
  }).join('')+iconBtn('new',t('web.newTab'),'plus',x)
 }
-const svg=k=>'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+ICONS[k]+'"/></svg>'
+const svg=k=>icon(ICONS[k]||k)
 const iconBtn=(act,label,ico,x,extra='')=>'<button type="button" class="web-btn" data-web="'+act+'" title="'+x(label)+'" aria-label="'+x(label)+'"'+extra+'>'+svg(ico)+'</button>'
 
 export function createWebPane({rpc,t,escapeHtml:x,tell}){

@@ -72,7 +72,6 @@ test('the four sidebar buttons show distinct icons and visible labels',ctx=>{
  assert.equal(DICT.en['nav.settings'],'Settings')
  assert.equal(DICT.zh['ops.entry'],'运行状态')
  assert.equal(DICT.en['ops.entry'],'Status')
- assert.match(app,/paths\.plug=/)
  assert.match(app,/return sidebarHtml\(\)\+'<div class="bottom">'\+connectorsButtonHtml\(\)\+settingsButtonHtml\(\)\+'<\/div>'/)
 })
 

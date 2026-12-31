@@ -1246,11 +1246,21 @@ div.bot-live-row{cursor:default}
 .cn-body{overflow:auto;padding:0 18px 12px;max-height:calc(88vh - 170px)}
 .cn-group h3{margin:14px 0 8px;font-size:12px;font-weight:600;color:var(--ink-3);text-align:left}
 .cn-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px}
-.cn-card{display:flex;flex-direction:column;gap:6px;padding:12px;border:1px solid var(--line);border-radius:var(--r-2);background:var(--bg)}
-.cn-card>header{display:flex;align-items:center;gap:8px;padding:0;border:0}
-.cn-avatar{flex-shrink:0;width:26px;height:26px;display:grid;place-items:center;border-radius:var(--r-2);background:var(--sunken);border:1px solid var(--line);color:var(--ink-2);font-size:12px;font-weight:600}
-.cn-head{min-width:0;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.cn-head h4{margin:0;font-size:13.5px;font-weight:600}
+.cn-card{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);transition:border-color .15s,box-shadow .15s}
+.cn-card:hover{border-color:var(--line-2);box-shadow:0 2px 8px rgb(20 28 50/.05)}
+.cn-card>header{flex:1 1 130px;min-width:0;margin:0;display:flex;align-items:center;gap:10px;padding:0;border:0}
+.cn-card>.cn-probe{order:3;flex-basis:100%}
+/* 品牌图标：统一的白底小方格，彩色图形自己带颜色；没有收录的用淡底首字。 */
+.bicon{flex:none;width:30px;height:30px;display:grid;place-items:center;border-radius:8px;background:#fff;border:1px solid var(--line);color:var(--ink-2);font-size:13px;font-weight:600;line-height:1}
+.bicon svg{width:18px;height:18px;stroke:none;fill:currentColor}
+.bicon img{width:20px;height:20px;object-fit:contain}
+.bicon.plain svg{width:16px;height:16px;fill:none;stroke:currentColor}
+.bicon.letter{border-color:transparent}
+.bicon.tone-0{background:#e9effe;color:#2f56c4}.bicon.tone-1{background:#e4f5ee;color:#1b7a55}.bicon.tone-2{background:#fdeee2;color:#a8551a}
+.bicon.tone-3{background:#f3eafc;color:#7440b3}.bicon.tone-4{background:#fce9ee;color:#b0355a}.bicon.tone-5{background:#e3f3f8;color:#1d7089}
+.cn-head{min-width:0;display:grid;gap:1px}
+.cn-head h4{margin:0;font-size:13px;font-weight:600;line-height:1.35;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.cn-head small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cn-badge{padding:1px 6px;border-radius:var(--r-1);background:var(--sunken);color:var(--ink-2);font-size:11px}
 .cn-badge.cn-cn{background:var(--warn-soft);color:var(--warn)}
 .cn-card p{margin:0;color:var(--ink-2);font-size:12.5px;line-height:1.5}
@@ -1258,7 +1268,7 @@ div.bot-live-row{cursor:default}
 .cn-remote,.cn-probe{font-size:12px;color:var(--ink-3)}
 .cn-remote.ok,.cn-probe.ok{color:var(--ok)}
 .cn-remote.warn,.cn-probe.warn{color:var(--warn)}
-.cn-card>footer{display:flex;align-items:center;gap:8px;margin-top:auto;padding-top:4px}
+.cn-card>footer{display:flex;align-items:center;gap:8px;margin:0 0 0 auto;padding:0;border:0}
 .cn-state{color:var(--ink-3);font-size:11.5px}
 .cn-card[data-state="installed"] .cn-state,.cn-card[data-state="connected"] .cn-state{color:var(--ok)}
 .cn-card[data-state="remote"] .cn-state,.cn-card[data-state="none"] .cn-state{color:var(--ink-3)}
@@ -1641,8 +1651,9 @@ dialog section{min-height:0}
 #model-connect{display:grid;gap:10px}
 #model-connect h3,#model-connect .cn-cats{margin:0}
 .provider-grid{display:grid;width:100%;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:6px}
-.provider{justify-content:space-between;min-height:34px;padding:5px 10px;border:1px solid var(--line);border-radius:var(--r-2);background:var(--bg);color:var(--ink);font-size:12.5px}
-.provider span{overflow:hidden;text-overflow:ellipsis}
+.provider{justify-content:flex-start;gap:8px;min-height:38px;padding:5px 9px;border:1px solid var(--line);border-radius:var(--r-2);background:var(--bg);color:var(--ink);font-size:12.5px}
+.provider>.bicon{width:24px;height:24px;border:0;background:none}.provider>.bicon.letter{border-radius:6px;font-size:12px}
+.provider>span:not(.bicon){flex:1;text-align:left;overflow:hidden;text-overflow:ellipsis}
 .provider.on{border-color:var(--accent);background:var(--accent-soft);font-weight:600}
 .provider i{width:7px;height:7px;border-radius:50%;background:var(--ok);flex:none}
 .provider-form{display:grid;gap:10px;padding:12px;border:1px solid var(--line);border-radius:var(--r-2);background:var(--panel)}

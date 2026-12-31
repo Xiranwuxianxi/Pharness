@@ -1,3 +1,5 @@
+import * as icons from './public/icons.js'
+import * as brands from './public/brand-icons.js'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync} from 'node:fs'
@@ -604,7 +606,7 @@ function frontHarness({langChosen = true, language = 'en-GB', rpc: handler, ask 
     async ask(...args) { confirms.push(args); return ask(...args) },
   }
   const sandbox = {document, navigator: {language}, __hooks: hooks, __initial: initial,
-    createSlashUi, replyHtml, connectAddHtml, connectCardHtml, connectTitle, createConnectUi, LANGS, getLang, setLangValue, t, localize, localizeName, isUnknownOp, localizeRouteReason, localizeReplyNotice,
+    ...icons, ...brands, createSlashUi, replyHtml, connectAddHtml, connectCardHtml, connectTitle, createConnectUi, LANGS, getLang, setLangValue, t, localize, localizeName, isUnknownOp, localizeRouteReason, localizeReplyNotice,
     applyDocumentLang: () => { document.documentElement.lang = getLang() === 'zh' ? 'zh-CN' : 'en' },
     Date: class extends Date { static now() { return now } },
     setTimeout(fn, ms) { const id = ++timerId; timers.set(id, {fn, at: now + ms}); return id },
@@ -2777,7 +2779,8 @@ test('backup UI keeps native dialogs out, registers its dialogs and adds no exte
   assert.match(app, /function anyDialogOpen\(\)\{return \[[^\]]*'backup-dialog','backup-result'[^\]]*\]/)
   for (const op of ['backupExport', 'backupPreview', 'backupApply']) assert.ok(app.includes(`op:'${op}'`), op)
   assert.ok(app.includes("'export_backup'"))
-  assert.equal(/^\s*import\s/m.test(app.replace(/^import \{knowledgeView\} from '\.\/knowledge\.js'\nimport \{createWorkbenchController\} from '\.\/workbench-ui\.js'\nimport \{createOpsController,renderFailoverPillHtml\} from '\.\/ops-ui\.js'\nimport \{createSlashUi\} from '\.\/slash-ui\.js'\nimport \{replyHtml\} from '\.\/reply\.js'\nimport \{[^}]*\} from '\.\/connect-ui\.js'\nimport \{createWebPane\} from '\.\/web-ui\.js'\nimport \{[^}]*\} from '\.\/providers\.js'\nimport \{[^}]*\} from '\.\/skill-hub\.js'\nimport \{[^}]*\} from '\.\/i18n\.js'\n/, '')), false, 'no new imports')
+  // 只引用随包的同目录文件，不引外部资源。
+  for (const [line, from] of app.matchAll(/^import .* from '([^']+)'$/gm)) assert.match(from, /^\.\/[\w-]+\.js$/, line)
   const css = readFileSync(join(here, 'public/style.css'), 'utf8')
   assert.doesNotMatch(css, /@import|url\(\s*['"]?https?:/i)
   const block = app.slice(app.indexOf('const BACKUP_CHOICES'), app.indexOf('const LEVEL_KEYS'))

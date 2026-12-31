@@ -7,26 +7,12 @@ import {connectAddHtml,connectCardHtml,connectTitle,createConnectUi} from './con
 import {createWebPane} from './web-ui.js'
 import {REGIONS,planName,providerByBase,providerById,providerGroups,providerName} from './providers.js'
 import {createSkillHub,filterMine,hub,hubNavHtml,hubNoteHtml,localHtml,mineMoreHtml,mineToolsHtml,onlineHtml,originText} from './skill-hub.js'
+import {icon,paths} from './icons.js'
+import {brandIcon,brandOf,hasBrand} from './brand-icons.js'
 import {LANGS,getLang,setLangValue,t,localize,applyDocumentLang,isUnknownOp,needsModelName,needsOtherAssistant,internalRequest,localeTag,localizeRouteReason,localizeReplyNotice,localizeName} from './i18n.js'
 // diffkit（stableHash/appendOnly）内联于本文件（与 apps/projects/diffkit.mjs 同算法，i18n.test 校验一致）。
 const $=id=>document.getElementById(id)
 const escape=v=>String(v??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]))
-const paths={folder:'M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',plus:'M12 5v14M5 12h14',board:'M3 4h18v16H3zM9 4v16M15 4v16',chat:'M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3V6a2 2 0 0 1 1-2zM8 9h9M8 13h6',archive:'M3 4h18v5H3zM5 9v11h14V9M10 13h4',search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6',team:'M16 20v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M17 4a3 3 0 0 1 0 6M18 14a5 5 0 0 1 4 5',list:'M4 6h1M9 6h11M4 12h1M9 12h11M4 18h1M9 18h11',edit:'M16 4l4 4M4 20l5-1L21 7l-4-4L5 15z',more:'M5 12h.1M12 12h.1M19 12h.1',close:'M6 6l12 12M18 6L6 18',send:'M12 20V4M5 11l7-7 7 7',down:'M6 9l6 6 6-6',lock:'M12 3l8 3v6c0 4.6-3.2 7.7-8 9-4.8-1.3-8-4.4-8-9V6zM9 12l2 2 4-4',wand:'M12 4l1.7 4.8 4.8 1.7-4.8 1.7L12 17l-1.7-4.8-4.8-1.7 4.8-1.7zM18.5 15l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z'}
-paths.chevron='M9 5l7 7-7 7'
-paths.pin='M15 3l6 6-3 1-5 5v4l-8-8h4l5-5zM9 15l-6 6'
-paths.copy='M8 8h12v13H8zM15 5V3H3v13h2'
-paths.trash='M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7'
-paths.settings='M4 7h5m4 0h7M4 17h10m4 0h2M13 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M18 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0'
-paths.book='M12 6Q7 3 3 5v14q4-2 9 1 5-3 9-1V5q-4-2-9 1v14'
-paths.clock='M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm0 2.5a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13zm-.9 2.6v4.4l3.2 1.9.8-1.3-2.5-1.5V8.1z'
-paths.disk='M4 6h16v12H4zM4 10h16M8 14h4'
-paths.gear='M10 5.4L10.4 2.9h3.2l.4 2.5 1.2.5 2.1-1.4 2.2 2.2-1.4 2.1.5 1.2 2.5.4v3.2l-2.5.4-.5 1.2 1.4 2.1-2.2 2.2-2.1-1.4-1.2.5-.4 2.5h-3.2l-.4-2.5-1.2-.5-2.1 1.4-2.2-2.2 1.4-2.1-.5-1.2-2.5-.4v-3.2l2.5-.4.5-1.2-1.4-2.1 2.2-2.2 2.1 1.4zM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0'
-paths.bot='M12 3v4M7 7h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zM9.5 12.5h.01M14.5 12.5h.01M9.5 16h5M3 12v3M21 12v3'
-paths.spark='M12 2.5l2.2 6.3 6.3 2.2-6.3 2.2-2.2 6.3-2.2-6.3-6.3-2.2 6.3-2.2z'
-paths.code='M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16';paths.plug='M9 3v5M15 3v5M7 8h10v3a5 5 0 0 1-10 0V8zM12 16v5'
-paths.up='M12 19V5M6 11l6-6 6 6';paths.stop='M8 8h8v8H8z';paths.globe='M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18'
-paths.down='M12 5v14M6 13l6 6 6-6';paths.more='M5 12h.01M12 12h.01M19 12h.01'
-const icon=k=>'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[k]+'"/></svg>'
 const btn=(action,label,ico='',cls='',id='',hint='')=>'<button type="button" data-go="'+action+'" data-id="'+id+'" class="'+cls+'" title="'+escape(hint||label)+'" aria-label="'+escape(hint||label)+'">'+(ico?icon(ico):'')+escape(label)+'</button>'
 // 说明文字收进悬停提示：名称照常显示，鼠标停上去才看到解释。
 const tip=(label,hint)=>'<span class="tip" title="'+escape(t(hint))+'">'+escape(t(label))+'</span>'
@@ -1246,9 +1232,9 @@ function connText(entry,suffix){
  return v===k?String(entry[suffix]??''):v
 }
 const connBtn=(action,slug,label,cls='')=>'<button type="button" class="cn-btn '+cls+'" data-conn="'+action+'" data-slug="'+escape(slug)+'">'+escape(label)+'</button>'
-// 图标按类别走，不冒用厂商商标，也不用字母凑数。
-const CONN_ICONS={mail:'M3 6h18v12H3zM3 7l9 7 9-7',google:'M4 5h16v14H4zM4 9h16M8 13h3M8 16h6',docs:'M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6',work:'M4 7h16v12H4zM9 7V4h6v3M4 12h16',dev:'M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16',cloud:'M7 18a4 4 0 0 1 0-8 5.5 5.5 0 0 1 10.6 1.2A3.4 3.4 0 0 1 17 18z',data:'M5 6c0-1.7 3-3 7-3s7 1.3 7 3-3 3-7 3-7-1.300-7-3zM5 6v12c0 1.700 3 3 7 3s7-1.300 7-3V6M5 12c0 1.700 3 3 7 3s7-1.300 7-3',design:'M4 20l4-1L19 8l-3-3L5 16zM14 7l3 3',web:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18',ai:paths.spark,business:'M4 20V10M10 20V4M16 20v-7M21 20H3',life:'M12 20s-8-4.700-8-10a4.300 4.300 0 0 1 8-2.200A4.300 4.300 0 0 1 20 10c0 5.300-8 10-8 10z'}
-const connAvatar=category=>'<span class="cn-avatar" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="'+(CONN_ICONS[category]||paths.plug)+'"/></svg></span>'
+// 有收录的用品牌图标，用户一眼认得出；自己描述的服务用类别图标。
+const CONN_ICONS={mail:'mail',google:'sheet',docs:'file',work:'briefcase',dev:'code',cloud:'cloud',data:'database',design:'palette',web:'globe',ai:'spark',business:'store',life:'map'}
+const connAvatar=(slug,category,name)=>slug&&(hasBrand(slug)||connUi.catalog?.services?.some(s=>s.slug===slug))?brandIcon(slug,name):'<span class="bicon plain" aria-hidden="true">'+icon(CONN_ICONS[category]||'plug')+'</span>'
 // 本机程序的探测结果：只显示事实，不代用户安装或启动任何东西。
 function connProbeHtml(entry){
  const p=connUi.probes[entry.slug]
@@ -1259,16 +1245,16 @@ function connProbeHtml(entry){
 /** 目录里的一项：名称、能做什么、要不要填东西，外加一个按钮。 */
 export function connCardHtml(entry){
  const name=connText(entry,'name'),local=entry.local===true
- return '<article class="cn-card" title="'+escape(connText(entry,'summary'))+'"><header>'+connAvatar(entry.category)+'<div class="cn-head"><h4>'+escape(name)+'</h4></div></header>'+
+ return '<article class="cn-card" title="'+escape(connText(entry,'summary'))+'"><header>'+connAvatar(entry.slug,entry.category,name)+'<div class="cn-head"><h4>'+escape(name)+'</h4><small class="cn-state">'+escape(t(local?'conn.auth.local':'conn.auth.'+entry.auth))+'</small></div></header>'+
   connProbeHtml(entry)+
-  '<footer><span class="cn-state">'+escape(t(local?'conn.auth.local':'conn.auth.'+entry.auth))+'</span><span class="cn-actions">'+
+  '<footer><span class="cn-actions">'+
   (local?connBtn('probe',entry.slug,t('conn.btn.probe'))+connBtn('install',entry.slug,t('conn.btn.connect'),'primary'):connBtn('connect',entry.slug,t('conn.btn.connect'),'primary'))+'</span></footer></article>'
 }
 /** 已接入的一项：连没连上照实写，失败把原因带出来；地址与密钥从不显示。 */
 export function connMineHtml(row){
  const name=(inZh()&&row.titleZh)||row.title||row.name,bad=row.status==='error'||row.status==='auth_expired'
- return '<article class="cn-card" data-state="'+escape(row.status)+'"><header>'+connAvatar(row.category)+'<div class="cn-head"><h4>'+escape(name)+'</h4></div></header>'+
-  '<small class="cn-remote'+(row.status==='connected'?' ok':bad?' warn':'')+'" role="status">'+escape(t('caps.mcp.status.'+row.status))+(row.status==='connected'?' · '+escape(t('conn.tools',{count:row.toolCount??0})):'')+'</small>'+
+ return '<article class="cn-card" data-state="'+escape(row.status)+'"><header>'+connAvatar(row.service||row.name.replace(/^cx-/,''),row.category,name)+'<div class="cn-head"><h4>'+escape(name)+'</h4>'+
+  '<small class="cn-remote'+(row.status==='connected'?' ok':bad?' warn':'')+'" role="status">'+escape(t('caps.mcp.status.'+row.status))+(row.status==='connected'?' · '+escape(t('conn.tools',{count:row.toolCount??0})):'')+'</small></div></header>'+
   '<footer><span class="cn-actions">'+(bad&&row.service?connBtn('connect',row.service,t('conn.btn.reconnect'),'primary'):connBtn('test',row.name,t('conn.btn.check')))+
   connBtn(row.enabled?'off':'on',row.name,t(row.enabled?'conn.btn.disable':'conn.btn.enable'))+connBtn('remove',row.name,t('conn.btn.remove'),'danger')+'</span></footer></article>'
 }
@@ -6144,7 +6130,7 @@ export function localAgentHtml(a){
  const can=[t('agents.can.chat'),files?t('agents.can.files'):'',c?.facts?.policy?.bot==='allow'?t('agents.can.bot'):'',t('agents.can.team')].filter(Boolean)
  const dead=code==='missing'||code==='broken'
  const login=a.login&&!dead&&(code==='login'||c?.facts?.account!=='ok')
- return '<li class="agent-row" data-state="'+escape(code||'ok')+'"><div><h4>'+escape(name)+'<small class="'+(code?'warn':answered?'ok':'')+'" role="status">'+escape(status)+'</small></h4><small>'+escape(can.join(' · '))+'</small></div>'+
+ return '<li class="agent-row" data-state="'+escape(code||'ok')+'">'+brandIcon(brandOf(a.id+' '+a.label)||a.id,name)+'<div><h4>'+escape(name)+'<small class="'+(code?'warn':answered?'ok':'')+'" role="status">'+escape(status)+'</small></h4><small>'+escape(can.join(' · '))+'</small></div>'+
   (login?btn('agentLogin',t('agents.login'),'','small',escape(a.id),t('agents.loginHint',{name})):'')+
   btn('agentChat',t('agents.chat'),'','small'+(dead?'':' primary'),escape(a.id),t('agents.chatHint',{name}))+'</li>'
 }
@@ -6180,7 +6166,7 @@ export function modelConnectHtml(info={connections:[]},region=connectRegion||(in
  const head='<h3>'+escape(t('models.importHeading'))+'</h3><div class="cn-cats" role="group" aria-label="'+escape(t('models.importHeading'))+'">'+REGIONS.map(id=>tab(id,t('models.region.'+id))).join('')+tab('custom',t('models.region.custom'))+'</div>'
  const chips=region==='custom'?'':'<div class="provider-grid">'+providerGroups(region).map(g=>{
   const on=p&&g.some(x=>x.id===p.id)
-  return '<button type="button" class="provider'+(on?' on':'')+'" data-go="providerPick" data-id="'+(on?p.id:g[0].id)+'" aria-pressed="'+!!on+'"><span>'+escape(zh?g[0].zh:g[0].name)+'</span>'+(used.has(g[0].name)?'<i title="'+escape(t('models.connected'))+'"></i>':'')+'</button>'
+  return '<button type="button" class="provider'+(on?' on':'')+'" data-go="providerPick" data-id="'+(on?p.id:g[0].id)+'" aria-pressed="'+!!on+'">'+brandIcon(brandOf(g[0].id)||g[0].id,g[0].name)+'<span>'+escape(zh?g[0].zh:g[0].name)+'</span>'+(used.has(g[0].name)?'<i title="'+escape(t('models.connected'))+'"></i>':'')+'</button>'
  }).join('')+'</div>'
  if(!p&&!custom)return head+chips+'<p class="mnote">'+escape(t('models.pickProvider'))+'</p>'
  const group=p?providerGroups(p.region).find(g=>g[0].name===p.name):[]

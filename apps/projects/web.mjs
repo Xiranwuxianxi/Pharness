@@ -8,7 +8,7 @@ import {join} from 'node:path'
 
 const TICKET_MS=2*60_000,SESSION_MS=30*86400_000,DAY=86400_000,MAX_SESSIONS=20,MAX_BODY=8_500_000
 const TYPES={html:'text/html',css:'text/css',js:'text/javascript',svg:'image/svg+xml'}
-export const PAGES=Object.freeze(['index.html','style.css','workbench-ui.css','debate-ui.css','ops-ui.css','shell.css','app.js','workbench-ui.js','debate-ui.js','ops-ui.js','slash-ui.js','reply.js','skill-hub.js','connect-ui.js','web-ui.js','providers.js','knowledge.js','i18n.js','backend-en.js',
+export const PAGES=Object.freeze(['index.html','style.css','workbench-ui.css','debate-ui.css','ops-ui.css','shell.css','app.js','workbench-ui.js','debate-ui.js','ops-ui.js','slash-ui.js','reply.js','skill-hub.js','connect-ui.js','web-ui.js','providers.js','brand-icons.js','icons.js','knowledge.js','i18n.js','backend-en.js',
  ...[1,2,3,4,5,6].map(n=>'avatars/bot-'+n+'.svg')])
 const ROUTES=new Map(PAGES.map(name=>[name==='index.html'?'/':'/'+name,name]))
 const hash=v=>createHash('sha256').update(String(v)).digest('base64url')

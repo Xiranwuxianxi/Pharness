@@ -1,13 +1,15 @@
 // 接入外部服务的界面：回复下面的私密表单、设置里的“添加”入口。
 // 用户填的内容只从输入框直接交给本机后端，不写进页面状态、草稿或浏览器存储。
 import {t,getLang,localize} from './i18n.js'
+import {icon} from './icons.js'
+import {brandIcon,hasBrand} from './brand-icons.js'
 
 const escape=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 const zh=()=>getLang()==='zh'
 export const connectTitle=c=>String((zh()&&c?.titleZh)||c?.title||'')
 const linked=text=>escape(text)
-const LOCK='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 11V8a5 5 0 0 1 10 0v3M5 11h14v10H5zM12 15v2"/></svg>'
-const PLUG='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v5M15 3v5M7 8h10v3a5 5 0 0 1-10 0V8zM12 16v5"/></svg>'
+const LOCK=icon('padlock')
+const PLUG=icon('plug')
 
 /** 失败原因只说人话；厂商原话放在后面，里面的真实值已经被后端换成变量名。 */
 export function connectErrorText(r,card){
@@ -28,7 +30,8 @@ function fieldHtml(card,f){
 /** 表单卡片：对话里挂在回复下面，设置里放在弹窗中，用的是同一份。 */
 export function connectCardHtml(card,{chat=true}={}){
  const title=connectTitle(card)
- const head=(tone,label)=>'<header>'+PLUG+'<div><small>'+escape(t('connect.kind'))+'</small><strong>'+escape(title)+'</strong></div><b class="work-state '+tone+'">'+escape(label)+'</b></header>'
+ const slug=String(card.service||card.name||'').replace(/^cx-/,'')
+ const head=(tone,label)=>'<header>'+(slug&&hasBrand(slug)?brandIcon(slug,title):PLUG)+'<div><small>'+escape(t('connect.kind'))+'</small><strong>'+escape(title)+'</strong></div><b class="work-state '+tone+'">'+escape(label)+'</b></header>'
  if(!card||card.gone)return '<section class="work-card gone"><p>'+escape(t('connect.gone'))+'</p></section>'
  if(card.status==='done')return '<section class="work-card connect-card">'+head('ok',t(card.connected?'connect.done':'connect.removed'))+(card.connected?'<p>'+escape(t('connect.tools',{count:card.tools}))+'</p>':'')+'</section>'
  if(card.status==='canceled')return '<section class="work-card connect-card gone">'+head('off',t('connect.canceled'))+'<footer>'+button('again',card,t('connect.again'))+'</footer></section>'
