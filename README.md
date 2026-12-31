@@ -30,7 +30,11 @@ You may already have several AI assistants installed and a few model providers c
 
 ![Several agents working together in Pharness](docs/assets/screen-crew.png)
 
-> The screenshots use sample data. A demo model answered in the web page example. In the team example, the three taglines were really written by Claude, Codex and Gemini running locally.
+**Starter ideas** — Every new chat offers four ideas to drop into the message box: three continuing your work and one new direction.
+
+![Starter ideas in Pharness](docs/assets/screen-ideas.png)
+
+> The screenshots use sample data. A demo model answered in the web page example. In the team example, the three taglines were really written by Claude, Codex and Gemini running locally. The starter ideas shown are preset examples.
 
 ## Features
 
@@ -49,8 +53,10 @@ You may already have several AI assistants installed and a few model providers c
 ### Aevra, your companion
 
 - Always at the top of the sidebar, looking after all projects and tasks. You can rename it.
+- The light around its card shows how busy it is: the more it is doing, the faster it turns. Tell Aevra to speed it up or slow it down.
 - No need to choose a folder first. Say "find last month's quote" and it searches the whole computer.
-- Reads and changes files, runs commands, browses the web, operates desktop apps and controls Pharness itself: creating projects, handing out tasks and changing settings.
+- Reads and changes files, runs commands, browses the web, operates desktop apps and controls Pharness itself: creating projects and handing out tasks.
+- To change a setting, just say so in any conversation. No need to open Settings.
 - It asks before steps that need your approval, or you can hand the job over in [Fully Managed mode](#fully-managed-mode).
 
 ### Files
@@ -76,6 +82,7 @@ You may already have several AI assistants installed and a few model providers c
 
 - Pick a provider template and enter only the key. For your own endpoint the API format is detected: OpenAI Chat, OpenAI Responses, Anthropic, Gemini or Ollama.
 - Chooses a model by task difficulty. Connections that run out of quota wait aside until you bring them back with one click.
+- Keeps token usage down by including tools only when needed and sending only relevant memory.
 - One click beside the message box improves your prompt, and undo brings the original back.
 
 ### Connectors, Skills and MCP
@@ -94,6 +101,8 @@ You may already have several AI assistants installed and a few model providers c
 
 - Keep important facts and preferences and reuse them next time.
 - Your companion, conversations and projects share one memory: say it once and it is known everywhere. Only what is relevant is sent, so nothing is wasted.
+- Every new chat opens with four starter ideas: three picking up your ongoing work and one new direction you have not tried. Click one to put the full request into the message box, or ask for another batch.
+- Your connected model comes up with them from memory on this computer. With memory off, only built-in ideas appear and no request is sent.
 - Notes are plain Markdown files that open without Pharness.
 
 ### One set of data, three ways to use it

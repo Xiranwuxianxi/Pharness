@@ -8,10 +8,10 @@
 | :--- | :--- |
 | **Projects** | Keep tasks, drafts and chats together. Route a prompt to a model or choose an installed CLI assistant. |
 | **Files** | Drag a folder or any file into a chat: Pharness finds the original on this computer and reads Word, PowerPoint, Excel, EPUB, PDF, scans and pictures. |
-| **Knowledge** | Review sources before saving Markdown notes to the local notes folder. Search AgentsMemory in read-only mode. |
+| **Knowledge** | Your companion, chats and projects share one memory. Review sources before saving Markdown notes to the local notes folder. Search AgentsMemory in read-only mode. |
 | **Privacy** | Keep history in local SQLite with no telemetry. [See what leaves your machine](privacy.md#network-and-outbound-requests). |
 | **Teamwork** | Your companion, standalone chats, project chats and Bots all split work, hand parts to local assistants and models, then check and merge the results. On by default; switch it off in Settings. |
-| **Scheduled work** | Say "summarise the changes every Monday morning" in a chat. Pharness creates the task and shows a card to change, pause or delete it. |
+| **Scheduled work** | Say "summarise the changes every Monday morning" in a chat. Pharness creates the task and shows a card to change, pause or delete it. You can also say "tell me the weather every day" without naming a city. |
 | **Skills** | Use the built-in Skills, import the ones other tools already have on this computer, or search SkillHub and ClawHub inside the app. |
 | **Desktop control** | Work in the foreground while an assistant operates a supported window in the background, leaving your mouse and keyboard free. |
 | **Desktop app** | The app uses the system WebView. The bilingual UI and auto-updater add no npm or Rust dependencies. |
@@ -25,7 +25,7 @@ npm run agents
 
 Discovery lists candidates. Dispatch runs in Node.js through `apps/projects/cast.mjs` and `assistants-*.mjs`; it does not require Python 3. Install and sign in to the CLI you want to use.
 
-API models can list, search and read text files in the folder you chose, and create, edit, move or delete them (changes are prepared first and saved only when you click after seeing the full diff; you can undo). They can also look things up on the web by themselves: search, open pages, follow links, and cite what they used. This runs in the background with the Chrome or Edge already on your computer and does not touch your everyday browser. "Web" is on by default and never used by runs nobody started. Once files or other private content have been read, a new query or an address the model made up is shown to you and sent only if you approve it. When a site wants a sign-in or a human check, the assistant does not work around it; a button appears under the reply and you sign in yourself in a separate window. The parts of files and the page text it reads are sent to your connected model service; sensitive files and links are not read, and outside the chosen folder only what you attached to the conversation can be read — except for your companion, which may look anywhere except private locations (see [Files and Folders](#files-and-folders)). Chats, projects and Bots share one execution loop, which shows real steps and sources and can be stopped at any time. Models without tool support answer in plain text.
+API models can list, search and read text files in the folder you chose, and create, edit, move or delete them (changes are prepared first and saved only when you click after seeing the full diff; you can undo). They can also look things up on the web by themselves: search, open pages, follow links, and cite what they used. This runs in the background with the Chrome or Edge already on your computer and does not touch your everyday browser. "Web" is on by default. Runs nobody started do not search or open pages. Weather is the exception: only city-level coordinates or a place written in the task are sent. Once files or other private content have been read, a new query or an address the model made up is shown to you and sent only if you approve it. When a site wants a sign-in or a human check, the assistant does not work around it; a button appears under the reply and you sign in yourself in a separate window. The parts of files and the page text it reads are sent to your connected model service; sensitive files and links are not read, and outside the chosen folder only what you attached to the conversation can be read — except for your companion, which may look anywhere except private locations (see [Files and Folders](#files-and-folders)). Chats, projects and Bots share one execution loop, which shows real steps and sources and can be stopped at any time. Models without tool support answer in plain text.
 
 Since v0.22, the desktop app exposes assistant seats and a shared quota ledger. Clear exhaustion evidence blocks calls; an expired reset time only permits a controlled probe, not a claim that quota has recovered. Bot dispatch uses task packages, requires approval by default, and rechecks approval when the package changes; approvals and starts each count toward a rolling 24-hour limit of 10 per root goal. Dispatch uses the existing read-only ask channel, including for `scene=work`; answers are untrusted evidence and host checks plus human acceptance are still required. There is no automatic relay or seat switch after failure; unverified neutral isolation is refused, and read-only ask is not a process sandbox.
 
@@ -50,7 +50,7 @@ Working across repositories, APIs and local assistants exposed four recurring pr
 
 ## Model providers, local assistants and portable notes
 
-- **Model routing** supports OpenAI-compatible text APIs with `/models` and `/chat/completions`. Pick a provider template and paste a key, or enter your own base URL. Pharness lists the models the service offers and you tick the ones to import; later refreshes keep that selection and never add models you did not choose. Identical names are distinguished by provider. A connection whose key is rejected or whose quota is used up moves as a whole into a waiting area with its key kept, so it can be restored in one click, kept without further prompts, or deleted. A model that disappeared from the service removes only itself. Recovery is never automatic: a background check only marks the connection as restorable and asks. It routes tasks by tier and shows token usage and latency for the last request.
+- **Model routing**: Pick a provider template and paste a key, or enter your own base URL. A custom address detects the API format by default: OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, Google Gemini or Ollama. You can also choose the format yourself. Pharness guesses from the address, and tries another format if it cannot list models. A full endpoint address is recognized at once. Pharness lists the models the service offers and you tick the ones to import; later refreshes keep that selection and never add models you did not choose. Identical names are distinguished by provider. A connection whose key is rejected or whose quota is used up moves as a whole into a waiting area with its key kept, so it can be restored in one click, kept without further prompts, or deleted. A model that disappeared from the service removes only itself. Recovery is never automatic: a background check only marks the connection as restorable and asks. It routes tasks by tier and shows token usage and latency for the last request. The four new formats were tested only with mock services for listing models, full replies, streamed replies and tool round-trips. They were not tried with real accounts one by one. OpenAI Responses does not carry thinking into the next turn. Tool round-trips are unaffected.
 - **Catalog management** lets you add, enable, disable or delete models, edit routing attributes and reconcile the list on refresh. A `401`/`403` expires the connection, clears the key and stops routing to it. A `404`/`410` removes a delisted model.
 - **Local assistants**: Node.js adapters work with Claude Code, DeepSeek Harness, Gemini / Antigravity, OpenCode, and other local CLI assistants. Assistant discovery and availability are evaluated separately; Pi supports read-only plain-text direct calls when ACP is unavailable. Execution requires each assistant's own installation and login; Python 3 is not required for dispatch.
 - **Knowledge base**: After verification, Pharness writes standard Markdown notes and local attachments to its own local notes folder. Even if you close or stop using Pharness, your notes remain standalone and portable with no proprietary lock-in.
@@ -78,7 +78,7 @@ Working across repositories, APIs and local assistants exposed four recurring pr
 | **Prompt Optimization (v0.10)** | Available next to the composer. One click rewrites the draft in place and can be undone; a small form appears only when key information is missing. It never runs the task, writes to chat history or dispatches local assistants; Bing RSS factual checks when needed. |
 | **Files and Folders** | Drag folders or any file into any conversation (ordinary, project, Bot, companion, side question): Pharness looks for the original on this computer by name, size and modification time and keeps only its path, storing a local copy (up to 300 MB per item) only when the original cannot be found. Reads Word, PowerPoint, Excel, EPUB, PDF, scanned PDFs and pictures (offline system text recognition). Your companion can search and read across the whole computer without choosing a folder first, skipping private locations. |
 | **Group Chat (v0.35)** | Let several models and local assistants discuss visibly inside a conversation: members have names and avatars, the host moderates by default and a member can be chosen instead, messages persist and the desktop refreshes live; group speaking is read-only. |
-| **Model Routing** | Templates for major providers (paste a key, or use a custom address); OpenAI-compatible `/models` and `/chat/completions`; import once to auto-discover and persist locally; multi-provider support with provider-scoped duplicate names; manual add/edit/enable/disable/delete, refresh reconciliation, expiry cleanup, and delisted removal; task-tiered auto-selection with token usage and latency display. |
+| **Model Routing** | Templates for major providers (paste a key, or use a custom address); a custom address detects among five API formats by default, or you can choose; import once to auto-discover and persist locally; multi-provider support with provider-scoped duplicate names; manual add/edit/enable/disable/delete, refresh reconciliation, expiry cleanup, and delisted removal; task-tiered auto-selection with token usage and latency display. |
 | **Local Assistants** | Inspect discovered entries via `npm run agents`; desktop app confirms before sending; Node.js adapters support multiple local CLI assistants (auto-discovered via `PATH` or overridden via `PHARNESS_DSH` / `PHARNESS_OPENCODE`); read-only text fallback for Pi without ACP. |
 | **Personal Knowledge Base** | Collect from any message via "Save to Knowledge", or create new excerpts and paste images (with local OCR); review text, category, source, and verification evidence before writing to `Pharness/<Topic>/` under the local notes folder. |
 | **Shared Memory** | Bind a local AgentsMemory root folder for read-only lookup of user docs and active tasks; disconnect anytime; never writes back to the memory repository. |
@@ -118,6 +118,66 @@ Connect a provider under **Settings → Models & Assistants** to use **Optimize 
 
 - **Local Notes Folder**: Defaults to the `notes` folder under the Pharness app data directory (created and registered automatically on first launch), or bind any existing folder on the Knowledge Base page. Verified notes and attachments are written under `Pharness/<Topic>/` as plain local Markdown. After publishing, you can edit the files directly with any text editor—Pharness does not perform two-way sync.
 - **AgentsMemory**: Bind a local AgentsMemory root folder (containing `10_user` and `30_tasks`) in the UI—or in dev mode via the gitignored `.local/settings.json` `agentsMemory` field (once bound, the database record takes precedence). Access is strictly read-only and can be disconnected anytime.
+
+### Companion glow
+
+A ring of light runs around your companion's card in the sidebar. This is the companion's mark.
+
+- In Settings you can turn it off, or choose very slow, slow, normal, fast or very fast. The default is normal.
+- The more work is going on, the faster it turns. The fastest is 4 turns a second.
+- A chat that is answering, a background task, and an assistant working in a chat all count as work in progress.
+- If the system asks for reduced motion, the light stays still.
+- Turning it off only stops the light. The card and the unread count stay.
+- Just tell your companion "make the glow a bit faster".
+
+### One shared memory
+
+Your companion, chats and projects read the same past remarks. What you said in one place is known in another. No extra copy is kept.
+
+- Only related remarks are used. At most 3 items, 500 characters. If nothing is related, nothing is added.
+- You can see which items were used. You can remove one.
+- Delete a chat, and what was said there is no longer used.
+- Inside a project, another project's content is not added on its own. It is added if you click the project's name, or if you talk about earlier things.
+- Text that looks like a key is not used. A long paste is read only on the first line.
+- If you say "last time" or "I said", past remarks can be looked up.
+- Turn memory off in Settings, and all of this stops.
+- If a web search would use content from elsewhere, you are asked first.
+
+### Changing settings in a chat
+
+You can change settings in any chat. Mention your companion, the glow, the theme or settings. A misspelled name still counts.
+
+- Viewing, changing the glow and switching language happen at once.
+- In an ordinary chat, other changes ask you first.
+- If your companion answers through a local assistant such as Claude or Codex, settings can still be changed. Commands that widen access still ask you first. An assistant that cannot do this tells you which item to change.
+
+### Ideas on a new chat
+
+Each new chat shows four ideas. Three continue what you are working on. One is a direction you have not tried. Click one, and the full request is filled into the input box.
+
+- The model you are connected to thinks them up from memory on this computer. It thinks of nine at a time. Ideas you have seen or used are not repeated.
+- It thinks at most once every six hours on its own. Asking for another batch asks again early only when the current ones are used up. Ready ideas show first, so you do not wait.
+- If nothing new has been said, and unused ideas remain, the model is not asked again.
+- If you turn memory off while ideas are being thought up, it stops at once and keeps nothing.
+- If the input box already has text, it asks before replacing it. Ctrl+Z brings the old text back.
+- With memory off, no model, or too little chat, it uses 14 built-in ideas and sends no request.
+- Talk about the software itself, such as changing the glow or settings, does not count as current work.
+
+### Weather
+
+Ask about the weather without naming a city. If you give no place, this computer's location is used. Weather lookup needs no key.
+
+- System location is tried first. If it is off, the city is judged from the network exit. System location is used only on Windows. macOS and Linux judge from the network exit.
+- A city judged from the network exit is city-level, and can be off to a neighbouring city. If the exit region and the computer's time zone do not match, you are warned that a proxy may be on and the place may be wrong.
+- Only a place you named yourself is used. A guessed city is not used.
+- A place name must be text. Names with digits, slashes or underscores are not sent.
+- Scheduled and background runs can look up weather too. They still cannot search or open pages. Only city-level coordinates, or a place written in the task, are sent.
+- Turn web access off, and weather stops at once, including the turn already running.
+- When a local assistant acts as a Bot, it uses its own web access and does not have this weather lookup.
+
+### New chat
+
+New chat is at the top left of the conversation area. Above the chat list, search is on the left and new chat is on the right. The logo no longer has a new-chat button.
 
 <a name="current-limitations"></a>
 
