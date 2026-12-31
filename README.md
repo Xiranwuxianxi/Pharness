@@ -43,7 +43,7 @@
 
 ## Quick Start
 
-From the repository root, start the **browser edition** for local records or the **desktop edition** for models, CLI assistants and desktop control.
+From the repository root, start the **browser edition** or the **desktop edition**. **The app, the browser and the command line do the same things.** They share one background service and one set of data, so a change in one shows up in the others right away.
 
 ### Browser Edition
 
@@ -53,7 +53,9 @@ Requires **Node.js 24** or newer:
 npm start
 ```
 
-By default, the server binds to a random port on `127.0.0.1` (`apps/projects/server.mjs`). Use it to manage projects, chats and knowledge locally. Model connections and routing, CLI dispatch, desktop control and auto-updates require the desktop app.
+Your browser opens already signed in. If the app is running, type `/web` in any chat or run `pharness web` in a terminal to open the same Pharness. The address is normally `http://127.0.0.1:4860`, so you can bookmark it; another port is used if that one is taken.
+
+The server only listens on `127.0.0.1`. The code in the link works once, within two minutes. After that the browser stays signed in until it goes unused for 30 days. For a remote machine, run `pharness web link` there, forward the port with `ssh -L 4860:127.0.0.1:4860 <host>`, then open the printed address.
 
 ### Desktop Edition
 
@@ -90,10 +92,12 @@ When files need changing, a worker edits only an isolated copy (Codex and Claude
 | **Projects, tasks, conversations, drafts, export** | Yes | Yes |
 | **Personal Knowledge Base & Shared Memory** | Yes | Yes |
 | **Bilingual UI (`prefs.lang` in SQLite)** | Yes (shared) | Yes (shared) |
-| **Model connections, Auto Routing & Prompt Optimization** | Yes | No |
-| **Local CLI Assistant dispatch (Node.js)** | Yes | No |
-| **Desktop Control & local MCP IPC** | Yes | No |
-| **Auto-Update (GitHub Releases)** | Yes (platform-dependent) | No |
+| **Model connections, Auto Routing & Prompt Optimization** | Yes | Yes |
+| **Bots, connectors, workbench, web panel** | Yes | Yes |
+| **Local CLI Assistant dispatch (Node.js)** | Yes | Yes |
+| **Desktop Control & local MCP IPC** | Yes | Yes |
+| **Auto-Update (GitHub Releases)** | Yes (platform-dependent) | Check and download while the app is open; install from the app |
+| **Tray and close-button behavior** | Yes | Not applicable |
 
 ## Why Pharness
 
@@ -184,7 +188,7 @@ flowchart TD
     bridge -->|127.0.0.1| ipc["Desktop control"]
 ```
 
-The browser edition uses `server.mjs` and local HTTP. It shares the database and knowledge folders but does not start the desktop MCP endpoint.
+The browser edition is served by the same background service: the app's own while it is open, or one started by `npm start` or `pharness web`. Opening the app takes over a running service, and closing the app hands it back.
 
 ## Features Overview
 
@@ -241,7 +245,7 @@ On supported platforms, the desktop app downloads updates in the background, ver
 | **macOS (`.dmg`)** | Supported | Mounts the `.dmg` read-only after exit and replaces the `.app` bundle (staging in the same directory first so failures preserve the previous app). Builds have only a local (ad-hoc) signature, with **no Apple Developer ID and no notarization**, so Gatekeeper may block them. |
 | **Linux (AppImage)** | Supported (conditional) | Replaces the AppImage atomically after exit **only when running as an AppImage with the `APPIMAGE` environment variable set**. No privilege escalation is performed. |
 | **Linux (`.deb` and other formats)** | Not supported (manual) | Does not invoke `sudo` or `pkexec`. In manual-install mode (`installMode === 'manual'`), Pharness only prompts you to download the new package from the GitHub Release page. |
-| **Browser Edition (`server.mjs`)** | Not supported (disabled) | The browser edition never checks for updates, makes no GitHub network requests, and hides all update controls. |
+| **Browser Edition without the app** | Not supported | A background service running on its own never checks for updates, makes no network requests for them, and hides all update controls. |
 
 </details>
 
@@ -357,7 +361,7 @@ The latest 200 originals stay in `<dataDir>/desktop/captures/<uuid>.png` (direct
 
 The desktop edition opens a random `127.0.0.1` port and stores its IPC token in `<dataDir>/desktop/ipc.json` (`0600`). The MCP entry point, `apps/projects/desktop-mcp.mjs`, uses newline-delimited JSON-RPC 2.0 over stdio.
 
-Pharness passes the active conversation ID to the CLI in `PHARNESS_CHAT`. Each call is subject to that chat's permissions and policy. Invalid tokens, unauthorized chats and cross-chat calls are rejected. The browser edition (`npm start`) starts no desktop IPC server and offers no desktop control.
+Pharness passes the active conversation ID to the CLI in `PHARNESS_CHAT`. Each call is subject to that chat's permissions and policy. Invalid tokens, unauthorized chats and cross-chat calls are rejected. When the app is closed, the background service provides this endpoint instead.
 
 | Purpose | MCP tools |
 | :--- | :--- |
@@ -401,7 +405,7 @@ claude mcp add pharness-desktop -- node "<install-dir>/apps/projects/desktop-mcp
   3. Looking things up online is a built-in ability the model uses when it needs to (`/config websearch off` disables it). It searches (Bing, then Google; never 360 Search) and opens public pages to read their text and links — by a plain HTTP request first, then the local Chrome or Edge, then a search service you configured with an environment-variable key; the query and the address go to the search site and to the site being opened. every request the page makes is checked before it is sent; the browser only navigates and reads, never clicks, fills in forms or downloads. If agent-browser is installed (`PHARNESS_AGENT_BROWSER` or on `PATH`) and its self-check passes, it drives the local Chrome through a local guard proxy that checks every address; otherwise the built-in browser is used. When a Chinese search finds nothing usable, the model searches again in English;
   4. Local CLI assistants you explicitly dispatch (which use their own network/model settings);
   5. GitHub Releases update checks and package downloads with integrity verification in the desktop edition when auto-update is enabled or triggered manually.
-- The browser edition (`npm start`) has no model connections or routing, local assistant dispatch, desktop IPC or update checks.
+- Once signed in, the browser edition can do everything the app can, so it is only offered on this machine: requests without a sign-in, from other sites or to other addresses are refused. It uses no cookies, and only digests are kept on disk. To sign every browser out, delete `web.json` in the data folder and restart the app.
 
 ### Local Data Locations
 
@@ -438,7 +442,6 @@ The protection boundary is the current OS user account; other software running u
 
 - Auto routing targets OpenAI Chat Completions text APIs; quality and cost scores are heuristic estimates; cache hits reflect provider-reported usage fields rather than a client-side KV cache.
 - Local assistant discovery and usability are separate; Node.js dispatch requires each CLI installed and authenticated, without Python 3; Pi without ACP supports read-only text calls only. Linux desktop control has separate Python/AT-SPI requirements listed above.
-- Browser mode (`npm start`) covers local project, conversation, and knowledge management only—model routing, local assistant dispatch, desktop control, and auto-updates are desktop-only.
 - Folder permissions only control whether Pharness passes a folder path to local assistants; they are not an OS sandbox.
 - **Desktop input** uses app-level directed background input only: unsupported applications return errors rather than falling back to physical mouse/keyboard simulation.
 - **Screenshot redaction** depends on accessibility trees, so canvases, images, videos, and games cannot be auto-redacted (set screenshots to **Keep local only**). Text masking and profile matching are not a full DLP system.

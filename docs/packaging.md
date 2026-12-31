@@ -43,7 +43,7 @@ npm exec --yes --package=@tauri-apps/cli@2.13.1 -- tauri build --ci --bundles ns
 
 ## 版本发布与自动更新
 
-桌面版自带更新器（`apps/projects/updater.mjs`，纯 Node，无新增依赖）：启动约 15 秒后及之后每 6 小时查询 `https://api.github.com/repos/Xiranwuxianxi/Pharness/releases/latest`，发现更高版本就在后台下载本平台安装包，校验大小与 SHA-256 后暂存；用户退出应用时由脱离进程的辅助脚本安装，下次启动即为新版本。运行中不安装、不弹窗；浏览器版（`npm start`）不检查更新、不联网。
+桌面版自带更新器（`apps/projects/updater.mjs`，纯 Node，无新增依赖）：启动约 15 秒后及之后每 6 小时查询 `https://api.github.com/repos/Xiranwuxianxi/Pharness/releases/latest`，发现更高版本就在后台下载本平台安装包，校验大小与 SHA-256 后暂存；用户退出应用时由脱离进程的辅助脚本安装，下次启动即为新版本。运行中不安装、不弹窗；没有开应用、只有后台服务时不检查更新，也不为此联网。
 
 ### 版本号四处同步
 
