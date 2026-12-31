@@ -83,6 +83,8 @@ export function resolveCommand(cmd, env = process.env) {
     const wrapper = readFileSync(target, 'utf8')
     let entry = false
     for (const m of wrapper.matchAll(/(?:%~dp0|%dp0%)[\\/]?([^"\r\n]*?\.[cm]?js)/gi)) {
+      // 打包在 asar 里的脚本普通进程看不到，只能由包装文件自己启动，不算损坏。
+      if (/\.asar[\\/]/i.test(m[1])) continue
       entry = true
       const script = resolve(dirname(target), m[1])
       if (existsSync(script)) return [process.execPath, script, ...cmd.slice(1)]

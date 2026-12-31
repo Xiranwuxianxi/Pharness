@@ -162,7 +162,7 @@ test('discover uses configured members with an empty PATH and no Python', async 
   const {agents,notices}=await f.api.discover()
   assert.deepEqual(notices,[])
   assert.equal(agents.length,6)
-  assert.deepEqual(agents.find(a=>a.id==='dsh'),{id:'dsh',label:'DeepSeek Harness',mode:'acp'})
+  assert.deepEqual(agents.find(a=>a.id==='dsh'),{id:'dsh',label:'DeepSeek Harness',mode:'acp',login:true})
   assert.equal(agents.find(a=>a.id==='antigravity').label,'Gemini · Antigravity')
   assert.equal(await f.api.ask('claude','question'),'answer')
   assert.ok(JSON.parse(readFileSync(f.api.config)).tested.claude.answers)
@@ -407,7 +407,7 @@ test('Pi direct works without Python or configuration and retains its text-only 
     writeFileSync(join(dir,'cli.js'),"process.argv.splice(2,0,'pi');\n"+cliSource)
   }else{writeFileSync(pi,'#!'+process.execPath+'\n'+"process.argv.splice(2,0,'pi');\n"+cliSource);chmodSync(pi,0o755)}
   const {agents}=await f.api.discover()
-  assert.deepEqual(agents,[{id:'pi-direct',label:'Pi',mode:'CLI'}])
+  assert.deepEqual(agents,[{id:'pi-direct',label:'Pi',mode:'CLI',login:true}])
   assert.equal(await f.api.ask('pi-direct','q'),'answer')
   assert.deepEqual(f.read().args,['--print','--no-session','--no-tools','--no-extensions','--no-skills','--no-context-files'])
   await assert.rejects(f.api.ask('pi-direct','q','data:image/png;base64,eA=='),/仅支持文本/)

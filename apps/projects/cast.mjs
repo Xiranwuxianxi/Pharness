@@ -1,6 +1,6 @@
 import {cleanAnswer,safeError} from './cast-output.mjs'
-import {execFileSync} from 'node:child_process'
-import {existsSync,statSync,readFileSync,mkdirSync,mkdtempSync,writeFileSync,readdirSync,unlinkSync,rmdirSync,renameSync} from 'node:fs'
+import {execFileSync,spawn} from 'node:child_process'
+import {chmodSync,existsSync,statSync,readFileSync,mkdirSync,mkdtempSync,writeFileSync,readdirSync,unlinkSync,rmdirSync,renameSync} from 'node:fs'
 import {dirname,join,isAbsolute} from 'node:path'
 import {tmpdir,homedir} from 'node:os'
 import {storagePath,openStore} from './store.mjs'
@@ -187,6 +187,40 @@ function piArgs(strict=false){
 export function castEnv(meta={}){
  return {...process.env,AGENT_CAST_CONFIG:config,AGENT_CAST_TIMEOUT:'2',PHARNESS_CHAT:String(meta.chat??''),PHARNESS_PROJECT:meta.project==null?'':String(meta.project)}
 }
+// 登录只能由用户自己在终端里完成：这里只负责打开终端并运行该助手自己的登录命令，不读取也不经手任何凭据。
+// 没有单独登录命令的，直接打开它本身，由它引导登录。
+const LOGIN={opencode:['auth','login']}
+const canLogin=m=>Array.isArray(m?.cmd)&&!['http','qoder'].includes(m.kind)
+export function loginCommand(id,m){
+ if(!canLogin(m))throw Object.assign(Error('这个助手不需要在这里登录'),{safe:true})
+ const known=registry.find(r=>r[0]===id)
+ return resolveCommand([m.cmd[0],...(LOGIN[id]??known?.[6]??(Array.isArray(m.login)?m.login:[]))])
+}
+export function terminalScript(cmd,platform=process.platform){
+ if(cmd.some(x=>/[\0\r\n]/.test(x)))throw Error('助手启动命令无效')
+ if(platform==='win32'){
+   if(cmd.some(x=>/["&|<>^%!]/.test(x)))throw Error('启动参数包含批处理不支持的字符')
+   return '@echo off\r\nchcp 65001 >nul\r\n'+(/\.(cmd|bat)$/i.test(cmd[0])?'call ':'')+cmd.map(x=>'"'+x+'"').join(' ')+'\r\necho.\r\npause\r\n'
+ }
+ return '#!/bin/sh\n'+cmd.map(x=>"'"+x.replaceAll("'","'\\''")+"'").join(' ')+'\n'
+}
+export function openLogin(id,{members=seatMembers(),run=spawn}={}){
+ const m=Object.hasOwn(members,id)?members[id]:null
+ if(!m)throw Object.assign(Error('请重新扫描本机助手'),{safe:true})
+ const cmd=loginCommand(id,m.cmd?m:{...m,cmd:piArgs()}),dir=dirname(config)
+ mkdirSync(dir,{recursive:true,mode:0o700})
+ const file=join(dir,'login-'+id+(win?'.cmd':process.platform==='darwin'?'.command':'.sh'))
+ writeFileSync(file,terminalScript(cmd),{mode:0o700});if(!win)chmodSync(file,0o700)
+ const start=(name,args,more={})=>{const child=run(name,args,{cwd:homedir(),detached:true,stdio:'ignore',...more});child.on?.('error',()=>{});child.unref?.()}
+ if(win)start(process.env.ComSpec||'cmd.exe',['/d','/s','/c','"start "" "'+file+'""'],{windowsVerbatimArguments:true,windowsHide:true,detached:false})
+ else if(process.platform==='darwin')start('/usr/bin/open',[file])
+ else{
+   const term=[['x-terminal-emulator','-e'],['gnome-terminal','--'],['konsole','-e'],['xfce4-terminal','-x'],['xterm','-e']].map(([n,a])=>[which(n),a]).find(([p])=>p)
+   if(!term)throw Object.assign(Error('没有找到终端程序，请自己在终端里登录这个助手'),{safe:true})
+   start(term[0],[term[1],file])
+ }
+ return {opened:true}
+}
 let lastAgents
 export async function discover(){
  const notices=[]
@@ -223,11 +257,12 @@ export async function discover(){
     if(changed)saveConfig(data)
  }catch(e){notices.push(safeError(e))}
  const members=data.members
- const agents=Object.entries(members).map(([id,m])=>({id,label:({dsh:'DeepSeek Harness',opencode:'OpenCode',antigravity:'Gemini · Antigravity',qwenwork:'千问办公'})[id]||m.short||id,mode:m.kind}))
- if(!members.pi&&piArgs())agents.push({id:'pi-direct',label:'Pi',mode:'CLI'})
+ const agents=Object.entries(members).map(([id,m])=>({id,label:({dsh:'DeepSeek Harness',opencode:'OpenCode',antigravity:'Gemini · Antigravity',codex:'Codex · GPT',qwenwork:'千问办公'})[id]||m.short||id,mode:m.kind,...(canLogin(m)?{login:true}:{})}))
+ if(!members.pi&&piArgs())agents.push({id:'pi-direct',label:'Pi',mode:'CLI',login:true})
+ const more=registry.filter(([id])=>!Object.hasOwn(members,id)&&!(id==='pi'&&agents.some(a=>a.id==='pi-direct'))).map(([,label])=>label)
  if(!agents.length)notices.push('未找到已配置的本机助手，请安装助手 CLI 后重新扫描')
  lastAgents=agents
- return {agents,notices}
+ return {agents,notices,more}
 }
 // 只有绝对、真实存在的目录才交给助手。Pi 直连没有工具，始终隔离。
 export function realWorkspace(id,dir){
