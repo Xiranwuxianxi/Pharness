@@ -69,7 +69,8 @@ test('Path rules filter directory snapshots and evidence before reading',async t
  assert.deepEqual(JSON.parse(base).files.map(f=>f[0]),['notes.md'])
  writeFileSync(join(dir,'other.txt'),'OUTSIDE_MARKER')
  assert.equal((await checkChanges(dir,base,{git:'pharness-missing-git',paths:'*.md'})).changed,false,'unmatched changes are quiet')
- writeFileSync(join(dir,'notes.md'),'new notes')
+ // 长度也要变：Windows 上紧挨着的两次写入可能是同一个修改时间。
+ writeFileSync(join(dir,'notes.md'),'new notes, longer')
  writeFileSync(join(dir,'other.txt'),'OUTSIDE_MARKER2')
  const r=await checkChanges(dir,base,{git:'pharness-missing-git',paths:'*.md'})
  assert.equal(r.changed,true)
