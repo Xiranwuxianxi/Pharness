@@ -1,0 +1,263 @@
+// 判断用户是否在说 Pharness / 伙伴，避免给模型多塞说明
+
+const MAX = 4000;
+const DEFAULT = 'aevra';
+
+// 题目点名的常见词，避免被当成 Aevra 的拼写误差
+const COMMON = new Set([
+  'avery', 'extra', 'opera', 'aura', 'camera', 'average', 'era',
+  'area', 'arena', 'aware', 'aural', 'every', 'ether',
+]);
+
+// harness 是 pharness 去掉首字母，写代码时极常见
+const PHAR_BLOCK = new Set(['harness', 'harnesses', 'harnessed', 'fairness']);
+
+function asText(v) {
+  if (v == null) return '';
+  if (typeof v === 'string') return v.length > MAX ? v.slice(0, MAX) : v;
+  try {
+    const s = String(v);
+    return s.length > MAX ? s.slice(0, MAX) : s;
+  } catch {
+    return '';
+  }
+}
+
+function chars(s) {
+  return Array.from(s);
+}
+
+function hasCjk(s) {
+  for (const ch of s) {
+    const c = ch.codePointAt(0);
+    if (c >= 0x4e00 && c <= 0x9fff) return true;
+  }
+  return false;
+}
+
+// 只判断编辑距离是否 ≤1（换/增/删/相邻对调）
+function within1(a, b) {
+  if (a === b) return true;
+  const A = chars(a);
+  const B = chars(b);
+  const la = A.length;
+  const lb = B.length;
+  if (Math.abs(la - lb) > 1) return false;
+  if (la === lb) {
+    let i = 0;
+    while (i < la && A[i] === B[i]) i++;
+    if (i === la) return true;
+    if (i + 1 < la && A[i] === B[i + 1] && A[i + 1] === B[i]) {
+      let j = i + 2;
+      while (j < la && A[j] === B[j]) j++;
+      return j === la;
+    }
+    let j = i + 1;
+    while (j < la && A[j] === B[j]) j++;
+    return j === la;
+  }
+  const S = la < lb ? A : B;
+  const L = la < lb ? B : A;
+  let i = 0;
+  let j = 0;
+  let skip = 0;
+  while (i < S.length && j < L.length) {
+    if (S[i] === L[j]) {
+      i++;
+      j++;
+    } else {
+      if (skip) return false;
+      skip = 1;
+      j++;
+    }
+  }
+  return true;
+}
+
+function latinTokens(s) {
+  const out = [];
+  const low = s.toLowerCase();
+  let cur = '';
+  for (let i = 0; i < low.length; i++) {
+    const c = low.charCodeAt(i);
+    if (c >= 97 && c <= 122) cur += low[i];
+    else if (cur) {
+      out.push(cur);
+      cur = '';
+    }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+function latinNameHit(tokens, target) {
+  const t = target.toLowerCase();
+  if (!t) return false;
+  const fuzzy = chars(t).length >= 5 && !hasCjk(t);
+  for (const tok of tokens) {
+    if (tok === t) return true;
+    if (!fuzzy) continue;
+    if (COMMON.has(tok) && tok !== t) continue;
+    if (within1(tok, t)) return true;
+  }
+  return false;
+}
+
+function nameHit(text, rawName) {
+  const tokens = latinTokens(text);
+  if (latinNameHit(tokens, DEFAULT)) return true;
+
+  let name = asText(rawName).trim();
+  if (!name) name = 'Aevra';
+  const lower = name.toLowerCase();
+  if (lower === DEFAULT) return false;
+
+  if (chars(name).length <= 1) return false;
+
+  if (hasCjk(name)) return text.toLowerCase().includes(lower);
+
+  if (/^[a-z]+$/i.test(name)) return latinNameHit(tokens, lower);
+
+  if (text.toLowerCase().includes(lower)) return true;
+  const parts = lower.match(/[a-z]+/g) || [];
+  for (const p of parts) {
+    if (latinNameHit(tokens, p)) return true;
+  }
+  return false;
+}
+
+function mentionsPharness(text) {
+  for (const tok of latinTokens(text)) {
+    if (tok === 'pharness') return true;
+    if (PHAR_BLOCK.has(tok)) continue;
+    if (tok.length >= 7 && tok.length <= 9 && within1(tok, 'pharness')) return true;
+  }
+  return false;
+}
+
+function configBoundary(s, i, len) {
+  if (i > 0) {
+    const p = s.charCodeAt(i - 1);
+    // 路径中的 /config 不是斜杠命令
+    if ((p >= 48 && p <= 57) || (p >= 65 && p <= 90) || (p >= 97 && p <= 122)
+      || p === 95 || p === 46 || p === 47 || p === 45) return false;
+  }
+  const after = i + len;
+  if (after < s.length) {
+    const n = s.charCodeAt(after);
+    if ((n >= 48 && n <= 57) || (n >= 65 && n <= 90) || (n >= 97 && n <= 122) || n === 95) return false;
+  }
+  return true;
+}
+
+function hasConfigCmd(text) {
+  const low = text.toLowerCase();
+  for (const key of ['/config', '／config']) {
+    let from = 0;
+    while (from < low.length) {
+      const i = low.indexOf(key, from);
+      if (i < 0) break;
+      if (configBoundary(text, i, key.length)) return true;
+      from = i + 1;
+    }
+  }
+  return false;
+}
+
+function hasAny(s, words) {
+  for (const w of words) if (s.includes(w)) return true;
+  return false;
+}
+
+function looseHit(text) {
+  const s = text.toLowerCase();
+  const thisApp = hasAny(s, ['这个软件', '这个应用', '这款软件', '这款应用', '本软件', '本应用', '咱们软件', '咱们的软件']);
+  const settings = hasAny(s, ['设置', '设定', '选项', '偏好', 'setting']);
+  if (thisApp && settings) return true;
+  if ((s.includes('this app') || s.includes('the app') || s.includes('this software')) && settings) return true;
+
+  const feat = hasAny(s, [
+    '界面语言', '侧栏', '沙箱', '全托管', '联网搜索',
+    'sidebar', 'sandbox', 'web search', 'ui language', 'interface language',
+  ]);
+  const verb = hasAny(s, [
+    '打开', '开启', '关闭', '关掉', '关上', '开了', '关了', '开一下', '关一下',
+    '换成', '改成', '切换', '调大', '调小', '调成', '调到', '调整', '启用', '禁用',
+    'enable', 'disable', 'turn on', 'turn off', 'switch', 'change', 'toggle',
+  ]);
+  if (feat && verb) return true;
+
+  // 登录等业务页是用户自己的界面
+  const bizUi = hasAny(s, ['登录', '注册', '首页', '支付', '商品', '订单', 'login', 'signup', 'checkout']);
+  if (!bizUi && s.includes('界面') && hasAny(s, ['换成', '改成', '切换'])
+    && hasAny(s, ['英文', '中文', '英语', '汉语', 'english', 'chinese'])) return true;
+  if (!bizUi && (s.includes('switch the app') || s.includes('change the app') || s.includes('set the app'))
+    && hasAny(s, ['english', 'chinese'])) return true;
+  return false;
+}
+
+export function looksLikeApp(text, name = 'Aevra', opts = {}) {
+  try {
+    const s = asText(text);
+    if (!s.trim()) return false;
+    const loose = !!(opts && typeof opts === 'object' && opts.loose);
+    if (mentionsPharness(s) || s.includes('流光') || hasConfigCmd(s) || nameHit(s, name)) return true;
+    if (loose && looseHit(s)) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function stripFollow(s) {
+  return s.trim().replace(/^[\s"'“”‘’]+|[\s"'“”‘’。.!！?？,，;；:：]+$/g, '');
+}
+
+function wordCount(s) {
+  const m = s.trim().match(/[A-Za-z0-9']+/g);
+  return m ? m.length : 0;
+}
+
+const FOLLOW_ZH = [
+  /^(再)?(快|慢|大|小|高|低|亮|暗|响|轻)(一)?点(儿|吧|啊)?$/,
+  /^(快|慢)点(儿|吧|啊)?$/,
+  /^还是太(快|慢|大|小|高|低|亮|暗)了?$/,
+  /^(关掉|关闭|关上|打开|开启|开开)(它|这个|那个)?(吧|啊)?$/,
+  /^(改回来|还原|恢复原样|取消)(吧|啊)?$/,
+  /^不对[，, ]*再调(一下|整|整一下)?$/,
+  /^再调(一下|整|整一下|吧)?$/,
+  /^(再来一次|重来|再试一次)$/,
+];
+
+const FOLLOW_EN = [
+  /^(a bit |a little |bit )?(faster|slower)$/i,
+  /^(still )?too (fast|slow)$/i,
+  /^turn it (on|off)$/i,
+  /^undo( that| it)?$/i,
+  /^(change|put|turn) it back$/i,
+  /^a bit (more|less)$/i,
+  /^(try again|do it again)$/i,
+];
+
+export function followsUp(text) {
+  try {
+    const s = stripFollow(asText(text));
+    if (!s) return false;
+    if (hasCjk(s)) {
+      if (chars(s.replace(/\s+/g, '')).length > 20) return false;
+    } else if (wordCount(s) > 8) {
+      return false;
+    }
+    // 带了具体对象就不是无主语接续
+    if (hasAny(s.toLowerCase(), [
+      '数据库', '连接', '文件', '窗口', '页面', '项目', '代码', '服务', '端口',
+      '沙箱', '侧栏', '搜索', '相机', '登录', 'database', 'connection', 'file',
+      'window', 'page', 'project', 'server', 'sandbox', 'sidebar',
+    ])) return false;
+    for (const re of FOLLOW_ZH) if (re.test(s)) return true;
+    for (const re of FOLLOW_EN) if (re.test(s)) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
