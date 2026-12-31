@@ -40,18 +40,16 @@ test('2. a Bot waiting on the user shows 等你处理 instead of 待命',ctx=>{
  assert.equal(DICT.zh['bot.needsYou'],'等你处理')
 })
 
-test('3. companion button says reading or unread instead of all-quiet when data is missing',ctx=>{
+test('3. companion button says it is reading or unavailable when data is missing, and nothing when all is well',ctx=>{
  ctx.after(()=>setLangValue('en'))
  for(const {id} of LANGS){
   setLangValue(id)
   const loading=companionButtonHtml({loading:true,unseen:0},{thread:{id:1}})
   assert.ok(loading.includes(htmlEscape(t('companion.statusLoading'))))
-  assert.equal(loading.includes(htmlEscape(t('companion.statusQuiet'))),false)
   const failed=companionButtonHtml({error:true,unseen:0},{thread:{id:1}})
   assert.ok(failed.includes(htmlEscape(t('companion.statusUnavailable'))))
-  assert.equal(failed.includes(htmlEscape(t('companion.statusQuiet'))),false)
   const quiet=companionButtonHtml({chat:4,unseen:0,indexed:2},{thread:{id:1}})
-  assert.ok(quiet.includes(htmlEscape(t('companion.statusQuiet'))))
+  assert.ok(!quiet.includes('aevra-sub'),'a loaded companion with nothing unread stays silent')
  }
  assert.equal(DICT.zh['companion.statusLoading'],'正在读取')
  assert.equal(DICT.zh['companion.statusUnavailable'],'暂时读不到')
