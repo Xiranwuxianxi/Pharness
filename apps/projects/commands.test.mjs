@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {service} from './service.mjs'
 import {memoryBox} from './store.mjs'
-import {COMMAND_GROUPS,HOTKEYS,commandList,findCommand,findShell,matchCommands,parseArgs,runSlash,splitWords,table,width} from './commands.mjs'
+import {COMMAND_GROUPS,HOTKEYS,commandList,contextText,findCommand,findShell,matchCommands,parseArgs,runSlash,shortTokens,splitWords,table,usageBar,width} from './commands.mjs'
 import {createContext} from './client.mjs'
 import {createSlash} from './slashhost.mjs'
 import {matchSlash,slashCommand,slashMenuHtml,slashResultHtml} from './public/slash-ui.js'
@@ -128,4 +128,48 @@ test('/check 只处理自己的批准请求，不替别的任务做决定；没�
  api.handle=async a=>{if(a.op==='approvals')return [{id:'cmd-999',kind:'command',chat:987654,run:999,program:'npm',args:['x']},...await handle.call(api,a)];if(a.op==='approvalDecide')asked.push(a);return handle.call(api,a)}
  f.yes=false
  const r=await f.run('/test');assert.equal(asked.some(a=>a.id==='cmd-999'),false);assert.equal(asked.length,1);assert.deepEqual([r.ok,r.exit],[false,'approval'])
+})
+
+// ---- 上下文用量：/context 读 view，/status 也优先用 view ----
+const VIEW={model:'gpt-test',window:400000,windowSource:'service',limit:400000,auto:true,used:194000,parts:[{key:'messages',tokens:150000},{key:'summary',tokens:20000},{key:'tools',tokens:12000},{key:'system',tokens:8000},{key:'skills',tokens:3000},{key:'memory',tokens:1000}],compacting:false,compactedAt:Date.now()-3*60000}
+test('上下文正文：缩写、占比条与各部分按显示宽度对齐',()=>{
+ assert.equal(shortTokens(194000,'zh'),'19.4万');assert.equal(shortTokens(400000,'zh'),'40万');assert.equal(shortTokens(194000,'en'),'194k');assert.equal(shortTokens(400000,'en'),'400k')
+ assert.equal(shortTokens(2000000,'zh'),'200万');assert.equal(shortTokens(2000000,'en'),'2M');assert.equal(shortTokens(8000,'zh'),'8000');assert.equal(shortTokens(8000,'en'),'8k')
+ assert.equal(usageBar(0.485,24,true).length,24);assert.equal(usageBar(0.485,24,false),'############------------');assert.equal(usageBar(2,10,true),'██████████')
+ const zh=contextText(VIEW,{lang:'zh',now:VIEW.compactedAt+3*60000}).split('\n')
+ assert.equal(zh[0],'已使用 49%  19.4万 / 40万');assert.equal(zh[1].length,24);assert.equal(zh.at(-2),'模型 gpt-test · 上限来源：服务返回');assert.equal(zh.at(-1),'上次总结：3 分钟前')
+ // 名称列补齐到同一显示宽度（中文按两格宽）。
+ const cols=zh.slice(2,9).map(l=>{const m=/^(\S.*?)(\s{2,})\S/.exec(l);return width(m[1]+m[2])})
+ assert.equal(new Set(cols).size,1,JSON.stringify(cols))
+ const en=contextText(VIEW,{lang:'en',now:VIEW.compactedAt+3*60000,blocks:false})
+ assert.ok(en.startsWith('Used 49%  194k / 400k\n############------------'),en);assert.ok(en.includes('System prompt'));assert.ok(en.includes('Model gpt-test · limit from the service'));assert.ok(en.includes('Last summarized 3 min ago'))
+ assert.ok(contextText({...VIEW,compacting:true,compactedAt:null},{lang:'zh'}).includes('正在自动总结'))
+})
+test('/context 读 view；后端还没给 view 时退回 status，不报错也不催人压缩',async t=>{
+ const f=rig(t),chat=await f.call('newStandalone');f.session.chat=chat
+ await f.call('message',{chat,text:'第一条'})
+ const base=await f.run('/context')
+ assert.equal(base.data.view,null);assert.equal(typeof base.data.used,'number');assert.equal(base.data.messages>=1,true);assert.doesNotMatch(base.text,/接近上限|near the limit/)
+ const orig=f.c.call;f.c.call=async(op,args)=>{const r=await orig(op,args);return op==='state'&&r?.context?{...r,context:{...r.context,view:VIEW}}:r}
+ for(const [lang,head,model,last] of [['zh','已使用 49%  19.4万 / 40万','模型 gpt-test · 上限来源：服务返回','上次总结：3 分钟前'],['en','Used 49%  194k / 400k','Model gpt-test · limit from the service','Last summarized 3 min ago']]){
+  f.c.lang=lang
+  const r=await f.run('/context'),lines=r.text.split('\n')
+  assert.equal(lines[0],head,r.text);assert.ok(r.text.includes(model),r.text);assert.ok(r.text.includes(last),r.text)
+  for(const label of lang==='zh'?['对话','摘要','工具','系统提示','Skill','记忆','可用空间']:['Messages','Summary','Tools','System prompt','Skills','Memory','Free'])assert.ok(r.text.includes(label),label)
+  assert.deepEqual(r.data.view,VIEW);assert.equal(typeof r.data.used,'number');assert.equal(r.data.messages>=1,true)
+  const st=await f.run('/status');assert.ok(st.text.includes(head),st.text);assert.deepEqual(st.data.view,VIEW)
+ }
+})
+test('/config context：auto 或 128k、1m、20万 这类数字，写进 setContextLimits；范围外按用法错误',async t=>{
+ const f=rig(t),seen=[],orig=f.c.call
+ f.c.call=async(op,args)=>{if(op==='setContextLimits'){seen.push(args);return {settings:{context:{budget:args.budget,maxMessages:null,auto:args.budget===null}}}};return orig(op,args)}
+ for(const v of ['128k','1m','20万','auto','400000','1.5m'])await f.run('/config context '+v)
+ assert.deepEqual(seen,[{budget:128000,maxMessages:null},{budget:1000000,maxMessages:null},{budget:200000,maxMessages:null},{budget:null,maxMessages:null},{budget:400000,maxMessages:null},{budget:1500000,maxMessages:null}])
+ for(const v of ['100','abc','3m','7999','-1'])await assert.rejects(f.run('/config context '+v),{code:'usage'})
+ assert.equal(seen.length,6)
+ assert.match((await f.run('/settings')).text,/context/)
+ // 真实写入：走真的服务层。
+ f.c.call=orig
+ await f.run('/config context 20000');assert.equal((await f.call('state',{scope:'standalone'})).settings.context.budget,20000)
+ await f.run('/config context auto');assert.equal((await f.call('state',{scope:'standalone'})).settings.context.auto,true)
 })

@@ -78,7 +78,7 @@ export function createTui({api,db,session={},lang='en',forceLang=null,themeName=
    s.concurrency=cfg.concurrency??cfg.effective??0;approvals=ap
    const mark=list.map(x=>x.id+x.status).join();for(const x of list){const old=s.tasks.find(y=>y.id===x.id);if(old&&old.status!==x.status&&['review','done','failed','waiting'].includes(x.status))flash('#'+x.id+' '+x.title+' → '+x.status,8000)}
    s.tasks=list
-   if(session.chat&&st.thread?.id===session.chat){s.context=st.context?.status??null;const next=st.messages,k=session.chat+':'+next.length+':'+(next.at(-1)?.id??0)+(next.at(-1)?.role??'')+mark.length;if(k!==sig){sig=k;messages=next;rebuild()}}
+   if(session.chat&&st.thread?.id===session.chat){const v=st.context?.view;s.context=v?{used:v.used,budget:v.limit}:st.context?.status??null;const next=st.messages,k=session.chat+':'+next.length+':'+(next.at(-1)?.id??0)+(next.at(-1)?.role??'')+mark.length;if(k!==sig){sig=k;messages=next;rebuild()}}
    else if(!session.chat){s.context=null;if(messages.length){messages=[];rebuild()}}
    const last=messages.at(-1)
    if(last?.role==='pending'){

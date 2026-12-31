@@ -113,3 +113,13 @@ test('中断与排队：执行中再发会排队，Esc 停止当前回合并清�
  assert.equal(f.tui.state.running,null);assert.equal(f.tui.state.queued,0)
  f.tui.key('ctrl-c');assert.equal(f.tui.closed,false);f.tui.key('ctrl-c');assert.equal(f.tui.closed,true)
 })
+test('上下文用量：顶栏优先用 view 的上限，没有 view 时退回 status',async t=>{
+ const f=rig(t);await f.call('modelConnect',{endpoint:'https://x.test/v1',key:'k'})
+ const chat=Number(await f.call('newStandalone'))
+ await f.tui.start();f.tui.context.set({chat});await f.tui.refresh()
+ assert.equal(typeof f.tui.state.context?.budget,'number')
+ const c=f.tui.context,orig=c.api.handle
+ c.api.handle=async m=>{const r=await orig(m);return m.op==='state'&&r?.context?{...r,context:{...r.context,view:{model:'gpt-test',window:400000,windowSource:'known',limit:400000,auto:true,used:200000,parts:[{key:'messages',tokens:200000}],compacting:false,compactedAt:null}}}:r}
+ await f.tui.refresh()
+ assert.deepEqual(f.tui.state.context,{used:200000,budget:400000});assert.match(f.screen(),/50%/)
+})

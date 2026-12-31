@@ -299,3 +299,20 @@ test('命令行写法：帮助和需求里列出的每一种都有对应执行�
     const x=await f.run([...line.split(' '),'--json']),e=events(x.out).at(-1);assert.ok(x.code===0||e.error&&!/Unknown command|unknown command/.test(e.error.message)&&e.error.code!=='usage'||x.code===7,line+' '+x.out)
   }
 })
+
+test('context：--json 保留原有字段并带上 view；没有 view 时退回 status，不报错',async t=>{
+  const f=rig(t),chat=await ready(f)
+  await f.call('message',{chat,text:'第一条'})
+  const plain=await f.run(['context','--chat',String(chat),'--json'])
+  assert.equal(plain.code,0,plain.out+plain.err)
+  const d=events(plain.out).at(-1).data
+  assert.equal(d.view,null);assert.equal(typeof d.used,'number');assert.equal(typeof d.budget,'number');assert.equal(d.messages>=1,true)
+  const view={model:'gpt-test',window:400000,windowSource:'learned',limit:400000,auto:true,used:100000,parts:[{key:'messages',tokens:100000}],compacting:false,compactedAt:null}
+  const handle=f.api.handle,api={handle:async a=>{const r=await handle.call(f.api,a);return a.op==='state'&&r?.context?{...r,context:{...r.context,view}}:r},remote:false}
+  const withView=await f.run(['context','--chat',String(chat),'--json'],{api})
+  assert.equal(withView.code,0,withView.out+withView.err);assert.deepEqual(events(withView.out).at(-1).data.view,view)
+  const text=await f.run(['context','--chat',String(chat),'--lang','zh'],{api})
+  assert.match(text.out,/已使用 25%  10万 \/ 40万/);assert.match(text.out,/对话/);assert.match(text.out,/模型 gpt-test · 上限来源：实测得到/)
+  const en=await f.run(['context','--chat',String(chat)],{api})
+  assert.match(en.out,/Used 25%  100k \/ 400k/);assert.equal(/[\u3400-\u9fff]/.test(en.out),false,en.out)
+})

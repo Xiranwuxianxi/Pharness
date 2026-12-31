@@ -80,6 +80,48 @@ export const statusText=(t,l)=>(STATUS[t.status]?.[l==='zh'?1:0]??t.status)+(t.r
 const taskRow=(t,c)=>['#'+t.id,statusText(t,c.lang),t.usedAgent||t.agent,t.projectName||'-',one(inLang(t.title,c.lang),44)]
 const taskTable=(list,c)=>list.length?table(list.map(t=>taskRow(t,c))):c.t('没有任务。','No tasks.')
 
+// ===== 上下文用量 =====
+// 顺序固定：后端只给大于 0 的部分，缺的按 0 显示，方便和上限对照。
+const PART_LABELS=[['messages','对话','Messages'],['summary','摘要','Summary'],['tools','工具','Tools'],['system','系统提示','System prompt'],['skills','Skill','Skills'],['memory','记忆','Memory']]
+const WINDOW_SOURCE={service:['服务返回','the service'],learned:['实测得到','measured usage'],known:['已知上限表','the known table'],default:['默认值','the default']}
+const UNIT={k:1e3,m:1e6,'万':1e4}
+/** 中文按万、英文按 k/M 缩写，只留一位小数。 */
+export function shortTokens(n,lang){
+  const v=Number(n);if(!Number.isFinite(v))return '-'
+  if(lang==='zh')return Math.abs(v)<1e4?String(Math.round(v)):Math.round(v/1e3)/10+'万'
+  if(Math.abs(v)<1e3)return String(Math.round(v))
+  return Math.abs(v)<1e6?Math.round(v/1e3)+'k':Math.round(v/1e5)/10+'M'
+}
+const share=(n,limit)=>limit>0?Math.round(n/limit*100)+'%':'-'
+/** 终端画不出方块字符时退回纯字符条。 */
+const barCapable=()=>process.env.TERM!=='dumb'&&/utf-?8/i.test(process.stdout?.encoding??'utf8')
+/** 占比条：blocks 为真用方块，否则用 # 和 -。 */
+export function usageBar(ratio,cells=24,blocks=barCapable()){
+  const n=Number.isFinite(ratio)?Math.min(1,Math.max(0,ratio)):0,fill=Math.round(n*cells)
+  return blocks?'█'.repeat(fill)+'░'.repeat(cells-fill):'#'.repeat(fill)+'-'.repeat(cells-fill)
+}
+/** 第一行：已使用 49%  19.4万 / 40万。 */
+export function contextHead(v,lang){
+  const t=(zh,en)=>lang==='zh'?zh:en,limit=Number(v?.limit)||0,used=Number(v?.used)||0
+  return t('已使用 ','Used ')+share(used,limit)+'  '+shortTokens(used,lang)+' / '+shortTokens(limit,lang)
+}
+/** /context 的正文：占比条、各部分、模型与上限来源、总结时间。 */
+export function contextText(v,{lang='en',now=Date.now(),blocks=barCapable()}={}){
+  const t=(zh,en)=>lang==='zh'?zh:en,limit=Number(v?.limit)||0,used=Number(v?.used)||0
+  const parts=new Map((Array.isArray(v?.parts)?v.parts:[]).map(p=>[p?.key,Number(p?.tokens)||0]))
+  const rows=PART_LABELS.map(([key,zh,en])=>{const n=parts.get(key)??0;return [t(zh,en),shortTokens(n,lang),share(n,limit)]})
+  const free=Math.max(0,limit-used);rows.push([t('可用空间','Free'),shortTokens(free,lang),share(free,limit)])
+  const src=WINDOW_SOURCE[v?.windowSource]??WINDOW_SOURCE.default
+  const out=[contextHead(v,lang),usageBar(limit>0?used/limit:0,24,blocks),table(rows)]
+  out.push(t('模型 ','Model ')+(v?.model??t('自动选择','automatic'))+' · '+t('上限来源：','limit from ')+t(src[0],src[1]))
+  if(v?.compacting)out.push(t('正在自动总结较早的对话','Summarizing the earlier part now'))
+  else if(Number.isFinite(v?.compactedAt)&&v.compactedAt>0){
+   const s=Math.max(0,Math.floor((now-v.compactedAt)/1000))
+   out.push(t('上次总结：','Last summarized ')+(s<60?t('刚刚','just now'):s<3600?Math.floor(s/60)+t(' 分钟前',' min ago'):s<86400?Math.floor(s/3600)+t(' 小时前',' h ago'):Math.floor(s/86400)+t(' 天前',' d ago')))
+  }
+  return out.join('\n')
+}
+
 // ===== 取数 =====
 const P=c=>c.session.project??null
 const state=(c,more={})=>c.call('state',{project:P(c),chat:c.session.chat,scope:P(c)==null?'standalone':'project',...more})
@@ -112,9 +154,9 @@ cmd('help','basic','[command]','Commands, arguments and examples','命令帮助�
 },{shell:['commands']})
 cmd('status','basic','','Project, agent, model, tasks and host','当前项目、Agent、模型、任务与服务',async c=>{
  const [st,m,tasks,host,ap]=await Promise.all([state(c),c.call('modelInfo'),c.call('taskList',{status:'active'}),c.host.status(),c.call('approvals')])
- const ctx=st.context?.status,data={project:st.current?{id:st.current.id,name:st.current.name,path:st.current.path}:null,chat:c.session.chat??null,agent:c.session.agent??'auto',model:c.session.model??null,effort:c.session.effort??null,readOnly:!!c.session.readOnly,models:m.count,tasks:tasks.length,approvals:ap.length,context:ctx?{tokens:ctx.used??null,budget:ctx.budget??null}:null,host}
+ const ctx=st.context?.status,view=st.context?.view??null,data={project:st.current?{id:st.current.id,name:st.current.name,path:st.current.path}:null,chat:c.session.chat??null,agent:c.session.agent??'auto',model:c.session.model??null,effort:c.session.effort??null,readOnly:!!c.session.readOnly,models:m.count,tasks:tasks.length,approvals:ap.length,context:ctx?{tokens:ctx.used??null,budget:ctx.budget??null}:null,view,host}
  return {data,text:table([[c.t('项目','Project'),data.project?'#'+data.project.id+' '+data.project.name+'  '+data.project.path:c.t('（无，独立对话）','(none, standalone)')],[c.t('会话','Conversation'),data.chat?'#'+data.chat+' '+(st.thread?.id===data.chat?localizeChatTitle(st.thread.title,c.lang):''):c.t('（发消息时新建）','(created when you send)')],
-  ['Agent',c.session.agent??'auto'],[c.t('模型','Model'),(c.session.modelName??c.t('自动选择','automatic'))+' · '+m.count+c.t(' 个可用',' available')+(c.session.effort?' · '+c.session.effort:'')],[c.t('上下文','Context'),data.context?.tokens!=null?data.context.tokens+' / '+data.context.budget+' tokens':'-'],
+  ['Agent',c.session.agent??'auto'],[c.t('模型','Model'),(c.session.modelName??c.t('自动选择','automatic'))+' · '+m.count+c.t(' 个可用',' available')+(c.session.effort?' · '+c.session.effort:'')],[c.t('上下文','Context'),view?contextHead(view,c.lang):data.context?.tokens!=null?data.context.tokens+' / '+data.context.budget+' tokens':'-'],
   [c.t('任务','Tasks'),tasks.length+c.t(' 个进行中',' active')+(ap.length?' · '+ap.length+c.t(' 项等你批准',' waiting for approval'):'')],[c.t('服务','Host'),host.running?c.t('后台运行 pid ','background, pid ')+host.pid:c.t('仅当前进程','this process only')]])}
 })
 const CONFIG={
@@ -126,20 +168,31 @@ const CONFIG={
  skills:{get:s=>s.tools.skills,set:(c,v)=>c.call('setTools',{skills:v==='on'}),values:['on','off']},
  memory:{get:s=>s.tools.memory,set:(c,v)=>c.call('setTools',{memory:v==='on'}),values:['on','off']},
  autocompact:{get:s=>s.tools.autoCompact,set:(c,v)=>c.call('setTools',{autoCompact:v==='on'}),values:['on','off']},
+ // 上限：auto 交给程序按模型窗口决定；数字支持 128k、1m、20万 这类写法，条数一律回到自动。
+ context:{get:s=>s.context?.auto?'auto':String(s.context?.budget??''),hint:'auto | 8000-2000000 (128k, 1m)',parse:(c,v)=>parseBudget(c,v),set:(c,budget)=>c.call('setContextLimits',{budget,maxMessages:null})},
  glow:{get:s=>s.tools.glow,set:(c,v)=>c.call('setTools',{glow:v}),values:['off','min','slow','normal','fast','max']},
  browser:{get:s=>s.tools.webOpen,set:(c,v)=>c.call('setTools',{webOpen:v}),values:['builtin','system']},
  concurrency:{host:'concurrency',number:true},heavy:{host:'heavy',number:true},prefer:{host:'prefer',list:true}
 }
 const shown=v=>v===true?'on':v===false?'off':Array.isArray(v)?v.join(',')||'-':String(v)
+/** 上下文上限：auto，或带 k/m/万 的数字；范围与后端 setContextLimits 一致。 */
+function parseBudget(c,value){
+ const raw=String(value??'').replace(/[,_\s]/g,'')
+ if(raw.toLowerCase()==='auto')return null
+ const m=/^(\d+(?:\.\d+)?)([km万])?$/i.exec(raw),n=m?Number(m[1])*(UNIT[(m[2]??'').toLowerCase()]??1):NaN
+ if(!Number.isSafeInteger(n)||n<8000||n>2000000)usage(c.t('context：写 auto，或 8000 到 2000000 的整数，例如 128k、1m','context: auto, or an integer from 8000 to 2000000, for example 128k, 1m'))
+ return n
+}
 async function readConfig(c){const [{settings:s},h]=await Promise.all([c.call('state',{scope:'standalone'}),c.call('hostConfigGet')]);return Object.fromEntries(Object.entries(CONFIG).map(([k,x])=>[k,x.host?h[x.host]:x.get(s)]))}
 async function setConfig(c,key,value){
  const x=CONFIG[key]??usage(c.t('没有这个设置：','Unknown setting: ')+key+'\n'+Object.keys(CONFIG).join(', '))
  if(x.host){const v=x.number?value==='auto'?null:Number(value):value==='auto'?[]:value.split(',').map(s=>s.trim()).filter(Boolean);return c.call('hostConfigSet',{key:x.host,value:v})}
+ if(x.parse)return x.set(c,x.parse(c,value))
  if(!x.values.includes(value))usage(key+': '+x.values.join(' | '))
  if(x.confirm?.(value))await sure(c,key==='permission'?c.t('允许所有项目直接访问各自的文件夹，不再逐个询问？','Let every project use its folder without asking each time?'):c.t('测试、构建等白名单内的命令以后不再询问，直接运行？其他命令仍会询问。','Run allowlisted test and build commands without asking? Other commands still ask.'))
  return x.set(c,value)
 }
-cmd('settings','basic','','All settings with current values','全部设置及当前值',async c=>{const v=await readConfig(c);return {data:v,text:table(Object.entries(v).map(([k,x])=>[k,shown(x),CONFIG[k].values?.join(' | ')??(CONFIG[k].list?'agent ids':'1-32 | auto')]))+'\n\n'+c.t('修改：/config <名称> <值>','Change: /config <name> <value>')}})
+cmd('settings','basic','','All settings with current values','全部设置及当前值',async c=>{const v=await readConfig(c);return {data:v,text:table(Object.entries(v).map(([k,x])=>[k,shown(x),CONFIG[k].values?.join(' | ')??CONFIG[k].hint??(CONFIG[k].list?'agent ids':'1-32 | auto')]))+'\n\n'+c.t('修改：/config <名称> <值>','Change: /config <name> <value>')}})
 cmd('config','basic','[key] [value]','Read or change one setting','查看或修改一项设置',async(c,a)=>{
  if(!a.key)return BY.get('settings').run(c,{})
  if(!CONFIG[a.key])usage(c.t('没有这个设置：','Unknown setting: ')+a.key+'\n'+Object.keys(CONFIG).join(', '))
@@ -182,7 +235,14 @@ cmd('session','session','[id:int]','Details of one conversation','会话详情',
 },{shell:['session show']})
 cmd('history','session','[count:int]','Recent messages here','查看最近的消息',async(c,a)=>{const s=await c.call('chatSnapshot',{project:P(c),chat:needChat(c)}),m=s.messages.slice(-(a.count??10));return {data:m.map(({id,role,body,created})=>({id,role,body,created})),text:m.map(x=>'['+x.id+'] '+(x.role==='user'?c.t('你','You'):x.role)+' '+when(x.created)+'\n'+x.body).join('\n\n')}})
 cmd('search','session','<query...>','Search every conversation','搜索全部会话',async(c,a)=>{const list=await c.call('searchChats',{query:a.query});return {data:list,text:list.length?list.map(x=>'#'+x.id+' '+localizeChatTitle(x.title,c.lang)+(x.projectName?' ('+x.projectName+')':'')+(x.snippet?'\n   '+x.snippet:'')).join('\n'):c.t('没有匹配的会话','No match')}},{shell:['session search']})
-cmd('context','session','','What is in the context and how large','上下文构成与大小',async c=>{needChat(c);const s=await state(c),x=s.context?.status??{},m=s.messages.filter(y=>!['pending','error'].includes(y.role));return {data:{...x,messages:m.length,summary:s.summary?.summary?.length??0},text:table([[c.t('估算用量','Estimated'),(x.used??'-')+' / '+(x.budget??'-')+' tokens'],[c.t('消息','Messages'),m.length],[c.t('摘要','Summary'),(s.summary?.summary?.length??0)+c.t(' 字',' chars')],[c.t('状态','State'),x.overBudget?c.t('超出，将自动压缩','over budget, compacts automatically'):x.shouldWarn?c.t('接近上限','near the limit'):c.t('充足','fine')]])}})
+cmd('context','session','','What is in the context and how large','上下文构成与大小',async c=>{
+ needChat(c)
+ const s=await state(c),x=s.context?.status??{},view=s.context?.view??null,m=s.messages.filter(y=>!['pending','error'].includes(y.role))
+ const data={...x,messages:m.length,summary:s.summary?.summary?.length??0,view}
+ // 后端还没给 view 时退回 status：只说现状，满了由程序自己总结，不催用户动手。
+ if(view)return {data,text:contextText(view,{lang:c.lang})}
+ return {data,text:table([[c.t('估算用量','Estimated'),(x.used??'-')+' / '+(x.budget??'-')+' tokens'],[c.t('消息','Messages'),m.length],[c.t('摘要','Summary'),(s.summary?.summary?.length??0)+c.t(' 字',' chars')],[c.t('状态','State'),c.t('满了由程序自动总结','the host summarizes it automatically when it fills up')]])}
+})
 cmd('compact','session','[instructions...]','Compress the older part of the context','压缩较早的上下文',async(c,a)=>{const chat=needChat(c),r=await c.call('compressSummary',{project:P(c),chat,scope:P(c)==null?'standalone':'project',...(a.instructions?{instructions:a.instructions}:{})});await c.call('saveSummary',{project:P(c),chat,summary:r.summary,...(Number.isSafeInteger(r.covered)?{covered:r.covered}:{})});return {data:{chars:r.summary.length},text:c.t('已压缩为 ','Compressed to ')+r.summary.length+c.t(' 字摘要，原消息仍保留',' characters; the original messages are kept')}},{shell:['session compact'],risk:'write'})
 cmd('tree','session','','Conversations and their branches','会话分支树',async c=>{
  const list=await c.call('sessionTree',{project:P(c)}),ids=new Set(list.map(x=>x.id)),out=[]
