@@ -195,13 +195,6 @@ test('wbExec refuses a registered root replaced by a junction or symlink',async 
   assert.deepEqual(await call('wbExec',{line:'node --version'}),{ok:false,code:'bad_root'})
 })
 
-test('browser preview reserves only wbWrite and wbExec for desktop and keeps the module private',async()=>{
-  const server=await readFile(new URL('./server.mjs',import.meta.url),'utf8')
-  const desktopOnly=server.match(/const DESKTOP_ONLY=new Set\(\[([\s\S]*?)\]\)/)[1]
-  assert.deepEqual(ops.filter(op=>desktopOnly.includes("'"+op+"'")),['wbWrite','wbExec'])
-  assert.doesNotMatch(server,/\['\/workbench\.mjs'/)
-})
-
 test('workbench images use project grants, byte limits and the existing link checks',async t=>{
   const {root,call}=await fixture(t)
   const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')

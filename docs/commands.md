@@ -18,6 +18,7 @@ Generated from the command registry. Slash commands work in the desktop composer
 | `/theme [name]` | 终端配色 | Terminal colours |  | 只读 |
 | `/hotkeys` | 快捷键 | Keyboard shortcuts |  | 只读 |
 | `/doctor` | 诊断运行环境、模型、Agent 与平台 | Check runtime, models, agents and platform | `doctor` | 只读 |
+| `/web [link]` | 在浏览器里打开 Pharness；link 只给出地址 | Open Pharness in your browser; link only prints the address | `web` | 只读 |
 | `/exit` | 退出界面，后台任务继续（也可写 /quit） | Leave; background tasks keep running |  | 只读 |
 
 ## 会话 / Conversation

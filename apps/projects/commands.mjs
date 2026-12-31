@@ -160,6 +160,10 @@ cmd('doctor','basic','','Check runtime, models, agents and platform','诊断运�
  add('mcp','info',String(mcp.length))
  return {data:rows,ok:!rows.some(r=>r.state==='fail'),text:table(rows.map(r=>[{ok:'✓',warn:'!',fail:'✗',info:'·'}[r.state],r.name,r.detail]))}
 },{shell:['doctor']})
+cmd('web','basic','[action:link]','Open Pharness in your browser; link only prints the address','在浏览器里打开 Pharness；link 只给出地址',async(c,a)=>{
+ const r=await c.call('webLink',{open:!a.action});if(!a.action)return {data:{address:r.address},text:c.t('已在浏览器打开：','Opened in your browser: ')+r.address}
+ return {data:r,text:c.t('两分钟内打开，只能用一次：','Open within two minutes; works once: ')+r.url}
+},{shell:['web']})
 cmd('exit','basic','','Leave; background tasks keep running','退出界面，后台任务继续',()=>({effect:'exit'}),{alias:['quit'],terminal:true})
 
 // ===== 会话 =====

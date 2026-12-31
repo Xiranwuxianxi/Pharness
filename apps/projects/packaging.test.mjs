@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {existsSync, readFileSync} from 'node:fs'
 import {dirname, isAbsolute, join, relative, resolve, sep} from 'node:path'
 import {fileURLToPath} from 'node:url'
+import {PAGES} from './web.mjs'
 
 // 离线、只读的打包完整性检查：从 service.mjs 递归收集相对导入的本地模块与资源，
 // 逐项核对 src-tauri/tauri.conf.json 的 bundle.resources，防止漏配导致安装后“服务已退出”。
@@ -77,17 +78,19 @@ test('service.mjs 递归依赖的所有本地模块与资源都在 bundle.resour
   }
 })
 
-test('Node assistant modules are required by both launchers and never served as pages', () => {
-  const server = readFileSync(join(here, 'server.mjs'), 'utf8')
+test('Node assistant modules are required by the desktop launcher and never served as pages', () => {
   const desktop = readFileSync(join(root, 'src-tauri/src/main.rs'), 'utf8')
   for (const name of ['assistants-process.mjs', 'assistants-acp.mjs']) {
-    assert.ok(server.includes("'" + name + "'"))
     assert.ok(desktop.includes('"apps/projects/' + name + '"'))
     assert.ok(covered(join(here, name)))
-    assert.ok(!server.includes("['/" + name + "'"))
+    assert.ok(!PAGES.includes(name))
   }
   const cast = readFileSync(join(here, 'cast.mjs'), 'utf8')
   assert.doesNotMatch(cast, /cast\.py|vendor\/agent-cast|\bpython\b/i)
+})
+
+test('网页版要用的页面全部随安装包分发', () => {
+  for (const name of PAGES) assert.ok(covered(join(here, 'public', name)), 'bundle.resources 缺少页面: ' + name)
 })
 
 test('vendor/agent-cast 仅保留 LICENSE 与 NOTICE 并随包分发', () => {

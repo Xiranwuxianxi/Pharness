@@ -2,7 +2,6 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,realpathSync,rmSync,writeFileSync} from 'node:fs'
 import {spawn} from 'node:child_process'
-import {fileURLToPath} from 'node:url'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {DatabaseSync} from 'node:sqlite'
@@ -977,32 +976,6 @@ test('cast：真实目录在回答期间有变动时保留回答并提醒，其�
  assert.equal(flaggedAnswer({code:3,stdout},''),'')
  assert.equal(flaggedAnswer({code:3,stdout:''},'/work'),'')
  assert.equal(flaggedAnswer({code:2,stdout},'/work'),'')
-})
-
-// ---- 6. 浏览器版入口 ----
-
-test('浏览器版可管理独立对话与权限，但不能派发本机助手',async t=>{
- const f=fixture(t)
- const child=spawn(process.execPath,[fileURLToPath(new URL('./server.mjs',import.meta.url))],
-  {windowsHide:true,stdio:['ignore','pipe','inherit'],env:{...process.env,PORT:'0',PHARNESS_TEST_DB:join(f.root,'web.sqlite')}})
- const exited=new Promise(done=>child.once('exit',done))
- // 先结束子进程再清理目录，否则 Windows 上数据库文件仍被占用。
- try{
-  const url=await new Promise((done,fail)=>{
-   child.stdout.once('data',d=>done(String(d).trim()))
-   child.once('exit',()=>fail(Error('服务未启动')))
-  })
-  const post=async msg=>(await fetch(url+'/api',{method:'POST',headers:{'Content-Type':'application/json',Origin:url},body:JSON.stringify(msg)})).json()
-  const chat=(await post({op:'newStandalone'})).result
-  await post({op:'setWorkdir',chat,path:f.b})
-  await post({op:'draft',chat,text:'网页草稿'})
-  await post({op:'setPermission',permission:'ask'})
-  await post({op:'decideDir',chat,allow:true})
-  const {result}=await post({op:'state',scope:'standalone'})
-  assert.equal(result.thread.draft,'网页草稿')
-  assert.deepEqual(result.thread.access,{scope:'standalone',dir:f.b,mode:'ask',decision:'allow'})
-  assert.match((await post({op:'ask',chat,agent:'dsh',text:'问'})).error,/桌面版/)
- }finally{child.kill();await exited}
 })
 
 test('全页搜索跨项目与独立对话匹配标题和正文，排除归档与 Bot，返回项目名与片段',t=>{

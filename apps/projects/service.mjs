@@ -47,6 +47,7 @@ import {canDispatch,canRunUnattended,canWrite,readAccess,resolvePolicy} from './
 import {workCopies} from './workcopy.mjs'
 import {createGate,createTaskHost,TASK_OPS} from './taskhost.mjs'
 import {createSlash} from './slashhost.mjs'
+import {createChanges} from './changes.mjs'
 import {bareSite,createComputerTool,createPharnessTool,createShowPageTool,launch,openOnComputer} from './steward.mjs'
 import {createReadTools} from './harness/tools.mjs'
 import {PERM_CAPS,grant,permits,readPermissions,revoke,writePermissions} from './permissions.mjs'
@@ -80,7 +81,7 @@ import {CREW_ATTEMPTS,CREW_PARALLEL,changeSummary,copyBusy,copyClosed,copyPendin
 import {BACKUP_TABLES,BACKUP_MAX_FILES,BACKUP_FILE_MAX_BYTES,BACKUP_MAX_BYTES,buildBackup,parseBackup,analyzeConflicts,backupFileName,normalizeBackupPath} from './backup.mjs'
 import {existsSync,lstatSync,readdirSync,readFileSync,statSync,mkdirSync,writeFileSync,renameSync,rmSync} from 'node:fs'
 import {randomUUID,randomBytes} from 'node:crypto'
-import {tmpdir} from 'node:os'
+import {cpus,tmpdir} from 'node:os'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {fileURLToPath} from 'node:url'
@@ -353,7 +354,8 @@ export function service(initial,file=storagePath(),options={}){
  const desktopHost=options.desktopHost??process.argv.includes('--desktop')
  const updater=options.updater||createUpdater({dataDir:dirname(file===':memory:'?storagePath():file),desktopHost,
    busy:()=>store.call({op:'pendingCount'})>0||(desktopApi.pendingCount?.()??0)>0,...options.updaterOptions})
- let closed=false
+ const changes=createChanges(file)
+ let closed=false,host=null,usageMark=null
  const now=()=>typeof options.botClock==='function'?options.botClock():Date.now()
  const botCooldownMs=Number.isFinite(options.botCooldownMs)?options.botCooldownMs:60_000
  const botDailyLimit=Number.isFinite(options.botDailyLimit)?options.botDailyLimit:200
@@ -3160,11 +3162,23 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    botCaches.clear()
    dispatchRoutes.clear()
    try{imTaskLoop.close()}catch{}
-   ending.end();library.close();store.close();try{tokenDb.close()}catch{}
+   ending.end();changes.close();library.close();store.close();try{tokenDb.close()}catch{}
    return done
- },taskCounts:()=>tasks.db.counts(),tasks,resultText,startIpc:()=>desktopApi.startIpc(),callDesktop:(chat,op,args)=>desktopApi.call(chat,op,args),async handle(a){
+ },taskCounts:()=>tasks.db.counts(),tasks,resultText,startIpc:()=>desktopApi.startIpc(),setHost(h){host=h},wake:()=>changes.wake(),callDesktop:(chat,op,args)=>desktopApi.call(chat,op,args),async handle(a){
    if(/^kb|^memory/.test(a.op))return library.handle(a)
    if(TASK_OPS.has(a.op))return tasks.handle(a)
+   if(a.op==='changes')return changes.wait(a.since)
+   // 网页版状态栏：后台自己的内存和 CPU；浏览器占多少由浏览器自己算。
+   if(a.op==='hostUsage'){
+     const at=performance.now(),used=process.cpuUsage(),was=usageMark;usageMark={at,used}
+     return {host:true,memory:process.memoryUsage().rss,processes:1,cpu:was&&at-was.at>500?(used.user+used.system-was.used.user-was.used.system)/10/(at-was.at)/cpus().length:null}
+   }
+   // 在浏览器里打开同一个 Pharness：链接自带一次性口令。
+   if(a.op==='webLink'){
+     if(!host)throw Object.assign(Error('网页没有开着：打开应用，或在终端运行 pharness web'),{safe:true,code:'no_host'})
+     const url=host.link();if(a.open!==false)await launch(url)
+     return {url,address:host.url}
+   }
    if(a.op==='commandList')return slash.list(a)
    if(a.op==='commandRun')return slash.run(a)
    if(a.op==='quotaList')return seats().members
@@ -4240,9 +4254,12 @@ async function* lines(input){
 }
 // Repeats of these must not overlap: a late connect would undo a disconnect, and two pickers would open at once.
 const lanes={modelConnect:'model',modelTest:'model',modelDisconnect:'model',agents:'agents',pick:'pick',backupExport:'backup',backupPreview:'backup',backupApply:'backup'}
-export async function serve(api,input,output){
- const active=new Set(),tails=new Map()
- function run(msg){
+const runners=new WeakMap()
+/** 同一个服务层的桌面、网页和命令行请求排同一条队。 */
+export function laned(api){
+ if(runners.has(api))return runners.get(api)
+ const tails=new Map()
+ const run=msg=>{
    const lane=Object.hasOwn(lanes,msg.op)?lanes[msg.op]:null
    if(!lane)return api.handle(msg)
    const before=tails.get(lane)
@@ -4251,6 +4268,10 @@ export async function serve(api,input,output){
    tails.set(lane,tail)
    return job
  }
+ runners.set(api,run);return run
+}
+export async function serve(api,input,output,{onEnd}={}){
+ const active=new Set(),run=laned(api)
  async function answer(line){
    const head={}
    let reply
@@ -4279,14 +4300,20 @@ export async function serve(api,input,output){
      job.then(()=>active.delete(job))
    }
  }finally{
+   api.wake?.();try{await onEnd?.()}catch{}
    await Promise.all(active)
    await api.close()
  }
 }
-if(process.argv[1]&&fileURLToPath(import.meta.url)===resolve(process.argv[1])){
+async function main(){
+ const desktopRun=process.argv.includes('--desktop')
  // --desktop 是宿主标记，不是数据路径；其余位置参数保持原有含义。
  const api=service(process.argv.slice(2).filter(x=>x!=='--desktop')[0])
  // 桌面 MCP 的本机入口只由桌面版启动；启动失败不影响其他功能。
  try{await api.startIpc()}catch{}
- await serve(api,process.stdin,process.stdout)
+ // 应用开着时，它的后台同时服务命令行和网页；没接成也不影响应用本身。
+ const hosting=desktopRun?import('./daemon.mjs').then(m=>m.hostDesktop({db:storagePath(),api})).catch(()=>null):null
+ await serve(api,process.stdin,process.stdout,{onEnd:async()=>(await hosting)?.leave()})
 }
+// 这里不能在顶层等：daemon.mjs 反过来引用本文件，顶层没跑完它就永远加载不了。
+if(process.argv[1]&&fileURLToPath(import.meta.url)===resolve(process.argv[1]))void main()

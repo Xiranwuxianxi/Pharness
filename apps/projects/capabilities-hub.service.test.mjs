@@ -143,10 +143,3 @@ test('Skill 状态进备份且不带正文，连接器密钥不进备份',async 
  assert.equal(dump.includes('tok-secret-123'),false,'备份里没有令牌')
  assert.equal(/connector_secrets/.test(dump),false,'机器绑定的密钥表不进备份')
 })
-
-test('能力中心的写类操作只在桌面版可用',async t=>{
- const source=readFileSync(new URL('./server.mjs',import.meta.url),'utf8')
- const block=source.slice(source.indexOf('const DESKTOP_ONLY'),source.indexOf('const DESKTOP_ONLY')+4000)
- for(const op of ['skillMove','skillSnooze','mcpDisconnect'])assert.ok(block.includes("'"+op+"'"),op+' 应当在桌面专属集合里')
- for(const op of ['skillsView','skillPreview','mcpList'])assert.equal(block.includes("'"+op+"'"),false,op+' 是只读，浏览器版也要能用')
-})

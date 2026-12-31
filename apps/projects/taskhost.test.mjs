@@ -19,7 +19,7 @@ function rig(t,answer,options={}){
  const f={root,seen,api:open(),call:(op,a={})=>f.api.handle({op,...a}),
   async project(name,files={}){const dir=join(root,name);mkdirSync(dir,{recursive:true});for(const [k,v] of Object.entries(files)){mkdirSync(join(dir,k,'..'),{recursive:true});writeFileSync(join(dir,k),v)}return {dir,id:Number(await f.call('add',{path:dir}))}},
   async reopen(){await f.api.close();f.api=open()},
-  async until(pred,ms=15000){for(const end=Date.now()+ms;;){const v=await pred();if(v)return v;if(Date.now()>end)assert.fail('等不到 '+pred+'\n'+JSON.stringify(await f.call('taskList'),null,1));await new Promise(r=>setTimeout(r,15))}},
+  async until(pred,ms=60000){for(const end=Date.now()+ms;;){const v=await pred();if(v)return v;if(Date.now()>end)assert.fail('等不到 '+pred+'\n'+JSON.stringify(await f.call('taskList'),null,1));await new Promise(r=>setTimeout(r,15))}},
   settled:group=>f.until(async()=>{const g=(await f.call('taskGroups')).find(x=>x.id===group);return g.status==='done'&&g})}
  t.after(async()=>{await f.api.close();rmSync(root,{recursive:true,force:true,maxRetries:10,retryDelay:50})})
  return f

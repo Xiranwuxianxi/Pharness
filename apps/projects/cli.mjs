@@ -10,7 +10,7 @@ import {storagePath} from './store.mjs'
 import {inLang,usageText} from './cli-text.mjs'
 
 export const EXIT=Object.freeze({ok:0,failed:1,usage:2,approval:3,notFound:4,canceled:5,timeout:6,unavailable:7})
-const CODES={usage:2,bad_args:2,bad_tasks:2,bad_deps:2,project_required:2,no_project:2,no_chat:2,approval_required:3,declined:3,folder_access:3,not_found:4,canceled:5,timeout:6,unavailable:7,host_unreachable:7,host_failed:7}
+const CODES={usage:2,bad_args:2,bad_tasks:2,bad_deps:2,project_required:2,no_project:2,no_chat:2,approval_required:3,declined:3,folder_access:3,not_found:4,canceled:5,timeout:6,unavailable:7,host_unreachable:7,host_failed:7,desktop_host:7,no_host:7}
 export const JSON_VERSION=1
 
 // 布尔开关不吞掉后面的位置参数：ask --chat 3 --json 你好 仍然把「你好」当正文。
@@ -117,6 +117,8 @@ export async function runCli(argv,{api,stdout=process.stdout,stderr=process.stde
     if(LEGACY.has(command)){project=intFlag(flags,'project');chat=intFlag(flags,'chat')}
   }
   catch(e){return fail(e.message,2)} // 用法错误返回 2，运行失败才返回 1
+  // 只给了对话编号时自己查它属于哪个项目，不让人再写一遍 --project。
+  if(chat!=null&&project==null)project=(await api.handle({op:'searchChats',query:''}).catch(()=>null))?.find?.(x=>x.id===chat)?.project??undefined
 
   if(command==='help'||command==='--help'){write(usageText(lang));return 0}
 
@@ -348,7 +350,8 @@ export async function main(argv=process.argv.slice(2)){
   const openTui=tty?async({session,db})=>{const {runTui}=await import('./tui.mjs');return runTui({db,session:{...loadSession(db),...Object.fromEntries(Object.entries(session).filter(([,v])=>v!=null))},local:argv.includes('--local'),lang:langOf(argv)})}:null
   // 直接敲 pharness：打开终端界面。先不开服务层，由界面去连或启动后台服务。
   if(!bare.length||bare.every(x=>x==='--local')){return openTui({session:{},db})}
-  const background=argv.includes('--background')&&argv.includes('exec')
+  // 网页要有后台撑着：没开应用时就起一个。
+  const background=argv.includes('--background')&&argv.includes('exec')||bare.find(x=>!x.startsWith('-'))==='web'
   const api=await openHost({db,mode:argv.includes('--local')?'local':background?'daemon':'auto'})
   const stop=new AbortController(),onInt=()=>{if(stop.signal.aborted)process.exit(130);stop.abort()}
   process.on('SIGINT',onInt)

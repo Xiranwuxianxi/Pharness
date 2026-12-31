@@ -1,99 +1,115 @@
+// 网页版：和应用、命令行连同一个后台，功能一样；只在本机，凭一次性打开链接登录。
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {request} from 'node:http'
-import {readFileSync,mkdtempSync,rmSync,realpathSync} from 'node:fs'
+import {existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,realpathSync,rmSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {openStore} from './store.mjs'
+import {memoryBox,openStore} from './store.mjs'
+import {connect,startDaemon} from './daemon.mjs'
+import {createWeb,PAGES} from './web.mjs'
+import {createChanges} from './changes.mjs'
 
-test('The browser server keeps its pages, headers and request checks',async t=>{
- const child=spawn(process.execPath,[fileURLToPath(new URL('./server.mjs',import.meta.url))],
-   {env:{...process.env,PORT:'0',PHARNESS_TEST_DB:':memory:'},stdio:['ignore','pipe','inherit']})
- t.after(()=>child.kill())
- const [first]=await once(child.stdout,'data'),origin=String(first).trim(),host=new URL(origin).host
- const send=(method,path,headers={},body)=>new Promise((done,fail)=>{
-   const req=request(origin,{method,path,headers},async res=>{
-     const parts=[];for await(const part of res)parts.push(part)
-     done({status:res.statusCode,headers:res.headers,body:Buffer.concat(parts)})
-   })
-   req.on('error',fail);req.end(body)
- })
- for(const [path,name,type] of [['/','index.html','text/html'],['/style.css','style.css','text/css'],['/app.js','app.js','text/javascript'],['/knowledge.js','knowledge.js','text/javascript'],['/i18n.js','i18n.js','text/javascript'],['/backend-en.js','backend-en.js','text/javascript'],...[1,2,3,4,5,6].map(n=>['/avatars/bot-'+n+'.svg','avatars/bot-'+n+'.svg','image/svg+xml'])]){
-   const page=await send('GET',path)
-   assert.equal(page.status,200)
-   assert.equal(page.headers['content-type'],type+'; charset=utf-8')
-   assert.match(page.headers['content-security-policy'],/default-src 'self'.*frame-ancestors 'none'/)
-   assert.equal(page.headers['cache-control'],'no-store')
-   assert.equal(page.headers['x-content-type-options'],'nosniff')
-   assert.deepEqual(page.body,readFileSync(new URL('./public/'+name,import.meta.url)))
+const quiet={secrets:memoryBox(),members:()=>({}),discover:async()=>({agents:[]}),noFetch:true,searchProvider:null,botAuto:false,permanentAuto:false,browserAct:null}
+function folder(t){const dir=mkdtempSync(join(process.env.PH_TEST_TMP||realpathSync.native(tmpdir()),'pharness-web-')),stops=[];t.after(async()=>{for(const f of stops.reverse())await f();rmSync(dir,{recursive:true,force:true,maxRetries:20,retryDelay:100})});return {dir,db:join(dir,'p.sqlite'),stops}}
+const hit=(port,path,{method='GET',headers={},body}={})=>new Promise((ok,no)=>{const q=request({host:'127.0.0.1',port,path,method,headers,agent:false},async r=>{const parts=[];for await(const x of r)parts.push(x);ok({status:r.statusCode,headers:r.headers,body:Buffer.concat(parts)})});q.on('error',no);q.end(body)})
+/** 像浏览器那样用打开链接登录，返回能发请求的函数。 */
+async function visit(link){
+ const url=new URL(link),port=Number(url.port),base={origin:url.origin,'content-type':'application/json'}
+ const signed=await hit(port,'/login',{method:'POST',headers:base,body:JSON.stringify({ticket:url.hash.slice(3)})}),token=JSON.parse(signed.body).result
+ return {port,base,token,signed:JSON.parse(signed.body),raw:msg=>hit(port,'/api',{method:'POST',headers:{...base,authorization:'Bearer '+token},body:JSON.stringify(msg)}),async call(msg){return JSON.parse((await this.raw(msg)).body)}}
+}
+
+test('页面：固定清单、响应头、只认本机地址；清单和目录里的文件一致',async t=>{
+ const {db,stops}=folder(t),d=await startDaemon({db,options:quiet});stops.push(d.stop)
+ for(const name of PAGES){
+  const r=await hit(d.port,name==='index.html'?'/':'/'+name)
+  assert.equal(r.status,200,name);assert.deepEqual(r.body,readFileSync(new URL('./public/'+name,import.meta.url)))
+  assert.match(r.headers['content-security-policy'],/default-src 'self'.*frame-ancestors 'none'/)
+  assert.equal(r.headers['cache-control'],'no-store');assert.equal(r.headers['x-content-type-options'],'nosniff')
  }
- for(const path of ['/index.html','/../server.mjs','/constructor','/app.js?x=1','/avatars/bot-7.svg','/avatars/../server.mjs','/classify.mjs','/quota.mjs','/dispatch.mjs','/neutral.mjs','/route.mjs'])assert.equal((await send('GET',path)).status,403,path)
- assert.equal((await send('GET','/',{host:'example.org'})).status,403)
- const good={origin,host,'content-type':'application/json'},state='{"op":"state"}'
- assert.ok(JSON.parse((await send('POST','/api',good,state)).body).result.projects.length)
- for(const bad of [{origin:'http://example.org'},{'content-type':'text/plain'},{host:'example.org'}])
-   assert.equal((await send('POST','/api',{...good,...bad},state)).status,403)
- for(const op of ['ask','groupStart','groupTurn','permissionGet','permissionGrant','permissionRevoke','permissionClear','kbSuggest','kbPoll','modelInfo','modelConnect','quotaRetry','dispatchApprove','dispatchDeny','dispatchResume','dispatchRun','crewPlan','crewApprove','crewStop','stopTurn','webDecision','webSignIn','editsDiff','editsReview','editsApply','editsUndo','editsDiscard','crewRetry','crewDiff','crewMerge','crewUndo','crewDiscard','crewAccept','crewAnswer'])
-   assert.equal(JSON.parse((await send('POST','/api',good,JSON.stringify({op}))).body).error,'调用本机助手请使用桌面版')
- // Bot 2.0：会运行 Bot、读写目录或修改 Bot 的命令在浏览器版一律拒绝；只读命令保留。
- for(const op of ['botCreate','botUpdate','botDelete','botPause','botScheduleAdd','botScheduleUpdate','botScheduleRemove','botRunNow','botTask','botRetry','botRunReview','botMemoryAppend','botMemoryHistory','botMemoryRestore','botCheckNow','botProposalStart','botProposalDismiss','botTick'])
-   assert.equal(JSON.parse((await send('POST','/api',good,JSON.stringify({op,bot:1,id:1,run:1,brief:'x',text:'x',name:'x',at:1,schedule:1}))).body).error,'调用本机助手请使用桌面版',op)
- const botState=JSON.parse((await send('POST','/api',good,'{"op":"botState"}')).body)
- const seats=JSON.parse((await send('POST','/api',good,'{"op":"seats"}')).body)
- assert.ok(Array.isArray(seats.result.members))
- for(const m of seats.result.members)assert.deepEqual(Object.keys(m).sort(),['access','card','id','kind','label','quota'])
- assert.deepEqual(botState.result.bots,[])
- assert.ok(Number.isSafeInteger(botState.result.version))
- assert.deepEqual(JSON.parse((await send('POST','/api',good,'{"op":"botState"}')).body),botState)
- assert.equal(JSON.parse((await send('POST','/api',good,'{"op":"botDetail","bot":1}')).body).error,'Bot 不存在')
- assert.deepEqual(JSON.parse((await send('POST','/api',good,'{"op":"botRuns","bot":1}')).body),{result:{runs:[]}})
- assert.equal(JSON.parse((await send('POST','/api',good,'{"op":"botRun","id":1}')).body).error,'运行记录不存在')
- // 拦截依赖显式清单，不是前缀匹配。
- for(const op of ['botItemCreate','botItemUpdate','botItemRun','botItemAnswer','botItemAccept','botItemClose','botItemReopen','botItemPause','botRulesUpdate','botLessonAccept','botLessonDismiss','botWatch','botWatchDismiss','botNotifySave','botNotifyRemove','botNotifyTest','botNotifySend','botTemplatesUpdate'])
-   assert.equal(JSON.parse((await send('POST','/api',good,JSON.stringify({op,bot:1,id:1}))).body).error,'调用本机助手请使用桌面版',op)
- for(const op of ['botItems','botItem','botDetail','botEvents','dispatch','dispatchRunExtra','botItemCreateX','botWatchExtra','botNotifySaveX','botTemplatesUpdateX','botReport'])
-   assert.notEqual(JSON.parse((await send('POST','/api',good,JSON.stringify({op,bot:1,id:1}))).body).error,'调用本机助手请使用桌面版',op)
- assert.notEqual(JSON.parse((await send('POST','/api',good,'{"op":"botStateExtra"}')).body).error,'调用本机助手请使用桌面版')
- // 长期任务与伙伴：写、推进、认领和记账在浏览器版一律拒绝，只读入口保留（真实 HTTP 请求，不是源码正则）。
- for(const op of ['permanentCreate','permanentTick','permanentPause','permanentResume','permanentStop','permanentNote','permanentMark','permanentClaim','permanentLease','permanentRelease','permanentReleaseMine','permanentRecover','permanentStep','permanentBlock','companionOpen','companionIndexAdd','companionReport','companionSeen'])
-   assert.equal(JSON.parse((await send('POST','/api',good,JSON.stringify({op,job:1,chat:1,note:'x',title:'x',goal:'x',budget:20000,maxSteps:5,attended:true,pid:1,leaseMs:1000,kind:'progress',usage:{},running:1,reason:'x',body:'x',ref:'x'}))).body).error,'调用本机助手请使用桌面版',op)
- for(const op of ['permanentList','permanentGet','permanentDue','companionState','companionIndex','companionReports'])
-   assert.notEqual(JSON.parse((await send('POST','/api',good,JSON.stringify({op,job:1,chat:1,query:'x',limit:5}))).body).error,'调用本机助手请使用桌面版',op)
- // 授权、备份、外部服务器与连接器：浏览器版同样拒绝。
- for(const op of ['commandDecision','backupExport','backupApply','mcpSave','mcpRemove','mcpRefresh','connectorInstall','connectOpen','connectSubmit','connectCancel','connectReopen'])
-   assert.equal(JSON.parse((await send('POST','/api',good,JSON.stringify({op,chat:1,run:1,allow:true,name:'x',slug:'x',token:'x',text:'x'}))).body).error,'调用本机助手请使用桌面版',op)
- // 只读入口仍然可用：拦截依赖显式清单。
- for(const op of ['backupPreview','botRun','botReport','mcpServers','connectorList'])
-   assert.notEqual(JSON.parse((await send('POST','/api',good,JSON.stringify({op,id:1,bot:1,text:'{}'}))).body).error,'调用本机助手请使用桌面版',op)
+ const files=readdirSync(new URL('./public/',import.meta.url),{recursive:true,withFileTypes:true}).filter(x=>x.isFile()).map(x=>(x.parentPath.replace(/\\/g,'/').endsWith('/avatars')?'avatars/':'')+x.name)
+ assert.deepEqual([...PAGES].sort(),files.sort())
+ for(const path of ['/index.html','/../service.mjs','/service.mjs','/constructor','/app.js?x=1','/avatars/bot-7.svg','/avatars/../../service.mjs','/daemon.json','/web.json'])assert.equal((await hit(d.port,path)).status,403,path)
+ assert.equal((await hit(d.port,'/',{headers:{host:'example.org'}})).status,403)
+ const moved=await hit(d.port,'/',{headers:{host:'localhost:'+d.port}});assert.equal(moved.status,302);assert.equal(moved.headers.location,'http://127.0.0.1:'+d.port+'/')
 })
 
-test('The browser server never starts the Bot or permanent scheduler and requires the evidence module at startup',()=>{
- const source=readFileSync(new URL('./server.mjs',import.meta.url),'utf8')
- assert.match(source,/service\(initial,process\.env\.PHARNESS_TEST_DB\|\|process\.env\.PHARNESS_DB\|\|undefined,\{botAuto:false,permanentAuto:false,taskAuto:false\}\)/)
- assert.match(source,/for\(const name of \[[^\]]*'evidence\.mjs'[^\]]*\]\)readFileSync/)
- assert.doesNotMatch(source,/\['\/evidence\.mjs'/,'backend modules are never served as pages')
+test('登录：没登录、口令不对、用过的、别的网站来的都进不去',async t=>{
+ const {db,dir,stops}=folder(t),d=await startDaemon({db,options:quiet});stops.push(d.stop)
+ const link=d.link(),web=await visit(link);assert.ok((await web.call({op:'state',scope:'standalone'})).result)
+ assert.ok((await visit(link)).signed.error,'链接只能用一次')
+ const post=(headers,path='/api',body='{"op":"state"}')=>hit(d.port,path,{method:'POST',headers,body}),good={...web.base,authorization:'Bearer '+web.token}
+ for(const headers of [web.base,{...web.base,authorization:'Bearer x'},{...web.base,authorization:'Bearer '+d.token}]){const r=await post(headers);assert.equal(r.status,401);assert.equal(JSON.parse(r.body).code,'web_login')}
+ for(const bad of [{origin:'http://example.org'},{origin:'null'},{'content-type':'text/plain'},{host:'example.org'}])assert.equal((await post({...good,...bad})).status,403,JSON.stringify(bad))
+ const {origin,...noOrigin}=good;assert.equal((await post(noOrigin)).status,403)
+ // 网页的登录不能拿去当命令行的令牌用。
+ assert.equal((await post({authorization:'Bearer '+web.token},'/rpc')).status,403)
+ for(const body of ['{','null','{"x":1}'])assert.ok(JSON.parse((await post(good,'/api',body)).body).error)
+ assert.equal(readFileSync(join(dir,'web.json'),'utf8').includes(web.token),false,'磁盘上只有摘要')
+})
+
+test('口令两分钟过期，登录三十天不用就失效；重开后登录和地址都还在',async t=>{
+ const {dir,db,stops}=folder(t);let clock=1e12
+ const web=createWeb({dir,run:async()=>'1',explain:e=>({error:e.message}),now:()=>clock});web.listening(9)
+ const call=(w,url,headers,body)=>new Promise(ok=>{const res={setHeader(){},writeHead(s){this.status=s;return this},write(){},end(x){ok({status:this.status??200,body:x})}};w.handle({method:'POST',url,headers:{host:'127.0.0.1:9',origin:'http://127.0.0.1:9','content-type':'application/json',...headers},resume(){},setEncoding(){},async *[Symbol.asyncIterator](){yield body}},res)})
+ const old=web.link().split('#k=')[1];clock+=2*60_000+1;assert.match((await call(web,'/login',{},JSON.stringify({ticket:old}))).body,/过期/)
+ const token=JSON.parse((await call(web,'/login',{},JSON.stringify({ticket:web.link().split('#k=')[1]}))).body).result,auth={authorization:'Bearer '+token}
+ clock+=20*86400_000;assert.equal((await call(web,'/api',auth,'{"op":"x"}')).status,200)
+ const again=createWeb({dir,run:async()=>'1',explain:e=>({error:e.message}),now:()=>clock});assert.equal(again.lastPort,9)
+ clock+=20*86400_000;assert.equal((await call(again,'/api',auth,'{"op":"x"}')).status,200,'一直在用就一直有效')
+ clock+=31*86400_000;assert.equal((await call(again,'/api',auth,'{"op":"x"}')).status,401)
+ rmSync(join(dir,'web.json'))
+ const first=await startDaemon({db,options:quiet}),seen=await visit(first.link());await first.stop()
+ const next=await startDaemon({db,options:quiet});stops.push(next.stop);assert.equal(next.port,first.port);assert.ok((await seen.call({op:'state'})).result)
+})
+
+test('功能和应用一样全：模型、Bot、授权、工作台、连接器、备份都能用',async t=>{
+ const {db,dir,stops}=folder(t),d=await startDaemon({db,options:quiet});stops.push(d.stop);const web=await visit(d.link()),site=join(dir,'site');mkdirSync(site)
+ const ok=async msg=>{const r=await web.call(msg);assert.equal(r.error,undefined,msg.op+' '+r.error);return r.result}
+ const project=(await ok({op:'add',path:site}))??1,chat=await ok({op:'newStandalone'})
+ assert.ok(Array.isArray((await ok({op:'modelInfo'})).models))
+ await ok({op:'botCreate',name:'晨报'});const {bots}=await ok({op:'botState'});assert.equal(bots.length,1);await ok({op:'botPause',id:bots[0].id,paused:true})
+ await ok({op:'setPermission',permission:'ask'});await ok({op:'draft',chat,text:'网页草稿'});await ok({op:'backupExport'});await ok({op:'mcpServers'});await ok({op:'companionState'})
+ const p=(await ok({op:'state',scope:'project'})).projects[0].id;assert.ok(p)
+ const made=await ok({op:'wbCreate',project:p,path:'a.txt',kind:'file'});assert.notEqual(made?.ok,false,JSON.stringify(made))
+ const u=await ok({op:'hostUsage'});assert.ok(u.host&&u.memory>1e6)
+ const commands=await ok({op:'commandList'});assert.ok(JSON.stringify(commands).includes('"web"'))
+})
+
+test('同一个后台：命令行改的，网页立刻看到；网页改的，命令行也看到',async t=>{
+ const {db,stops}=folder(t),d=await startDaemon({db,options:quiet});stops.push(d.stop);const web=await visit(d.link()),cli=await connect(db)
+ const {at}=(await web.call({op:'changes'})).result,waiting=web.call({op:'changes',since:at}),t0=Date.now()
+ const chat=await cli.handle({op:'newStandalone'});const next=(await waiting).result;assert.notEqual(next.at,at);assert.ok(Date.now()-t0<5000)
+ assert.ok((await web.call({op:'state',scope:'standalone'})).result.chats.some(x=>x.id===chat))
+ await web.call({op:'rename',chat,title:'网页起的名字'});assert.equal((await cli.handle({op:'state',scope:'standalone'})).chats.find(x=>x.id===chat).title,'网页起的名字')
+ const linked=await cli.handle({op:'webLink',open:false});assert.equal(linked.address,'http://127.0.0.1:'+d.port);assert.ok((await visit(linked.url)).token)
+})
+
+test('变化提醒：没有变化就等着，关掉时放行，内存库不出错',async t=>{
+ const {db,stops}=folder(t),store=openStore(db),feed=createChanges(db,{every:30,hold:200});stops.push(()=>{feed.close();store.close()})
+ const {at}=await feed.wait();const t0=Date.now();assert.equal((await feed.wait(at)).at,at);assert.ok(Date.now()-t0>=150,'没有变化时等到时间到')
+ store.call({op:'state'});assert.equal((await feed.wait(at)).at,at,'只读不算变化')
+ store.call({op:'newStandalone'});const b=(await feed.wait(at)).at;assert.notEqual(b,at)
+ const long=createChanges(db,{hold:60000}),x=(await long.wait()).at,pending=long.wait(x);long.close();assert.equal((await pending).at,x)
+ const mem=createChanges(':memory:',{hold:20});assert.ok((await mem.wait((await mem.wait()).at)).at);mem.close()
+})
+
+test('npm start：没有后台就自己开一个并给出打开链接，已有后台就用现成的',{timeout:60000},async t=>{
+ const {db,stops}=folder(t),run=()=>{const c=spawn(process.execPath,[fileURLToPath(new URL('./server.mjs',import.meta.url))],{env:{...process.env,PORT:'0',PHARNESS_DB:db},stdio:['ignore','pipe','inherit']});stops.push(async()=>{if(c.exitCode===null&&c.signalCode===null){const end=once(c,'exit');c.kill();await end}});return c}
+ const one=run(),link=String((await once(one.stdout,'data'))[0]).trim(),web=await visit(link);assert.ok((await web.call({op:'state'})).result)
+ const two=run(),second=String((await once(two.stdout,'data'))[0]).trim();assert.equal(new URL(second).port,new URL(link).port);await once(two,'exit');assert.ok((await visit(second)).token)
+ assert.ok(existsSync(join(db,'..','daemon.json')))
 })
 
 test('v0.21 M1b HTTP cached items and runs preserve envelopes and observe external writes and deletion',async t=>{
- const root=mkdtempSync(join(process.env.PH_TEST_TMP||realpathSync.native(tmpdir()),'pharness-http-cache-')),file=join(root,'db.sqlite')
- const store=openStore(file),bot=store.bots.create({name:'First'}).id,other=store.bots.create({name:'Other'}).id
- const {id:item}=store.bots.createItem({bot,title:'Before'})
- const child=spawn(process.execPath,[fileURLToPath(new URL('./server.mjs',import.meta.url))],
-   {env:{...process.env,PORT:'0',PHARNESS_TEST_DB:file},stdio:['ignore','pipe','inherit']})
- t.after(async()=>{const stopped=once(child,'close');child.kill();await stopped;store.close();rmSync(root,{recursive:true,force:true})})
- const [first]=await once(child.stdout,'data'),origin=String(first).trim(),host=new URL(origin).host
- const {id:run}=store.bots.startRun({bot,kind:'manual',started:1})
- const send=body=>new Promise((done,fail)=>{
-   const req=request(origin,{method:'POST',path:'/api',headers:{origin,host,'content-type':'application/json'}},async res=>{
-     let text='';for await(const part of res)text+=part
-     assert.equal(res.statusCode,200);assert.equal(res.headers['cache-control'],'no-store');done(text)
-   })
-   req.on('error',fail);req.end(JSON.stringify(body))
- })
- const read=async(op,args={})=>JSON.parse(await send({op,bot,...args}))
+ const {db,stops}=folder(t),store=openStore(db),bot=store.bots.create({name:'First'}).id,other=store.bots.create({name:'Other'}).id
+ const {id:item}=store.bots.createItem({bot,title:'Before'}),d=await startDaemon({db,options:quiet});stops.push(()=>store.close(),d.stop)
+ const web=await visit(d.link()),{id:run}=store.bots.startRun({bot,kind:'manual',started:1})
+ const send=async body=>{const r=await web.raw(body);assert.equal(r.status,200);assert.equal(r.headers['cache-control'],'no-store');return String(r.body)},read=async(op,args={})=>JSON.parse(await send({op,bot,...args}))
  const items=await send({op:'botItems',bot}),runs=await send({op:'botRuns',bot,limit:1})
  assert.equal(await send({op:'botItems',bot}),items);assert.equal(await send({op:'botRuns',bot,limit:1}),runs)
  assert.equal(JSON.parse(items).result.items[0].title,'Before')

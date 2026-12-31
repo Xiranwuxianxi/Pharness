@@ -2,6 +2,9 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {mkdirSync,mkdtempSync,realpathSync,rmSync,readFileSync,existsSync,statSync,utimesSync,writeFileSync} from 'node:fs'
+import {spawn} from 'node:child_process'
+import {once} from 'node:events'
+import {fileURLToPath} from 'node:url'
 import {request} from 'node:http'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -50,4 +53,16 @@ test('残留的锁和信息文件，进程号又被别的程序用上：端口�
  await assert.rejects(startDaemon({db,options:quiet}),{code:'already_running'},'刚建的锁先给对方启动时间')
  const old=new Date(Date.now()-86400000);utimesSync(infoPath(db)+'.lock',old,old);const d=await startDaemon({db,options:quiet});stops.push(d.stop);assert.ok(await connect(db))
  assert.equal(readFileSync(infoPath(db)+'.lock','utf8'),String(process.pid))
+})
+test('打开应用：接手命令行开着的后台，旧连接自己跟过去；第二个应用不抢；退出后还回来',{timeout:60000},async t=>{
+ const {dir,stops}=folder(t),home=join(dir,'Pharness');mkdirSync(home);mkdirSync(join(dir,'Library','Application Support'),{recursive:true})
+ const env={...process.env,LOCALAPPDATA:dir,XDG_DATA_HOME:dir,HOME:dir},data=process.platform==='darwin'?join(dir,'Library','Application Support','Pharness'):home,db=join(data,'projects.sqlite')
+ const cli=await spawnDaemon(db,{env});stops.push(()=>hostControl(db).stop().catch(()=>{}));assert.equal((await cli.handle({op:'daemonStatus'})).kind,'daemon')
+ const open=()=>{const c=spawn(process.execPath,[fileURLToPath(new URL('./service.mjs',import.meta.url)),'--desktop'],{env,stdio:['pipe','ignore','inherit']});stops.push(()=>{c.kill()});return c}
+ const until=async f=>{for(let i=0;i<300&&!await f();i++)await new Promise(r=>setTimeout(r,50));assert.ok(await f())}
+ const app=open();await until(()=>readInfo(db)?.pid===app.pid)
+ const s=await cli.handle({op:'daemonStatus'});assert.equal(s.kind,'desktop');assert.equal(s.pid,app.pid);await assert.rejects(cli.handle({op:'daemonStop'}),{code:'desktop_host'})
+ const two=open();two.stdin.write('{"op":"state"}\n');await new Promise(r=>setTimeout(r,1500));assert.equal(readInfo(db).pid,app.pid);two.stdin.end();await once(two,'exit')
+ const gone=once(app,'exit');app.stdin.end();await gone
+ await until(()=>{const i=readInfo(db);return i&&i.pid!==app.pid});assert.equal((await cli.handle({op:'daemonStatus'})).kind,'daemon')
 })

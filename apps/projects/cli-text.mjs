@@ -11,6 +11,7 @@ Usage:
   pharness dispatch "goal"              split a goal across projects and agents, run, then report
   pharness plan "goal"                  show the split without running it
   pharness task list|show|logs|create|pause|resume|retry|stop|handoff|diff|merge|undo <id>
+  pharness web                          open the same Pharness in your browser
   pharness server start|status|stop|restart
   pharness attach <conversation>        open a conversation in the terminal interface
   pharness project list|add|show|switch pharness session list|show|resume|export|compact|archive
@@ -49,6 +50,7 @@ export const USAGE_ZH=`pharness：一套 Agent 工作台，桌面、终端、脚
   pharness dispatch "目标"              拆给多个项目和 Agent 并行做，最后汇总
   pharness plan "目标"                  只看怎么拆，不执行
   pharness task list|show|logs|create|pause|resume|retry|stop|handoff|diff|merge|undo <编号>
+  pharness web                          在浏览器里打开同一个 Pharness
   pharness server start|status|stop|restart
   pharness attach <会话>                在终端界面里打开一个会话
   pharness project list|add|show|switch pharness session list|show|resume|export|compact|archive
