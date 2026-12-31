@@ -533,7 +533,13 @@ async function workAct(el){
   await refresh();decorateWork()
  }catch(e){fail(e)}finally{el.disabled=false}
 }
+// 过程卡片是后补的，会把内容撑高：原本停在最下面的，补完仍停在最下面。
 function decorateRuns(){
+ const log=$('log'),follow=log&&log.scrollHeight-log.clientHeight-log.scrollTop<40
+ paintRuns()
+ if(follow)log.scrollTop=log.scrollHeight
+}
+function paintRuns(){
  const log=$('log');if(!log?.querySelectorAll||runInfo.chat!==state.thread?.id)return
  const withRun=[...log.querySelectorAll('article.msg[data-msg]')].filter(el=>runInfo.byMsg.has(String(el.dataset.msg)))
  const lastRunMsg=withRun[withRun.length-1]

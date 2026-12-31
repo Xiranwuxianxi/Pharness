@@ -663,6 +663,8 @@ section.bot-card.is-paused{background:var(--panel)}
 .bot-head-actions button{border:1px solid var(--line-2);background:var(--bg);font-size:12px}
 .bot-head-actions button:hover{background:var(--hover)}
 .thread header .bot-head strong{margin-right:0}
+.bot-head>[data-go=web]{margin-left:auto}
+.bot-head>[data-go=web]+.bot-menu{margin-left:0}
 .bot-head button.small{margin-left:0}
 @media(max-width:740px){.bot-entry{margin:6px 0 4px}.bot-entry button{padding-block:6px}.bot-actions button,.bot-sched-actions button,.bot-head-actions button,.bot-overview-body footer button{white-space:normal}.bot-intro>button{width:100%}.bot-dialog,.bot-overview,.bot-runs-dialog{width:94vw;padding:16px}.thread header .bot-head{width:100%}.thread header .bot-head strong{width:auto;max-width:100%}.bot-run-head small{margin-left:0;flex-basis:100%}}
 /* 侧栏左下角：两行两列，图标加文字，窄栏也不换行 */
