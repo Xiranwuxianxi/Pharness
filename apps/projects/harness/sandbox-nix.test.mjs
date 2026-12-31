@@ -34,7 +34,8 @@ test('mac profile: default allow, writes only under write plus devices, loopback
  assert.ok(at('(allow file-write* (subpath "/tmp/w"))')>at('(deny file-write*)'))
  for(const d of ['/dev/null','/dev/zero','/dev/tty','/dev/dtracehelper'])assert.ok(lines.includes(`(allow file-write* (literal "${d}"))`),d)
  assert.ok(lines.some(l=>l.startsWith('(allow file-write* (regex #"^/dev/fd/[0-9]+$"))')))
- assert.ok(at('(deny network*)')>0&&at('(allow network* (remote ip "localhost:*"))')>at('(deny network*)'))
+ assert.ok(at('(deny network*)')>0&&at('(allow network-outbound (remote ip "localhost:*"))')>at('(deny network*)'))
+ assert.ok(!lines.some(l=>l.startsWith('(allow network*')))
  assert.ok(!lines.some(l=>l.includes('remote ip')&&!/"localhost:\*"/.test(l)))
  // 隐藏的拒绝必须排在写入许可之后，否则写入许可会把密钥目录重新打开。
  assert.ok(at('(deny file-read* (subpath "/home/u/.ssh"))')>at('(allow file-write* (subpath "/tmp/w"))'))

@@ -36,7 +36,8 @@ export function macProfile({write=[],hide=[],cover=[]}={}){
  for(const d of ['/dev/null','/dev/zero','/dev/tty','/dev/dtracehelper'])out.push(`(allow file-write* (literal ${quote(d)}))`)
  out.push('(allow file-write* (regex #"^/dev/fd/[0-9]+$"))')
  // 只放行本机：这里的主机名只能写 * 或 localhost，写数字地址整份规则都会被拒。
- out.push('(deny network*)','(allow network* (local ip "localhost:*"))','(allow network* (remote ip "localhost:*"))')
+ // 往外连只能按对方地址放行：没绑定地址的连接也算“本地是 localhost”，按本地地址放行等于没拦。
+ out.push('(deny network*)','(allow network-bind (local ip "localhost:*"))','(allow network-inbound (local ip "localhost:*"))','(allow network-outbound (remote ip "localhost:*"))')
  // 隐藏放在最后：沙箱规则后写覆盖先写，写入许可也不能把密钥目录重新打开。
  for(const p of h)out.push(`(deny file-read* (subpath ${quote(p)}))`,`(deny file-write* (subpath ${quote(p)}))`)
  out.push('(deny lsopen)','(deny appleevent-send)')
