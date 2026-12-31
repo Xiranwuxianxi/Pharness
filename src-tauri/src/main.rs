@@ -1,6 +1,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod resource_usage;
+#[cfg(windows)]
+mod webview_memory;
 mod window_placement;
 
 use serde_json::{json, Value};
@@ -543,6 +545,8 @@ fn show_main(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
         let _ = w.unminimize();
+        #[cfg(windows)]
+        webview_memory::sync(&w);
         let _ = w.set_focus();
     }
 }
@@ -623,16 +627,22 @@ fn main() {
         .on_window_event(|window, event| {
             if window.label() == "main" {
                 let app = window.app_handle();
-                if let (Some(state), Some(main)) = (
-                    app.try_state::<window_placement::WindowState>(),
-                    app.get_webview_window("main"),
-                ) {
-                    match event {
-                        tauri::WindowEvent::CloseRequested { .. } => state.save(Some(&main)),
-                        tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
-                            state.observe(&main);
+                if let Some(main) = app.get_webview_window("main") {
+                    #[cfg(windows)]
+                    if matches!(
+                        event,
+                        tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(true)
+                    ) {
+                        webview_memory::sync(&main);
+                    }
+                    if let Some(state) = app.try_state::<window_placement::WindowState>() {
+                        match event {
+                            tauri::WindowEvent::CloseRequested { .. } => state.save(Some(&main)),
+                            tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
+                                state.observe(&main);
+                            }
+                            _ => {}
                         }
-                        _ => {}
                     }
                 }
             }
@@ -648,6 +658,10 @@ fn main() {
                     if !tray || window.hide().is_err() {
                         let _ = window.minimize();
                     }
+                    #[cfg(windows)]
+                    if let Some(main) = window.app_handle().get_webview_window(window.label()) {
+                        webview_memory::sync(&main);
+                    }
                 }
             }
         })
@@ -662,6 +676,8 @@ fn main() {
             if let Some(window) = app.get_webview_window("main") {
                 app.manage(window_placement::WindowState::restore(app.handle(), &window));
                 window.show()?;
+                #[cfg(windows)]
+                webview_memory::sync(&window);
             }
 
             Ok(())

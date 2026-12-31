@@ -5,13 +5,15 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 
-// Windows 适配器：默认常驻一个 PowerShell 会话（类型只编译一次），标准输入每行一个 JSON 请求，标准输出每行一个 JSON 结果。
+// Windows 适配器：首次桌面操作时启动 PowerShell 会话，连续操作复用已编译的类型。
+// 标准输入每行一个 JSON 请求，标准输出每行一个 JSON 结果。
 // 输入只在后台定向到目标窗口，不占用用户的鼠标键盘，也不切换前台窗口。
 // 超时或崩溃后整个会话作废，下一次请求重新启动；设置 PHARNESS_DESKTOP_ONESHOT=1 回到一次一进程。
 const script=fileURLToPath(new URL('./win.ps1',import.meta.url))
 const fail=(message,code)=>Object.assign(Error(message),{code})
 const SHELL='powershell.exe'
 const BASE=['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',script]
+const SESSION_IDLE_MS=30_000
 
 // PowerShell 可能先输出 BOM 或警告，从末尾往前找第一行能解析的 JSON 对象。
 export function lastJson(text){
@@ -25,8 +27,8 @@ export function encodeRequest(payload){
  return JSON.stringify(payload).replace(/[\u007f-\uffff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'))+'\n'
 }
 
-// 常驻会话：按 id 认领结果，所以可以同时挂着多个请求；进程只有一个，PowerShell 那边按到达顺序处理。
-export function createSession({spawnChild=spawn,shell=SHELL,args=BASE,idleMs=300_000}={}){
+// 按 id 认领结果；进程只有一个，PowerShell 按请求到达顺序处理。
+export function createSession({spawnChild=spawn,shell=SHELL,args=BASE,idleMs=SESSION_IDLE_MS}={}){
  let current=null,seq=0,starts=0,idleTimer=null
  const children=new Set()
  const clearIdle=()=>{if(idleTimer){clearTimeout(idleTimer);idleTimer=null}}
@@ -131,7 +133,8 @@ export function createAdapter(){
  const run=(op,args={},timeout=15000)=>oneshot?once(op,args,timeout):session.ask(op,args,timeout)
  return {
    platform:'win32',
-   status:()=>run('status'),
+   // 界面启动时也会探测能力。没有活跃会话时，仅加载状态检查需要的程序集。
+   status:()=>session.alive?session.ask('status'):once('status'),
    listWindows:()=>run('listWindows'),
    // full：供截图涂黑使用的不限深度扫描，只返回可能需要遮盖的可见节点；超出上限时带 truncated。
    getTree:({windowId,maxDepth,maxNodes,full})=>run('getTree',{windowId,maxDepth,maxNodes,full}),
