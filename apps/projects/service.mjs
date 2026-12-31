@@ -710,7 +710,8 @@ export function service(initial,file=storagePath(),options={}){
  const recallShared=({chat,excluded=new Set(),emit=()=>{}})=>async({query,limit})=>{
   // 用户去掉的那句，换个来源也不再给。
   const gone=[...excluded].filter(x=>x.startsWith('index:-')).map(x=>store.call({op:'saidText',id:Number(x.slice(7))}).replace(/\s+/g,' ').slice(0,60)).filter(Boolean)
-  const index=store.call({op:'companionIndex',query,limit}).items,key=x=>x.title.replace(/\s+/g,' ').slice(0,60),known=new Set(index.map(key))
+  // 找不到来自哪个对话的旧条目，多半是对话早已删掉，不再给。
+  const index=store.call({op:'companionIndex',query,limit}).items.filter(x=>x.kind!=='run'||x.chat),key=x=>x.title.replace(/\s+/g,' ').slice(0,60),known=new Set(index.map(key))
   const said=searchSaid(query,saidElsewhere(chat),{limit}).map(x=>({id:-x.id,kind:'said',where:x.where,title:x.text.replace(/\s+/g,' ').slice(0,120),at:x.at})).filter(x=>!known.has(key(x)))
   const kept=[...index,...said].filter(x=>!excluded.has('index:'+x.id)&&!gone.includes(key(x))).sort((a,b)=>b.at-a.at).slice(0,limit)
    .map(x=>x.kind==='said'?{...x,summary:store.call({op:'saidReply',id:-x.id})}:x).filter(x=>!keyLike(x.title+'\n'+x.summary))
