@@ -30,7 +30,8 @@ const btn=(action,label,ico='',cls='',id='',hint='')=>'<button type="button" dat
 // 说明文字收进悬停提示：名称照常显示，鼠标停上去才看到解释。
 const tip=(label,hint)=>'<span class="tip" title="'+escape(t(hint))+'">'+escape(t(label))+'</span>'
 const plus=(action,hint,id='')=>btn(action,'','plus','small',id,hint)
-const desktop=!!globalThis.window?.__TAURI__
+// inApp：装在桌面窗口里；desktop：完整功能，应用和网页都有。只有窗口自己的事（托盘、退出、系统文件窗口）看 inApp。
+const inApp=!!globalThis.window?.__TAURI__,desktop=!!globalThis.window
 const fmt=ms=>new Date(ms).toLocaleString(localeTag(),{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})
 // view 是请求显示的视图；首次加载为空，由服务端返回上次保存的视图。
 let state={},view='',mode='chat',q='',list=false,agents=[],selected='',notices=[],busy=false,toastTimer,seq=0,draftSave=Promise.resolve()
@@ -44,9 +45,36 @@ const UPDATE_ERROR_CODES=new Set(['network','http','manifest','unsupported_platf
 let updateState=null,updatePollTimer=null,updateChecking=false,updateQuitting=false,updateBannerError='',updateStopped=false,updateInitStarted=false
 const statusLabels=()=>[t('task.status.0'),t('task.status.1'),t('task.status.2')]
 const rankLabels=()=>[t('task.priority.0'),t('task.priority.1'),t('task.priority.2')]
+// 网页版：打开链接自带一次性口令，换成登录后记在这个页面里；没登录时只说明从哪里打开。
+const WEB_LOGIN='pharness-web'
+let webLogin='',webLocked=false,webReady=null
+async function webCall(path,msg){
+ let r
+ try{r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json',...(webLogin?{Authorization:'Bearer '+webLogin}:{})},body:JSON.stringify(msg)})}
+ catch{throw Error(t('web.offline'))}
+ if(r.status===401)lockWeb()
+ return r.json()
+}
+async function openWebLogin(){
+ const k=/^#k=([\w-]{20,})$/.exec(globalThis.location?.hash??'')?.[1]
+ try{webLogin=localStorage.getItem(WEB_LOGIN)||''}catch{}
+ if(!k)return
+ history.replaceState(null,'','/')
+ const r=await webCall('/login',{ticket:k}).catch(()=>null)
+ if(r?.result){webLogin=r.result;try{localStorage.setItem(WEB_LOGIN,webLogin)}catch{}}
+}
+function lockWeb(){
+ if(webLocked)return
+ webLocked=true;clearTimeout(pollTimer)
+ if(/^zh/i.test(navigator.language||''))setLangValue('zh')
+ applyDocumentLang()
+ for(const d of document.querySelectorAll('dialog[open]'))d.close()
+ $('app').innerHTML='<div class="blank web-lock">'+icon('lock')+'<h1>'+escape(t('web.lockTitle'))+'</h1><p>'+escape(t('web.lockApp'))+'</p><p>'+escape(t('web.lockCli'))+' <code>pharness web</code></p></div>'
+}
 async function rpc(msg){
  try{
-  const r=desktop?await window.__TAURI__.core.invoke('call',{msg}):await (await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(msg)})).json()
+  if(!inApp)await (webReady??=openWebLogin())
+  const r=inApp?await window.__TAURI__.core.invoke('call',{msg}):await webCall('/api',msg)
   if(r.error){
    const err=Error(localize(r.error))
    err.raw=r.error
@@ -178,6 +206,54 @@ async function pullBotMessages(){
   updateComposer()
  }
  schedulePoll()
+}
+// ===== 三端同步：应用、网页、命令行谁改了数据，这里就取新的；看不到窗口时不问 =====
+let syncAt='',syncing=false
+const rest=ms=>new Promise(r=>setTimeout(r,ms))
+async function syncLoop(){
+ if(syncing||typeof document==='undefined'||document.hidden)return
+ syncing=true
+ let lost=false
+ try{while(!document.hidden&&!webLocked){
+  let r;try{r=await rpc({op:'changes',since:syncAt})}catch{lost=true;await rest(3000);continue}
+  if(typeof r?.at!=='string')return
+  if(r.at===syncAt)continue
+  const first=!syncAt;syncAt=r.at
+  if(!first||lost)try{await pullChanges();lost=false}catch{}
+  await rest(pending()?1500:600)
+ }}finally{syncing=false}
+}
+const sideKey=s=>JSON.stringify([s.projects,s.current,s.chats,s.standaloneChats,s.companion,s.thread&&{...s.thread,draft:0,updated:0}])
+async function pullChanges(){
+ if(busy||dispatching||renderedSeq!==seq)return
+ botUi.prefetch();void loadCompanion();void loadDesktop()
+ if(activeKb||mode==='board'&&composing)return
+ const ticket=seq,chat=state.thread?.id,next=await rpc({op:'state',scope:view,...(view!=='standalone'&&state.current?{project:state.current.id}:{}),chat,query:mode==='board'?'':q})
+ if(ticket!==seq||busy)return
+ const box=$('draft'),typing=!!box&&document.hasFocus()&&document.activeElement===box,at=typing?[box.selectionStart,box.selectionEnd]:null
+ // 正看着的对话在别处被删或归档、语言等设置变了、看板有变化：整页重画，正在输入的字和光标留着。
+ if(next.thread?.id!==chat||next.current?.id!==state.current?.id||JSON.stringify(next.settings)!==JSON.stringify(state.settings)||mode==='board'&&JSON.stringify(next.tasks)!==JSON.stringify(state.tasks)){
+  const text=typing?box.value:null
+  await refresh(undefined,mode==='board')
+  if(typing&&$('draft')){$('draft').value=text;$('draft').focus();$('draft').setSelectionRange(...at);updateComposer()}
+  return
+ }
+ const side=sideKey(next)!==sideKey(state),was=JSON.stringify(state.messages),aside=document.querySelector('aside')
+ const title=state.thread?.title
+ Object.assign(state,next)
+ if(side&&aside&&!aside.contains(document.activeElement?.closest?.('input,textarea')??null)){
+  const tops=[...aside.querySelectorAll('.projects,#project-history,.history')].map(x=>x.scrollTop)
+  aside.innerHTML=asideHtml();[...aside.querySelectorAll('.projects,#project-history,.history')].forEach((x,i)=>{x.scrollTop=tops[i]||0})
+ }
+ if(state.thread?.title!==title)return void await refresh()
+ const log=$('log')
+ if(log&&JSON.stringify(next.messages)!==was){
+  const follow=log.scrollHeight-log.clientHeight-log.scrollTop<40
+  appendLogMessages(log,state);syncRuns();pollRun()
+  if(follow)log.scrollTop=log.scrollHeight
+ }
+ if(box&&!typing&&state.thread&&box.value!==(state.thread.draft||''))box.value=state.thread.draft||''
+ updateComposer();schedulePoll();flushQueue()
 }
 async function refresh(p=state.current?.id,keep=false,chat){
  const ticket=++seq
@@ -1700,7 +1776,7 @@ export function backupSectionHtml(){
   '</div>'
 }
 // 保存导出文件：桌面端交给 Tauri 另存（取消返回空），浏览器端用 <a download> 下载。返回 {path} / {download} / null。
-export async function saveBackupFile({filename,text},{isDesktop=desktop,invoke=(cmd,args)=>window.__TAURI__.core.invoke(cmd,args),doc=globalThis.document,url=globalThis.URL,defer=setTimeout}={}){
+export async function saveBackupFile({filename,text},{isDesktop=inApp,invoke=(cmd,args)=>window.__TAURI__.core.invoke(cmd,args),doc=globalThis.document,url=globalThis.URL,defer=setTimeout}={}){
  if(isDesktop){
   const path=await invoke('export_backup',{filename,content:text})
   return path?{path}:null
@@ -1890,7 +1966,7 @@ async function pickFolder(start=''){
  picking=true
  try{
   // Windows 桌面版用系统的文件夹窗口（可新建文件夹、收藏夹、地址栏）；其他情况用服务端的选择器。
-  if(desktop&&/Windows/i.test(globalThis.navigator?.userAgent||''))try{return await window.__TAURI__.core.invoke('pick_folder',{start:String(start||'')})||''}catch(e){console.error(e)}
+  if(inApp&&/Windows/i.test(globalThis.navigator?.userAgent||''))try{return await window.__TAURI__.core.invoke('pick_folder',{start:String(start||'')})||''}catch(e){console.error(e)}
   return await rpc({op:'pick'})||''
  }finally{picking=false}
 }
@@ -4888,8 +4964,8 @@ function desktopPanelHtml(){
   '<div class="desktop-section"><label>'+tip('desktop.imageLabel','desktop.imageNote')+'<select id="desktop-image">'+opts(desktopImageOptions(),d.image)+'</select></label>'+
   '<small class="desktop-warn" id="desktop-full-warn"'+(d.image==='full'?'':' hidden')+'>'+escape(t('desktop.fullWarn'))+'</small></div>'+
   '<div class="desktop-section">'+desktopDriveSettingsHtml(d.drive)+'</div>'+
-  '<div class="desktop-section"><label>'+tip('desktop.closeLabel','desktop.closeNote')+'<select id="close-action">'+opts([['minimize',t('desktop.close.minimize')],['quit',t('desktop.close.quit')]],d.closeAction==='quit'?'quit':'minimize')+'</select></label>'+
-  '</div>'+
+  (desktop&&!inApp?'':'<div class="desktop-section"><label>'+tip('desktop.closeLabel','desktop.closeNote')+'<select id="close-action">'+opts([['minimize',t('desktop.close.minimize')],['quit',t('desktop.close.quit')]],d.closeAction==='quit'?'quit':'minimize')+'</select></label>'+
+  '</div>')+
   '<div class="desktop-section"><h3>'+escape(t('desktop.capHeading'))+'</h3><small>'+escape(t('desktop.capSummary',{platform:d.platform||t('common.unknown'),read:cap(caps.read),control:cap(caps.control),tree:cap(caps.tree)}))+'</small>'+
   (caps.details?.length?'<ul class="desktop-details">'+caps.details.map(x=>'<li>'+escape(localize(x))+'</li>').join('')+'</ul>':'')+'</div>'+
   '<div class="desktop-section"><h3>'+escape(t('desktop.chatGrantHeading'))+'</h3>'+
@@ -4943,14 +5019,14 @@ function askConfirm(title,message,ok=t('common.confirm'),html=''){
  })
 }
 function exportDialog(target){
- modal(t('chat.exportTitle'),choice(t('chat.exportFormat'),'format',['Markdown (.md)','JSON (.json)'],0)+'<small>'+escape(t('chat.exportNote'))+(desktop?escape(t('chat.exportDesktopNote')):'')+'</small>',
+ modal(t('chat.exportTitle'),choice(t('chat.exportFormat'),'format',['Markdown (.md)','JSON (.json)'],0)+'<small>'+escape(t('chat.exportNote'))+(inApp?escape(t('chat.exportDesktopNote')):'')+'</small>',
   async v=>exportChat(v.format==='1',await rpc({op:'chatSnapshot',...target})),t('common.export'))
 }
 async function exportChat(json,{thread:th,messages:msgs}){
  const filename='Pharness-'+th.id+(json?'.json':'.md')
  const content=json?JSON.stringify({version:1,title:th.title,messages:msgs},null,2):
    '# '+th.title.replace(/[\r\n]/g,' ')+'\n\n'+msgs.map(m=>'## '+(m.role==='user'?t('chat.role.user'):assistantLabel(m.role))+' · '+new Date(m.created).toISOString()+'\n\n'+m.body+'\n').join('\n')
- if(desktop){
+ if(inApp){
    const saved=await window.__TAURI__.core.invoke('export_chat',{filename,content})
    if(saved)tell(t('chat.exportSaved',{path:saved}))
    return
@@ -5225,13 +5301,13 @@ const USAGE_EVERY_MS=3000
 export function usageHtml(u){
  if(!u||!(u.memory>0))return ''
  const cpu=Number.isFinite(u.cpu)?(u.cpu<10?u.cpu.toFixed(1):String(Math.round(u.cpu)))+'%':'–'
- const text=t('usage.live',{memory:formatBytes(u.memory),cpu}),hint=t(u.complete===false?'usage.liveHintPartial':'usage.liveHint',{count:u.processes||1})
+ const text=t('usage.live',{memory:formatBytes(u.memory),cpu}),hint=u.host?t('usage.liveHintHost'):t(u.complete===false?'usage.liveHintPartial':'usage.liveHint',{count:u.processes||1})
  return '<button type="button" data-go="ops" aria-haspopup="dialog" title="'+escape(hint)+'">'+escape(text)+'</button>'
 }
 async function pollUsage(){
  const slot=$('usage-slot')
- if(!desktop||!slot||document.hidden)return
- try{const html=usageHtml(await window.__TAURI__.core.invoke('resource_usage'));if(slot._html!==html){slot._html=html;slot.innerHTML=html}}
+ if(!desktop||webLocked||!slot||document.hidden)return
+ try{const html=usageHtml(inApp?await window.__TAURI__.core.invoke('resource_usage'):await rpc({op:'hostUsage'}));if(slot._html!==html){slot._html=html;slot.innerHTML=html}}
  catch{slot._html=slot.innerHTML=''}
 }
 let opsUi=null
@@ -5553,7 +5629,8 @@ function renderUpdateBanner(){
  let actions
  if(info.phase==='downloading')actions=later
  else if(manual)actions='<a class="primary" href="'+escape(updateReleaseLink(u))+'" target="_blank" rel="noreferrer">'+escape(t('update.downloadBtn'))+'</a>'+later
- else if(info.phase==='ready')actions='<button type="button" data-go="updateQuit" class="primary"'+(updateQuitting?' disabled':'')+'>'+escape(updateQuitting?t('update.quittingBtn'):t('update.quitBtn'))+'</button>'+later
+ // 装新版要退出应用，只能在应用里点。
+ else if(info.phase==='ready')actions=!inApp?later:'<button type="button" data-go="updateQuit" class="primary"'+(updateQuitting?' disabled':'')+'>'+escape(updateQuitting?t('update.quittingBtn'):t('update.quitBtn'))+'</button>'+later
  else actions='<button type="button" data-go="updateNow" class="primary"'+(updateChecking?' disabled':'')+'>'+escape(updateChecking?t('update.status.downloading'):t('update.updateNow'))+'</button>'+later
  const html='<span class="update-banner-text">'+escape(info.text)+'</span>'+
   '<div class="update-banner-actions">'+actions+'</div>'+
@@ -7008,6 +7085,8 @@ window.addEventListener('resize',()=>closeMsgMenu())
 window.addEventListener('blur',()=>closeMsgMenu())
 document.addEventListener('click',e=>{
  const link=desktop&&e.target.closest('a[href]')
+ // 网页版里按住 Ctrl 点链接，照浏览器自己的习惯开新标签。
+ if(link&&!inApp&&(e.ctrlKey||e.metaKey))return
  if(link&&/^https?:/.test(link.href)&&!e.defaultPrevented){e.preventDefault();openLink(link.href,e.ctrlKey||e.metaKey||!link.closest('#log')).catch(fail);return}
  const w=e.target.closest('[data-work]');if(w){workAct(w).catch(fail);return}
  const cn=e.target.closest('[data-connect]');if(cn){connectUi.click(cn).catch(fail);return}
@@ -7158,7 +7237,7 @@ document.addEventListener('visibilitychange',()=>{
   if(desktopAvailable&&desktopState?.risk==='ask'&&state.thread)pollDesktopPending()
  }
  if(document.visibilityState==='visible'){
-  pollRun()
+  void syncLoop();pollRun()
   if(desktop&&!updateStopped)loadUpdateStatus().then(syncUpdatePolling)
  }else{
   stopUpdatePolling()
@@ -7173,5 +7252,6 @@ document.addEventListener('drop',e=>{
  const task=state.tasks.find(x=>x.id===Number(e.dataTransfer.getData('text/plain')))
  if(task)mutate('task',{...task,chat:undefined,link:task.chat,status:+col.dataset.col}).catch(fail)
 })
-refresh().then(()=>{loadAssistants();void refreshFailoverPill()}).catch(fail)
+if(!inApp)window.addEventListener('hashchange',()=>{if(location.hash.startsWith('#k='))location.reload()})
+refresh().then(()=>{loadAssistants();void refreshFailoverPill();void syncLoop()}).catch(e=>{if(!webLocked)fail(e)})
 }
