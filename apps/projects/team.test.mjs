@@ -6,15 +6,17 @@ import {join} from 'node:path'
 import {setTimeout as wait} from 'node:timers/promises'
 import {service} from './service.mjs'
 import {memoryBox} from './store.mjs'
+import {isTeamCopy} from './workcopy.mjs'
 import {TEAM_TOTAL_MAX,blockGuide,createTeam,helperModes,helperPrompt,normalizeTeamTasks,parseTeamBlock,pickHelper} from './team.mjs'
 
 // ---- 规则：谁能干什么、怎么挑、失败怎么办 ----
 const H=(id,modes=['think','read','write'])=>({id,label:id.toUpperCase(),modes})
 const T=(title,mode='think',extra={})=>({title,brief:'do '+title,mode,...extra})
 
-test('管得住写入的才派改文件；管不住的只给文字，未核实的一件不派',()=>{
+test('enforced, gated and opt-in HTTP helpers can work with files in collaboration',()=>{
  assert.deepEqual(helperModes('enforced'),['think','read','write'])
- assert.deepEqual(helperModes('gated'),['think'])
+ assert.deepEqual(helperModes('gated'),['think','read','write'])
+ assert.deepEqual(helperModes('file_tools'),['think','read','write'])
  assert.deepEqual(helperModes('no_tools'),['think'])
  assert.deepEqual(helperModes('unverified'),[])
 })
@@ -115,6 +117,54 @@ test('两位助手改了同一个文件：先到的留下，后到的如实报�
  await f.say('把这个项目重构一下，分成几个部分同时进行')
  assert.match(f.results(1),/Not added because you or another helper changed the same file: b\.txt/)
  assert.equal(readFileSync(join(f.dir,'b.txt'),'utf8'),'old b\n')
+})
+
+test('gated helpers get empty think copies, discard read edits and stage write edits',async t=>{
+ const tasks=[{title:'read',brief:'inspect a',mode:'read',to:'grok'},{title:'write',brief:'edit b',mode:'write',to:'agy'},
+  {title:'think',brief:'propose an interface',mode:'think',to:'qoder'}]
+ const f=await app(t,{members:{grok:{kind:'acp'},agy:{kind:'agy'},qoder:{kind:'qoder'},text:{kind:'http'}},
+  script:[[call('1','delegate_tasks',{tasks})],'reviewed'],ask:async({id,text,cwd,meta})=>{
+   assert.notEqual(cwd,f.dir)
+   assert.equal(await isTeamCopy(meta.teamCopy,cwd),true)
+   assert.equal(await isTeamCopy(meta.teamCopy,f.dir),false)
+   for(const name of ['.git','.env','node_modules'])assert.equal(existsSync(join(cwd,name)),false)
+   assert.match(text,/Work only in the current directory/)
+   assert.match(text,/Do not commit, push or install anything, and do not delegate/)
+   if(id==='qoder'){
+    assert.equal(meta.policy,'read');assert.match(text,/you have no project files/)
+    assert.equal(existsSync(join(cwd,'a.txt')),false);return 'design result'
+   }
+   if(id==='grok'){
+    assert.equal(meta.policy,'read');assert.match(text,/Do not change anything/)
+    writeFileSync(join(cwd,'a.txt'),'discarded');return 'read result'
+   }
+   assert.equal(id,'agy');assert.equal(meta.policy,'copy_edit')
+   writeFileSync(join(cwd,'b.txt'),'staged');return 'write result'
+  }})
+ writeFileSync(join(f.dir,'.git'),'fixture pointer')
+ writeFileSync(join(f.dir,'.env'),'fixture value')
+ mkdirSync(join(f.dir,'node_modules'));writeFileSync(join(f.dir,'node_modules','dummy'),'fake dependency')
+ await f.say('Inspect a and implement a substantial change in b in parallel')
+ assert.equal(f.asks.length,3)
+ for(const a of f.asks){assert.equal(existsSync(a.cwd),false);assert.equal(await isTeamCopy(a.meta.teamCopy,a.cwd),false)}
+ assert.equal(readFileSync(join(f.dir,'a.txt'),'utf8'),'old a\n')
+ assert.equal(readFileSync(join(f.dir,'b.txt'),'utf8'),'old b\n')
+ const edits=(await f.c('chatRuns',{chat:f.chat})).runs.map(r=>r.edits).find(Boolean)
+ assert.equal(edits.state,'pending');assert.deepEqual(edits.files.map(x=>x.path),['b.txt'])
+})
+
+test('a local lead can delegate writes and retain the same pending diff',async t=>{
+ const f=await app(t,{members:{lead:{kind:'codex'},grok:{kind:'acp'}},ask:async({id,n,cwd,meta})=>{
+  if(id==='lead')return n===1?'Split the work.\n```pharness-team\n{"tasks":[{"brief":"edit b","mode":"write","to":"grok"}]}\n```':'Reviewed the helper change.'
+  assert.equal(meta.policy,'copy_edit')
+  assert.equal(await isTeamCopy(meta.teamCopy,cwd),true)
+  writeFileSync(join(cwd,'b.txt'),'staged by grok');return 'Edited b.'
+ }})
+ const last=await f.say('Implement the feature across the project and arrange an independent review','lead')
+ assert.equal(last.body,'Reviewed the helper change.')
+ assert.equal(readFileSync(join(f.dir,'b.txt'),'utf8'),'old b\n')
+ const run=(await f.c('chatRuns',{chat:f.chat})).runs.find(r=>r.edits)
+ assert.equal(run.edits.state,'pending');assert.deepEqual(run.edits.files.map(x=>x.path),['b.txt'])
 })
 
 test('设置里关掉就没有派活工具，也不会叫别的助手；开关会保存',async t=>{

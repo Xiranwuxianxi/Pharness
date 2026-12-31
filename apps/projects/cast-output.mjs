@@ -4,6 +4,28 @@ const MARKER = /^[ \t]*[\[【](?:接下来|会话\s*ID|session\s*id)\s*(?:[\]】
 const FENCE_OPEN = /^[ \t]{0,3}(`{3,}|~{3,})/
 const FENCE_CLOSE = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/
 const MAX_ERROR = 400
+export const WIRE_LIMIT = 256 * 1024 * 1024
+
+export function outputLimit(env = process.env) {
+  const mb = Number(env.AGENT_CAST_MAX_OUTPUT_MB)
+  return Math.floor((Number.isFinite(mb) && mb > 0 ? Math.min(Math.max(mb, 1), 128) : 64) * 1048576)
+}
+
+// 字节上限不能从 UTF-8 字符中间截断。
+export function utf8Prefix(text, limit) {
+  if (Buffer.byteLength(text) <= limit) return text
+  const bytes = Buffer.from(text.slice(0, limit + 1))
+  while ((bytes[limit] & 0xc0) === 0x80) limit--
+  return bytes.subarray(0, limit).toString('utf8')
+}
+
+export const outputWarning = limit => `The answer exceeded the ${limit / 1048576} MB output limit and was truncated.`
+
+export function limitAnswer(answer, env, problems = []) {
+  const limit = outputLimit(env), kept = utf8Prefix(answer, limit)
+  if (kept !== answer) problems.push(outputWarning(limit))
+  return {answer: kept, problems}
+}
 
 function toText(value) {
   if (value == null) return ''

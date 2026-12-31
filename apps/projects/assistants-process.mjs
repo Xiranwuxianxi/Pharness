@@ -3,13 +3,12 @@ import {accessSync, closeSync, constants, existsSync, openSync, readSync, readdi
 import {delimiter, dirname, extname, isAbsolute, join, resolve} from 'node:path'
 import {homedir} from 'node:os'
 import {fileURLToPath} from 'node:url'
-import {safeError} from './cast-output.mjs'
+import {limitAnswer, outputLimit, outputWarning, safeError, WIRE_LIMIT} from './cast-output.mjs'
 import {classify} from './classify.mjs'
 import {readAccess} from './access.mjs'
 
 export const win = process.platform === 'win32'
 export const AUTH_RE = /login|sign.?in|authenticat|unauthori[sz]ed|api.?key|not logged in|\u767b\u5f55/i
-export const MAX_OUTPUT = 1024 * 1024
 export const supportsBridge = kind => ['claude', 'codex', 'acp'].includes(kind)
 export const bridgeScript = fileURLToPath(new URL('./connect-mcp.mjs', import.meta.url))
 export const bridgeEnv = ({url, token}) => ({PHARNESS_BRIDGE_URL: url, PHARNESS_BRIDGE_TOKEN: token})
@@ -146,17 +145,20 @@ export async function killTree(child) {
 }
 export function timeoutError() { return Object.assign(Error('助手执行超时，进程已被终止'), {code: 'ETIMEDOUT'}) }
 export function cancelledError() { return Object.assign(Error('助手调用已取消'), {code: 'ABORT_ERR'}) }
-export function runProcess({args, cwd, env, input = '', timeoutMs = 120000, signal}) {
-  signal?.throwIfAborted()
+export function runProcess({args, cwd, env, input = '', timeoutMs = 120000, signal, captureLimit = WIRE_LIMIT, keepStart = false}) {
+  if (signal?.aborted) throw cancelledError()
   return new Promise((resolve, reject) => {
     const child = startProcess(args, {cwd, env})
-    let stdout = '', stderr = '', bytes = 0, stopping = false, settled = false
+    let stdout = '', errHead = '', errTail = '', cut = false, stopping = false, settled = false
     const finish = (error, code) => {
       if (settled) return
       settled = true; clearTimeout(timer); signal?.removeEventListener('abort', abort)
       // Operational failures must retain their reason instead of preferring megabytes of stdout.
       if (error) reject(Object.assign(error, {stdout: '', stderr: error.message}))
-      else resolve({code: code ?? -1, stdout, stderr})
+      else {
+        const stderrTail = errTail.slice(-65536)
+        resolve({code: code ?? -1, stdout, stderr: errHead + stderrTail, stderrTail, cut})
+      }
     }
     const stop = async error => {
       if (stopping || settled) return
@@ -170,10 +172,19 @@ export function runProcess({args, cwd, env, input = '', timeoutMs = 120000, sign
     for (const [stream, isError] of [[child.stdout, false], [child.stderr, true]]) {
       stream.setEncoding('utf8')
       stream.on('data', chunk => {
-        bytes += Buffer.byteLength(chunk)
-        if (bytes > MAX_OUTPUT) { void stop(Error('助手输出过长，进程已被终止')); return }
-        if (isError) stderr = (stderr + chunk).slice(-65536)
-        else stdout += chunk
+        if (isError) {
+          // Codex 在日志开头写会话编号和生效配置，错误通常在结尾。
+          const room = 65536 - errHead.length
+          errHead += chunk.slice(0, room)
+          errTail += chunk.slice(room)
+          if (errTail.length > 131072) errTail = errTail.slice(-65536)
+        } else if (!keepStart || !cut) {
+          stdout += chunk
+          if (stdout.length > captureLimit) {
+            stdout = keepStart ? stdout.slice(0, captureLimit) : stdout.slice(-captureLimit)
+            cut = true
+          }
+        }
       })
     }
     child.once('error', error => { void stop(error) })
@@ -315,29 +326,43 @@ export async function callCli({member, cwd, prompt, env, timeoutMs, signal, scra
       if (model) args.push('--model', model)
       if (effort && firm) args.push('--thinking', effort)
     } else throw Error('助手接入方式不支持')
-    const result = await runProcess({args, cwd, env, input, timeoutMs, signal})
-    const data = extractJsonObject(result.stdout)
+    const limit = outputLimit(env)
+    const result = await runProcess({args, cwd, env, input, timeoutMs, signal, ...(kind === 'codex' ? {captureLimit: Math.max(limit, 65536)} : {})})
+    const data = kind === 'codex' ? {} : extractJsonObject(result.stdout)
     if (kind === 'agy' && /violation of Terms|PERMISSION_DENIED/.test(String(data.error || ''))) throw Error('Antigravity 账号不可用，请检查账号状态后再试')
-    let answer = kind === 'codex' ? (existsSync(answerFile) ? readFileSync(answerFile, 'utf8') : '') : ''
+    let answer = ''
+    if (kind === 'codex' && existsSync(answerFile)) {
+      const fd = openSync(answerFile, 'r')
+      try {
+        const bytes = Buffer.allocUnsafe(Math.min(statSync(answerFile).size, limit + 4))
+        const size = readSync(fd, bytes)
+        answer = bytes.subarray(0, size).toString('utf8')
+      } finally { closeSync(fd) }
+    }
     const hasFileAnswer = Boolean(answer.trim())
     if (kind === 'codex' && !hasFileAnswer) answer = result.stdout
     if (kind === 'claude') answer = data.is_error ? '' : data.result
     if (kind === 'qoder') answer = data.is_error || /Not logged in|Please run \/login/i.test(String(data.result ?? '')) ? '' : data.result
     if (kind === 'agy' || kind === 'zcode') answer = data.response
     if (kind === 'openclaw') answer = data.final
+    const header = result.stderr.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '')
+    const setting = name => new RegExp('^' + name + ': (\\S+)', 'm').exec(header)?.[1]
+    const actualModel = kind === 'codex' ? setting('model') : typeof data.model === 'string' ? data.model : undefined
     if (typeof answer !== 'string' || !answer.trim() || (kind === 'codex' && result.code !== 0 && !hasFileAnswer)) {
+      if (result.cut && result.code === 0) throw Error('The assistant response could not be decoded within the transport limit.')
       const qoderResult = kind === 'qoder' && typeof data.result === 'string' && data.result.trim() ? data.result : ''
-      const raw = String(qoderResult || result.stderr || data.error?.message || data.error || data.result || result.stdout || '助手未返回有效结果，请检查本机助手状态。')
+      const raw = String(qoderResult || data.error?.message || data.error || result.stderrTail || result.stderr || data.result || result.stdout || '助手未返回有效结果，请检查本机助手状态。')
       const detail = safeError(raw.slice(0, 2048) + (raw.length > 2048 ? '\n' + raw.slice(-2048) : ''))
       throw Object.assign(Error((AUTH_RE.test(detail) ? '助手需要登录，请先在终端登录：' : '助手运行失败：') + detail),
-        {quotaResult:classify({text:raw,exitCode:result.code||1,now:quotaClock()})})
+        {model:actualModel,quotaResult:classify({text:raw,exitCode:result.code||1,now:quotaClock()})})
     }
     const problems = []
     if (kind === 'codex') for (const [label, want] of [['sandbox', codexSandbox], ['model', model], ['reasoning effort', effort]]) {
-      const got = new RegExp('^' + label + ': (\\S+)', 'm').exec(result.stderr)?.[1]
+      const got = setting(label)
       if (want && got !== want) problems.push('Unexpected ' + label)
     }
-    return {answer, problems}
+    if (kind === 'codex' && !hasFileAnswer && result.cut && Buffer.byteLength(answer) <= limit) problems.push(outputWarning(limit))
+    return {...limitAnswer(answer, env, problems), session: kind === 'codex' ? setting('session id') : data.session_id, model: actualModel}
   } finally {
     for (const file of [answerFile, promptFile, mcpFile]) if (file) try { unlinkSync(file) } catch {}
   }

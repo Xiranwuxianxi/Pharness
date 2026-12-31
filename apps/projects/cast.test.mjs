@@ -5,7 +5,7 @@ import {existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync,
 import {dirname, join, resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {setTimeout as delay} from 'node:timers/promises'
-import {runProcess, resolveCommand, which, newest, launchSpec} from './assistants-process.mjs'
+import {callCli, runProcess, resolveCommand, which, newest, launchSpec} from './assistants-process.mjs'
 import {safeError} from './cast-output.mjs'
 import {createServer} from 'node:http'
 import {chatEndpoint} from './assistants-http.mjs'
@@ -14,6 +14,7 @@ import {PROGRESS_GUIDE} from './gateway.mjs'
 import {openStore} from './store.mjs'
 import {classify} from './classify.mjs'
 import {quotaPeers,withQuota} from './cast.mjs'
+import {workCopies} from './workcopy.mjs'
 
 test('M2 task packages use the read-only ask framing and omit host paths and acceptance metadata',()=>{
  const pkg={title:'Inspect',brief:'Check supplied evidence',materials:['public facts'],scene:'work',isolation:'minimal',depth:0,root:1,attempt:1,
@@ -53,16 +54,20 @@ if(process.env.FIXTURE_RECORD)writeFileSync(process.env.FIXTURE_RECORD,JSON.stri
 if(process.env.FIXTURE_MODE==='error'){
  console.error('401 Unauthorized token=fixture-secret-value '+ 'noise '.repeat(2000));process.exit(2)
 }
-if(process.env.FIXTURE_MODE==='overflow'){process.stdout.write('x'.repeat(2*1024*1024));setInterval(()=>{},1000)}
-else if(process.env.FIXTURE_MODE==='hang'){
+if(process.env.FIXTURE_MODE==='logs'){
+ process.stderr.write('session id: fixture-session\nsandbox: workspace-write\nmodel: fixture-model\n')
+ process.stderr.write('x'.repeat(2*1024*1024));process.stdout.write('progress '.repeat(300000))
+}
+if(process.env.FIXTURE_MODE==='hang'){
  const child=spawn(process.execPath,['-e',"process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"],{stdio:'ignore'})
  writeFileSync(process.env.FIXTURE_PIDS,JSON.stringify([process.pid,child.pid]))
  process.on('SIGTERM',()=>{});setInterval(()=>{},1000)
 }else{
  if(process.env.FIXTURE_MUTATE)writeFileSync(process.env.FIXTURE_MUTATE,'changed')
- const answer='answer\n\n[session id: fake]'
+ const answer=process.env.FIXTURE_MODE==='long-answer'?'start-'+String.fromCodePoint(0x1f680).repeat(400000):'answer\n\n[session id: fake]'
  if(kind==='codex'){
-  console.error('sandbox: workspace-write\nmodel: fixture-model\nreasoning effort: high')
+  const sandbox=args.find(a=>a.startsWith('sandbox_mode='))?.match(/workspace-write|read-only/)?.[0]||'workspace-write'
+  if(process.env.FIXTURE_MODE!=='logs')console.error('sandbox: '+(process.env.FIXTURE_SANDBOX||sandbox)+'\nmodel: fixture-model\nreasoning effort: high')
   if(process.env.FIXTURE_MODE!=='stdout')writeFileSync(args[args.indexOf('-o')+1],answer)
   else console.log(answer)
   if(process.env.FIXTURE_MODE==='nonzero')process.exitCode=2
@@ -82,13 +87,18 @@ import {appendFileSync,writeFileSync} from 'node:fs'
 import {spawn} from 'node:child_process'
 const send=m=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...m})+'\n')
 const record=m=>{if(process.env.FIXTURE_RECORD)appendFileSync(process.env.FIXTURE_RECORD,JSON.stringify(m)+'\n')}
-record({pid:process.pid,chat:process.env.PHARNESS_CHAT,project:process.env.PHARNESS_PROJECT})
+record({pid:process.pid,chat:process.env.PHARNESS_CHAT,project:process.env.PHARNESS_PROJECT,git:process.env.GIT_DIR,ceiling:process.env.GIT_CEILING_DIRECTORIES})
 let promptId
 function answer(){
+ if(process.env.FIXTURE_MODE==='logs'){
+  process.stderr.write('x'.repeat(2*1024*1024))
+  send({method:'session/update',params:{sessionId:'s1',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'prelude '.repeat(300000)}}}})
+  send({method:'session/update',params:{sessionId:'s1',update:{sessionUpdate:'tool_call_update',content:[{type:'text',text:'output '.repeat(300000)}]}}})
+ }
  send({method:'session/update',params:{sessionId:'s1',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'intermediate'}}}})
  send({method:'session/update',params:{sessionId:'s1',update:{sessionUpdate:'tool_call',kind:'read'}}})
  send({method:'session/update',params:{sessionId:'s1',update:{sessionUpdate:'agent_thought_chunk',content:{type:'text',text:'private'}}}})
- send({method:'session/update',params:{sessionId:'s1',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'ACP answer\n\n[session id: fake]'}}}})
+ send({method:'session/update',params:{sessionId:'s1',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:process.env.FIXTURE_MODE==='long-answer'?'start-'+String.fromCodePoint(0x1f680).repeat(400000):'ACP answer\n\n[session id: fake]'}}}})
  send({id:promptId,result:{stopReason:process.env.FIXTURE_MODE==='incomplete'?'max_turn_requests':'end_turn'}})
 }
 createInterface({input:process.stdin}).on('line',line=>{
@@ -109,8 +119,9 @@ createInterface({input:process.stdin}).on('line',line=>{
    writeFileSync(process.env.FIXTURE_PIDS,JSON.stringify([process.pid,child.pid]));return
   }
   if(process.env.FIXTURE_MODE==='overflow'){process.stdout.write('x'.repeat(2*1024*1024));return}
-  send({id:91,method:'session/request_permission',params:{sessionId:'s1',toolCall:{kind:'read'},options:process.env.FIXTURE_MODE==='deny'?[]:[{kind:'allow_always',optionId:'always'},{kind:'allow_once',optionId:'once'}]}})
+  send({id:91,method:'session/request_permission',params:{sessionId:'s1',toolCall:{kind:process.env.FIXTURE_MODE==='copy-write'?'edit':'read'},options:process.env.FIXTURE_MODE==='deny'?[]:[{kind:'allow_always',optionId:'always'},{kind:'allow_once',optionId:'once'},{kind:'reject_once',optionId:'reject'}]}})
  }else if(m.id===91){
+  if(process.env.FIXTURE_MODE==='copy-write'&&m.result.outcome.optionId==='once')writeFileSync('local-edit.txt','changed only in the copy')
   send({id:92,method:'fs/read_text_file',params:{}})
  }else if(m.id===92)answer()
  else if(m.method==='session/cancel')record({cancelled:true})
@@ -127,7 +138,7 @@ async function fixture(t, members = {}) {
   process.env.PATH = root
   process.env.AGENT_CAST_RETRY_COOLDOWN = '0'
   process.env.PHARNESS_ASSISTANT_TIMEOUT_MS = '5000'
-  for (const key of Object.keys(process.env)) if (key.startsWith('FIXTURE_') || key === 'PHARNESS_DSH' || key === 'PHARNESS_OPENCODE' || key === 'PHARNESS_QODER') delete process.env[key]
+  for (const key of Object.keys(process.env)) if (/^(?:FIXTURE_|(?:PHARNESS|AGENT_CAST)_(?:DSH|OPENCODE|QODER)$)/.test(key)) delete process.env[key]
   const cli = join(root, 'fake-cli.mjs'), acp = join(root, 'fake-acp.mjs')
   writeFileSync(cli, cliSource); writeFileSync(acp, acpSource)
   const api = await import('./cast.mjs?fixture=' + crypto.randomUUID())
@@ -261,6 +272,13 @@ test('a restricted Codex starts only after its configured external tools are con
   assert.equal(f.read().args.includes('--disable'),false,'ordinary chats keep the user configuration')
 })
 
+test('a restricted Codex reporting a different sandbox cannot supply staged edits',async t=>{
+ const f=await fixture(t,{codex:'codex'})
+ const copy=join(f.root,'copy');mkdirSync(copy)
+ process.env.FIXTURE_SANDBOX='danger-full-access'
+ await assert.rejects(f.api.ask('codex','q','',copy,{policy:'copy_edit'}),/different sandbox/)
+})
+
 test('policy decides access: desktop only for a restricted Claude, unknown policies never start',async t=>{
   const f=await fixture(t);f.configure({local:{kind:'claude',cmd:[process.execPath,f.cli,'claude']},cx:{kind:'codex',cmd:[process.execPath,f.cli,'codex']}})
   await assert.rejects(f.api.ask('local','q','','',{policy:'anything'}));assert.throws(()=>f.read())
@@ -312,7 +330,7 @@ test('discover registers qwenwork from PATH and preserves a usable manual qoder 
   writeFileSync(entry,win?'@echo off\r\n':'#!/bin/sh\n');chmodSync(entry,0o755)
   const {agents,notices}=await f.api.discover()
   assert.deepEqual(notices,[])
-  assert.deepEqual(agents.find(a=>a.id==='qwenwork'),{id:'qwenwork',label:'千问办公',mode:'qoder'})
+  assert.deepEqual(agents.find(a=>a.id==='qwenwork'),{id:'qwenwork',label:'千问办公',mode:'qoder',login:true})
   const cfg=JSON.parse(readFileSync(f.api.config))
   assert.equal(cfg.members.qwenwork.kind,'qoder')
   assert.equal(realpathSync.native(cfg.members.qwenwork.cmd[0]),realpathSync.native(entry))
@@ -398,7 +416,7 @@ test('real directory changes return the answer with the code-3 notice',async t=>
   assert.equal(f.api.flaggedAnswer({code:2,stdout:'answer'},work),'')
 })
 
-test('Pi direct works without Python or configuration and retains its text-only flags',async t=>{
+test('Pi direct works without Python or configuration: no tools without a folder, read tools with one, write tools only in a verified copy',async t=>{
   const f=await fixture(t)
   const pi=join(f.root,win?'pi.cmd':'pi')
   if(win){
@@ -410,7 +428,13 @@ test('Pi direct works without Python or configuration and retains its text-only 
   assert.deepEqual(agents,[{id:'pi-direct',label:'Pi',mode:'CLI',login:true}])
   assert.equal(await f.api.ask('pi-direct','q'),'answer')
   assert.deepEqual(f.read().args,['--print','--no-session','--no-tools','--no-extensions','--no-skills','--no-context-files'])
-  await assert.rejects(f.api.ask('pi-direct','q','data:image/png;base64,eA=='),/仅支持文本/)
+  const dir=join(f.root,'project');mkdirSync(dir)
+  await f.api.ask('pi-direct','q','',dir)
+  assert.deepEqual(f.read().args.slice(0,5),['--print','--no-session','--tools','read,grep,find,ls','--no-mcp'])
+  // 没有人看着的派发不给工具；要写文件必须先有核验过的副本。
+  await f.api.ask('pi-direct','q','',dir,{dispatch:true,policy:'read'});assert.ok(f.read().args.includes('--no-tools'))
+  await assert.rejects(f.api.ask('pi-direct','q','',dir,{dispatch:true,write:true}),/独立副本/)
+  await f.api.ask('pi-direct','q','data:image/png;base64,eA==');assert.match(f.read().args.at(-1),/^@.*reference\.png$/)
   assert.equal(which('python'),undefined)
 })
 
@@ -450,24 +474,55 @@ for(const mode of ['deny','legacy','incomplete'])test('ACP handles '+mode+' comp
   if(mode==='legacy')assert.ok(f.events().some(e=>e.method==='session/set_model'))
   if(mode==='incomplete'){
     assert.match(answer,/Pharness 提醒/)
-    await assert.rejects(f.api.ask('kimi','q'),/只读运行检查/)
+    assert.match(await f.api.ask('kimi','q'),/max_turn_requests/)
   }
   await reaped([f.events()[0].pid])
 })
 
-test('OpenCode 默认模型的密钥失效时，改用用户自己配置的模型并记住；其他助手不受影响',async t=>{
-  const f=await fixture(t,{opencode:'acp',kimi:'acp'})
+test('ACP login failures never retry another model, even with configured fallbacks',async t=>{
+  const f=await fixture(t)
   process.env.FIXTURE_MODE='stale-key'
-  const dir=join(f.root,'.config','opencode');mkdirSync(dir,{recursive:true})
-  writeFileSync(join(dir,'opencode.json'),JSON.stringify({provider:{fixture:{options:{apiKey:'fixture-secret-value'},models:{'gone':{},'model-1':{}}}}}))
+  f.configure({opencode:{kind:'acp',cmd:[process.execPath,f.acp],fallbacks:['fixture/model-1']}})
+  await assert.rejects(f.api.ask('opencode','q'),/API-key|登录/)
+  assert.equal(f.events().filter(e=>e.method==='initialize').length,1)
+  assert.equal(f.events().some(e=>e.method==='session/set_config_option'),false)
+})
 
-  writeFileSync(f.acp,readFileSync(f.acp,'utf8').replace("value:'model-1'","value:'fixture/model-1'"))
+test('ACP hands unlisted full model IDs to the assistant',async t=>{
+  const f=await fixture(t)
+  f.configure({opencode:{kind:'acp',cmd:[process.execPath,f.acp],model:'custom/fixture-1'}})
   assert.equal(await f.api.ask('opencode','q'),'ACP answer')
-  const before=f.events().filter(e=>e.method==='initialize').length
-  assert.equal(await f.api.ask('opencode','q'),'ACP answer')
-  assert.equal(f.events().filter(e=>e.method==='initialize').length,before+1,'记住了，不再先失败一次')
-  assert.ok(!JSON.stringify(f.events()).includes('fixture-secret-value'),'密钥不外传')
-  await assert.rejects(f.api.ask('kimi','q'),/API-key|登录/,'没有可换的模型就如实报错')
+  assert.equal(f.events().find(e=>e.method==='session/set_config_option').params.value,'custom/fixture-1')
+})
+
+test('gated file dispatch requires a live host copy and keeps strict ACP permissions',async t=>{
+  const f=await fixture(t,{grok:'acp',agy:'agy'})
+  const source=join(f.root,'source');mkdirSync(source)
+  const copies=workCopies(join(f.root,'copies')),id=crypto.randomUUID()
+  const {dir,proof}=await copies.createTeam(id,source)
+  process.env.FIXTURE_MODE='copy-write'
+  process.env.GIT_DIR=join(source,'.git')
+  const write={policy:'copy_edit',dispatch:true,teamCopy:proof}
+  await assert.rejects(f.api.ask('grok','q','',source,write),/verified temporary project copy/)
+  await assert.rejects(f.api.ask('grok','q','',dir,{...write,teamCopy:{}}),/verified temporary project copy/)
+  await assert.rejects(f.api.ask('grok','q','',dir,{policy:'copy_edit',dispatch:true}),/不能在独立副本中写文件/)
+  await assert.rejects(f.api.ask('grok','q','',source,{policy:'read',attended:false}),/无法强制只读/)
+  assert.equal(existsSync(f.record),false)
+  assert.equal(await f.api.ask('grok','q','',dir,{...write,policy:'read'}),'ACP answer')
+  assert.equal(f.events()[0].git,undefined)
+  assert.equal(f.events()[0].ceiling,dirname(dir))
+  assert.equal(f.events().find(e=>e.id===91).result.outcome.optionId,'reject')
+  assert.equal(existsSync(join(dir,'local-edit.txt')),false)
+  assert.equal(await f.api.ask('grok','q','',dir,write),'ACP answer')
+  assert.equal(f.events().filter(e=>e.id===91).at(-1).result.outcome.optionId,'once')
+  assert.equal(readFileSync(join(dir,'local-edit.txt'),'utf8'),'changed only in the copy')
+  assert.equal(existsSync(join(source,'local-edit.txt')),false)
+  await copies.remove(id)
+  await assert.rejects(f.api.ask('grok','q','',dir,write),/verified temporary project copy/)
+  const emptyID=crypto.randomUUID(),empty=await copies.createTeam(emptyID)
+  assert.equal(await f.api.ask('agy','design from text only','',empty.dir,{policy:'read',dispatch:true,teamCopy:empty.proof}),'answer')
+  assert.equal(realpathSync.native(f.read().cwd),realpathSync.native(empty.dir))
+  await copies.remove(emptyID)
 })
 
 for(const mode of ['auth','exit','init-hang','overflow'])test('ACP cleans up on '+mode,async t=>{
@@ -499,13 +554,25 @@ test('ACP AbortSignal sends session/cancel and reaps parent and child',async t=>
   await reaped(JSON.parse(readFileSync(f.pids)))
 })
 
-test('CLI bounds output and aborts without spawning when already cancelled',async t=>{
-  const f=await fixture(t,{claude:'claude'})
-  process.env.FIXTURE_MODE='overflow'
-  await assert.rejects(f.api.ask('claude','q'),/输出过长/)
+test('CLI and ACP retain long answers, warn, and ignore protocol and log traffic',async t=>{
+  const f=await fixture(t,{claude:'claude',grok:'acp'})
+  process.env.AGENT_CAST_MAX_OUTPUT_MB='1'
+  process.env.FIXTURE_MODE='long-answer'
+  for(const id of ['claude','grok']){
+    const answer=await f.api.ask(id,'q'),[text,note]=answer.split('\n\n')
+    assert.match(text,/^start-🚀+$/u)
+    assert.ok(Buffer.byteLength(text)<=1048576)
+    assert.match(note,/exceeded the 1 MB output limit/)
+  }
+  process.env.FIXTURE_MODE='logs'
+  assert.equal(await f.api.ask('grok','q'),'ACP answer')
+  const codex=await callCli({member:{kind:'codex',cmd:[process.execPath,f.cli,'codex']},env:process.env,cwd:f.root,scratch:f.root,prompt:'q'})
+  assert.equal(codex.session,'fixture-session')
+  assert.match(codex.answer,/^answer/)
+  assert.deepEqual(codex.problems,[])
   await reaped([f.read().pid])
   const controller=new AbortController();controller.abort()
-  await assert.rejects(async()=>runProcess({args:[process.execPath,f.cli,'claude'],cwd:f.root,env:process.env,signal:controller.signal}),/abort/i)
+  await assert.rejects(async()=>runProcess({args:[process.execPath,f.cli,'claude'],cwd:f.root,env:process.env,signal:controller.signal}),{code:'ABORT_ERR'})
 })
 
 test('path resolution expands wildcards numerically and Windows npm wrappers bypass cmd',async t=>{
@@ -601,7 +668,8 @@ test('HTTP members call /chat/completions with the env_file key, model, task and
   assert.match(request.headers['content-type'],/application\/json/)
   assert.equal(request.body.model,'fixture-model')
   assert.equal(request.body.stream,false)
-  assert.equal(request.body.max_tokens,4096)
+  // 没有配置就不替用户限制长度。
+  assert.equal(request.body.max_tokens,undefined)
   assert.deepEqual(request.body.messages.map(m=>m.role),['system','user'])
   assert.match(request.body.messages[0].content,/no file or command tools/)
   const prompt=request.body.messages[1].content
@@ -615,7 +683,7 @@ test('HTTP members call /chat/completions with the env_file key, model, task and
   assert.doesNotMatch(readFileSync(join(here,'assistants-http.mjs'),'utf8'),/child_process|startProcess|runProcess/)
 })
 
-test('HTTP members work without a key, fall back to OPENAI_API_KEY then API_KEY, and cap max_tokens',async t=>{
+test('HTTP members work without a key, fall back to OPENAI_API_KEY then API_KEY, and pass through max_tokens',async t=>{
   const f=await fixture(t)
   noKeys()
   let content='plain answer'
@@ -624,7 +692,7 @@ test('HTTP members work without a key, fall back to OPENAI_API_KEY then API_KEY,
   assert.equal(await f.api.ask('local','q'),'plain answer')
   assert.equal(server.requests[0].url,'/v1/chat/completions')
   assert.equal(server.requests[0].headers.authorization,undefined)
-  assert.equal(server.requests[0].body.max_tokens,8192)
+  assert.equal(server.requests[0].body.max_tokens,99999)
   process.env.API_KEY='api-key-fallback'
   await f.api.ask('local','q')
   assert.equal(server.requests[1].headers.authorization,'Bearer api-key-fallback')
@@ -724,6 +792,38 @@ test('HTTP members time out and honour AbortSignal cancellation',async t=>{
   const ready=new AbortController();ready.abort()
   await assert.rejects(f.api.ask('slow','q','','',{signal:ready.signal}),/取消/)
   assert.equal(server.requests.length,2)
+})
+
+test('opt-in HTTP tools stay inside the host copy and model fallback reports the actual model',async t=>{
+  const f=await fixture(t)
+  f.configure({http:{kind:'http',url:'https://fixture.invalid/v1',model:'first',tools:true,fallbacks:['second']}})
+  const original=join(f.root,'original');mkdirSync(original)
+  writeFileSync(join(original,'a.txt'),'original')
+  const copies=workCopies(join(f.root,'copies')),id=crypto.randomUUID()
+  const {dir,proof}=await copies.createTeam(id,original)
+  const calls=[]
+  t.mock.method(globalThis,'fetch',async(url,opts)=>{
+    assert.equal(url,'https://fixture.invalid/v1/chat/completions')
+    const request=JSON.parse(opts.body),toolNames=request.tools?.map(t=>t.function.name)??[]
+    calls.push({model:request.model,toolNames})
+    if(!toolNames.length)return Response.json({choices:[{message:{content:'text only'}}]})
+    if(request.model==='first')return Response.json({error:{code:'insufficient_quota',message:'Usage limit exceeded'}},{status:429})
+    if(request.messages.at(-1).role==='tool'){
+      assert.equal(request.messages.at(-1).content,'written a.txt')
+      return Response.json({model:'second-served',choices:[{message:{content:'edited'}}]})
+    }
+    const tool={id:'t',type:'function',function:{name:'write_file',arguments:JSON.stringify({path:'a.txt',content:'copy only'})}}
+    return Response.json({choices:[{message:{tool_calls:[tool]}}]})
+  })
+  assert.equal(await f.api.ask('http','question','',original),'text only')
+  const answer=await f.api.ask('http','edit','',dir,{policy:'copy_edit',dispatch:true,teamCopy:proof})
+  assert.match(answer,/^\[Pharness note\] Answered by second-served[^\n]+\n\nedited$/)
+  assert.deepEqual(calls.map(r=>r.model),['first','first','second','second'])
+  assert.equal(readFileSync(join(dir,'a.txt'),'utf8'),'copy only')
+  assert.equal(readFileSync(join(original,'a.txt'),'utf8'),'original')
+  const store=openStore(join(dirname(f.api.config),'..','projects.sqlite'))
+  try{assert.equal(store.quota.status('http').available,true)}finally{store.close()}
+  await copies.remove(id)
 })
 
 test('M1 cast quota detection writes SQLite, shares provider cooldown and manual retry only enables a probe',async t=>{

@@ -16,6 +16,17 @@ const AUTO=/(^|\/)(package\.json|makefile|dockerfile|build\.rs|conftest\.py|setu
 const at=(root,path)=>join(root,...path.split('/'))
 const same=(a,b)=>a===undefined?b===undefined:b!==undefined&&a.sha256===b.sha256&&a.size===b.size
 const exec=promisify(execFile)
+const teamCopies=new WeakMap()
+export async function isTeamCopy(proof,dir){
+ const owned=teamCopies.get(proof)
+ if(!owned||typeof dir!=='string'||relative(owned.dir,resolve(dir))!=='')return false
+ try{
+  await checkAncestors(owned.dir)
+  const current=await lstat(owned.dir,{bigint:true})
+  const gitEntry=await lstat(join(owned.dir,'.git')).catch(e=>{if(e.code!=='ENOENT')throw e})
+  return !gitEntry&&current.dev===owned.dev&&current.ino===owned.ino&&teamCopies.has(proof)
+ }catch{return false}
+}
 async function git(root,args,{hooks='/dev/null',encoding='utf8',maxBuffer=32*1024*1024}={}){
  const env={...process.env,GIT_TERMINAL_PROMPT:'0',GIT_NO_LAZY_FETCH:'1'}
  for(const key of ['GIT_DIR','GIT_WORK_TREE','GIT_COMMON_DIR','GIT_INDEX_FILE','GIT_OBJECT_DIRECTORY'])delete env[key]
@@ -121,12 +132,13 @@ async function originalBytes(p,meta,path,want,materialize=false){
  return data
 }
 export function workCopies(store){
+ const proofs=new Map()
  const home=id=>{if(!ID.test(String(id)))fail('bad_copy');return join(store,id)}
  const paths=id=>({root:home(id),base:join(home(id),'base'),work:join(home(id),'work'),meta:join(home(id),'meta.json')})
  async function ready(id){try{return JSON.parse(await readFile(paths(id).meta,'utf8'))}catch{return null}}
- async function create(id,project){
+ async function create(id,project,{plain=false}={}){
   const p=paths(id),root=resolve(project),old=await ready(id)
-  if(old){if(old.project!==root)fail('project_changed');return p.work}
+  if(old){if(old.project!==root||plain)fail('project_changed');return p.work}
   await rm(p.root,{recursive:true,force:true})
   let registered
   try{
@@ -134,7 +146,7 @@ export function workCopies(store){
    const head=await committedHead(root),only=await gitScope(root,!!head)
    const before=await snapshot(root,{...LIMITS,...(only?{only}:{})})
    await mkdir(p.base,{recursive:true})
-   if(head){
+   if(head&&!plain){
     const branch='pharness-wt-'+id,hooks=await emptyHooks(p)
     await git(root,['worktree','add','--no-checkout','-b',branch,resolve(p.work),head],{hooks})
     registered={mode:'worktree',project:root,head,branch,baseSnapshot:before,modes:Object.create(null)}
@@ -161,6 +173,21 @@ export function workCopies(store){
    await rm(p.root,{recursive:true,force:true}).catch(()=>{})
    throw e
   }
+ }
+ // 不让受提示词约束的助手通过 worktree 指针接触原仓库。
+ async function createTeam(id,project){
+  const p=paths(id),proof=Object.freeze({})
+  if(project)await create(id,project,{plain:true})
+  else{
+   // 纯文字任务也给需要隔离的适配器一个宿主目录，里面没有项目文件。
+   await mkdir(store,{recursive:true})
+   await mkdir(p.root,{mode:0o700})
+   await mkdir(p.work,{mode:0o700})
+  }
+  const dir=resolve(p.work)
+  const {dev,ino}=await lstat(dir,{bigint:true})
+  teamCopies.set(proof,{dir,dev,ino});proofs.set(id,proof)
+  return {dir,proof}
  }
  /** 只装改过的文件的小副本：原文件第一次被改时才记下原始内容。合入、撤销与完整副本共用同一套检查。 */
  async function open(id,project){
@@ -279,6 +306,7 @@ export function workCopies(store){
   return {restored:todo.length}
  }
  async function remove(id){
+  teamCopies.delete(proofs.get(id));proofs.delete(id)
   const p=paths(id)
   await cleanWorktree(p,await ready(id),id).catch(()=>{})
   await rm(p.root,{recursive:true,force:true})
@@ -289,7 +317,7 @@ export function workCopies(store){
   for(const name of names)if(ID.test(name)&&!keep.has(name))try{if(Date.now()-(await stat(join(store,name))).mtimeMs>3600000)await remove(name)}catch{}
  }
  const workDir=id=>paths(id).work
- return {create,open,stage,peek,changes,diff,merge,undo,remove,sweep,workDir}
+ return {create,createTeam,open,stage,peek,changes,diff,merge,undo,remove,sweep,workDir}
 }
 // 从项目根往下逐级确认都是真实目录；遇到尚不存在的一级就停。写入、建目录和删除之前都要先过这一关。
 async function guardDirs(root,dir){

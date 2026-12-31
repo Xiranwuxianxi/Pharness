@@ -2,7 +2,7 @@
 //  enforced  ：由助手自身的沙箱或工具白名单强制只读，且启动时关闭用户配置里的外部工具
 //              codex：只读沙箱，并由宿主确认 MCP、插件与钩子已关闭（沙箱管不到它们）；仍可读取目录外文件
 //              claude：--restricted，仅开放读取工具，文件工具限于工作目录
-//  no_tools  ：没有本机文件与命令工具（HTTP 接口；禁用工具的 pi-direct）
+//  no_tools  ：没有本机文件与命令工具（HTTP 接口；Pi 在无人看着时禁用工具，有人在场的协作副本里才读写）
 //  gated     ：助手请求权限时由宿主拒绝写入类操作，但它可能不请求；每次派发都要用户批准
 //  unverified：没有可验证的只读模式，不参与派发
 const LEVELS=Object.freeze({codex:'enforced',claude:'enforced',http:'no_tools',cli:'no_tools',acp:'gated'})
@@ -12,6 +12,8 @@ export const canDispatch=kind=>readAccess(kind)!=='unverified'
 export const canRunUnattended=kind=>['enforced','no_tools'].includes(readAccess(kind))
 /** 能在独立副本里写文件的接入方式：写入范围由其自身沙箱或工具权限限制在工作目录内，并已实测。 */
 export const canWrite=kind=>readAccess(kind)==='enforced'
+export const teamAccess=member=>member?.kind==='http'&&member.tools===true?'file_tools':
+ ['agy','qoder','zcode','openclaw','cli'].includes(member?.kind)?'gated':readAccess(member?.kind)
 /**
  * 执行策略与助手身份分开：
  *  chat      ：普通对话与项目对话，沿用用户原有的助手模式
@@ -19,7 +21,8 @@ export const canWrite=kind=>readAccess(kind)==='enforced'
  *  copy_edit ：已批准计划里、在独立副本中写文件
  * 返回 allow | needs_human | unsupported | deny。needs_human 表示没有人在场时不能运行。
  */
-export function resolvePolicy(kind,policy,{attended=true}={}){
+export function resolvePolicy(kind,policy,{attended=true,teamCopy=false,tools=false}={}){
+ if(teamCopy&&attended&&['read','copy_edit'].includes(policy)&&['gated','file_tools'].includes(teamAccess({kind,tools})))return 'allow'
  if(policy==='chat')return 'allow'
  if(policy==='copy_edit')return canWrite(kind)?'allow':'unsupported'
  if(policy!=='read')return 'deny'
