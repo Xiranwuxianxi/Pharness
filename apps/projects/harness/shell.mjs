@@ -86,6 +86,17 @@ function deniedGitFlag(program,first,rest){
  return rest.some(a=>a==='--ext-diff'||a.startsWith('--ext-diff=')||a==='--textconv'||a.startsWith('--textconv='))
 }
 
+// 名字像只读，带上这些参数就会写文件或改分支。Git 接受缩写，所以只比开头。
+const BRANCH_LIST=/^(?:-l|--list|--contains|--no-contains|--merged|--no-merged|--points-at)(?:=.*)?$/
+const BRANCH_READ=/^(?:-[arv]+|--(?:all|remotes|verbose|show-current|no-color|color|column|no-column|ignore-case|sort|format|abbrev|no-abbrev)(?:=.*)?)$/
+function gitWrites(program,first,rest){
+ if(program!=='git')return false
+ if(rest.some(a=>/^--ou/.test(a)))return true
+ if(first!=='branch')return false
+ const args=rest.slice(1),listing=args.some(a=>BRANCH_LIST.test(a))
+ return args.some(a=>a.startsWith('-')?!BRANCH_LIST.test(a)&&!BRANCH_READ.test(a):!listing)
+}
+
 /** 校验并规范化参数数组；不合法直接抛 code。 */
 export function parseCommand(input){
  if(!Array.isArray(input)||!input.length||input.length>SHELL_LIMITS.maxArgs)fail('bad_args')
@@ -121,7 +132,7 @@ export function classify(argv,{platform=process.platform}={}){
   return {decision:'ask',program,key:runKey,reason:'unlisted'}
  }
  if(ASK_SUBCOMMANDS[program]?.test(first))return {decision:'ask',program,key,reason:'subcommand'}
- if(rewrites(program,first,rest))return {decision:'ask',program,key,reason:'writes'}
+ if(rewrites(program,first,rest)||gitWrites(program,first,rest))return {decision:'ask',program,key,reason:'writes'}
  const pair=ALLOW_PAIRS[program]
  if(pair){
   if(!pair[first])return {decision:'ask',program,key,reason:'unlisted'}
@@ -224,9 +235,10 @@ function clipOutput(text,max){
 /**
  * 运行一条已通过 parseCommand 的命令。不经过 shell 解释：POSIX 直接 execFile 语义，
  * Windows 交给 cmd.exe /d /s /c 转发（参数已在 classify 里排除元字符）。
+ * spawnKill 单独给出：命令可能由沙箱代为启动，结束它的 taskkill 不能也关在沙箱里。
  * 返回 {code,signal,timedOut,canceled,terminationConfirmed,stdout,stderr,ms,truncated}；启动失败抛 code。
  */
-export function runCommand(argv,{cwd,timeoutMs=SHELL_LIMITS.timeoutMs,signal,env=commandEnv(),platform=process.platform,spawn=spawnChild,kill=(pid,sig)=>process.kill(pid,sig),graceMs=2000,maxOutput=SHELL_LIMITS.maxOutput}={}){
+export function runCommand(argv,{cwd,timeoutMs=SHELL_LIMITS.timeoutMs,signal,env=commandEnv(),platform=process.platform,spawn=spawnChild,spawnKill=spawn,kill=(pid,sig)=>process.kill(pid,sig),graceMs=2000,maxOutput=SHELL_LIMITS.maxOutput}={}){
  if(typeof cwd!=='string'||!cwd)return Promise.reject(Object.assign(Error('no_cwd'),{code:'no_cwd'}))
  const limit=Math.min(SHELL_LIMITS.maxTimeoutMs,Math.max(SHELL_LIMITS.minTimeoutMs,Number.isFinite(timeoutMs)?Math.round(timeoutMs):SHELL_LIMITS.timeoutMs))
  const grace=Number.isFinite(graceMs)&&graceMs>=0?Math.round(graceMs):2000
@@ -269,7 +281,7 @@ export function runCommand(argv,{cwd,timeoutMs=SHELL_LIMITS.timeoutMs,signal,env
     const doneKill=ok=>{if(settled)return;settled=true;clearTimeout(guard);res(ok)}
     const guard=setTimeout(()=>doneKill(false),5000)
     guard.unref?.()
-    try{k=spawn(taskkill,['/pid',String(pid),'/t','/f'],{windowsHide:true,stdio:'ignore'})}catch{doneKill(false);return}
+    try{k=spawnKill(taskkill,['/pid',String(pid),'/t','/f'],{windowsHide:true,stdio:'ignore'})}catch{doneKill(false);return}
     k.once('error',()=>doneKill(false))
     k.once('exit',code=>doneKill(code===0))
     k.once('close',code=>doneKill(code===0))

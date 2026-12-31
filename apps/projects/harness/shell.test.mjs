@@ -313,3 +313,10 @@ test('win32 spawnArgv resolves PATH outside cwd and uses System32 cmd only for .
  assert.match(String(calls[0].args[3]),new RegExp(join(bin,'pharnessbat.cmd').replace(/\\/g,'\\\\'),'i'))
  assert.throws(()=>spawnArgv(['onlycwd'],{cwd,env:{...env,PATH:cwd},platform:'win32',spawn:spawnStub}),{code:'spawn_failed'})
 })
+
+test('git 名字像只读但会写文件或改分支的要问用户',()=>{
+ const d=(...a)=>classify(parseCommand(['git',...a])).decision
+ for(const a of [['branch'],['branch','-a'],['branch','-vv'],['branch','--show-current'],['branch','--list','feat*'],['branch','--merged','main'],['branch','--sort=-committerdate'],['log','--oneline'],['diff','--stat']])assert.equal(d(...a),'allow',a.join(' '))
+ for(const a of [['branch','-D','main'],['branch','-d','x'],['branch','--delete','x'],['branch','-f','main','HEAD~5'],['branch','-m','a','b'],['branch','new'],['branch','-u','origin/x'],['branch','--edit-description'],
+  ['diff','--output=package.json'],['diff','--outp=package.json'],['log','--output','a.js'],['show','--output=a']])assert.equal(d(...a),'ask',a.join(' '))
+})
