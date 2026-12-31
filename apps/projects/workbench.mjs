@@ -176,6 +176,12 @@ export async function listTree(root, relDir = '', {maxEntries = WORKBENCH_LIMITS
 const imageTypes = new Map(Object.entries({
   png:'png', jpg:'jpeg', jpeg:'jpeg', gif:'gif', webp:'webp', bmp:'bmp', avif:'avif', ico:'x-icon'
 }));
+/** 这个相对路径能不能给用户看：敏感文件和依赖、构建目录都不算。 */
+export const allowedPath = path => { try { return !!relOf(path) } catch { return false } };
+/** 核对过边界和链接之后的真实路径。 */
+export const filePath = async (root, relPath) => (await locate(await baseOf(root), relOf(relPath))).target;
+/** 网页预览要的原始内容。 */
+export const readFileBytes = async (root, relPath, max) => readBytes(await locate(await baseOf(root), relOf(relPath)), max);
 export async function readWorkbenchFile(root, relPath) {
   const rel = relOf(relPath), type = imageTypes.get(extOf(rel));
   if (!type) return readCodeFile(root, rel);

@@ -1,5 +1,6 @@
 import * as icons from './public/icons.js'
 import * as brands from './public/brand-icons.js'
+import * as chatUi from './public/chat-ui.js'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync} from 'node:fs'
@@ -540,12 +541,12 @@ test('queue wiring shares the send RPC, confirms before enqueue, and resumes aft
   // 发送键就是停止键：正在回答且没写新字才变成停止。
   assert.deepEqual([goMode(false, ''), goMode(true, ' '), goMode(true, '再来'), goMode(false, 'x')], ['send', 'stop', 'send', 'send'])
   assert.doesNotMatch(save, /busy\|\|pending\(\)/)
-  assert.ok(save.indexOf('askConfirm(') < save.indexOf('messageQueue.push('))
+  assert.ok(save.includes('await approveSend(')&&save.indexOf('await approveSend(') < save.indexOf('messageQueue.push('))
   assert.match(save, /messageQueue\.push\(\{\.\.\.context,id:\+\+queueId,text,agent,queuedAt:Date\.now\(\)\}\)/)
   assert.match(save, /op:'draft',\.\.\.context,text:''/)
   assert.match(app, /scope:solo\(\)\?'standalone':'project',project:solo\(\)\?undefined:state\.current\?\.id,chat:state\.thread\?\.id/)
   // 发送只有这一处；被用户当次剔除的参考随这条请求一起发出去。
-  assert.match(app, /rpc\(\{\.\.\.payload\(agent\?'ask':'message',\{text,agent,\.\.\.\(agent==='api-auto'\?slashUi\.extra\(\):\{\}\),\.\.\.\(dropped\?\{excludeRefs:dropped\}:\{\}\)\}\),scope,project,chat\}\)/)
+  assert.match(app, /rpc\(\{\.\.\.payload\(agent\?'ask':'message',\{text,agent,\.\.\.\(item\.resend!=null\?\{resend:item\.resend\}:\{\}\),\.\.\.\(agent==='api-auto'\?slashUi\.extra\(\):\{\}\),\.\.\.\(dropped\?\{excludeRefs:dropped\}:\{\}\)\}\),scope,project,chat\}\)/)
   assert.match(app, /const dropped=agent&&refUi\.excluded\.size\?\[\.\.\.refUi\.excluded\]:null/)
   assert.equal((app.match(/payload\(agent\?'ask':'message'/g) || []).length, 1)
   const flush = app.slice(app.indexOf('function flushQueue()'), app.indexOf('function assistantLabel'))
@@ -606,7 +607,7 @@ function frontHarness({langChosen = true, language = 'en-GB', rpc: handler, ask 
     async ask(...args) { confirms.push(args); return ask(...args) },
   }
   const sandbox = {document, navigator: {language}, __hooks: hooks, __initial: initial,
-    ...icons, ...brands, createSlashUi, replyHtml, connectAddHtml, connectCardHtml, connectTitle, createConnectUi, LANGS, getLang, setLangValue, t, localize, localizeName, isUnknownOp, localizeRouteReason, localizeReplyNotice,
+    ...icons, ...brands, ...chatUi, createSlashUi, replyHtml, connectAddHtml, connectCardHtml, connectTitle, createConnectUi, LANGS, getLang, setLangValue, t, localize, localizeName, isUnknownOp, localizeRouteReason, localizeReplyNotice,
     applyDocumentLang: () => { document.documentElement.lang = getLang() === 'zh' ? 'zh-CN' : 'en' },
     Date: class extends Date { static now() { return now } },
     setTimeout(fn, ms) { const id = ++timerId; timers.set(id, {fn, at: now + ms}); return id },
@@ -1125,7 +1126,7 @@ test('history is just the list: no heading, no archive filter, for both scopes',
     assert.ok(side.indexOf('history-tools') < side.indexOf('class="history"'))
     const project = sidebarHtml({...st, view: 'project', chats}, 'projects', 'chat', [])
     assert.doesNotMatch(project, /class="section">[^<]*(Chat history|对话历史)|history-tools/)
-    assert.match(project, /class="history"><div class="chat-row" data-chat="12"><button data-go="open"/)
+    assert.match(project, /class="history"><h4>[^<]+<\/h4><div class="chat-row" data-chat="12"><button data-go="open"/)
     assert.match(project, /data-go="toggleHistory" aria-controls="project-history" aria-expanded="true"/)
     const collapsed=projectHistoryHtml(st,true)
     assert.match(collapsed, /aria-expanded="false"/)
@@ -1322,7 +1323,7 @@ test('chat history search opens a full-page dialog that searches titles and mess
   assert.ok(app.includes('if(ticket!==chatSearchTicket||!now)return'), 'stale responses are dropped')
   assert.ok(app.includes("e.target.id==='chat-search-input'&&!e.isComposing"), 'IME composition is respected')
   assert.ok(app.includes('d.showModal()'))
-  assert.ok(app.includes("['previewArchive','webSignIn','pickAgent','agentChat','agentLogin','providerPick','providerRegion','archivedRestore','archivedDelete','openSearchResult','permissionRevoke','permissionClear','todoToggle','refsDrop','refsKeep'].includes(b.dataset.go)"), 'result ids stay raw strings')
+  assert.ok(app.includes("['previewArchive','webSignIn','pickAgent','resend','starter','agentChat','agentLogin','providerPick','providerRegion','archivedRestore','archivedDelete','openSearchResult','permissionRevoke','permissionClear','todoToggle','refsDrop','refsKeep'].includes(b.dataset.go)"), 'result ids stay raw strings')
   assert.ok(app.includes("await rpc({op:'open',project:proj,chat})") && app.includes("section='projects';view='project';mode='chat';q='';composing=false;activeKb=null") && app.includes('await refresh(proj,false,chat)'))
   assert.ok(app.includes("await rpc({op:'open',chat})") && app.includes("section='conversations';view='standalone';mode='chat';q='';composing=false;activeKb=null") && app.includes('await refresh(undefined,false,chat)'))
   // 项目对话模式也没有「对话 + 搜索框」那条栏；看板模式保留任务搜索。
@@ -3184,7 +3185,7 @@ test('sidebar shows a Bot entry above the lists and the overview dialog lists Bo
     const nav = html.slice(html.indexOf('<nav>'), html.indexOf('</nav>') + 6)
     assert.match(nav, /role="switch" aria-checked="false"[^>]*data-go="projects"/)
     assert.doesNotMatch(html, /chat-scope|<select|optgroup/, 'no chat scope dropdown')
-    assert.match(html, /class="history"><div class="chat-row" data-chat="3"><button data-go="open" data-id="3" class="" title="Hello"><span>Hello/)
+    assert.match(html, /class="history"><h4>[^<]+<\/h4><div class="chat-row" data-chat="3"><button data-go="open" data-id="3" class="" title="Hello"><span>Hello/)
     assert.equal((html.match(/data-go="openBots"/g) || []).length, 1)
     const entry = html.indexOf('data-go="openBots"')
     assert.ok(entry > html.indexOf('</nav>') && entry < html.indexOf('toggle-list') && entry < html.indexOf('class="history"'), 'entry sits above the lists')

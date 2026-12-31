@@ -8,6 +8,7 @@ import {createWebPane} from './web-ui.js'
 import {REGIONS,planName,providerByBase,providerById,providerGroups,providerName} from './providers.js'
 import {createSkillHub,filterMine,hub,hubNavHtml,hubNoteHtml,localHtml,mineMoreHtml,onlineHtml,originText} from './skill-hub.js'
 import {icon,paths} from './icons.js'
+import {stepsOf,stepsHtml,durationText,unansweredId,madeHtml,canPreview,previewHtml,usesOutside,fileKind,startersHtml,groupChats} from './chat-ui.js'
 import {brandIcon,brandOf,hasBrand} from './brand-icons.js'
 import {LANGS,getLang,setLangValue,t,localize,applyDocumentLang,isUnknownOp,needsModelName,needsOtherAssistant,internalRequest,localeTag,localizeRouteReason,localizeReplyNotice,localizeName} from './i18n.js'
 // diffkit（stableHash/appendOnly）内联于本文件（与 apps/projects/diffkit.mjs 同算法，i18n.test 校验一致）。
@@ -139,7 +140,7 @@ async function sendMessage(item,queued=false){
  try{
   await draftSave
   const dropped=agent&&refUi.excluded.size?[...refUi.excluded]:null
-  await rpc({...payload(agent?'ask':'message',{text,agent,...(agent==='api-auto'?slashUi.extra():{}),...(dropped?{excludeRefs:dropped}:{})}),scope,project,chat})
+  await rpc({...payload(agent?'ask':'message',{text,agent,...(item.resend!=null?{resend:item.resend}:{}),...(agent==='api-auto'?slashUi.extra():{}),...(dropped?{excludeRefs:dropped}:{})}),scope,project,chat})
   // 剔除只对这一次发送生效：发出去就清掉，不会留给下一条。
   if(dropped&&sameChat(item,chatContext())){refUi.excluded.clear();paintRefs()}
   // Sending clears the server draft; retain anything typed after enqueueing.
@@ -160,6 +161,27 @@ async function sendMessage(item,queued=false){
  }
 }
 function assistantLabel(id){if(id==='pharness-debate')return t('debate.title');if(id==='api-auto')return t('assistant.autoRoute');return localizeName(agents.find(a=>a.id===id)?.label||id)}
+/** 交给本机助手之前要的同意：文件夹授权，以及第一次发给这个助手时说明一次。发送和重发走同一处。 */
+async function approveSend(agent,bot){
+ const ac=state.thread?.access||{},local=agent&&agent!=='api-auto'&&agent!=='pi-direct'
+ // 与服务器端校验一致：需要授权且未决定时不能发送，先允许或拒绝。
+ if(local&&ac.dir&&ac.mode==='ask'&&ac.decision==='none'){
+  // 独立对话和 Bot 的目录只能由用户自己选，发送即视为允许；项目若专门设成“每次询问”，仍就地问一次。
+  if(!solo()&&!bot&&!await askConfirm(t('perm.askTitle'),t('perm.askBody',{dir:ac.dir}),t('perm.allow')))return false
+  await rpc(payload('decideDir',{allow:true,path:ac.dir}))
+  ac.decision='allow'
+ }
+ // 已配置好的 API 对话直接发送；同一助手只确认第一次，换助手或换目录会重新说明。
+ const sendKey=[agent,ac.decision==='allow'?ac.dir:''].join('|')
+ if(bot||!agent||agent==='api-auto'||confirmedSends.has(sendKey))return true
+ confirmingSend=true
+ let confirmed
+ try{confirmed=await askConfirm(t('chat.sendConfirmTitle'),t('chat.sendConfirmLocal',{agent:assistantLabel(agent),dirNote:local&&ac.decision==='allow'?t('chat.sendConfirmDirNote',{dir:ac.dir}):''}),t('chat.sendConfirmOk'))}
+ finally{confirmingSend=false}
+ if(!confirmed){flushQueue();return false}
+ confirmedSends.add(sendKey);store('assistantConfirmed',[...confirmedSends].slice(-200))
+ return true
+}
 function schedulePoll(){
  clearTimeout(pollTimer)
  // v0.21：页面隐藏时停轮询（与 visibilitychange 钩子一致），可见时由 visibilitychange 重新排程。
@@ -406,9 +428,9 @@ export function runStepText(e){
  if(e?.type==='tool_started'&&['write_file','edit_file','move_file','delete_file'].includes(e.data?.name))return t('run.'+e.data.name,{what:oneLine(String(e.data.args?.path??e.data.args?.from??''),80)})
  const a=e?.data?.args||{},q=s=>oneLine(String(s??''),80)
  if(e?.type==='tool_started'){
-  const k={read_file:['run.read',a.path],list_files:['run.list',a.path||'.'],search_files:['run.find',a.query],web_search:['run.web',a.query],open_page:['run.page',a.url]}[e.data?.name]
+  const k={read_file:['run.read',a.path],list_files:['run.list',a.path==='.'?'':a.path],search_files:['run.find',a.query],web_search:['run.web',a.query],open_page:['run.page',a.url]}[e.data?.name]
   if(e.data?.name==='delegate_tasks')return t('run.delegate_tasks')
-  if(k)return t(k[0],{what:q(k[1])})
+  if(k)return t(k[0],{what:q(k[1])}).trim()
   // 内部工具名不给用户看：说清在做什么；接入的外部服务照实写它的名字。
   const name=String(e.data?.name??''),known='run.do.'+(/^desktop_/.test(name)?'computer':name),said=t(known,{what:q(a.command?[a.command,...(Array.isArray(a.args)?a.args:[])].join(' '):a.url)})
   return said===known?t('run.tool',{what:q(name.replace(/^mcp__/,'').replace(/_+/g,' '))}):said
@@ -438,7 +460,8 @@ export function todoListHtml(items,{run=null,live=false}={}){
 }
 export function runCardHtml(run,events=[],{live=false,commandAsk=null,todo=[]}={}){
  const copy=['failed','interrupted'].includes(run?.status)?btn('runCase',t('run.copyCase'),'','small',run.id,t('run.copyCaseHint')):''
- const steps=events.map(runStepText).filter(Boolean),src=Array.isArray(run?.sources)?run.sources:[]
+ // 清单另外单独列出，步骤里不再重复“在列步骤”。
+ const steps=stepsOf(live||!todo?.length?events:events.filter(e=>e?.data?.name!=='todo_write'),runStepText),src=Array.isArray(run?.sources)?run.sources:[]
  const link=s=>/^https?:\/\//i.test(s)?'<a href="'+escape(s)+'" target="_blank" rel="noopener noreferrer">'+escape(s)+'</a>':'<code>'+escape(s)+'</code>'
   if(live){
    if(commandAsk)return commandAskHtml(commandAsk,run)
@@ -446,20 +469,20 @@ export function runCardHtml(run,events=[],{live=false,commandAsk=null,todo=[]}={
   // 要发出的原文、去向和为什么问，全部列出后才让用户决定。
   if(ask)return '<div class="run-ask" role="alertdialog" aria-label="'+escape(t(ask.destination==='page'?'egress.titlePage':'egress.title'))+'"><strong>'+escape(t(ask.destination==='page'?'egress.titlePage':'egress.title'))+'</strong><blockquote>'+escape(ask.query)+'</blockquote><small>'+escape(t('egress.why',{why:(ask.materials||[]).map(m=>botLabel('egress.material.',m)).join(t('egress.join'))}))+'</small><div>'+btn('webAllow',t('egress.allow'),'','primary small',run.id)+(events.at(-1).data.destination==='page'?'':btn('webAlways',t('egress.always'),'','small',run.id))+btn('webDeny',t('egress.deny'),'','small',run.id)+'</div></div>'
   // 只留眼下这一步；做完的步骤在回答下面可以展开看。
-  const step=steps.at(-1)||''
-  return step||todo?.length?'<div class="run-live" aria-live="polite" data-busy="'+(last==='tool_started')+'">'+(step?'<p class="run-now">'+escape(step)+'</p>':'')+todoListHtml(todo,{run:run?.id,live:true})+'</div>':''
+  const step=steps.at(-1),now=step?icon(step.icon)+'<p class="run-now">'+escape(step.note||step.text)+'</p>':''
+  return step||todo?.length?'<div class="run-live" aria-live="polite" data-busy="'+(last==='tool_started')+'">'+(steps.length>1?'<details class="run-card"><summary class="run-line">'+now+'<i>'+steps.length+'</i></summary>'+stepsHtml(steps)+'</details>':step?'<div class="run-line">'+now+'</div>':'')+todoListHtml(todo,{run:run?.id,live:true})+'</div>':''
  }
  const why=['steps','time','tokens','no_progress','tools_unsupported','interrupted','canceled'].includes(run?.reason)?'<p>'+escape(t('run.why.'+run.reason+(run.status==='failed'&&['time','tokens'].includes(run.reason)?'_failed':'')))+'</p>':''
  // 本机助手只看得到启动与结束：照实写明，不列它内部的步骤。
  if(run?.visibility==='boundary_only'){
   if(['running','queued'].includes(run.status))return ''
   const ended=events.findLast?.(e=>e.type==='executor_ended')?.data,secs=run.ended?Math.max(1,Math.round((run.ended-run.started)/1000)):0,idle=run.reason==='not_started'||ended?.phase==='not_started'
-  return '<details class="run-card" data-run-card="'+escape(run.id)+'"><summary>'+escape(t(run.status==='completed'?'run.agentDone':idle?'run.agentIdle':'run.agentFailed',{agent:assistantLabel(run.executor),secs}))+'</summary>'+
+  return '<details class="run-card" data-run-card="'+escape(run.id)+'"><summary>'+escape(t(run.status==='completed'?'run.agentDone':idle?'run.agentIdle':'run.agentFailed',{agent:assistantLabel(run.executor),time:durationText(secs*1000)}))+'</summary>'+
    (idle?'<small>'+escape(t('run.why.not_started'))+'</small>':why+'<small>'+escape(t('run.boundary'))+'</small>')+copy+'</details>'
  }
  if(!run?.steps&&!why)return ''
- return '<details class="run-card" data-run-card="'+escape(run.id)+'"><summary>'+escape(t(src.length?'run.summary':'run.steps',{steps:run.steps,sources:src.length}))+'</summary>'+why+
-  (steps.length?'<ol>'+steps.map(s=>'<li>'+escape(s)+'</li>').join('')+'</ol>':run.steps?'<small>'+escape(t('common.loading'))+'</small>':'')+
+ return '<details class="run-card" data-run-card="'+escape(run.id)+'"><summary>'+escape(t(src.length?'run.summary':'run.steps',{steps:run.steps,sources:src.length})+(run.ended>run.started?' · '+t('run.took',{time:durationText(run.ended-run.started)}):''))+'</summary>'+why+
+  (steps.length?stepsHtml(steps):run.steps?'<small>'+escape(t('common.loading'))+'</small>':'')+
   todoListHtml(todo,{run:run?.id,live:false})+
   (src.length?'<p>'+escape(t('run.sources'))+'</p><ul>'+src.map(s=>'<li>'+link(s)+'</li>').join('')+'</ul>':'')+'<small>'+escape(t('run.unverified'))+'</small>'+copy+'</details>'
 }
@@ -488,7 +511,7 @@ export function projectPermissionsHtml(info){
 }
 // 对话里备好的文件改动：先让用户看到完整差异，再点一次写入。
 export function diffFilesHtml(files=[],key=''){
- return files.map(f=>'<details class="bot-crew-diff" data-bot-details="diff-'+escape(key+'-'+f.path)+'"'+(files.length<=3?' open':'')+'><summary><code>'+escape(f.path)+'</code> · '+escape(botLabel('bot.crew.kind.',f.kind))+'</summary>'+
+ return files.map(f=>'<details class="bot-crew-diff" data-bot-details="diff-'+escape(key+'-'+f.path)+'"'+(files.length<=3&&!(f.kind==='added'&&!f.auto&&canPreview(f.path))?' open':'')+'><summary><code>'+escape(f.path)+'</code> · '+escape(botLabel('bot.crew.kind.',f.kind))+'</summary>'+
   (f.auto?'<p class="danger">'+escape(t('bot.crew.autoFile'))+'</p>':'')+
   (f.binary?'<p>'+escape(t('bot.crew.binary',{before:f.before,after:f.after}))+'</p>':'<pre>'+String(f.text||'').split('\n').map(l=>'<span class="'+(l[0]==='+'?'add':l[0]==='-'?'del':l.startsWith('@@')?'hunk':'')+'">'+escape(l)+'</span>').join('\n')+'</pre>')+
   (f.truncated?'<p class="danger">'+escape(t('bot.crew.diffCut'))+'</p>':'')+'</details>').join('')
@@ -613,6 +636,65 @@ async function workAct(el){
   await refresh();decorateWork()
  }catch(e){fail(e)}finally{el.disabled=false}
 }
+// 没有得到回答的那句话：写明原因，换个助手就能接着答，不用重新打字。
+function resendHtml(m){
+ const th=state.thread,from=unansweredId(state.messages)
+ if(from==null||pending()||!th||th.archived||internalRequest(state.messages.find(x=>x.id===from)?.body))return ''
+ const why=m.role==='user'?'<p>'+escape(t('resend.local'))+'</p>':''
+ if(th.kind==='bot')return why+'<div class="resend">'+btn('resend',t('resend.again'),'retry','primary small','bot')+(needsOtherAssistant(m.body)?botBtn('edit',t('run.switchBot'),th.id,'small'):'')+'</div>'
+ const can=agents.filter(a=>!['missing','broken','login','exhausted'].includes(a.card?.block?.code)),spent=m.role==='error'&&needsOtherAssistant(m.body)
+ const again=!spent&&can.find(a=>a.id===selected),others=can.filter(a=>a.id!==selected)
+ return why+'<div class="resend">'+(again?btn('resend',t(m.role==='user'?'resend.now':'resend.again'),'retry','primary small',escape(again.id),assistantLabel(again.id)):'')+
+  (others.length?'<details class="bot-menu pick-menu"><summary>'+icon('team')+escape(t('resend.other'))+'</summary><div class="bot-menu-list">'+others.map(a=>btn('resend',a.id==='api-auto'?t('assistant.autoRoute'):localizeName(a.label),'','',escape(a.id))).join('')+'</div></details>':'')+
+  (again||others.length?'':btn('switchAgent',t('run.switch'),'team','primary small'))+'</div>'
+}
+// 任务清单贴在输入框上沿，只在助手干活时出现，点标题收起。
+let todoOpen=true
+function paintTodo(){
+ const slot=$('todo-dock');if(!slot)return false
+ const id=runInfo.active,list=pending()&&id?(runInfo.todo.get(id)||[]):[],now=list.find(x=>x?.status==='in_progress')?.title||''
+ const html=list.length?'<details'+(todoOpen?' open':'')+'><summary>'+icon('list2')+escape(t('todo.progress',{done:list.filter(x=>x?.status==='completed').length,total:list.length}))+(now?'<span>'+escape(now)+'</span>':'')+'</summary>'+todoListHtml(list,{run:id,live:true})+'</details>':''
+ if(slot._html!==html){slot._html=html;slot.innerHTML=html;const d=slot.querySelector('details');if(d)d.ontoggle=()=>{todoOpen=d.open;slot._html=null}}
+ return true
+}
+// ===== 做出的文件：回答下面一张卡片，点开在右边看成品 =====
+const madeUi={lists:new Map(),view:null,seq:0}
+const madeWhy=code=>{const k='made.code.'+code,s=t(k);return s===k?t('made.code.other'):s}
+const madeScope=()=>({chat:state.thread?.id,project:solo()?null:state.current?.id})
+// 写入或撤销之后要重新取一次。
+const madeKey=run=>run?.id+':'+(run?.edits?.state??'')
+function loadMade(run){
+ const key=madeKey(run);if(!run?.ended||madeUi.lists.has(key))return
+ madeUi.lists.set(key,null)
+ rpc({op:'madeList',...madeScope(),run:run.id}).then(r=>{madeUi.lists.set(key,r);if(r?.files?.length)decorateRuns()}).catch(()=>{})
+}
+async function madeAct(el){
+ const {made:act,run,path}=el.dataset,v=madeUi.view
+ if(act==='reveal'){const r=await rpc({op:'madeReveal',...madeScope(),run:Number(run),path});if(!r.ok)tell(madeWhy(r.code));return}
+ if(act==='open')madeUi.view={...madeScope(),run,path,tab:'result',external:false}
+ else if(!v)return
+ else if(act==='external')v.external=true
+ else if(act==='result'||act==='source')v.tab=act
+ dockFrame();dockView='preview';syncDock();await paintPreview()
+}
+async function paintPreview(){
+ const v=madeUi.view,box=$('preview-mount'),ticket=++madeUi.seq;if(!v||!box)return
+ const scope={chat:v.chat,project:v.project,path:v.path,run:Number(v.run)},page=fileKind(v.path).kind==='page'
+ const file=await rpc({op:'madeRead',...scope}).catch(e=>({ok:false,code:e.message}))
+ const at=page&&v.tab==='result'?await rpc({op:'madeView',...scope,external:v.external}).catch(e=>({ok:false,code:e.message})):null
+ if(ticket!==madeUi.seq||madeUi.view!==v)return
+ v.outside=page&&usesOutside(String(file.content??''))
+ box.innerHTML=previewHtml(v)
+ const body=box.querySelector('[data-preview-body]')
+ if(at?.ok){
+  // 做出来的网页关在沙箱里显示：能动，但碰不到 Pharness 和网络。
+  const f=document.createElement('iframe');f.setAttribute('sandbox','allow-scripts');f.title=v.path;f.src=inApp?at.url:at.path;body.append(f)
+ }else if(at||!file.ok)body.innerHTML='<p class="cn-empty">'+escape(madeWhy((at??file).code))+'</p>'
+ else if(file.image)body.innerHTML='<img alt="" src="'+escape(file.image)+'">'
+ else if(v.tab==='result'&&/\.svg$/i.test(v.path))body.innerHTML='<img alt="" src="data:image/svg+xml;charset=utf-8,'+encodeURIComponent(file.content.toWellFormed())+'">'
+ else if(v.tab==='result'&&/\.(md|markdown)$/i.test(v.path))body.innerHTML='<div class="pv-doc">'+replyBody(file.content)+'</div>'
+ else body.innerHTML='<pre>'+escape(file.content)+'</pre>'
+}
 // 过程卡片是后补的，会把内容撑高：原本停在最下面的，补完仍停在最下面。
 function decorateRuns(){
  const log=$('log'),follow=log&&log.scrollHeight-log.clientHeight-log.scrollTop<40
@@ -622,13 +704,14 @@ function decorateRuns(){
 function paintRuns(){
  const log=$('log');if(!log?.querySelectorAll||runInfo.chat!==state.thread?.id)return
  const withRun=[...log.querySelectorAll('article.msg[data-msg]')].filter(el=>runInfo.byMsg.has(String(el.dataset.msg)))
- const lastRunMsg=withRun[withRun.length-1]
+ const lastRunMsg=withRun[withRun.length-1],docked=paintTodo()
+ for(const el of withRun.slice(-3))loadMade(runInfo.byMsg.get(String(el.dataset.msg)))
  for(const el of log.querySelectorAll('article.msg[data-msg]')){
   const waiting=el.classList.contains('waiting'),run=runInfo.byMsg.get(String(el.dataset.msg)),old=el.querySelector(':scope>.run-slot')
   loadLastEvents(run,el===lastRunMsg)
-  // 额度用完时直接给出能用的下一步。
-  const spent=el.classList.contains('failed')&&el===log.querySelector('article.msg:last-of-type')&&needsOtherAssistant(state.messages.find(m=>String(m.id)===el.dataset.msg)?.body)
-  const html=spent?(state.thread?.kind==='bot'?botBtn('edit',t('run.switchBot'),state.thread.id,'primary small'):btn('switchAgent',t('run.switch'),'team','primary small')):waiting?(run?runCardHtml(run,runInfo.events.get(run.id)||[],{live:true,commandAsk:runInfo.ask.get(run.id)||null,todo:runInfo.todo.get(run.id)||[]}):''):run?(loadEdits(run),el===log.querySelector('article.msg:last-of-type')&&loadLastEvents(run),editsCardHtml(run,runInfo.diffs?.get(run.id)))+(el===log.querySelector('article.msg:last-of-type')?signInHtml(runInfo.events.get(run.id)):'')+runCardHtml(run,runInfo.events.get(run.id)||[],{todo:runInfo.todo.get(run.id)||[]}):''
+  const last=el===log.querySelector('article.msg:last-of-type')
+  const again=last&&!waiting&&(el.classList.contains('failed')||el.classList.contains('me'))?resendHtml(state.messages.find(m=>String(m.id)===el.dataset.msg)||{}):''
+  const html=again+(waiting?(run?runCardHtml(run,runInfo.events.get(run.id)||[],{live:true,commandAsk:runInfo.ask.get(run.id)||null,todo:docked?[]:runInfo.todo.get(run.id)||[]}):''):run?madeHtml(madeUi.lists.get(madeKey(run)),run.id)+(loadEdits(run),el===log.querySelector('article.msg:last-of-type')&&loadLastEvents(run),editsCardHtml(run,runInfo.diffs?.get(run.id)))+(el===log.querySelector('article.msg:last-of-type')?signInHtml(runInfo.events.get(run.id)):'')+runCardHtml(run,runInfo.events.get(run.id)||[],{todo:runInfo.todo.get(run.id)||[]}):'')
   if(!html){old?.remove();continue}
   if(old?._html===html)continue
   const open=!!old?.querySelector('.run-card')?.open,slot=document.createElement('div')
@@ -639,7 +722,7 @@ function paintRuns(){
 }
 async function loadRuns(){
  const chat=state.thread?.id;if(chat==null)return
- if(runInfo.chat!==chat){runInfo.chat=chat;runInfo.byMsg.clear();runInfo.events.clear();runInfo.todo.clear();runInfo.ask.clear();runInfo.reviews?.clear?.();runInfo.diffs?.clear?.();runInfo.active=null;refUi.chat=chat;refUi.runId=0;refUi.refs=[];refUi.excluded.clear();refUi.open=false}
+ if(runInfo.chat!==chat){runInfo.chat=chat;runInfo.byMsg.clear();runInfo.events.clear();runInfo.todo.clear();runInfo.ask.clear();runInfo.reviews?.clear?.();runInfo.diffs?.clear?.();runInfo.active=null;madeUi.lists.clear();refUi.chat=chat;refUi.runId=0;refUi.refs=[];refUi.excluded.clear();refUi.open=false}
  const r=await rpc({op:'chatRuns',chat}).catch(()=>null)
  if(!r||state.thread?.id!==chat)return
  for(const x of r.runs||[])if(x.message!=null)runInfo.byMsg.set(String(x.message),x)
@@ -1198,6 +1281,7 @@ async function loadAssistants(){
   if(!agents.some(a=>a.id===selected))selected=(agents.find(a=>a.id===last&&good(a))||agents.find(good))?.id||''
   useChatAgent()
   refreshPicker()
+  decorateRuns()
  }catch{}
 }
 function refreshPicker(){
@@ -1221,7 +1305,7 @@ export function thread(st=state,embedded=false,dock=''){
  // v0.21 M2b：短对话（<= 上限）输出与旧 messages(st) 逐字一致；长对话只渲染尾部窗口并在顶部带「加载更早」。
  const logHtml=(st.messages||[]).length<=CHAT_RENDER_LIMIT?messages(st):windowedLogHtml(st)
  return '<div class="thread'+(bot?' bot-thread':cmp?' companion-thread':'')+'">'+(embedded?'':head)+overview+'<div id="log" role="log">'+logHtml+'</div><div class="to-bottom"><button type="button" id="to-bottom" data-go="toBottom" hidden title="'+escape(t('chat.toBottom'))+'" aria-label="'+escape(t('chat.toBottom'))+'">'+icon('down')+'</button></div>'+
- dock+'<div id="group-panels">'+groupPanelsHtml()+'</div>'+(th.archived?'':('<div class="compose"><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="slash-box" class="slash-box" hidden></div><div id="slash-chip"></div><div id="refs-pill-slot" class="refs-pill"></div><div id="message-queue" aria-live="polite"></div><header>'+chip+permChip(st)+picker+btn('optimize','','wand','icon-only','',t('chat.optimizeHint'))+'<small id="saving"></small>'+(ctxOpen||st.summary||st.context?.status?.shouldWarn||st.context?.status?.overBudget?contextPanelHtml(st,ctxOpen):'')+goButtonHtml()+'</header></div>'))+'</div>'
+ (st.messages?.length||bot||cmp||th.archived?'':startersHtml())+'<div id="todo-dock"></div>'+dock+'<div id="group-panels">'+groupPanelsHtml()+'</div>'+(th.archived?'':('<div class="compose"><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="slash-box" class="slash-box" hidden></div><div id="slash-chip"></div><div id="refs-pill-slot" class="refs-pill"></div><div id="message-queue" aria-live="polite"></div><header>'+chip+permChip(st)+picker+btn('optimize','','wand','icon-only','',t('chat.optimizeHint'))+'<small id="saving"></small>'+(ctxOpen||st.summary||st.context?.status?.shouldWarn||st.context?.status?.overBudget?contextPanelHtml(st,ctxOpen):'')+goButtonHtml()+'</header></div>'))+'</div>'
 }
 // ===== 连接器面板：已接入的在最前，其余按类别排；点“连接”就在面板里填私密表单 =====
 export const connUi={catalog:null,servers:[],q:'',cat:'',probes:{}}
@@ -5306,28 +5390,28 @@ const wbHere=()=>!!wbUi&&!solo()&&state.current?.id===wbProject
 // 只在它所属的项目里露出来；离开项目只是藏起，打开的文件都还在。
 function syncDock(){
  const dock=$('dock');if(!dock)return
- const web=dockView==='web'&&!!webUi,files=dockView==='files'&&wbHere(),on=web||files
+ const web=dockView==='web'&&!!webUi,files=dockView==='files'&&wbHere(),preview=dockView==='preview'&&!!madeUi.view&&madeUi.view.chat===state.thread?.id,on=web||files||preview
  // 对话变窄会重新折行：原本停在最下面的，变窄后仍停在最下面。
  const log=$('log'),stick=log&&log.scrollHeight-log.clientHeight-log.scrollTop<40
  dock.hidden=!on
  dock.dataset.view=dockView
- dock.setAttribute('aria-label',t(web?'web.title':'wb.title'))
+ dock.setAttribute('aria-label',t(web?'web.title':preview?'made.title':'wb.title'))
  $('shell').classList.toggle('docked',on)
  if(stick)log.scrollTop=log.scrollHeight
- if($('dock-tabs'))$('dock-tabs').innerHTML=dockTabsHtml(web?'web':'files',!solo()&&!!state.current)
- for(const [id,show] of [['workbench-mount',files],['web-mount',web]])if($(id))$(id).hidden=!show
+ if($('dock-tabs'))$('dock-tabs').innerHTML=dockTabsHtml(web?'web':preview?'preview':'files',!solo()&&!!state.current,!!madeUi.view&&madeUi.view.chat===state.thread?.id)
+ for(const [id,show] of [['workbench-mount',files],['web-mount',web],['preview-mount',preview]])if($(id))$(id).hidden=!show
  if(webUi&&webUi.visible!==web)web?webUi.show():webUi.hide()
  document.querySelector('main [data-go=workbench]')?.setAttribute('aria-pressed',String(files))
  document.querySelector('main [data-go=web]')?.setAttribute('aria-pressed',String(web))
 }
 // 文件和网页共用对话右边这一块，点标签切换；各自打开的东西互不影响。
-export function dockTabsHtml(view,project){
- const tab=(id,key,ico)=>'<button type="button" role="tab" data-go="'+id+'" aria-selected="'+(id===(view==='web'?'web':'workbench'))+'">'+icon(ico)+escape(t(key))+'</button>'
- return (project?tab('workbench','wb.title','code'):'')+(desktop?tab('web','web.title','globe'):'')
+export function dockTabsHtml(view,project,made=false){
+ const tab=(id,key,ico)=>'<button type="button" role="tab" data-go="'+id+'" aria-selected="'+(id===(view==='files'?'workbench':view))+'">'+icon(ico)+escape(t(key))+'</button>'
+ return (project?tab('workbench','wb.title','code'):'')+(desktop?tab('web','web.title','globe'):'')+(made?tab('preview','made.title','eye'):'')
 }
 function dockFrame(){
  if($('dock-tabs'))return
- $('dock').innerHTML='<div class="dock-head"><div id="dock-tabs" role="tablist"></div><button type="button" class="small" data-go="dockClose" title="'+escape(t('common.close'))+'" aria-label="'+escape(t('common.close'))+'">'+icon('close')+'</button></div><div id="workbench-mount" hidden></div><div id="web-mount" hidden></div>'
+ $('dock').innerHTML='<div class="dock-head"><div id="dock-tabs" role="tablist"></div><button type="button" class="small" data-go="dockClose" title="'+escape(t('common.close'))+'" aria-label="'+escape(t('common.close'))+'">'+icon('close')+'</button></div><div id="workbench-mount" hidden></div><div id="web-mount" hidden></div><div id="preview-mount" hidden></div>'
 }
 function showWeb(){
  if(!desktop)return
@@ -5416,11 +5500,12 @@ export function connectorsButtonHtml(){
 }
 let historyCollapsed=false
 export function historyHtml({chats,thread}){
- const rows=chats.map(c=>{
+ const row=c=>{
   const label=escape(t('history.actions',{title:c.title}))
   return '<div class="chat-row" data-chat="'+c.id+'"><button data-go="open" data-id="'+c.id+'" class="'+(thread?.id===c.id?'on':'')+'" title="'+escape(c.title)+'"><span>'+(c.pin?icon('pin'):'')+escape(c.title)+'</span><small>'+fmt(c.updated)+'</small></button>'+
    '<button type="button" class="row-more" aria-haspopup="menu" aria-label="'+label+'" title="'+label+'">'+icon('more')+'</button></div>'
- }).join('')
+ }
+ const rows=groupChats(chats).map(([id,list])=>'<h4>'+escape(t('history.group.'+id))+'</h4>'+list.map(row).join('')).join('')
  return '<div class="history">'+(rows||'<small>'+escape(t('nav.noMatchingRecords'))+'</small>')+'</div>'
 }
 export function projectHistoryHtml(st,collapsed=historyCollapsed){
@@ -6542,6 +6627,20 @@ async function perform(action,id,source){
  case 'pickHere':{const p=await pickFolder(folderState(state).dir);if(p){if($('dialog').open)$('dialog').close();await applyFolder(p)}break}
  case 'useFolder':{const x=folderChoices()[id];if(x){if($('dialog').open)$('dialog').close();await applyFolder(x.path)}break}
  case 'switchAgent':return perform('agents')
+ case 'resend':{
+  const from=unansweredId(state.messages),bot=th?.kind==='bot'
+  if(from==null||busy||confirmingSend||pending()||!th||th.archived)break
+  const agent=bot?'api-auto':String(id),context=chatContext()
+  if(!bot){selected=agent;rememberAgent(th.id,agent);try{localStorage.setItem('assistant',agent)}catch{}refreshPicker()}
+  if(!await approveSend(agent,bot)||!sameChat(context,chatContext())||busy)break
+  await sendMessage({...context,text:'',agent,resend:from});break}
+ case 'starter':{
+  const box=$('draft');if(!box)break
+  box.value=t('start.'+id+'.text');box.dispatchEvent(new Event('input',{bubbles:true}));box.focus()
+  // 要改的那几个字直接选中，打字就能替换。
+  const at=box.value.indexOf('____');if(at>=0)box.setSelectionRange(at,at+4)
+  break}
+ case 'preview':if(madeUi.view){dockView='preview';syncDock()}break
  case 'securityCheck':{await loadSecurityCheck($('security-check'));break}
  case 'editsReview':{
   if(runInfo.reviews.get(id)?.running)break
@@ -6603,33 +6702,15 @@ async function perform(action,id,source){
    const text=$('draft').value
    const bot=th.kind==='bot'
    // Bot 会话发送锁定 bot.model（与后端 ask 一致），忽略全局助手选择，也不弹确认。
+   // 刚打开就发送时助手可能还没读完：先读到再发，免得话只存在本机、没人回答。
+   if(!bot&&!selected&&!agents.length&&$('draft').value.trim()){await loadAssistants();if(!$('draft')||busy)return}
    const agent=bot?String(state.bot?.model||botUi.bots.find(b=>String(b?.id)===String(th.id))?.model||'api-auto'):selected
    const context=chatContext(),ticket=seq
    const enqueue=pending()||currentQueue().length>0
    if(!text.trim())return
    if(!bot&&slashUi.send(text))return
    if((selected||bot)&&text.length>16000)return tell(t('chat.tooLong'))
-   // 与服务器端校验一致：需要授权且未决定时不能发送，先允许或拒绝。
-   const ac=th.access||{},local=agent&&agent!=='api-auto'&&agent!=='pi-direct'
-   if(local&&ac.dir&&ac.mode==='ask'&&ac.decision==='none'){
-    // 独立对话和 Bot 的目录只能由用户自己选，发送即视为允许；项目若专门设成“每次询问”，仍就地问一次。
-    if(!solo()&&!bot&&!await askConfirm(t('perm.askTitle'),t('perm.askBody',{dir:ac.dir}),t('perm.allow')))return
-    await rpc(payload('decideDir',{allow:true,path:ac.dir}))
-    ac.decision='allow'
-   }
-   const dirNote=local&&ac.decision==='allow'?t('chat.sendConfirmDirNote',{dir:ac.dir}):''
-   // 已配置好的 API 对话直接发送；只有把内容交给本机外部助手时才说明一次。
-   const confirmBody=t('chat.sendConfirmLocal',{agent:assistantLabel(agent),dirNote})
-   // 同一助手只确认第一次；换助手或换目录会重新说明。
-   const sendKey=[agent,ac.decision==='allow'?ac.dir:''].join('|')
-   if(!bot&&selected&&agent!=='api-auto'&&!confirmedSends.has(sendKey)){
-    confirmingSend=true
-    let confirmed
-    try{confirmed=await askConfirm(t('chat.sendConfirmTitle'),confirmBody,t('chat.sendConfirmOk'))}
-    finally{confirmingSend=false}
-    if(!confirmed){flushQueue();return}
-    confirmedSends.add(sendKey);store('assistantConfirmed',[...confirmedSends].slice(-200))
-   }
+   if(!await approveSend(agent,bot))return
    if(busy||ticket!==seq||!sameChat(context,chatContext())){flushQueue();return}
    if(enqueue||pending()||currentQueue().length>0){
     messageQueue.push({...context,id:++queueId,text,agent,queuedAt:Date.now()})
@@ -7240,9 +7321,10 @@ document.addEventListener('click',e=>{
  if(link&&!inApp&&(e.ctrlKey||e.metaKey))return
  if(link&&/^https?:/.test(link.href)&&!e.defaultPrevented){e.preventDefault();openLink(link.href,e.ctrlKey||e.metaKey||!link.closest('#log')).catch(fail);return}
  const w=e.target.closest('[data-work]');if(w){workAct(w).catch(fail);return}
+ const md=e.target.closest('[data-made]');if(md){madeAct(md).catch(fail);return}
  const cn=e.target.closest('[data-connect]');if(cn){connectUi.click(cn).catch(fail);return}
  const b=e.target.closest('[data-go]');if(!b)return
- const raw=b.dataset.id,keepRaw=['previewArchive','webSignIn','pickAgent','agentChat','agentLogin','providerPick','providerRegion','archivedRestore','archivedDelete','openSearchResult','permissionRevoke','permissionClear','todoToggle','refsDrop','refsKeep'].includes(b.dataset.go)
+ const raw=b.dataset.id,keepRaw=['previewArchive','webSignIn','pickAgent','resend','starter','agentChat','agentLogin','providerPick','providerRegion','archivedRestore','archivedDelete','openSearchResult','permissionRevoke','permissionClear','todoToggle','refsDrop','refsKeep'].includes(b.dataset.go)
  const action=perform(b.dataset.go,raw?(keepRaw?raw:Number(raw)):undefined,b)
  if(e.detail===0&&b.matches('.workspace-switch'))action.then(()=>document.querySelector('.workspace-switch')?.focus({preventScroll:true})).catch(fail)
  else action.catch(fail)

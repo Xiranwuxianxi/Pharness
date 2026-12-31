@@ -9,7 +9,8 @@ import {webSearch} from './websearch.mjs'
 import {openStore,storagePath,secretBox,memoryBox,dispatchHash,PS_SYSTEM_FIRST} from './store.mjs'
 import {projectUsage} from './diskusage.mjs'
 import {checkAncestors} from './copykit.mjs'
-import {listTree,readWorkbenchFile,readCodeFile,writeCodeFile,classifyTerminalInput} from './workbench.mjs'
+import {listTree,filePath,readWorkbenchFile,readCodeFile,writeCodeFile,classifyTerminalInput} from './workbench.mjs'
+import {listMade,revealFile} from './made-files.mjs'
 import {searchWorkbench,createWorkbenchEntry,renameWorkbenchEntry,deleteWorkbenchEntry} from './workbench-ops.mjs'
 import {createEnterpriseHooks} from './enterprise-hooks.mjs'
 import {createImTaskLoop} from './im-loop.mjs'
@@ -1019,6 +1020,34 @@ export function service(initial,file=storagePath(),options={}){
      const env=JSON.parse(await secrets.open(ref))
      return env&&typeof env==='object'&&!Array.isArray(env)?env:{}
    }catch{return {}}
+ }
+ // 对话里做出来的文件：只在这个对话已经获准使用的文件夹里找和读，去处由后台自己查，不听界面的。
+ const madeSeen=new Map()
+ async function madeOp(a){
+   const chat=a.chat,project=a.project??null
+   if(!Number.isSafeInteger(chat)||chat<1)throw Error('对话不存在或已切换')
+   const {dir,decision}=store.access(project,chat)
+   if(!dir||decision!=='allow')return a.op==='madeList'?{files:[],total:0,complete:true}:{ok:false,code:'not_authorized'}
+   const run=Number.isSafeInteger(a.run)?store.runs.get(a.run):null,mine=run?.chat===chat?run.edits:null
+   // 还没写进文件夹的改动，从它的独立副本里看，满意了再写入。
+   const waiting=mine?.state==='pending'&&mine.root===dir,root=waiting?copies.workDir(mine.copy):dir
+   if(a.op==='madeList'){
+     if(!run||run.chat!==chat)throw Error('运行记录不存在')
+     const key=root+'|'+(mine?.state??''),seen=madeSeen.get(run.id);if(seen?.key===key)return seen.made
+     // 有改动记录的以记录为准；没有的（本机助手自己写的）才按文件时间找。
+     const listed=mine&&(waiting||mine.state==='merged')?mine.files.filter(f=>f.kind!=='deleted').map(f=>f.path):null
+     const made={...await listMade(root,listed?{paths:listed}:{since:run.started,until:run.ended??Date.now()}),waiting}
+     if(run.ended){madeSeen.set(run.id,{key,made});if(madeSeen.size>300)madeSeen.delete(madeSeen.keys().next().value)}
+     return made
+   }
+   try{
+     if(a.op==='madeRead')return {ok:true,...await readWorkbenchFile(root,a.path)}
+     if(a.op==='madeReveal'&&waiting)return {ok:false,code:'waiting'}
+     if(a.op==='madeReveal')return await revealFile(root,a.path)
+     await filePath(root,a.path)
+     if(!host?.view)return {ok:false,code:'no_host'}
+     return {ok:true,...host.view({root,path:a.path,external:a.external===true})}
+   }catch(e){return {ok:false,code:typeof e?.code==='string'?e.code:'not_found'}}
  }
  async function workbenchOp(a){
    const {project,op}=a
@@ -3180,6 +3209,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      const url=host.link();if(a.open!==false)await launch(url)
      return {url,address:host.url}
    }
+   if(['madeList','madeRead','madeView','madeReveal'].includes(a.op))return madeOp(a)
    if(a.op==='commandList')return slash.list(a)
    if(a.op==='commandRun')return slash.run(a)
    if(a.op==='quotaList')return seats().members

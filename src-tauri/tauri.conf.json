@@ -21,7 +21,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'"
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; style-src 'self'; img-src 'self' data:; frame-src http://127.0.0.1:*; object-src 'none'; base-uri 'none'"
     }
   },
   "bundle": {
@@ -56,8 +56,10 @@
       "../apps/projects/mail-mcp.mjs": "apps/projects/mail-mcp.mjs",
       "../apps/projects/service-mcp.mjs": "apps/projects/service-mcp.mjs",
       "../apps/projects/github-login.mjs": "apps/projects/github-login.mjs",
+      "../apps/projects/made-files.mjs": "apps/projects/made-files.mjs",
       "../apps/projects/public/brand-icons.js": "apps/projects/public/brand-icons.js",
       "../apps/projects/public/icons.js": "apps/projects/public/icons.js",
+      "../apps/projects/public/chat-ui.js": "apps/projects/public/chat-ui.js",
       "../apps/projects/cli.mjs": "apps/projects/cli.mjs",
       "../apps/projects/connectors.mjs": "apps/projects/connectors.mjs",
       "../apps/projects/context.mjs": "apps/projects/context.mjs",

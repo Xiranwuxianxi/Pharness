@@ -87,7 +87,7 @@ export async function startDaemon({db=storagePath(),options={},log=()=>{},onStop
  port=server.address().port;web.listening(port)
  // 以前的地址也接着听；被别的程序占了就算了。旧地址只给网页用，命令行的 Host 检查仍只认现在这个。
  for(const p of web.ports.slice(1)){const s=createServer(answer);await new Promise(ok=>{s.once('error',ok);s.listen(p,'127.0.0.1',()=>{extra.push(s);ok()})})}
- api.setHost?.({link:()=>web.link(),url:'http://127.0.0.1:'+port,kind})
+ api.setHost?.({link:()=>web.link(),view:v=>web.view(v),url:'http://127.0.0.1:'+port,kind})
  const temp=infoPath(db)+'.'+process.pid+'.tmp'
  writeFileSync(temp,JSON.stringify({version:VERSION,kind,pid:process.pid,port,token,startedAt}),{mode:0o600});renameSync(temp,infoPath(db))
  // 外部助手操作电脑要走的入口：没开应用时由这里提供，功能不少一块。
