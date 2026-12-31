@@ -670,7 +670,7 @@ let todoOpen=true
 function paintTodo(){
  const slot=$('todo-dock');if(!slot)return false
  const id=runInfo.active,list=pending()&&id?(runInfo.todo.get(id)||[]):[],now=list.find(x=>x?.status==='in_progress')?.title||''
- const html=list.length?'<details'+(todoOpen?' open':'')+'><summary>'+icon('list2')+escape(t('todo.progress',{done:list.filter(x=>x?.status==='completed').length,total:list.length}))+(now?'<span>'+escape(now)+'</span>':'')+'</summary>'+todoListHtml(list,{run:id,live:true})+'</details>':''
+ const html=list.length?'<details class="todo-card"'+(todoOpen?' open':'')+'><summary>'+icon('list2')+escape(t('todo.progress',{done:list.filter(x=>x?.status==='completed').length,total:list.length}))+(now?'<span>'+escape(now)+'</span>':'')+'</summary>'+todoListHtml(list,{run:id,live:true})+'</details>':''
  if(slot._html!==html){slot._html=html;slot.innerHTML=html;const d=slot.querySelector('details');if(d)d.ontoggle=()=>{todoOpen=d.open;slot._html=null}}
  return true
 }
@@ -2430,7 +2430,7 @@ export function botSettingsHtml(bots=[],o={}){
  if(!bots.length){
   if(o.error)return intro+'<div class="bot-error" role="alert"><span>'+escape(t('bot.loadFailed',{reason:o.error}))+'</span>'+botBtn('retry',t('bot.retry'),'','small')+'</div>'
   if(o.loaded===false)return intro+'<small>'+escape(t('common.loading'))+'</small>'
-  return intro+'<div class="bot-empty"><p>'+escape(t('bot.empty'))+'</p>'+botBtn('create',t('bot.create'))+'</div>'
+  return intro+'<div class="bot-empty"><p>'+escape(t('bot.empty'))+'</p></div>'
  }
  return intro+'<div class="bot-list">'+bots.map(b=>botCardHtml(b,o)).join('')+'</div>'
 }
@@ -6359,7 +6359,7 @@ export function localAgentHtml(a){
  const can=[t('agents.can.chat'),files?t('agents.can.files'):'',c?.facts?.policy?.bot==='allow'?t('agents.can.bot'):'',t('agents.can.team')].filter(Boolean)
  const dead=code==='missing'||code==='broken'
  const login=a.login&&!dead&&(code==='login'||c?.facts?.account!=='ok')
- return '<li class="agent-row" data-state="'+escape(code||'ok')+'">'+brandIcon(brandOf(a.id+' '+a.label)||a.id,name)+'<div><h4>'+escape(name)+'<small class="'+(code?'warn':answered?'ok':'')+'" role="status">'+escape(status)+'</small></h4><small>'+escape(can.join(' · '))+'</small></div>'+
+ return '<li class="agent-row" data-state="'+escape(code||'ok')+'">'+brandIcon(brandOf(a.id+' '+a.label)||a.id,name)+'<div><h4>'+escape(name)+'<small class="'+(code?'warn':answered?'ok':'')+'" role="status">'+escape(status)+'</small></h4><small class="can" title="'+escape(can.join(' · '))+'">'+escape(can.join(' · '))+'</small></div>'+
   (login?btn('agentLogin',t('agents.login'),'','small',escape(a.id),t('agents.loginHint',{name})):'')+
   btn('agentChat',t('agents.chat'),'','small'+(dead?'':' primary'),escape(a.id),t('agents.chatHint',{name}))+'</li>'
 }
@@ -7494,6 +7494,13 @@ document.addEventListener('submit',e=>{
  e.preventDefault()
  botUi.submit(f).catch(fail)
 })
+// 重发菜单贴着输入框时往上开，否则会被挡住。
+document.addEventListener('toggle',e=>{
+ const d=e.target,list=d?.open&&d.closest?.('.resend')&&d.querySelector('.bot-menu-list'),box=$('log')
+ if(!list||!box)return
+ const at=d.getBoundingClientRect(),room=box.getBoundingClientRect()
+ d.classList.toggle('up',room.bottom-at.bottom<list.offsetHeight+12&&at.top-room.top>room.bottom-at.bottom)
+},true)
 // Bot 周报 <details> 展开时按需取数（toggle 不冒泡，用捕获阶段）。
 document.addEventListener('toggle',e=>{
  const r=e.target

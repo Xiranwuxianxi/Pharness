@@ -913,7 +913,7 @@ export function decide({
     const messages = {
       hard_deny: '此操作被硬性禁止，请调整目标后继续。',
       workdir_unauthorized: '请在目录授权卡中允许访问工作目录，或调整工作目录后重试。',
-      missing_key: '请在模型路由中配置或更新密钥后重试。',
+      missing_key: '请在「模型与助手」中配置或更新密钥后重试。',
     }
     return ask(reason, messages[reason] || '请检查权限或配置后重试。', ['调整目标', '关闭'])
   }

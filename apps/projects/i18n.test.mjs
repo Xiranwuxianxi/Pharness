@@ -1544,9 +1544,9 @@ const DYNAMIC_FRAGMENTS = new Map([
   [' 个节点', 'desktop.mjs: covered by BACKEND_PATTERNS /^共 (\\d+) 个节点$/'],
   ['模型服务 HTTP ', 'gateway.mjs: covered by BACKEND_PATTERNS /^模型服务 HTTP (\\d+)$/'],
   ['模型服务拒绝了保存的凭据（HTTP ', 'gateway.mjs: covered by BACKEND_PATTERNS'],
-  ['」已移入等待区并停止使用，密钥仍然保留。可在「模型路由」一键恢复或删除。', 'gateway.mjs: covered by BACKEND_EN'],
+  ['」已移入等待区并停止使用，密钥仍然保留。可在「模型与助手」一键恢复或删除。', 'gateway.mjs: covered by BACKEND_EN'],
   ['无法读取「', 'gateway.mjs: covered by BACKEND_PATTERNS'],
-  ['」保存的密钥，连接已移入等待区。可在「模型路由」重新导入 Key。', 'gateway.mjs: covered by BACKEND_EN'],
+  ['」保存的密钥，连接已移入等待区。可在「模型与助手」重新导入 Key。', 'gateway.mjs: covered by BACKEND_EN'],
   ['模型服务拒绝了这个 Key（HTTP ', 'gateway.mjs: covered by BACKEND_PATTERNS'],
   ['），已保存的列表未改动。', 'gateway.mjs: covered by BACKEND_PATTERNS'],
   ['」已停用。请先在等待区恢复后再刷新。', 'gateway.mjs: covered by BACKEND_EN'],
@@ -1843,14 +1843,14 @@ test('backend & main.rs Chinese user-facing literals are all covered by BACKEND_
     '内容不合法或超过 4000 字限制',
     '默认笔记目录不可用，请在知识库页面手动选择已有目录。Vault 目录不存在或无法访问',
     '模型服务 HTTP 429',
-    '模型服务拒绝了保存的凭据（HTTP 401），「OpenAI」已移入等待区并停止使用，密钥仍然保留。可在「模型路由」一键恢复或删除。',
-    '无法读取「OpenAI」保存的密钥，连接已移入等待区。可在「模型路由」重新导入 Key。',
+    '模型服务拒绝了保存的凭据（HTTP 401），「OpenAI」已移入等待区并停止使用，密钥仍然保留。可在「模型与助手」一键恢复或删除。',
+    '无法读取「OpenAI」保存的密钥，连接已移入等待区。可在「模型与助手」重新导入 Key。',
     '模型服务拒绝了这个 Key（HTTP 403），已保存的列表未改动。',
     '「OpenAI」已停用。请先在等待区恢复后再刷新。',
     '模型服务仍然拒绝这个 Key（HTTP 401），「OpenAI」仍在等待区。',
     '「OpenAI」的额度还没恢复，仍在等待区。',
-    '模型连接已停用并移入等待区。可在「模型路由」一键恢复、重新导入 Key 或删除。',
-    '当前没有支持图片的模型。请先在「模型路由」里连接一个支持视觉的模型，或去掉图片再发。',
+    '模型连接已停用并移入等待区。可在「模型与助手」一键恢复、重新导入 Key 或删除。',
+    '当前没有支持图片的模型。请先在「模型与助手」里连接一个支持视觉的模型，或去掉图片再发。',
     '模型 gpt-4 已不存在（HTTP 404），已从本地列表移除，请重试。',
     '本地资料夹中没有字段：phone',
     '按键 ctrl+a',
@@ -2928,7 +2928,7 @@ test('settings Bot tab lists Bots with badges, model, schedules, last result, ru
   // 空列表、加载失败、无运行记录。
   const empty = botSettingsHtml([])
   assert.ok(empty.includes(htmlEscape(t('bot.empty'))))
-  assert.equal((empty.match(/data-bot="create"/g) || []).length, 2)
+  assert.equal((empty.match(/data-bot="create"/g) || []).length, 1)
   const failed = botSettingsHtml([], {error: 'Boom <x>'})
   assert.ok(failed.includes('Boom &lt;x&gt;') && failed.includes('data-bot="retry"'))
   assert.match(failed, /role="alert"/)

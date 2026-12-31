@@ -3,6 +3,8 @@
 // All user-facing text goes through `tr`: the injected `t()` first, then the
 // local en/zh fallback tables below (the only place Han characters may appear).
 
+import {icon} from './icons.js'
+
 export const WB_OPS = Object.freeze({list: 'wbList', read: 'wbRead', write: 'wbWrite', search: 'wbSearch', create: 'wbCreate', classify: 'wbClassify', exec: 'wbExec'})
 export const WB_LOG_LIMIT = 50
 export const WB_MAX_DEPTH = 12
@@ -265,8 +267,8 @@ const depthCls = d => 'wb-d' + Math.min(d, WB_MAX_DEPTH)
 
 export function wbTreeHtml(state, tr, esc = wbEscape) {
   const head = '<header class="wb-pane-head"><strong>' + esc(tr('wb.tree.title')) + '</strong>' +
-    '<span><button type="button" class="wb-icon-btn" data-wb="newtoggle" title="' + esc(tr('wb.tree.new')) + '" aria-label="' + esc(tr('wb.tree.new')) + '"' + (state.project ? '' : ' disabled') + '>+</button>' +
-    '<button type="button" class="wb-icon-btn" data-wb="refresh" title="' + esc(tr('wb.tree.refresh')) + '" aria-label="' + esc(tr('wb.tree.refresh')) + '"' + (state.project ? '' : ' disabled') + '>&#x21bb;</button></span></header>'
+    '<span><button type="button" class="wb-icon-btn" data-wb="newtoggle" title="' + esc(tr('wb.tree.new')) + '" aria-label="' + esc(tr('wb.tree.new')) + '"' + (state.project ? '' : ' disabled') + '>' + icon('plus') + '</button>' +
+    '<button type="button" class="wb-icon-btn" data-wb="refresh" title="' + esc(tr('wb.tree.refresh')) + '" aria-label="' + esc(tr('wb.tree.refresh')) + '"' + (state.project ? '' : ' disabled') + '>' + icon('refresh') + '</button></span></header>'
   if (!state.project) return head + '<p class="wb-empty">' + esc(tr('wb.tree.noProject')) + '</p>'
   const tools = '<form class="wb-searchform" data-wb-searchform><input data-wb-search autocomplete="off" spellcheck="false" maxlength="200" placeholder="' + esc(tr('wb.search.placeholder')) + '" aria-label="' + esc(tr('wb.search.placeholder')) + '" value="' + esc(state.searchQuery || '') + '"></form>' +
     (state.creating ? '<form class="wb-newform" data-wb-newform><input data-wb-newpath autocomplete="off" spellcheck="false" maxlength="300" placeholder="' + esc(tr('wb.create.placeholder')) + '" aria-label="' + esc(tr('wb.create.placeholder')) + '" value="' + esc(state.newPath || '') + '"><button type="submit" class="primary">' + esc(tr('wb.create.submit')) + '</button></form>' : '') +
@@ -286,7 +288,7 @@ export function wbTreeHtml(state, tr, esc = wbEscape) {
       const active = !isDir && state.active === it.path
       html += '<li role="treeitem"' + (isDir ? ' aria-expanded="' + open + '"' : '') + (active ? ' aria-selected="true"' : '') + '>' +
         '<button type="button" class="wb-node ' + depthCls(depth) + (active ? ' on' : '') + '" data-wb="' + (isDir ? 'toggle' : 'open') + '" data-path="' + esc(it.path) + '" title="' + esc(it.path) + '">' +
-        (isDir ? '<span class="wb-caret' + (open ? ' open' : '') + '" aria-hidden="true">&#x25B8;</span><span class="wb-ico dir" aria-hidden="true"></span>'
+        (isDir ? '<span class="wb-caret' + (open ? ' open' : '') + '" aria-hidden="true">' + icon('chevron') + '</span><span class="wb-ico dir" aria-hidden="true"></span>'
           : '<span class="wb-caret" aria-hidden="true"></span><span class="wb-ico ' + esc(badge.cls) + '" aria-hidden="true">' + esc(badge.label) + '</span>') +
         '<span class="wb-name">' + esc(it.name) + '</span></button>' +
         (open ? '<ul role="group">' + level(it.path, depth + 1) + '</ul>' : '') + '</li>'
@@ -310,7 +312,7 @@ export function wbEditorHtml(state, tr, esc = wbEscape) {
     return '<div class="wb-tab' + (on ? ' on' : '') + (dirty ? ' dirty' : '') + '" role="tab" aria-selected="' + on + '">' +
       '<button type="button" class="wb-tab-name" data-wb="tab" data-path="' + esc(tab.path) + '" title="' + esc(tab.path) + '">' + esc(name) +
       (dirty ? '<span class="wb-dot" role="img" aria-label="' + esc(tr('wb.editor.unsaved')) + '"></span>' : '') + '</button>' +
-      '<button type="button" class="wb-tab-x" data-wb="close" data-path="' + esc(tab.path) + '" aria-label="' + esc(tr('wb.editor.close', {path: tab.path})) + '">&#xd7;</button></div>'
+      '<button type="button" class="wb-tab-x" data-wb="close" data-path="' + esc(tab.path) + '" aria-label="' + esc(tr('wb.editor.close', {path: tab.path})) + '">' + icon('close') + '</button></div>'
   }).join('') + '</div>'
   const tab = tabs.find(x => x.path === state.active) || tabs[0]
   const dirty = wbTabDirty(tab)
@@ -382,7 +384,7 @@ export function wbTerminalHtml(state, tr, esc = wbEscape) {
   const term = state.term
   const blocked = !state.project || !term.input.trim() || term.classification?.action === 'deny'
   return '<header class="wb-pane-head"><button type="button" data-wb="terminal" aria-expanded="' + !!term.expanded + '">' +
-    '<span aria-hidden="true">' + (term.expanded ? '▾' : '▸') + '</span>' + esc(tr('wb.term.title')) + '</button>' +
+    '<span class="wb-caret' + (term.expanded ? ' open' : '') + '" aria-hidden="true">' + icon('chevron') + '</span>' + esc(tr('wb.term.title')) + '</button>' +
     '<button type="button" class="wb-icon-btn" data-wb="clear"' + (term.log.length ? '' : ' disabled') + '>' + esc(tr('wb.term.clear')) + '</button></header>' +
     '<div class="wb-log" data-wb-log aria-live="polite">' + (term.log.length ? term.log.map(x => wbLogEntryHtml(x, tr, esc)).join('') : '<p class="wb-empty">' + esc(tr('wb.term.empty')) + '</p>') + '</div>' +
     '<form class="wb-cmdline" data-wb-form><span class="wb-prompt" aria-hidden="true">$</span>' +

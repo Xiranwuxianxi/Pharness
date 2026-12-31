@@ -250,8 +250,8 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
  }
  async function expire(c,status,expect){
    retire(c,{reason:'key',expect})
-   return safe(status?'模型服务拒绝了保存的凭据（HTTP '+status+'），「'+c.label+'」已移入等待区并停止使用，密钥仍然保留。可在「模型路由」一键恢复或删除。'
-     :'无法读取「'+c.label+'」保存的密钥，连接已移入等待区。可在「模型路由」重新导入 Key。',{status,expired:true})
+   return safe(status?'模型服务拒绝了保存的凭据（HTTP '+status+'），「'+c.label+'」已移入等待区并停止使用，密钥仍然保留。可在「模型与助手」一键恢复或删除。'
+     :'无法读取「'+c.label+'」保存的密钥，连接已移入等待区。可在「模型与助手」重新导入 Key。',{status,expired:true})
  }
  async function discover(base,key){
    const result=await http(base,key,'/models')
@@ -510,7 +510,7 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    // 有图片时只选支持视觉的模型：把图片发给纯文本模型只会得到一句看不懂。
    if(vision){
      rows=rows.filter(m=>m.vision)
-     if(!rows.length)throw safe('当前没有支持图片的模型。请先在「模型路由」里连接一个支持视觉的模型，或去掉图片再发。')
+     if(!rows.length)throw safe('当前没有支持图片的模型。请先在「模型与助手」里连接一个支持视觉的模型，或去掉图片再发。')
    }
    // 需要工具时优先在支持工具的模型里选；一个都没有就照常选，由调用方改用纯文本。
    if(tools&&rows.some(m=>m.tools))rows=rows.filter(m=>m.tools)
@@ -523,7 +523,7 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
      const single=route(text,[{id:key,quality:forced.quality,cost:forced.cost,reasoning:!!forced.reasoning,vision:!!forced.vision,tools:!!forced.tools,specialties:forced.specialties}],{prefer:[]})
      return {entry:forced,c:owner,choice:{...single,model:key}}
    }
-   if(!rows.length)throw safe([...connections.values()].some(c=>c.status==='expired')?'模型连接已停用并移入等待区。可在「模型路由」一键恢复、重新导入 Key 或删除。':'请先在「模型路由」连接模型服务。')
+   if(!rows.length)throw safe([...connections.values()].some(c=>c.status==='expired')?'模型连接已停用并移入等待区。可在「模型与助手」一键恢复、重新导入 Key 或删除。':'请先在「模型与助手」连接模型服务。')
    // 同名模型可能来自不同服务商：路由键带上服务商标签，保证解析回正确连接。
    const counts=new Map()
    for(const m of rows)counts.set(m.name,(counts.get(m.name)||0)+1)

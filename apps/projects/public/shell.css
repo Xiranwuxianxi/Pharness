@@ -75,6 +75,10 @@ main [data-go=workbench][aria-pressed=true]{background:var(--selected);color:var
  #shell:not(.docked)>#app>main{grid-column:2;grid-row:2}
 }
 /* 停靠时对话变窄，项目栏保持一行：次要按钮只留图标，名称仍在悬停提示与读屏里。 */
+/* 右侧打开时对话变窄：输入框工具保持一行，先缩权限文字，再缩文件夹名 */
+#shell.docked .compose>header{flex-wrap:nowrap}
+#shell.docked .compose>header>:not(.folder-chip){flex:none}
+#shell.docked .compose .perm-chip{flex:none;gap:0;font-size:0}
 #shell.docked .crumb{flex-wrap:nowrap}
 #shell.docked .crumb .project-name{flex:0 1 auto;max-width:none;overflow:hidden}
 #shell.docked .crumb .project-name span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
