@@ -406,7 +406,7 @@ export function openStore(file,initial,options={}){
    }
    for(const [name,type] of [['shell_mode',"TEXT CHECK(shell_mode IS NULL OR shell_mode IN ('off','ask','auto'))"],
     ['browser_profile',"TEXT CHECK(browser_profile IS NULL OR browser_profile IN ('isolated','shared'))"],
-    ['auto_compact','INTEGER'],['skills_on','INTEGER'],['memory_on','INTEGER'],['team_on','INTEGER'],['web_open','TEXT'],['sandbox','INTEGER']])
+    ['auto_compact','INTEGER'],['skills_on','INTEGER'],['memory_on','INTEGER'],['team_on','INTEGER'],['web_open','TEXT'],['sandbox','INTEGER'],['glow','TEXT']])
     if(!db.prepare('PRAGMA table_info(prefs)').all().some(x=>x.name===name))db.exec('ALTER TABLE prefs ADD COLUMN '+name+' '+type)
    db.exec('COMMIT')
  }catch(e){db.exec('ROLLBACK');db.close();throw e}
@@ -864,8 +864,10 @@ export function openStore(file,initial,options={}){
  const sandboxOn=()=>(one('SELECT sandbox FROM prefs WHERE id=1')?.sandbox??1)===1
  const lang=()=>one('SELECT lang FROM prefs WHERE id=1')?.lang==='zh'?'zh':'en'
  const browserProfile=()=>one('SELECT browser_profile FROM prefs WHERE id=1')?.browser_profile??'isolated'
- const toolsSettings=()=>{const row=one('SELECT shell_mode,browser_profile,auto_compact,skills_on,memory_on,team_on,web_open FROM prefs WHERE id=1')??{}
-  return {shell:row.shell_mode??'off',browserProfile:row.browser_profile??'isolated',autoCompact:(row.auto_compact??1)===1,skills:(row.skills_on??1)===1,memory:(row.memory_on??1)===1,team:(row.team_on??1)===1,webOpen:row.web_open==='system'?'system':'builtin'}}
+ // 伙伴卡片边上那圈流光：关、慢、标准、快。
+ const GLOWS=['off','slow','normal','fast']
+ const toolsSettings=()=>{const row=one('SELECT shell_mode,browser_profile,auto_compact,skills_on,memory_on,team_on,web_open,glow FROM prefs WHERE id=1')??{}
+  return {shell:row.shell_mode??'off',browserProfile:row.browser_profile??'isolated',autoCompact:(row.auto_compact??1)===1,skills:(row.skills_on??1)===1,memory:(row.memory_on??1)===1,team:(row.team_on??1)===1,webOpen:row.web_open==='system'?'system':'builtin',glow:GLOWS.includes(row.glow)?row.glow:'normal'}}
  // 主 Agent 执行命令默认是“每次先问”；只有用户亲手关掉过才算关。
  const shellChosen=()=>one('SELECT shell_mode FROM prefs WHERE id=1')?.shell_mode??null
  /** 标题取用户自己写的第一行，开头引用的那段话不算。 */
@@ -1604,6 +1606,7 @@ export function openStore(file,initial,options={}){
    for(const [key,column] of [['autoCompact','auto_compact'],['skills','skills_on'],['memory','memory_on'],['team','team_on']])
     if(a[key]!==undefined)patch[column]=+oneOf(a[key],[true,false],bad)
    if(a.webOpen!==undefined)patch.web_open=oneOf(a.webOpen,['builtin','system'],bad)
+   if(a.glow!==undefined)patch.glow=oneOf(a.glow,GLOWS,bad)
    if(a.sandbox!==undefined)patch.sandbox=+oneOf(a.sandbox,[true,false],bad)
    if(!Object.keys(patch).length)throw Error(bad)
    prefsSet(patch)

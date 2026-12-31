@@ -54,6 +54,43 @@ test('the companion entry is one persistent conversation that survives a restart
   assert.equal((await g.c('state',{scope:'standalone'})).companion,first.chat,'the first render already knows which chat is not an ordinary one')
 })
 
+test('telling the companion to speed up its light changes the setting without a form or a prompt',async t=>{
+  const f=await boot(t,{script:[[call('1','pharness',{command:'/config glow fast'})],'快了一点']})
+  f.cleanup([f.api])
+  const {chat}=await f.c('companionOpen')
+  assert.equal((await f.c('activity')).glow,'normal')
+  await f.ask('把流光调快一点',chat);await f.idle(chat)
+  assert.deepEqual(await f.c('activity'),{busy:0,glow:'fast'})
+  await assert.rejects(()=>f.c('setTools',{glow:'warp'}),/工具设置无效/)
+})
+
+test('a local assistant answering as the companion can change settings too; in other chats it gets no such tool',async t=>{
+  const root=mkdtempSync(join(realpathSync.native(tmpdir()),'pharness-companion-')),seen=[]
+  // 注入的假助手：按真实通道列工具、改设置，不启动本机程序。
+  const ask=async(id,text,image,dir,meta)=>{
+    seen.push((await c('activity')).busy)
+    const link=await meta.openBridge()
+    if(!link)return 'no tools'
+    try{
+      const send=async(path,body)=>(await fetch(link.bridge.url+path,{method:'POST',headers:{authorization:'Bearer '+link.bridge.token,'content-type':'application/json'},body:JSON.stringify(body)})).json()
+      seen.push(...(await send('/tools',{})).tools.map(x=>x.name))
+      return (await send('/call',{name:'pharness',args:{command:'/config glow slow'}})).ok?'changed':'refused'
+    }finally{await link.release()}
+  }
+  const api=service(undefined,join(root,'t.sqlite'),{ask,members:()=>({claude:{kind:'claude'}}),memberFacts:()=>({}),botAuto:false,permanentAuto:false,modelProbe:false,quotaFailover:false,memoryRoot:join(root,'memory')})
+  t.after(async()=>{await api.close();rmSync(root,{recursive:true,force:true})})
+  const c=(op,a={})=>api.handle({op,...a}),say=async chat=>{
+    await c('ask',{project:null,chat,agent:'claude',text:'把流光调慢一点'})
+    for(let i=0;i<2000;i++){const s=await c('state',{scope:'standalone',chat});if(!s.messages.some(m=>m.role==='pending'))return s.messages.at(-1).body;await new Promise(r=>setTimeout(r,5))}
+    throw Error('timeout')
+  }
+  const plain=await c('newStandalone'),{chat}=await c('companionOpen')
+  assert.equal(await say(plain),'no tools');assert.equal((await c('activity')).glow,'normal')
+  assert.equal(await say(chat),'changed');assert.equal((await c('activity')).glow,'slow')
+  assert.deepEqual(seen,[1,1,'pharness'],'a running reply counts as one task')
+  assert.equal((await c('activity')).busy,0)
+})
+
 test('the companion acts like any other chat: edits are staged and commands wait for the user',async t=>{
   const f=await boot(t,{script:[[call('1','edit_file',{path:'a.txt',old:'内容',new:'改掉'}),call('2','run_command',{command:'node',args:['--version']}),call('3','companion_recall',{query:'x',limit:5})],'改好了']})
   const {chat}=await f.c('companionOpen')

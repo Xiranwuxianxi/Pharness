@@ -1396,8 +1396,11 @@ div.bot-live-row{cursor:default}
 .aevra-card::after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:0 2px 8px rgba(78,85,218,.2),0 0 7px rgba(56,189,248,.24);pointer-events:none;opacity:0;animation:aevra-breathe 4.8s ease-in-out infinite}
 .aevra-rim{position:absolute;inset:0;overflow:hidden;border-radius:inherit;pointer-events:none}
 /* 多出的宽度让旋转中的正方形在窄侧栏也能覆盖边框四角。 */
-.aevra-rim::before{content:"";position:absolute;left:50%;top:50%;width:calc(100% + 16px);min-width:90px;aspect-ratio:1;background:conic-gradient(from 0deg,transparent 0deg 255deg,rgba(99,102,241,.22) 288deg,#6366f1 322deg,#38bdf8 344deg,#c4b5fd 355deg,transparent 360deg);transform:translate(-50%,-50%) rotate(0deg);animation:aevra-orbit 7s linear infinite,aevra-beam-breathe 4.8s ease-in-out infinite}
-.aevra-card:hover .aevra-rim::before,.aevra-card:focus-within .aevra-rim::before,.aevra-card[data-unseen="true"] .aevra-rim::before{animation-duration:4.2s,3.2s}
+.aevra-rim::before{content:"";position:absolute;left:50%;top:50%;width:calc(100% + 16px);min-width:90px;aspect-ratio:1;background:conic-gradient(from 0deg,transparent 0deg 255deg,rgba(99,102,241,.22) 288deg,#6366f1 322deg,#38bdf8 344deg,#c4b5fd 355deg,transparent 360deg);transform:translate(-50%,-50%) rotate(0deg);animation:aevra-orbit 4.5s linear infinite,aevra-beam-breathe 4.8s ease-in-out infinite}
+/* 转速由脚本按播放倍率调，直接改时长会让光跳一下。 */
+.aevra-card[data-unseen="true"] .aevra-rim::before{animation-duration:4.5s,3.2s}
+:root[data-glow=off] .aevra-rim::before{display:none}
+:root[data-glow=off] :is(.aevra-card::after,.aevra-orb::before,.aevra-ov-orb::before){animation:none;opacity:0}
 .aevra-card[data-unseen="true"]{box-shadow:0 3px 12px rgba(78,85,218,.14),0 0 4px rgba(56,189,248,.10)}
 .aevra-card[data-unseen="true"]::after{box-shadow:0 2px 8px rgba(78,85,218,.28),0 0 8px rgba(56,189,248,.28);animation-duration:3.2s}
 .aevra-inner{position:relative;z-index:1;display:flex;align-items:center;gap:4px;border-radius:11.5px;background:linear-gradient(135deg,#f2f4ff 0%,#edf6fc 55%,#f5f2ff 100%);padding:4px 6px 4px 4px;transition:background .2s ease}
@@ -1867,9 +1870,10 @@ dialog section{min-height:0}
 .sandbox-state.on{background:none;color:var(--ok)}
 .sandbox-mark{display:inline-block;margin-left:6px;padding:0 6px;border:1px solid var(--line);border-radius:999px;background:var(--sunken);color:var(--ink-3);font-size:11px;line-height:1.5;vertical-align:baseline}
 .step-backup{color:var(--ink-3)}
-.step-backup .link-btn{display:inline;padding:0 2px;border-radius:var(--r-1);color:var(--accent);font-size:inherit;font-weight:500;vertical-align:baseline}
-.step-backup .link-btn:hover:not(:disabled){background:var(--accent-soft);text-decoration:underline}
-.step-backup .link-btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+:is(.step-backup,.glow-note) .link-btn{display:inline;padding:0 2px;border-radius:var(--r-1);color:var(--accent);font-size:inherit;font-weight:500;vertical-align:baseline}
+:is(.step-backup,.glow-note) .link-btn:hover:not(:disabled){background:var(--accent-soft);text-decoration:underline}
+:is(.step-backup,.glow-note) .link-btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.glow-note{margin:6px 0 0;font-size:12px;line-height:1.6;color:var(--ink-3)}
 .step-backup .link-btn:disabled{opacity:.55;cursor:default}
 #dialog:has(input[name=managed][value=off]:checked) .sandbox-row{display:none}
 @media(prefers-reduced-motion:reduce){.switch-track,.switch-track i{transition:none}}

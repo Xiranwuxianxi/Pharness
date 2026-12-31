@@ -71,6 +71,8 @@ test('执行：会话改名、分支、导出不覆盖、归档与检查点',asy
 })
 test('执行：设置写入真实生效；放宽权限要确认，拒绝则不变',async t=>{
  const f=rig(t);await f.run('/config commands ask');assert.equal((await f.call('state',{scope:'standalone'})).settings.tools.shell,'ask')
+ assert.deepEqual(await f.call('activity'),{busy:0,glow:'normal'});await f.run('/config glow fast');assert.equal((await f.call('activity')).glow,'fast');assert.equal(f.asked.length,0)
+ await assert.rejects(f.run('/config glow warp'),{code:'usage'})
  f.yes=false;await assert.rejects(f.run('/config commands auto'),{code:'declined'});assert.equal((await f.call('state',{scope:'standalone'})).settings.tools.shell,'ask');assert.equal(f.asked.length,1)
  await assert.rejects(f.run('/config nope x'),{code:'usage'});await assert.rejects(f.run('/config commands maybe'),{code:'usage'})
  await f.run('/concurrency 3');assert.equal((await f.call('hostConfigGet')).concurrency,3);await assert.rejects(f.run('/nope'),{code:'usage'});await assert.rejects(f.run('/theme'),{code:'unavailable'})

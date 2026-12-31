@@ -25,7 +25,7 @@ export function commandPolicy(line){
 const usable=()=>commandList().filter(x=>commandPolicy('/'+x.name).name===x.name&&!x.terminal&&!NEVER.has(x.name))
 export const pharnessDescription=()=>'Run Pharness itself for the user: settings, projects, conversations, models, agents, background tasks, Skills, MCP, permissions, memory and staged changes. '+
  'command is one slash command. Send "/help <name>" first when unsure of the arguments. Set project (id) or chat (id) to act on another project or conversation. '+
- 'The host asks the user before anything that widens permissions, connects a program or writes back files; a refusal is final. Commands: '+usable().map(x=>'/'+x.name+(x.args?' '+x.args:'')).join('; ')+'.'
+ 'The host asks the user before anything that widens permissions, connects a program or writes back files; a refusal is final. The light flowing around your own card in the sidebar is "/config glow off|slow|normal|fast"; it also speeds up with the number of running tasks. Commands: '+usable().map(x=>'/'+x.name+(x.args?' '+x.args:'')).join('; ')+'.'
 
 /** 执行一条命令：命令自己要确认时，把原话交给用户，同意后才带着同一句话再执行。 */
 export function createPharnessTool({slash,ask,lang='zh',chat}){

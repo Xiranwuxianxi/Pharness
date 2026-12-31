@@ -320,7 +320,8 @@ export function service(initial,file=storagePath(),options={}){
    try{facts=options.memberFacts?.()??(options.members?{}:memberFacts())}catch{}
    return id=>Object.hasOwn(configured,id)?capabilityCard({kind:configured[id].kind,...facts[id],quota:store.quota.status(id,quotaPeers(id,configured),now()),now:now()}):null
  }
- const request=async (id,text,image,dir,{connect=null,...meta}={})=>{
+ const request=async (id,text,image,dir,{connect=null,...rest}={})=>{
+   const meta=connect?{...rest,openBridge:signal=>openConnectedTools(connect,signal)}:rest
    if(id!=='api-auto'){
      if(options.ask){
        if(!options.members)return options.ask(id,text,image,dir,meta)
@@ -341,7 +342,7 @@ export function service(initial,file=storagePath(),options={}){
        })).value
      }
      const configured=options.quotaFailover===false||meta.noFailover?null:members()
-     const runSeat=seatId=>ask(seatId,text,image,dir,{...meta,quota:store.quota,quotaClock:now,...(connect?{openBridge:signal=>openConnectedTools(connect,signal)}:{})})
+     const runSeat=seatId=>ask(seatId,text,image,dir,{...meta,quota:store.quota,quotaClock:now})
      if(!configured||!Object.hasOwn(configured,id))return runSeat(id)
      return (await runWithFailover({
        primaryId:id,
@@ -859,7 +860,10 @@ export function service(initial,file=storagePath(),options={}){
   // 能看文件、能写副本的排前面；模型只在没有更合适的人时补位。
    return [...local.sort((a,b)=>b.modes.length-a.modes.length),...api].map(h=>Date.now()-(teamTrouble.get(h.id)??-Infinity)<TEAM_TROUBLE_MS?{...h,shaky:true}:teamGood.has(h.id)?{...h,proven:true}:h)
  }
- async function teamCall({chat,project,root,edits=null,collaboration=false},{helper,task,prompt,signal}){
+ // 对话里正在干活的助手数，只用来让流光跟着快慢；后台任务另有计数，不重复算。
+ let helpersNow=0
+ async function teamCall(...a){helpersNow++;try{return await teamCallNow(...a)}finally{helpersNow--}}
+ async function teamCallNow({chat,project,root,edits=null,collaboration=false},{helper,task,prompt,signal}){
    if(helper.kind==='model')return {text:(await teamRun(helper.id,signal,models.answer(prompt,[],{modelId:helper.ref},signal))).text}
    const base={chat,origin:'worker',executor:helper.id,visibility:'boundary_only'}
    if(!root&&task.mode!=='think'&&store.call({op:'companionState'}).chat===chat)throw Object.assign(Error('还没有打开文件夹：先用 local_files 的 work_in 打开要处理的那个'),{safe:true})
@@ -1020,7 +1024,7 @@ export function service(initial,file=storagePath(),options={}){
  }
  // ===== 跨项目任务：同一套队列给桌面版、后台服务、命令行和主 agent 用 =====
  const slash=createSlash({handle:m=>self.handle(m),db:file})
- const tasks=createTaskHost({file:file===':memory:'?':memory:':join(dataDir,'tasks.sqlite'),store,copies,now:Date.now,everyMs:options.taskEveryMs,openEdits,editsOp,teamHelpers,teamCall,turnControllers,failure,
+ const tasks=createTaskHost({file:file===':memory:'?':memory:':join(dataDir,'tasks.sqlite'),store,copies,now:Date.now,everyMs:options.taskEveryMs,openEdits,editsOp,teamHelpers,teamCall:teamCallNow,turnControllers,failure,
    executeTurn:(...a)=>executeTurn(...a),shellAdapter:a=>shellAdapter(a),complete:a=>promptComplete(a),evidenceVersion:chat=>evidenceVersions.get(chat)??'',streamText:run=>streamBuffers.get(run)?.text??'',get commandAsks(){return commandAsks},webAsks})
  const gate=createGate(()=>tasks.heavyLimit())
  if(options.taskAuto!==false)tasks.orchestra.begin()
@@ -1096,8 +1100,11 @@ export function service(initial,file=storagePath(),options={}){
    signal?.throwIfAborted()
    const mcp=await mcpToolset(ctx)
    signal?.throwIfAborted()
-   if(!mcp)return null
-   const bridge=await connectBridge.open(createReadTools({mcp}))
+   // 伙伴换成本机助手来回答时，也要能真的改设置；要问用户的照样问。
+   const host=store.call({op:'companionState'}).chat===ctx.chat
+     ?[createPharnessTool({slash,lang:store.lang(),chat:ctx.chat,ask:(what,s)=>askQueued(ctx,{kind:'host',...what},s)})]:[]
+   if(!mcp&&!host.length)return null
+   const bridge=await connectBridge.open(createReadTools({mcp,host}))
    return {bridge,release:()=>connectBridge.release(bridge.token)}
  }
  const internalToken=randomBytes(16).toString('hex')
@@ -1765,7 +1772,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      const context=assembleContext({summary,messages:history,...limits})
      if(attached.length)context.attached=await describePaths(files,attached,{canOpen:true,signal:prompt?.signal??turnControllers.get(chat)?.signal})
      // 本机助手自己能开文件：主 Agent 用它时，告诉它整台电脑都可以找。
-     if(!prompt?.unattended&&!prompt?.isolated&&store.call({op:'companionState'}).chat===chat&&store.access(project,chat).mode!=='none')extra.instructions=[extra.instructions,'You are the user\'s main agent on this computer. You may look for and read any folder by absolute path; when the user names a file or folder, find it yourself instead of asking them to choose or upload it.'].filter(Boolean).join('\n\n')
+     if(!prompt?.unattended&&!prompt?.isolated&&store.call({op:'companionState'}).chat===chat&&store.access(project,chat).mode!=='none')extra.instructions=[extra.instructions,'You are the user\'s main agent on this computer. You may look for and read any folder by absolute path; when the user names a file or folder, find it yourself instead of asking them to choose or upload it. When the user asks to change Pharness itself (settings, projects, conversations, tasks), do it with the pharness tool from the pharness MCP server if you have it; that tool is allowed even though other external changes are not. If you do not have it, say which setting to change.'].filter(Boolean).join('\n\n')
      // 策略由宿主按对话类型决定，不取决于由哪个入口调用：Bot 一律只读，普通对话保持原有模式。
      // 桌面工具只给用户当场发起的普通运行；拆解计划、汇总、自动续跑和定时都不带，即使对话开过桌面授权。
      const policy=botOf(chat,project)?'read':'chat'
@@ -3961,6 +3968,8 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    }catch{}
    return out
   }
+  // 界面每隔几秒问一次：现在有几件事在做，流光调成了什么样。
+  if(a.op==='activity')return {busy:Math.max(store.call({op:'pendingCount'}),tasks.db.list({status:'running',limit:50}).length)+helpersNow,glow:store.toolsSettings().glow}
   if(['companionState','companionOpen','companionRename','companionIndex','companionIndexAdd','companionReport','companionReports','companionSeen'].includes(a.op))return store.call(a)
   // 长期任务：创建只能在有人在场时发生；推进是显式调用，v0.42 没有后台循环。
   if(a.op==='permanentCreate'){

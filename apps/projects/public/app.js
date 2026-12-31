@@ -5464,8 +5464,9 @@ export function companionOverviewHtml(info=companionUi.info){
 function paintCompanion(){
  if(typeof document==='undefined')return
  const cmp=isCompanionThread(state,companionUi.info)
- const slot=$('companion-slot')
- if(slot)slot.innerHTML=companionButtonHtml(companionUi.info,state)
+ const slot=$('companion-slot'),card=companionButtonHtml(companionUi.info,state)
+ // 内容没变就不重画，流光才不会每次都从头转。
+ if(slot&&slot._html!==card){slot._html=card;slot.innerHTML=card;tuneGlow()}
  const ov=$('aevra-overview-slot')
  // 正在改名时不重画，免得打到一半的字和光标丢掉。
  if(ov&&!ov.querySelector('[data-cmp-rename]'))ov.innerHTML=companionOverviewHtml(companionUi.info)
@@ -5475,6 +5476,36 @@ function paintCompanion(){
   const nav=document.querySelector('aside nav')
   if(nav?.querySelector('[role=switch]'))nav.outerHTML=navigationHtml('companion')
  }
+}
+// ===== 流光快慢：设置定基准，正在做的事越多转得越快；最快 1.2 秒一圈，不晃眼 =====
+const GLOW_SPEED={slow:.55,normal:1,fast:1.6},GLOW_TURN=4.5
+export const glowRate=(glow,busy)=>Math.min(GLOW_TURN/1.2,(GLOW_SPEED[glow]??1)*(1+.35*Math.max(0,Number(busy)||0)))
+let glowBusy=0,glowAnim=null,glowPhase=null
+const glowNow=()=>state.settings?.tools?.glow??'normal'
+function tuneGlow(){
+ const glow=glowNow();document.documentElement.dataset.glow=glow
+ if(glow==='off')return
+ const a=($('companion-slot')?.getAnimations?.({subtree:true})??[]).find(x=>x.animationName==='aevra-orbit');if(!a)return
+ const now=performance.now(),rate=glowRate(glow,glowBusy)
+ // 侧栏重画会换掉元素：接着上次的角度转，不从头来。
+ const time=glowPhase?(glowPhase.time+(now-glowPhase.at)*glowPhase.rate)%(GLOW_TURN*1000):0
+ if(a!==glowAnim){glowAnim=a;a.currentTime=time}
+ a.updatePlaybackRate(rate);glowPhase={time,at:now,rate}
+}
+async function pollGlow(){
+ if(webLocked||document.hidden)return
+ const r=await rpc({op:'activity'}).catch(()=>null);if(!r)return
+ const changed=r.glow!==glowNow()
+ // 伙伴或命令行改过设置，这里也跟着变。
+ if(changed&&state.settings)state.settings.tools={...state.settings.tools,glow:r.glow}
+ if(!changed&&r.busy===glowBusy&&document.documentElement.dataset.glow===r.glow)return
+ glowBusy=r.busy;tuneGlow()
+ const pick=$('glow-mode');if(pick&&!pick.disabled)pick.value=glowNow()
+}
+export function glowSettingsHtml(tools={},name=companionNameOf()){
+ const now=tools?.glow??'normal'
+ return '<label>'+escape(t('glow.label',{name}))+'<select id="glow-mode">'+['off','slow','normal','fast'].map(v=>'<option value="'+v+'"'+(v===now?' selected':'')+'>'+escape(t('glow.'+v))+'</option>').join('')+'</select></label>'+
+  '<p class="glow-note"><small>'+escape(t('glow.note',{name}))+'</small><button type="button" class="link-btn" data-go="tellCompanion">'+escape(t('glow.tell'))+'</button></p>'
 }
 async function loadCompanion(){
  if(companionUi.info.error){companionUi.info={...companionUi.info,loading:true,error:false};paintCompanion()}
@@ -5661,7 +5692,8 @@ function insertIntoDraft(text){
  const v=String(text||'').trim()
  if(!v)return
  const box=$('draft')
- if(box){box.value=box.value?box.value+'\n\n'+v:v;updateComposer();box.focus()}
+ // 当成亲手输入的一样存草稿，否则界面一刷新就没了。
+ if(box){box.value=box.value?box.value+'\n\n'+v:v;box.dispatchEvent?.(new Event('input',{bubbles:true}));updateComposer();box.focus()}
 }
 async function openOps(tab='failover'){
  const d=$('ops-dialog')
@@ -5767,6 +5799,7 @@ function render(keepSearch=false){
  // 对话模式不再有「对话 + 搜索框」那条栏（搜索走全页对话搜索）；看板模式保留网格/列表与任务搜索。
  (chat?thread():'<div class="bar">'+btn('grid',t('workspace.boardTab'),'board',!list?'tab chosen':'tab')+btn('list',t('workspace.listTab'),'list',list?'tab chosen':'tab')+
  '<label class="search">'+icon('search')+'<input id="query" placeholder="'+escape(t('workspace.searchTasks'))+'" value="'+escape(q)+'"></label></div>'+board())+'</div>')+'</main>'
+ tuneGlow()
  // Repainting replaces the track. Animate only real changes, never normal refreshes.
  const track=document.querySelector('.workspace-switch[role=switch]')
  if(previousSwitch!=null&&track&&previousSwitch!==track.getAttribute('aria-checked'))track.classList.add('sliding')
@@ -6274,6 +6307,7 @@ function settingsBody(tab,isDesktop,st){
  }
  const langOpts=LANGS.map(l=>'<option value="'+l.id+'"'+(getLang()===l.id?' selected':'')+'>'+escape(l.label)+'</option>').join('')
  return '<label>'+escape(t('settings.language'))+'<select id="lang-select">'+langOpts+'</select></label>'+
+  glowSettingsHtml(st?.settings?.tools)+
   '<section id="project-root"><h3>'+tip('project.rootTitle','project.rootHint')+'</h3><p data-role="root">'+escape(t('common.loading'))+'</p>'+
   '<div class="group">'+btn('rootChange',t('project.rootChange'),'folder')+btn('rootReset',t('project.rootReset'))+'</div></section>'+
   '<div id="update-section"></div>'+archivedSectionHtml()+backupSectionHtml()+'<details class="bot-fold"><summary>'+escape(t('bot.advanced'))+'</summary>'+contextLimitsHtml(st?.settings?.context)+'</details>'
@@ -6850,6 +6884,7 @@ async function perform(action,id,source){
  case 'dockClose':if(dockView==='files')await closeWorkbench();else{dockView='';syncDock()}break
  case 'ops':await openOps();break
  case 'permanent':document.querySelector('.bot-overview-body')?.closest('dialog')?.close();await openPermanent();break
+  case 'tellCompanion':closeSettings();await perform('companion');insertIntoDraft(t('glow.example'));break
   case 'companion':{
    // 入口是持久的：打开已有的专用对话，没有才新建；只有真有未读报告时才弹报告。
    try{
@@ -7528,6 +7563,7 @@ function search(input){
 }
 if(typeof document!=='undefined')bindUi()
 function bindUi(){
+setInterval(pollGlow,USAGE_EVERY_MS);document.addEventListener('visibilitychange',pollGlow)
 if(desktop){setInterval(pollUsage,USAGE_EVERY_MS);document.addEventListener('visibilitychange',pollUsage);pollUsage()}
 slashUi.bind()
 document.addEventListener('close',()=>{maybeChooseLanguage();maybeOnboard();flushQueue()},true)
@@ -7730,6 +7766,14 @@ document.addEventListener('change',e=>{
    el.disabled=false
    tell(t(on?'team.onDone':'team.offDone'))
   }).catch(x=>{el.checked=!on;el.disabled=false;fail(x)})
+ }
+ else if(el.id==='glow-mode'){
+  const prev=glowNow()
+  el.disabled=true
+  rpc({op:'setTools',glow:el.value}).then(r=>{
+   if(state.settings)state.settings.tools=r?.settings?.tools??{...(state.settings.tools||{}),glow:el.value}
+   el.disabled=false;tuneGlow()
+  }).catch(err=>{el.value=prev;el.disabled=false;fail(err)})
  }
  else if(el.id==='shell-mode'){
   // 命令执行开关：只有后端确认后才算生效；失败时把下拉框恢复成原值，不留假状态。
