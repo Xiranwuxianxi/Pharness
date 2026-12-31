@@ -250,7 +250,7 @@ test('binary and oversized files open read-only with a notice and cannot be save
   const bin = await c.openFile('img.png')
   assert.equal(bin.readOnly, true)
   let html = c.render()
-  assert.match(html, /not UTF-8 text/)
+  assert.match(html, /Not a text file/)
   assert.match(html, /<textarea[^>]* readonly>/)
   assert.doesNotMatch(html, /data-wb="save"/)
   const big = await c.openFile('big.log')
@@ -504,7 +504,7 @@ test('no Han literal leaks outside the zh fallback table (JS) and none in CSS', 
   const rest = src.slice(0, start) + src.slice(end + 4)
   const line = rest.split('\n').find(l => HAN.test(l))
   assert.equal(line, undefined, 'Han outside the fallback table: ' + line)
-  assert.equal(HAN.test(readFileSync(join(here, 'public/workbench-ui.css'), 'utf8')), false)
+  assert.equal(HAN.test(readFileSync(join(here, 'public/workbench-ui.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')), false)
 })
 
 test('every tr() key literal used in the module exists in the fallback table', () => {

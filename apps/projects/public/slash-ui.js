@@ -7,7 +7,7 @@ export function matchSlash(list,text,limit=9){
 }
 export const slashCommand=(list,text)=>{const n=/^\/([\w-]+)(?=\s|$)/.exec(text)?.[1]?.toLowerCase();return n?list.find(c=>c.name===n||c.alias.includes(n))??null:null}
 export function slashMenuHtml(items,index,{t,escape}){
- return '<div class="slash-list" role="listbox" aria-label="'+escape(t('slash.title'))+'">'+items.map((c,i)=>'<button type="button" role="option" id="slash-'+i+'" data-slash="'+i+'" aria-selected="'+(i===index)+'" class="'+(i===index?'on':'')+(c.reason?' off':'')+'"><code>/'+escape(c.name)+'</code>'+(c.args?'<small class="slash-args">'+escape(c.args)+'</small>':'')+'<span>'+escape(c.reason||c.description)+'</span></button>').join('')+'</div><small class="slash-hint">'+escape(t('slash.hint'))+'</small>'
+ return '<div class="slash-list" role="listbox" aria-label="'+escape(t('slash.title'))+'">'+items.map((c,i)=>'<button type="button" role="option" id="slash-'+i+'" data-slash="'+i+'" aria-selected="'+(i===index)+'" class="'+(i===index?'on':'')+(c.reason?' off':'')+'"><code>/'+escape(c.name)+'</code>'+(c.args?'<small class="slash-args">'+escape(c.args)+'</small>':'')+'<span>'+escape(c.reason||c.description)+'</span></button>').join('')+'</div>'
 }
 export function slashResultHtml(r,{t,escape}){
  return '<div class="slash-out'+(r.error?' bad':'')+'" role="status"><header><code>'+escape(r.line)+'</code><button type="button" class="small" data-slash-act="close" aria-label="'+escape(t('common.close'))+'" title="'+escape(t('common.close'))+'">×</button></header>'+

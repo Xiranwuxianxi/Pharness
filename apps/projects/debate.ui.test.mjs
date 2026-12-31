@@ -322,7 +322,7 @@ test('cancel ignores late results; rpc errors are shown escaped', async () => {
   await tick()
   click(root, {'data-debate-cancel': ''})
   assert.equal(c.state.running, false)
-  assert.deepEqual(status.at(-1), ['info', '已取消，之后返回的结果将被忽略。'])
+  assert.deepEqual(status.at(-1), ['info', '已取消。'])
   pending(sampleResult())
   assert.equal(await p, null)
   assert.equal(c.state.result, null)

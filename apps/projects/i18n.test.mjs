@@ -11,7 +11,7 @@ import {openStore} from './store.mjs'
 // v0.21 M2b：长对话采用「尾部渲染上限 200 条 + 顶部『加载更早』分页 prepend」（非固定行高虚拟化，故 window.mjs 只做测试输入、不入 app.js），
 // app.js 不新增 import（「no new imports」断言保持原样）；新增导出的窗口/分页/定位纯函数及断言见下方 M2b 测试块。
 import {stableHash as dkStableHash, appendOnly as dkAppendOnly} from './diffkit.mjs'
-import {BOT_RULE_ACTIONS, CHAT_PAGE_SIZE, CHAT_RENDER_LIMIT, QUEUE_DELAY_MS, anchoredScrollTop, appendLog, appendLogWindow, appendMessages, appendOnly, earlierBarHtml, chatWindowRange, chatWindowState, focusMessage, loadEarlierMessages, loadEarlierPage, loadEarlierStart, locateMessageWindow, locateScrollDelta, logInnerHtml, prependLogDom, renderWindowOf, runCardHtml, renderedMessages, resetRenderWindow, setRenderWindow, getRenderWindow, syncEarlierBar, windowedLogHtml, afterLogAppend, queueListHtml, langChoiceHtml, agentsButtonHtml, anyDialogOpen, archivedSectionHtml, backupActions, backupSectionHtml, botActions, botAvatarSrc, botAvatarValue, botDutyBarHtml, botEntryHtml, botHeaderHtml, botLessonsHtml, botLiveHtml, botNeeds, botMemoryHistoryHtml, botDispatchCardsHtml, botOverviewHtml, botPageHtml, botPageSchedulesHtml, botProposalCardsHtml, botQuotaState, botRelTime, botRulesFormHtml, botSeatsHtml, botSettingsHtml, botSettingsPaneHtml, botSidebarHtml, botTime, botWatchHtml, botWorkItemsHtml, chatSearchHtml, chatSearchResultsHtml, contextActions, contextPanelHtml, ctxLevel, ctxRingSvg, folderChip, folderDialogHtml, folderState, highlightSnippet, historyHtml, historyToolsHtml, chatSearchOrigin, closeChatSearch, projectHistoryHtml, sidebarMenuHtml, messages, moveFolderHtml, moveFolders, msgMenuHtml, navigationHtml, normalizeQuestions, optAnswers, optPick, optQuestionsHtml, optResultHtml, parseArchivedId, restoreView, sameJson, saveBackupFile, settingsButtonHtml, settingsHtml, sidebarHtml, stableHash, standaloneMain, submitContextLimits, thread, toggleBotList, botSidebarMenuHtml} from './public/app.js'
+import {goMode, BOT_RULE_ACTIONS, CHAT_PAGE_SIZE, CHAT_RENDER_LIMIT, QUEUE_DELAY_MS, anchoredScrollTop, appendLog, appendLogWindow, appendMessages, appendOnly, earlierBarHtml, chatWindowRange, chatWindowState, focusMessage, loadEarlierMessages, loadEarlierPage, loadEarlierStart, locateMessageWindow, locateScrollDelta, logInnerHtml, prependLogDom, renderWindowOf, runCardHtml, renderedMessages, resetRenderWindow, setRenderWindow, getRenderWindow, syncEarlierBar, windowedLogHtml, afterLogAppend, queueListHtml, langChoiceHtml, agentsButtonHtml, anyDialogOpen, archivedSectionHtml, backupActions, backupSectionHtml, botActions, botAvatarSrc, botAvatarValue, botDutyBarHtml, botEntryHtml, botHeaderHtml, botLessonsHtml, botLiveHtml, botNeeds, botMemoryHistoryHtml, botDispatchCardsHtml, botOverviewHtml, botPageHtml, botPageSchedulesHtml, botProposalCardsHtml, botQuotaState, botRelTime, botRulesFormHtml, botSeatsHtml, botSettingsHtml, botSettingsPaneHtml, botSidebarHtml, botTime, botWatchHtml, botWorkItemsHtml, chatSearchHtml, chatSearchResultsHtml, contextActions, contextPanelHtml, ctxLevel, ctxRingSvg, folderChip, folderDialogHtml, folderState, highlightSnippet, historyHtml, historyToolsHtml, chatSearchOrigin, closeChatSearch, projectHistoryHtml, sidebarMenuHtml, messages, moveFolderHtml, moveFolders, msgMenuHtml, navigationHtml, normalizeQuestions, optAnswers, optPick, optQuestionsHtml, optResultHtml, parseArchivedId, restoreView, sameJson, saveBackupFile, settingsButtonHtml, settingsHtml, sidebarHtml, stableHash, standaloneMain, submitContextLimits, thread, toggleBotList, botSidebarMenuHtml} from './public/app.js'
 import {knowledgeView} from './public/knowledge.js'
 import {
   DICT, LANGS, applyDocumentLang, getLang, isUnknownOp,
@@ -55,7 +55,6 @@ test('v0.25 crew: state actions, whole-plan approval, conflict suppression and o
       assert.equal(crewHas(html, 'crewApprove'), state === 'proposed')
       assert.equal(crewHas(html, 'crewPlan'), ['proposed', 'stopped', 'reported'].includes(state))
       assert.equal(crewHas(html, 'crewStop'), ['planning', 'proposed', 'running', 'reporting'].includes(state))
-      if (['planning', 'reporting'].includes(state)) assert.ok(html.includes(htmlEscape(t('bot.crew.hint.' + state))))
       if (state === 'reported') assert.ok(html.includes('Crew &lt;summary&gt;'))
       if (state === 'proposed') {
         for (const value of ['Read &lt;only&gt;\nall files', 'Review the findings', 'claude', 'codex', 'data-hash="plan-&lt;hash&gt;&quot;"']) assert.ok(html.includes(value), value)
@@ -527,8 +526,6 @@ test('queue HTML escapes text, exposes removal and keeps the composer compact in
     assert.match(thread({thread: {id: 1}, messages: []}), /id="message-queue" aria-live="polite"/)
     assert.doesNotMatch(thread({thread: {id: 1, archived: 1}, messages: []}), /id="message-queue"/)
   }
-  assert.equal(DICT.zh['chat.waitingNote'], '助手回复中，可继续输入，稍后排队发送')
-  assert.match(DICT.en['chat.waitingNote'], /replying.*typing.*queue/)
   const css = readFileSync(join(here, 'public/style.css'), 'utf8')
   assert.match(css, /\.message-queue span\{[^}]*white-space:nowrap[^}]*text-overflow:ellipsis/)
   assert.match(css, /\.compose \.queue-note\{display:block/)
@@ -537,8 +534,9 @@ test('queue HTML escapes text, exposes removal and keeps the composer compact in
 test('queue wiring shares the send RPC, confirms before enqueue, and resumes after polling and refresh', () => {
   const app = stripJsComments(readFileSync(join(here, 'public/app.js'), 'utf8'))
   const save = app.slice(app.indexOf("case 'save':"), app.indexOf("case 'pin':"))
-  assert.match(app, /save\.disabled=busy\s/)
-  assert.doesNotMatch(app, /save\.disabled=busy\|\|waiting/)
+  assert.match(app, /b\.disabled=busy\s/)
+  // 发送键就是停止键：正在回答且没写新字才变成停止。
+  assert.deepEqual([goMode(false, ''), goMode(true, ' '), goMode(true, '再来'), goMode(false, 'x')], ['send', 'stop', 'send', 'send'])
   assert.doesNotMatch(save, /busy\|\|pending\(\)/)
   assert.ok(save.indexOf('askConfirm(') < save.indexOf('messageQueue.push('))
   assert.match(save, /messageQueue\.push\(\{\.\.\.context,id:\+\+queueId,text,agent,queuedAt:Date\.now\(\)\}\)/)
@@ -564,13 +562,13 @@ test('queue wiring shares the send RPC, confirms before enqueue, and resumes aft
 function frontHarness({langChosen = true, language = 'en-GB', rpc: handler, ask = async () => true} = {}) {
   let now = 10000, timerId = 0
   const timers = new Map(), nodes = new Map(), calls = [], confirms = []
-  const element = () => ({value: '', disabled: false, textContent: '', innerHTML: '', hidden: true, open: false, focus() {}})
+  const element = () => ({dataset: {}, setAttribute() {}, value: '', disabled: false, textContent: '', innerHTML: '', hidden: true, open: false, focus() {}})
   for (const id of ['draft', 'saving', 'message-queue', 'toast', 'log', 'desktop-confirm', 'settings']) nodes.set(id, element())
   const save = element()
   const events = new Map()
   const document = {
     getElementById: id => nodes.get(id),
-    querySelector: selector => selector === '[data-go=save]' ? save : null,
+    querySelector: selector => selector === '.compose .go' ? save : null,
     body: {appendChild(d) { nodes.set(d.id, d); nodes.set('lang-choice-error', element()) }},
     createElement() {
       const listeners = new Map(), controls = [{disabled: false}, {disabled: false}, {disabled: false}]
@@ -780,7 +778,7 @@ test('confirmation cannot race automatic dispatch or enqueue after navigating to
   assert.equal(cancelled.nodes.get('draft').value, 'cancelled')
 })
 
-test('new, fork, archive, delete and search-result navigation discard the old queue; Bot and archived chats never enqueue', async () => {
+test('new, fork, archive, delete and search-result navigation discard the old queue; archived chats never enqueue', async () => {
   for (const [action, id] of [['new'], ['fork', 1], ['archive'], ['delete'], ['newStandalone'], ['openSearchResult', '12:7']]) {
     const h = frontHarness()
     await h.input('discard')
@@ -789,7 +787,7 @@ test('new, fork, archive, delete and search-result navigation discard the old qu
     await h.advance(3000)
     assert.equal(h.calls.filter(c => ['ask', 'message'].includes(c.op)).length, 0, action)
   }
-  for (const extra of [{kind: 'bot'}, {archived: 1}]) {
+  for (const extra of [{archived: 1}]) {
     const h = frontHarness()
     Object.assign(h.ui.state.thread, extra)
     await h.input('not queued', 'codex')
@@ -1230,7 +1228,6 @@ test('composer folder chip opens the folder dialog; project folders attach the c
     // 项目对话：显示项目目录的权限状态，只可移出项目，不能在原地改目录。
     const pd = folderDialogHtml(inProject)
     assert.match(pd, /class="permission allow"/)
-    assert.ok(pd.includes(htmlEscape(t('folder.projectNote'))))
     assert.doesNotMatch(pd, /data-go="useFolder"|name="path"/)
     // 待授权状态的颜色提示在按钮上，完整权限控件只出现在弹窗。
     assert.doesNotMatch(a, /class="permission/)
@@ -1350,8 +1347,8 @@ test('messages read like a chat: user right, model left, no per-message buttons,
     const html = messages(st)
     assert.deepEqual([...html.matchAll(/<article class="([^"]+)" data-msg="(\d+)">/g)].map(m => [m[1], m[2]]),
       [['msg me', '1'], ['msg ai', '2'], ['msg ai failed', '3'], ['msg ai waiting', '4']])
-    assert.match(html, /<article class="msg me" data-msg="1"><small class="msg-meta">[^<]+ · [^<]+<\/small><div class="msg-body">hi &lt;there&gt;<\/div><\/article>/)
-    assert.doesNotMatch(html, /<button|data-go=|<p>/, 'no fork/collect buttons on messages')
+    assert.match(html, /<article class="msg me" data-msg="1"><div class="msg-body">hi &lt;there&gt;<\/div><div class="msg-foot">/)
+    assert.doesNotMatch(html, /data-go="(?:fork|collect|stopTurn)"/, 'no fork/collect/stop buttons on messages')
     assert.ok(messages({messages: []}).includes(htmlEscape(t('chat.emptyLog'))))
     const menu = msgMenuHtml(2)
     assert.match(menu, /^<div class="msg-menu" id="msg-menu" role="menu" aria-label="[^"]+"><button type="button" role="menuitem" data-go="copy" data-id="2">([^<]+)<\/button><button type="button" role="menuitem" data-go="fork" data-id="2">([^<]+)<\/button><\/div>$/)
@@ -1370,9 +1367,9 @@ test('messages read like a chat: user right, model left, no per-message buttons,
   assert.doesNotMatch(app, /__TAURI__\.menu|plugin:menu|new Menu\(/, 'no native menu API')
   const css = readFileSync(join(here, 'public/style.css'), 'utf8')
   assert.match(css, /#log\{[^}]*display:flex;flex-direction:column;gap:/)
-  assert.match(css, /\.msg\{[^}]*max-width:76%/)
+  assert.match(css, /\.msg\{[^}]*max-width:78%/)
   assert.match(css, /\.msg\.me\{align-self:flex-end/)
-  assert.match(css, /\.msg\.me \.msg-body\{[^}]*background:var\(--sunken\)/)
+  assert.match(css, /\.msg\.me \.msg-body\{[^}]*background:var\(--accent-soft\)/)
   assert.match(css, /\n\.msg-body\{[^}]*background:transparent/, 'replies are plain text on the page, only the user has a bubble')
   assert.match(css, /@media\(max-width:740px\)\{\.msg\{max-width:92%\}/)
   assert.match(css, /\.msg-menu\{position:fixed/)
@@ -1478,9 +1475,8 @@ test('shared memory lists folders and edits markdown files through memory ops', 
 
 test('global permission, desktop and update controls are outside the settings dialog and workspace', () => {
   const html = readFileSync(join(here, 'public/index.html'), 'utf8')
-  for (const id of ['desktop-slot', 'update-banner']) {
-    assert.ok(html.split('<div id="shell">')[0].includes('id="' + id + '"'))
-  }
+  assert.ok(html.split('<div id="shell">')[0].includes('id="update-banner"'))
+  assert.match(html, /<footer id="statusbar"><div id="desktop-slot"><\/div><div id="usage-slot"><\/div><\/footer>/)
   assert.equal(html.includes('access-slot'), false, 'the chat title and permission bar are out of the page header')
   assert.match(html, /<dialog id="settings"[^>]*><\/dialog>[\s\S]*<dialog id="desktop-confirm">/)
 })
@@ -2215,7 +2211,7 @@ test('context ring: three colour levels, SVG progress and placement next to the 
   const app = stripJsComments(readFileSync(join(here, 'public/app.js'), 'utf8'))
   assert.ok(app.includes("let activeKb=null,section='projects',lastProject,scopeChange=Promise.resolve(),ctxOpen=false"))
   assert.ok(app.includes("document.addEventListener('toggle',e=>{if(e.target?.id==='ctx-panel')ctxOpen=e.target.open},true)"))
-  assert.ok(app.includes("contextPanelHtml(st,ctxOpen):'')+btn('save'"))
+  assert.ok(app.includes("contextPanelHtml(st,ctxOpen):'')+goButtonHtml()"))
   // 浮层样式：绝对定位、宽高受限、可滚动、不超出输入框宽度；三档颜色。
   const css = readFileSync(join(here, 'public/style.css'), 'utf8')
   assert.match(css, /\.compose\{position:relative\}/)
@@ -2247,7 +2243,7 @@ test('composer mode note is a tooltip on the assistant button, not a permanent #
   assert.ok(html.includes(agentsButtonHtml()), 'thread renders the tooltip button')
   const app = stripJsComments(readFileSync(join(here, 'public/app.js'), 'utf8'))
   const upd = app.slice(app.indexOf('function updateComposer(){'), app.indexOf('export function agentsButtonHtml'))
-  assert.ok(upd.includes("$('saving').textContent=waiting?t('chat.waitingNote'):''"))
+  assert.ok(upd.includes("$('saving').textContent=''"))
   assert.doesNotMatch(upd, /autoRouteNote|singleInputNote|localSaveNote/)
   assert.ok(app.includes('old.outerHTML=agentsButtonHtml(selected)'), 'switching assistants keeps the tooltip')
   assert.equal((app.match(/btn\('agents'/g) || []).length, 2, 'only agentsButtonHtml builds the assistant button')
@@ -2781,7 +2777,7 @@ test('backup UI keeps native dialogs out, registers its dialogs and adds no exte
   assert.match(app, /function anyDialogOpen\(\)\{return \[[^\]]*'backup-dialog','backup-result'[^\]]*\]/)
   for (const op of ['backupExport', 'backupPreview', 'backupApply']) assert.ok(app.includes(`op:'${op}'`), op)
   assert.ok(app.includes("'export_backup'"))
-  assert.equal(/^\s*import\s/m.test(app.replace(/^import \{knowledgeView\} from '\.\/knowledge\.js'\nimport \{createWorkbenchController\} from '\.\/workbench-ui\.js'\nimport \{createOpsController,renderFailoverPillHtml\} from '\.\/ops-ui\.js'\nimport \{createSlashUi\} from '\.\/slash-ui\.js'\nimport \{replyHtml\} from '\.\/reply\.js'\nimport \{[^}]*\} from '\.\/connect-ui\.js'\nimport \{[^}]*\} from '\.\/skill-hub\.js'\nimport \{[^}]*\} from '\.\/i18n\.js'\n/, '')), false, 'no new imports')
+  assert.equal(/^\s*import\s/m.test(app.replace(/^import \{knowledgeView\} from '\.\/knowledge\.js'\nimport \{createWorkbenchController\} from '\.\/workbench-ui\.js'\nimport \{createOpsController,renderFailoverPillHtml\} from '\.\/ops-ui\.js'\nimport \{createSlashUi\} from '\.\/slash-ui\.js'\nimport \{replyHtml\} from '\.\/reply\.js'\nimport \{[^}]*\} from '\.\/connect-ui\.js'\nimport \{createWebPane\} from '\.\/web-ui\.js'\nimport \{[^}]*\} from '\.\/skill-hub\.js'\nimport \{[^}]*\} from '\.\/i18n\.js'\n/, '')), false, 'no new imports')
   const css = readFileSync(join(here, 'public/style.css'), 'utf8')
   assert.doesNotMatch(css, /@import|url\(\s*['"]?https?:/i)
   const block = app.slice(app.indexOf('const BACKUP_CHOICES'), app.indexOf('const LEVEL_KEYS'))
@@ -2927,7 +2923,7 @@ test('settings Bot tab lists Bots with badges, model, schedules, last result, ru
   for (const text of ['New Bot', 'Paused', 'Running', 'Auto Routing', 'Next run', 'Enable']) assert.ok(en.includes(text), text)
   // 空列表、加载失败、无运行记录。
   const empty = botSettingsHtml([])
-  assert.ok(empty.includes(htmlEscape(t('bot.empty'))) && empty.includes(htmlEscape(t('bot.emptyNote'))))
+  assert.ok(empty.includes(htmlEscape(t('bot.empty'))))
   assert.equal((empty.match(/data-bot="create"/g) || []).length, 2)
   const failed = botSettingsHtml([], {error: 'Boom <x>'})
   assert.ok(failed.includes('Boom &lt;x&gt;') && failed.includes('data-bot="retry"'))
@@ -3013,7 +3009,6 @@ test('Bot avatar picker offers built-in avatars and uploads, and only changed av
   assert.match(d.innerHTML, /data-bf-avatar="bot-2"[^>]*aria-pressed="false"/)
   assert.match(d.innerHTML, /<input type="file" data-bf-avatar-file accept="image\/png,image\/jpeg,image\/webp,image\/gif">/)
   assert.match(d.innerHTML, /<input type="hidden" name="avatar" value="">/)
-  assert.ok(d.innerHTML.includes(htmlEscape(t('bot.avatarHint'))))
   assert.doesNotMatch(d.innerHTML, /bot\.avatar/)
   // Create without picking an avatar omits the field; picking one sends it.
   d.fields['[name=name]'].value = 'No avatar'
@@ -5052,7 +5047,7 @@ test('v0.28 run card shows recorded steps, escapes them, links only web sources 
     const html = runCardHtml(run, events)
     assert.ok(html.includes('src/&lt;a&gt;.js') && !html.includes('<a>.js') && html.includes(htmlEscape(t('run.unverified'))) && html.includes(htmlEscape(t('run.why.steps'))) && html.includes(htmlEscape(t('run.code.sensitive'))))
     assert.deepEqual([...html.matchAll(/href="([^"]+)"/g)].map(m => m[1]), ['https://example.com/?a=1&amp;b=2'])
-    const live = runCardHtml(run, events, {live: true}); assert.ok(live.includes(htmlEscape(t('run.thinking'))) && !/%/.test(live))
+    const live = runCardHtml(run, events, {live: true}); assert.ok(live.includes('run-now') && !/%/.test(live))
     assert.equal(runCardHtml({id: 4, steps: 0, sources: [], reason: ''}), '', 'an answer without tools adds no noise')
   }
 })
@@ -5151,7 +5146,7 @@ test('v0.22 M3 integration & static contract: fetch order, dispatchPending polli
   // i18n：各组键成对、en 不含汉字、占位符一致
   const varsOf = v => [...new Set([...v.matchAll(/(?<!\{)\{([a-zA-Z0-9_]+)\}(?!\})/g)].map(m => m[1]))].sort()
   const m3Keys = Object.keys(DICT.en).filter(k => /^bot\.(seats|relTime|dispatch)\./.test(k))
-  assert.equal(m3Keys.length, 91, 'M3 keys, including the dispatch entry, resume and outcome texts')
+  assert.equal(m3Keys.length, 90, 'M3 keys, including the dispatch entry, resume and outcome texts')
   for (const k of m3Keys) {
     assert.ok(Object.hasOwn(DICT.zh, k), k)
     assert.equal(HAN.test(DICT.en[k]), false, k)

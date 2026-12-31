@@ -57,7 +57,6 @@ test('被剔除的条目可以恢复；整个面板不含任何确认框',()=>{
  assert.match(html,/refs-off/)
  assert.match(html,/data-go="refsKeep" data-id="summary"/)
  assert.match(html,/data-go="refsDrop" data-id="index:7"/)
- assert.match(html,/changes nothing that is saved/)
  assert.equal(/<dialog|confirm\(|window\.confirm/i.test(html),false,'不弹阻断确认')
 })
 

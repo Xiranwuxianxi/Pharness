@@ -21,7 +21,7 @@ export async function knowledgeView(root,{rpc,escape:e,tell,desktop,seed,tab='li
    d.showModal();input.focus()
   })
  }
- const head=(title,info)=>'<h1>'+e(title)+'</h1><small>'+e(info)+'</small>'
+ const head=(title,info)=>'<h1>'+e(title)+'</h1>'+(info?'<small>'+e(info)+'</small>':'')
  function page(html){
   const kbTab=view==='memory'||view==='memEdit'?'memory':'library'
   const tabs=['library','memory'].map(key=>act(key,t(key==='library'?'nav.knowledge':'nav.memory'),key===kbTab?'tab chosen':'tab',' aria-pressed="'+(key===kbTab)+'"')).join('')
@@ -30,7 +30,7 @@ export async function knowledgeView(root,{rpc,escape:e,tell,desktop,seed,tab='li
  function renderLibrary(){
   const topics=[...new Set(data.items.map(x=>x.topic))]
   if(!topics.includes(topic))topic=''
-  page('<div class="top"><div>'+head(t('kb.title'),t('kb.subtitle'))+'</div>'+act('new',t('kb.newExcerpt'),'primary')+'</div>'+path(t('kb.notesFolder'),data.vault)+(data.vaultNotice?'<p class="vault-notice" role="alert">'+e(localize(data.vaultNotice))+'</p>':'')+
+  page('<div class="top"><div>'+head(t('kb.title'))+'</div>'+act('new',t('kb.newExcerpt'),'primary')+'</div>'+path(t('kb.notesFolder'),data.vault)+(data.vaultNotice?'<p class="vault-notice" role="alert">'+e(localize(data.vaultNotice))+'</p>':'')+
   '<div class="kfilter"'+(data.items.length?'':' hidden')+'>'+FILTERS.map(f=>act('filter',t('kb.filter.'+f),filter===f?'on':'',' data-filter="'+f+'"')).join('')+
   '<select aria-label="'+e(t('kb.topicLabel'))+'" id="k-topic"><option value="">'+e(t('kb.allTopics'))+'</option>'+topics.map(x=>'<option '+(x===topic?'selected':'')+'>'+e(x)+'</option>').join('')+'</select><input id="k-query" type="search" placeholder="'+e(t('kb.searchPlaceholder'))+'" value="'+e(query)+'"></div><div class="entries"></div>')
   draw()
@@ -63,7 +63,7 @@ export async function knowledgeView(root,{rpc,escape:e,tell,desktop,seed,tab='li
  }
  function form(initial){
   ++serial;view='new';image='';item=null;lastSeed=initial
-  page(head(t('kb.createTitle'),t('kb.createSubtitle'))+
+  page(head(t('kb.createTitle'))+
   '<div class="kform">'+label('title',t('kb.fieldTitle'),initial?.title,false,t('kb.fieldTitlePlaceholder'))+
   label('text',t('kb.fieldText'),initial?.text,true,t('kb.fieldTextPlaceholder'))+
   '<div class="drop"><input type="file" id="k-file" accept="image/png,image/jpeg,image/webp"><small>'+e(t('kb.fileHint'))+'</small><div id="k-image"></div></div>'+
@@ -116,7 +116,7 @@ export async function knowledgeView(root,{rpc,escape:e,tell,desktop,seed,tab='li
   const actions=m.connected
    ?(m.kind==='external'?act('useDefault',t('mem.useDefault'))+act('bind',t('mem.connectExternal')):act('bind',t('mem.connectExternal')))
    :act('bind',t('kb.selectFolder'))
-  let html='<div class="top"><div>'+head(t('mem.title'),t('mem.subtitle'))+'</div>'+(m.connected?act('memNew',t('mem.newFile'),'primary'):'')+'</div>'+
+  let html='<div class="top"><div>'+head(t('mem.title'))+'</div>'+(m.connected?act('memNew',t('mem.newFile'),'primary'):'')+'</div>'+
    '<div class="vault">'+badge+'<span>'+e(m.path||t('kb.notBound'))+'</span>'+actions+'</div>'+
    (m.notice?'<p class="vault-notice" role="alert">'+e(localize(m.notice))+'</p>':'')+
    '<p class="mem-note">'+e(t('mem.privacyNote'))+'</p>'+
@@ -144,7 +144,7 @@ export async function knowledgeView(root,{rpc,escape:e,tell,desktop,seed,tab='li
   const footer=writable
    ?'<footer>'+act('memBack',t('common.cancel'))+(ed.isNew?'':act('memDelete',t('mem.delete'),'danger'))+act('memSave',t('mem.save'),'primary')+'</footer>'
    :'<p class="mem-note">'+e(t('mem.readOnly'))+'</p><footer>'+act('memBack',t('mem.backToList'))+'</footer>'
-  page(head(ed.isNew?t('mem.newTitle'):(ed.name||t('mem.openTitle')),t('mem.editorSubtitle'))+'<div class="kform">'+fields+content+footer+'</div>')
+  page(head(ed.isNew?t('mem.newTitle'):(ed.name||t('mem.openTitle')))+'<div class="kform">'+fields+content+footer+'</div>')
   if(ed.isNew)find('#k-memname')?.focus()
  }
  async function go(b){

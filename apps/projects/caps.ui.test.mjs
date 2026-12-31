@@ -87,7 +87,7 @@ test('MCP 表只显示真实事实：状态、认证方式、工具数与操作'
   assert.match(html,/<td>Token<\/td>/)
   assert.equal(/Bearer |eyJ[A-Za-z0-9]|tok-|sk-/.test(html),false)
   capsUi.mcp=[]
-  assert.match(capsMcpHtml(),/Nothing connected yet/)
+  assert.match(capsMcpHtml(),/No MCP servers connected/)
   // 空着的时候也有两个添加入口：说一句，或粘贴现成配置。
   assert.match(capsMcpHtml(),/id="connect-ask"/)
   assert.match(capsMcpHtml(),/id="connect-paste"/)

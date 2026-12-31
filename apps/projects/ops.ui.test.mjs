@@ -111,7 +111,7 @@ test('failover tab reads hubStatus and renders kinds, timestamps and escaped swi
 test('failover empty state and refresh use injected copy with a locale fallback', async () => {
   const ui = harness({hubStatus: {failoverEvents: []}}, {t: key => key === 'ops.refresh' ? xss : key})
   await ui.open()
-  assert.match(ui.html(), /额度用尽时.*自动切换/)
+  assert.match(ui.html(), /暂无切换记录/)
   assert.ok(ui.html().includes(escaped))
   await ui.click({opsRefresh: ''})
   assert.equal(ui.calls.length, 2)
@@ -241,10 +241,10 @@ test('missing and non-Git directories use incremental copies without worktree co
   const ui = harness({wtList: {git: false, worktrees: []}})
   await ui.open({tab: 'worktree'})
   assert.deepEqual(ui.calls, [])
-  assert.match(ui.html(), /无需额外配置，非 Git 目录自动使用增量隔离小副本/)
+  assert.match(ui.html(), /非 Git 目录自动使用隔离副本/)
   await ui.open({tab: 'worktree', repoDir})
   assert.deepEqual(ui.calls, [{op: 'wtList', repoDir}])
-  assert.match(ui.html(), /增量隔离小副本/)
+  assert.match(ui.html(), /自动使用隔离副本/)
   assert.doesNotMatch(ui.html(), /data-ops-wt-/)
 })
 

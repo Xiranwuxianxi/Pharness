@@ -24,9 +24,10 @@ test('the companion card defaults to Aevra, reflects custom names safely and sho
   assert.ok(quiet.includes('data-unseen="false"'))
   assert.ok(quiet.includes('data-active="false"'))
   assert.ok(quiet.includes('data-go="companion"'))
-  assert.ok(quiet.includes('data-go="companionRename"'))
+  assert.ok(!quiet.includes('companionRename'),'renaming lives on the name inside its own page')
   assert.ok(quiet.includes('>Aevra<'))
-  assert.ok(quiet.includes(DICT[lang]['companion.statusQuiet']))
+  assert.ok(quiet.includes('class="aevra-rim"'),'the flowing border stays')
+  assert.ok(!quiet.includes('aevra-sub'),'no subtitle while there is nothing to say')
   assert.ok(!quiet.includes('cmp-badge'),'nothing unread, nothing shown')
   const loud=companionButtonHtml({chat:4,name:'<img src=x>',unseen:3,indexed:12},{thread:{id:4}})
   assert.ok(loud.includes('data-unseen="true"'))
@@ -38,20 +39,18 @@ test('the companion card defaults to Aevra, reflects custom names safely and sho
  }
 })
 
-test('the companion overview bar shows read-only status, counts and escaped name',ctx=>{
+test('the companion overview bar renames in place and offers reports only when some are unread',ctx=>{
  ctx.after(()=>setLangValue('en'))
  setLangValue('zh')
  const quiet=companionOverviewHtml({chat:4,name:'Aevra',indexed:12,unseen:0})
  assert.ok(quiet.includes('aevra-overview'))
- assert.ok(quiet.includes('已索引 12 条'))
- assert.ok(quiet.includes('未读 0 条'))
- assert.ok(quiet.includes('data-go="companionReports"'))
+ assert.ok(!quiet.includes('data-go="companionReports"'))
  assert.ok(quiet.includes('data-go="companionRename"'))
  assert.ok(!quiet.includes('is-alert'))
  const alert=companionOverviewHtml({chat:4,name:'<b>Aevra</b>',indexed:15,unseen:2})
  assert.ok(!alert.includes('<b>'))
  assert.ok(alert.includes('&lt;b&gt;Aevra&lt;/b&gt;'))
- assert.ok(alert.includes('未读 2 条'))
+ assert.match(alert,/data-go="companionReports"[^>]*>[^<]* 2</)
  assert.ok(alert.includes('class="is-alert"'))
 })
 
@@ -61,7 +60,6 @@ test('companion reports are escaped text and an empty list says so',ctx=>{
  const html=companionReportsHtml([{title:'<img src=x onerror=alert(1)>',body:'a & b',at:1}])
  assert.ok(!html.includes('<img'),'a report title stays text')
  assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;')&&html.includes('a &amp; b'))
- assert.ok(html.includes(DICT.en['companion.readonly']),'the read-only nature is stated')
  assert.ok(companionReportsHtml([]).includes(DICT.en['companion.none']))
 })
 
@@ -72,7 +70,7 @@ test('the entry sits above conversations, opens and renames only through real se
  assert.match(code,/class="context">'\+cmpSlot\+botNav/,'the card is pinned above the conversation list')
  assert.match(code,/case 'companion':[\s\S]{0,400}rpc\(\{op:'companionOpen'\}\)/,'the entry opens the persistent conversation')
  assert.match(code,/case 'companion':[\s\S]{0,400}botUi\.openChat\(chat\)/,'and switches to it')
- assert.match(code,/case 'companionRename':[\s\S]{0,200}renameCompanion\(\)/,'rename action is wired')
+ assert.match(code,/case 'companionRename':[\s\S]{0,200}toggleRename\(/,'rename action is wired')
  assert.match(code,/rpc\(\{op:'companionRename',name:v\}\)/,'rename persists via service')
  assert.match(code,/rpc\(\{op:'companionReports',unseen:true\}\)/,'reports come from the service')
  assert.match(code,/rpc\(\{op:'companionSeen'\}\)/,'marking read goes through the service')
@@ -84,13 +82,12 @@ test('Aevra orbiting highlight and breathing glow honor prefers-reduced-motion',
  assert.match(css,/@keyframes aevra-orbit/)
  assert.match(css,/@keyframes aevra-breathe/)
  assert.match(css,/@keyframes aevra-beam-breathe/)
- assert.match(css,/@keyframes aevra-orb-breathe/)
- assert.match(css,/@keyframes aevra-sheen/)
+ assert.match(css,/\.aevra-orb::before\{[^}]*animation:aevra-breathe/)
  assert.match(css,/@media\(prefers-reduced-motion:reduce\)\{[^}]*aevra-card/)
 })
 
 test('every companion label exists in both languages',()=>{
- for(const key of ['companion.title','companion.reports','companion.markRead','companion.none','companion.close','companion.readonly','companion.badge','companion.statusQuiet','companion.statusUnseen','companion.indexedCount','companion.unreadCount','companion.viewReports','companion.rename','companion.renamePrompt','companion.renamed']){
+ for(const key of ['companion.title','companion.reports','companion.markRead','companion.none','companion.close','companion.statusUnseen','companion.viewReports','companion.rename','companion.renamePrompt','companion.renamed']){
   assert.ok(DICT.en[key]?.trim(),'en '+key)
   assert.ok(DICT.zh[key]?.trim(),'zh '+key)
  }

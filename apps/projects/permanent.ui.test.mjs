@@ -59,7 +59,7 @@ test('the panel acts only through real service calls',()=>{
 })
 
 test('every permanent label exists in both languages',()=>{
- for(const key of ['perm.title','perm.entry','perm.jobTitle','perm.goal','perm.goalPlaceholder','perm.budget','perm.budgetUnit','perm.maxSteps','perm.advanced','perm.create','perm.start','perm.step','perm.pause','perm.resume','perm.stop','perm.close','perm.none','perm.needChat','perm.steps','perm.note','perm.status.active','perm.status.paused','perm.status.blocked','perm.status.done','perm.status.stopped']){
+ for(const key of ['perm.title','perm.entry','perm.jobTitle','perm.goal','perm.goalPlaceholder','perm.budget','perm.maxSteps','perm.advanced','perm.create','perm.start','perm.step','perm.pause','perm.resume','perm.stop','perm.close','perm.none','perm.needChat','perm.steps','perm.note','perm.status.active','perm.status.paused','perm.status.blocked','perm.status.done','perm.status.stopped']){
   assert.ok(DICT.en[key]?.trim(),'en '+key)
   assert.ok(DICT.zh[key]?.trim(),'zh '+key)
  }

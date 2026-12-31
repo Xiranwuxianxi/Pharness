@@ -107,10 +107,11 @@ test('界面接线：新建项目入口、默认目录设置和双语键都在',
   assert.ok(app.includes("op:'projectCreate'"),'新建项目要调用 projectCreate')
   assert.ok(app.includes("plus('newProject'"),'侧栏要有新建项目入口')
   assert.ok(app.includes("btn('newProject'"),'空态要有新建项目入口')
+  assert.ok(!app.includes("btn('add'")&&app.includes("rpc({op:'add',path})"),'新建与添加已有文件夹共用一个入口')
   assert.ok(app.includes('id="project-root"'),'设置里要有默认项目目录')
   assert.ok(app.includes("op:'setProjectRoot',path:null"),'要能恢复默认目录')
   assert.ok(app.includes("op:'projectRoot'"),'要读取默认目录状态')
-  for(const key of ['project.newTitle','project.nameField','project.newBtn','project.newHint','project.rootTitle','project.rootField','project.rootChange','project.rootReset','project.rootDefault','project.rootHint']){
+  for(const key of ['project.newTitle','project.nameField','project.newBtn','project.pickExisting','project.pathNote','project.rootTitle','project.rootField','project.rootChange','project.rootReset','project.rootDefault','project.rootHint']){
     const hits=i18n.split("'"+key+"'").length-1
     assert.equal(hits,2,key+' 需要英文和中文各一条')
   }

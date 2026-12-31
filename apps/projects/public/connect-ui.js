@@ -36,7 +36,7 @@ export function connectCardHtml(card,{chat=true}={}){
  return '<section class="work-card connect-card"'+(busy?' aria-busy="true"':'')+'>'+head(busy?'wait':'off',t(busy?(login?'connect.waiting':'connect.busy'):'connect.todo'))+
   '<form data-connect-form="'+escape(card.id)+'" autocomplete="off" novalidate>'+
   (card.note?'<p>'+escape(card.note)+'</p>':'')+
-  (card.fields.length?card.fields.map(f=>fieldHtml(card,f)).join(''):'<p>'+escape(t(login?'connect.loginOnly':'connect.nothing'))+'</p>')+
+  (card.fields.length?card.fields.map(f=>fieldHtml(card,f)).join(''):login?'<p>'+escape(t('connect.loginOnly'))+'</p>':'')+
   '<div class="connect-where"><small>'+escape(t(card.transport==='http'?'connect.to':'connect.runs'))+'</small><code>'+escape(card.target.startsWith('pharness:')?t('connect.builtin'):card.target)+'</code>'+(card.known?'':'<small class="connect-warn">'+escape(t(card.transport==='http'?'connect.unknown':'connect.unknownRun'))+'</small>')+'</div>'+
   (card.replaces?'<small class="connect-warn">'+escape(t('connect.replaces',{name:title}))+'</small>':'')+
   (card.fields.length?'<small class="connect-lock">'+LOCK+escape(t('connect.private'))+'</small>':'')+
@@ -50,7 +50,7 @@ const button=(act,card,label)=>'<button type="button" class="small" data-connect
 /** 设置页「MCP」顶部的添加入口：说一句交给助手，或者粘贴现成配置。 */
 export function connectAddHtml(){
  return '<section class="connect-add"><form id="connect-ask"><label for="connect-say">'+escape(t('connect.add.title'))+'</label><div><input id="connect-say" maxlength="300" autocomplete="off" placeholder="'+escape(t('connect.add.placeholder'))+'"><button type="submit" class="cn-btn primary">'+escape(t('connect.add.ask'))+'</button></div></form>'+
-  '<details><summary>'+escape(t('connect.add.paste'))+'</summary><form id="connect-paste"><textarea id="connect-config" rows="6" maxlength="20000" spellcheck="false" aria-label="'+escape(t('connect.add.paste'))+'" placeholder="{ &quot;mcpServers&quot;: { … } }"></textarea><button type="submit" class="cn-btn">'+escape(t('connect.add.read'))+'</button><small>'+escape(t('connect.add.pasteNote'))+'</small></form></details></section>'
+  '<details><summary>'+escape(t('connect.add.paste'))+'</summary><form id="connect-paste"><textarea id="connect-config" rows="6" maxlength="20000" spellcheck="false" aria-label="'+escape(t('connect.add.paste'))+'" placeholder="{ &quot;mcpServers&quot;: { … } }"></textarea><button type="submit" class="cn-btn" title="'+escape(t('connect.add.pasteNote'))+'">'+escape(t('connect.add.read'))+'</button></form></details></section>'
 }
 
 /** 表单的行为。refresh 在状态变化后重画，onDone 在接通后调用。 */

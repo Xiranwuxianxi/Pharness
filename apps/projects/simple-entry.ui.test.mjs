@@ -85,7 +85,6 @@ test('one-line create uses the first line as title and default budget and steps'
  assert.doesNotMatch(html,/<details class="perm-advanced" open/)
  assert.match(html,/name="budget"[^>]*value="20000"/)
  assert.match(html,/name="maxSteps"[^>]*value="20"/)
- assert.match(html,/单位：token/)
  assert.match(html,/>开始</)
  const goal='把这个项目的文档补齐，每次做一小步\n后面还有说明'
  assert.equal(permanentTitleFromGoal(goal),'把这个项目的文档补齐，每次做一小步')
@@ -99,7 +98,6 @@ test('one-line create uses the first line as title and default budget and steps'
  const escaped=permanentCreateHtml()
  assert.ok(!escaped.includes('<img'))
  setLangValue('en')
- assert.match(permanentCreateHtml(),/Unit: token/)
 })
 
 test('webhook advanced fields stay in the form and are still submitted',async()=>{
