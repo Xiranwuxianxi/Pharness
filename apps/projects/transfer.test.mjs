@@ -539,3 +539,24 @@ test('serve serializes all three backup operations on the same lane',async()=>{
  assert.deepEqual(calls,['backupExport','backupPreview','backupApply'])
  assert.equal(answers.length,3)
 })
+
+test('backup includes both model windows and overwrites them only with newer included data',async t=>{
+ const source=fixture(t,{fetch:async()=>Response.json({data:[{id:'alpha-mini',context_window:384000}]})})
+ const target=fixture(t)
+ await source.call('modelConnect',{endpoint:'https://example.org/v1',key:KEY})
+ source.sql(db=>db.prepare('UPDATE model_entries SET learned_window=?').run(22222))
+ const {text}=await source.call('backupExport')
+ const pkg=parseBackup(text),row=pkg.data.model_entries[0]
+ assert.deepEqual([row.context_window,row.learned_window],[384000,22222])
+ await target.call('backupApply',{text})
+ assert.deepEqual(target.rows('model_entries').map(m=>[m.context_window,m.learned_window]),[[384000,22222]])
+ const decisions={'connection:https://example.org/v1':'overwrite','entry:https://example.org/v1 / alpha-mini':'overwrite'}
+ row.context_window=512000
+ row.learned_window=33333
+ await target.call('backupApply',{text:JSON.stringify(pkg),decisions})
+ assert.deepEqual(target.rows('model_entries').map(m=>[m.context_window,m.learned_window]),[[512000,33333]])
+ delete row.context_window
+ delete row.learned_window
+ await target.call('backupApply',{text:JSON.stringify(pkg),decisions})
+ assert.deepEqual(target.rows('model_entries').map(m=>[m.context_window,m.learned_window]),[[512000,33333]])
+})

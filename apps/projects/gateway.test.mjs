@@ -7,7 +7,7 @@ import {DatabaseSync} from 'node:sqlite'
 import {gateway,PROGRESS_GUIDE,CONTEXT_TOO_LONG} from './gateway.mjs'
 import {estimateTokens} from './context.mjs'
 import {BACKEND_EN} from './public/backend-en.js'
-import {openStore,fileBox,secretBox,dpapiBox,processStartMs} from './store.mjs'
+import {modelCatalog,openStore,fileBox,secretBox,dpapiBox,processStartMs} from './store.mjs'
 
 // 临时根目录必须先规范化（macOS /var 符号链接、Windows 8.3 短名），
 // 与产品代码的 realpathSync.native 规范化保持一致；可用 PH_TEST_TMP 覆盖。
@@ -40,21 +40,21 @@ test('token calibration is model-specific, sliding, bounded and resets with the 
  const s=fakeServer(['alpha-mini']),api=gateway(s.fetch,{secrets:fakeVault().box})
  await api.connect({endpoint:'https://example.org/v1',key:'k'})
  const history=[{role:'user',body:'!'.repeat(100)}]
- assert.equal(api.context('hi',history).meta.used,100)
+ assert.equal(api.context('hi',history).meta.used,104)
  s.promptTokens=1e9
  await api.answer('hi',history)
- assert.equal(api.context('hi',history).meta.used,300)
+ assert.equal(api.context('hi',history).meta.used,304)
  s.promptTokens=1
  await api.answer('hi',history)
- assert.equal(api.context('hi',history).meta.used,250)
+ assert.equal(api.context('hi',history).meta.used,254)
  api.add({name:'beta-mini',quality:0.5,cost:0})
- assert.equal(api.context('hi',history).meta.used,100,'a different model starts uncalibrated')
+ assert.equal(api.context('hi',history).meta.used,104,'a different model starts uncalibrated')
  s.promptTokens=undefined
  await api.answer('hi',history)
- assert.equal(api.context('hi',history).meta.used,100,'missing usage cannot skew calibration')
+ assert.equal(api.context('hi',history).meta.used,104,'missing usage cannot skew calibration')
  const fresh=gateway(s.fetch,{secrets:fakeVault().box})
  await fresh.connect({endpoint:'https://example.org/v1',key:'k'})
- assert.equal(fresh.context('hi',history).meta.used,100)
+ assert.equal(fresh.context('hi',history).meta.used,104)
 })
 
 test('contextWindow caps history after system/output/input reservations; current input is never cropped',async()=>{
@@ -74,7 +74,8 @@ test('contextWindow caps history after system/output/input reservations; current
  assert.ok(body.messages.reduce((n,m)=>n+estimateTokens(m.content),0)+body.max_tokens<=2200)
  // User history budgets still take priority. A current input that cannot fit
  // must fail explicitly rather than being cropped or sent with an invalid limit.
- assert.equal(api.context('hi',history,{budget:100}).meta.budget,100)
+ assert.equal(api.context('hi',history,{budget:100}).view.limit,100)
+ assert.equal(api.context('hi',history,{budget:100}).meta.budget,0)
  const before=s.calls.length
  await assert.rejects(api.answer('!'.repeat(10000),history,{budget:1}),e=>e.safe&&e.contextLength&&e.message===CONTEXT_TOO_LONG)
  assert.equal(s.calls.length,before,'an over-window request is rejected without spending a model call')
@@ -83,7 +84,7 @@ test('contextWindow caps history after system/output/input reservations; current
 test('context length errors are safe, actionable and translated; unrelated errors keep HTTP semantics',async()=>{
  const s=fakeServer(['alpha-mini']),api=gateway(s.fetch,{secrets:fakeVault().box})
  await api.connect({endpoint:'https://example.org/v1',key:'k'})
- for(const error of [{code:'context_length_exceeded',message:'private-key text'},{type:'context_window_exceeded'},{message:'maximum context length is exceeded'},{message:'prompt is too long'}]){
+ for(const error of [{code:'context_length_exceeded',message:'private-key text',max_context_length:65536},{type:'context_window_exceeded',max_context_length:65536},{message:'maximum context length is 65,536 tokens'},{message:'prompt is too long; limited to 65536 tokens'}]){
   s.chatStatus=400;s.error=error
   await assert.rejects(api.answer('hi'),e=>e.safe&&e.contextLength&&e.message===CONTEXT_TOO_LONG)
  }
@@ -475,4 +476,109 @@ test('modelTest 探测地址与 Key：返回模型数，不保存连接、模型
  await assert.rejects(api.test({endpoint:'not a url'}),/完整的 API 基础地址/)
  await assert.rejects(api.test({endpoint:'https://example.org/v1',key:'bad\nkey'}),/API Key 格式不正确/)
  assert.deepEqual(api.info(),before)
+})
+
+test('discovered and learned context windows survive reopening and service discovery wins on refresh',async t=>{
+ const root=mkdtempSync(join(TMP_BASE,'pharness-windows-')),file=join(root,'db.sqlite')
+ let db=openStore(file),listed=[{id:'alpha-mini'},{id:'wide-mini',top_provider:{limits:{max_model_len:900000}}}]
+ const requests=[]
+ const fetch=async(url,req)=>{
+  if(!req.body)return Response.json({data:listed})
+  requests.push(JSON.parse(req.body))
+  if(requests.length===1)return Response.json({error:{message:"This model's maximum context length is 16,384 tokens. You requested 75000 tokens."}},{status:400})
+  return Response.json({choices:[{message:{content:'ok'}}]})
+ }
+ const secrets=fakeVault().box
+ let api=gateway(fetch,{catalog:db.models,secrets})
+ t.after(()=>{db.close();rmSync(root,{recursive:true,force:true})})
+ const info=await api.connect({endpoint:'https://windows.example/v1',key:'k'})
+ const small=info.models.find(m=>m.name==='alpha-mini').id,large=info.models.find(m=>m.name==='wide-mini').id
+ const history=Array.from({length:301},(_,id)=>({id,role:'user',body:'!'.repeat(230)}))
+ assert.equal(api.context('hi',history,{modelId:small}).view.windowSource,'default')
+ assert.equal(api.context('hi',history,{modelId:large}).view.limit,400000)
+ assert.equal((await api.answer('hi',history,{modelId:small})).text,'ok')
+ assert.equal(requests.length,2)
+ assert.ok(requests[1].messages.length<requests[0].messages.length)
+ db.close()
+ db=openStore(file)
+ api=gateway(fetch,{catalog:db.models,secrets})
+ const learned=api.context('hi',history,{modelId:small})
+ assert.equal(learned.view.window,16384)
+ assert.equal(learned.view.windowSource,'learned')
+ const wide=api.context('hi',history,{modelId:large})
+ assert.equal(wide.view.window,900000)
+ assert.equal(wide.view.windowSource,'service')
+ assert.equal(wide.messages.length,history.length)
+ assert.deepEqual(wide.messages.map(m=>m.id),history.map(m=>m.id))
+ assert.equal(wide.view.used,wide.view.parts.reduce((n,p)=>n+p.tokens,0))
+ listed=[{id:'alpha-mini',context_length:256000},listed[1]]
+ await api.refresh({connection:info.connection})
+ assert.equal(api.context('hi',history,{modelId:small}).view.window,256000)
+ assert.equal(api.context('hi',history,{modelId:small}).view.windowSource,'service')
+})
+
+test('unknown overflow learns about half the rejected request and retries once',async()=>{
+ const requests=[]
+ const fetch=async(url,req)=>{
+  if(!req.body)return Response.json({data:[{id:'alpha-mini'}]})
+  requests.push(JSON.parse(req.body))
+  return requests.length===1
+    ?new Response('prompt is too long',{status:413})
+    :Response.json({choices:[{message:{content:'ok'}}]})
+ }
+ const api=gateway(fetch,{secrets:fakeVault().box})
+ await api.connect({endpoint:'https://windows.example/v1',key:'k'})
+ const history=Array.from({length:80},()=>({role:'user',body:'!'.repeat(800)}))
+ await api.answer('hi',history)
+ assert.equal(requests.length,2)
+ const first=requests[0]
+ const used=first.messages.reduce((n,m)=>n+estimateTokens(m.content)+4,0)+first.max_tokens
+ const {window,windowSource}=api.context('hi',history).view
+ assert.equal(windowSource,'learned')
+ assert.equal(window,Math.floor(used/2))
+})
+
+test('a short message rejected as too long never shrinks the saved window',async()=>{
+ let calls=0
+ const fetch=async(url,req)=>{
+  if(!req.body)return Response.json({data:[{id:'alpha-mini'}]})
+  calls++
+  return new Response('prompt is too long',{status:413})
+ }
+ const api=gateway(fetch,{secrets:fakeVault().box})
+ await api.connect({endpoint:'https://windows.example/v1',key:'k'})
+ await assert.rejects(api.answer('hi'))
+ assert.ok(calls<=2)
+ const {window,windowSource}=api.context('hi').view
+ assert.deepEqual([window,windowSource],[128000,'default'])
+})
+
+test('long instructions still leave room for the latest history',async()=>{
+ const sent=[]
+ const fetch=async(url,req)=>{
+  if(!req.body)return Response.json({data:[{id:'alpha-mini',context_length:8000}]})
+  sent.push(JSON.parse(req.body))
+  return Response.json({choices:[{message:{content:'ok'}}]})
+ }
+ const api=gateway(fetch,{secrets:fakeVault().box})
+ await api.connect({endpoint:'https://windows.example/v1',key:'k'})
+ const history=[{id:1,role:'user',body:'早先说的事'},{id:2,role:'assistant',body:'记下了'}]
+ await api.answer('接着说',history,{instructions:'规则'.repeat(2550)})
+ assert.deepEqual(sent[0].messages.slice(1).map(m=>m.content),['早先说的事','记下了','接着说'])
+})
+
+test('an old model catalog can be opened in both directions without a user_version bump',()=>{
+ const db=new DatabaseSync(':memory:')
+ try{
+  let catalog=modelCatalog(db)
+  catalog.save({base:'https://old.test',label:'old',secret:''},[{id:'old',quality:0.5,cost:0.5}])
+  const version=db.prepare('PRAGMA user_version').get().user_version
+  db.exec('ALTER TABLE model_entries DROP COLUMN context_window; ALTER TABLE model_entries DROP COLUMN learned_window')
+  catalog=modelCatalog(db)
+  assert.equal(catalog.models()[0].name,'old')
+  assert.equal(catalog.models()[0].context_window,null)
+  db.prepare("INSERT INTO model_entries(connection,name,quality,cost,reasoning,vision,tools,source,created,updated) VALUES(1,'legacy-insert',0,0,0,0,0,'manual',1,1)").run()
+  assert.equal(catalog.models().find(m=>m.name==='legacy-insert').learned_window,null)
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version,version)
+ }finally{db.close()}
 })

@@ -1,119 +1,258 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtempSync,realpathSync,rmSync} from 'node:fs'
+import {mkdirSync,mkdtempSync,realpathSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {DatabaseSync} from 'node:sqlite'
 import {setTimeout as wait} from 'node:timers/promises'
-import {planCompaction,DEFAULT_KEEP_TAIL} from './context.mjs'
+import {estimateTokens,planCompaction,summaryBatch,SUMMARY_MARKERS} from './context.mjs'
 import {service} from './service.mjs'
 import {memoryBox} from './store.mjs'
 
-const row=(id,role,body)=>({id,role,body,created:1})
-const long=n=>'内容'.repeat(n)
+const row=(id,body='!'.repeat(100))=>({id,role:'user',body,created:1})
+const bodyCost=messages=>messages.reduce((n,m)=>n+estimateTokens(m.content)+4,0)
+const word=(id,len)=>'RECORD-'+id+' '+('!'.repeat(len))
+const answer=(content='finished')=>Response.json({choices:[{message:{content}}]})
+const rejected=(window=8000)=>Response.json({error:{message:'maximum context length is '+window+' tokens'}},{status:400})
+const isSummary=body=>body.messages[0].content.startsWith('You compress a chat')
 
-test('nothing is folded while the conversation fits',()=>{
- const messages=[row(1,'user','a'),row(2,'assistant','b'),row(3,'user','c')]
- const plan=planCompaction({messages,budget:32000,maxMessages:8})
- assert.equal(plan.needed,false);assert.equal(plan.reason,'within_budget');assert.deepEqual(plan.fold,[]);assert.equal(plan.nextCovered,0)
+test('plan triggers at 80% and plans to about half, preserving the four most recent',()=>{
+ const messages=Array.from({length:20},(_,i)=>row(i+1))
+ assert.deepEqual(planCompaction({messages,budget:2601}),[])
+ const fold=planCompaction({messages,budget:2600})
+ assert.deepEqual(fold.map(m=>m.id),[1,2,3,4,5,6,7,8])
+ const tight=planCompaction({messages,budget:400})
+ assert.deepEqual(tight,messages.slice(0,-4))
+ assert.deepEqual(planCompaction({messages,budget:1300,covered:10}),messages.slice(10,14))
+ assert.deepEqual(planCompaction({messages:[{role:'user',body:'x'},...messages],budget:400}),[])
 })
 
-test('only the oldest prefix is folded and the newest messages stay verbatim',()=>{
- const messages=Array.from({length:12},(_,i)=>row(i+1,i%2?'assistant':'user',long(60)))
- const plan=planCompaction({messages,budget:300,maxMessages:4})
- assert.equal(plan.needed,true);assert.equal(plan.reason,'over_budget')
- assert.deepEqual(plan.fold,[1,2,3,4,5,6,7,8]);assert.equal(plan.nextCovered,8)
- assert.equal(messages.length-plan.fold.length,DEFAULT_KEEP_TAIL)
+test('a small window folds before history stops fitting, and big fixed costs do not summarize every turn',()=>{
+ const messages=Array.from({length:12},(_,id)=>({id:id+1,role:'user',body:'a'.repeat(400)}))
+ const cost=estimateTokens(messages[0].body)+4,used=12*cost
+ assert.deepEqual(planCompaction({messages,budget:used/0.76}),[])
+ assert.ok(planCompaction({messages,budget:used/0.76,room:used-1}).length>0)
+ const tail=messages.slice(0,5).map(m=>({...m,body:'短'}))
+ assert.deepEqual(planCompaction({messages:tail,budget:1000,reserved:850}),[])
+ assert.equal(planCompaction({messages:tail,budget:1000,reserved:850,room:850}).length,1)
+})
+test('a single oversize message is split without gaps or advancing its coverage early',()=>{
+ const message=row(17,'0123456789 '.repeat(1000)),messages=[message]
+ let start=0,offset=0,reconstructed=''
+ const size=900,inputRoom=size-8
+ while(start<messages.length){
+  const batch=summaryBatch({summary:'already summarized',messages,start,offset,lang:'en',targetTokens:256,inputRoom,
+   fits:p=>bodyCost(p)<=size})
+  assert.ok(batch)
+  const content=batch.prompt[1].content
+  const fragment=content.match(/\[#17\][^\n]*\n([\s\S]*)\n\n<<<PHARNESS:END_MESSAGES>>>/)[1]
+  reconstructed+=fragment
+  if(batch.offset>0)assert.equal(batch.end,0)
+  start=batch.end
+  offset=batch.offset
+ }
+ assert.equal(reconstructed,message.body)
 })
 
-test('folding stops at the message that no longer fits, so nothing is lost',()=>{
- const messages=[row(1,'user',long(400)),row(2,'assistant',long(400)),row(3,'user','短'),row(4,'assistant','短'),row(5,'user','短'),row(6,'assistant','短')]
- const plan=planCompaction({messages,budget:5,maxMessages:2,summaryBudget:1200})
- assert.deepEqual(plan.fold,[1])
- // 放不下的消息一定还留在上下文里
- const kept=messages.filter(m=>!plan.fold.includes(m.id))
- assert.equal(kept.length+plan.fold.length,messages.length)
- assert.equal(plan.nextCovered,1)
-})
-
-test('messages already covered by the summary are neither re-sent nor folded twice',()=>{
- const messages=Array.from({length:10},(_,i)=>row(i+1,i%2?'assistant':'user',long(40)))
- const first=planCompaction({messages,budget:200,maxMessages:4})
- const second=planCompaction({messages,budget:200,maxMessages:4,covered:first.nextCovered,summary:'## 目标\n- x'})
- assert.equal(second.live,messages.length-first.fold.length)
- assert.ok(second.fold.every(id=>id>first.nextCovered))
- assert.equal(second.needed,false)
-})
-
-test('a message without an id is never folded, because coverage could not be recorded',()=>{
- const messages=[{role:'user',body:long(50)},row(2,'assistant',long(50)),row(3,'user',long(50)),row(4,'assistant',long(50)),row(5,'user',long(50))]
- const plan=planCompaction({messages,budget:100,maxMessages:2})
- assert.equal(plan.needed,false);assert.equal(plan.reason,'nothing_to_fold');assert.deepEqual(plan.fold,[])
-})
-
-test('an oversized tail is reported instead of being silently dropped',()=>{
- const messages=Array.from({length:5},(_,i)=>row(i+1,i%2?'assistant':'user',long(2000)))
- const plan=planCompaction({messages,budget:100,maxMessages:2,keepTail:5})
- assert.equal(plan.needed,false);assert.equal(plan.reason,'nothing_to_fold')
-})
-
-// ---- 服务层：真的跑一轮，核对发出的内容、摘要落库与失败回退 ----
-async function app(t,{compactText='## 目标\n- 之前的事\n\n## 关键事实\n- 一条',compactError=null,autoCompact=true}={}){
- const root=mkdtempSync(join(realpathSync.native(tmpdir()),'pharness-compact-'))
- const bodies=[];let turn=0
- const api=service(undefined,join(root,'t.sqlite'),{botAuto:false,secrets:memoryBox(),members:()=>({}),noFetch:true,searchProvider:null,
-  promptComplete:async()=>{if(compactError)throw compactError;return compactText},
-  fetch:async(url,q)=>{
-   if(url.endsWith('/models'))return {ok:true,status:200,json:async()=>({data:[{id:'gpt-test'}]})}
-   bodies.push(JSON.parse(q.body))
-   return {ok:true,status:200,json:async()=>({choices:[{message:{content:'答复'+turn++}}],usage:{prompt_tokens:10,completion_tokens:5}})}
+async function app(t,{window=12000,count=0,length=500,report=window,summaryReport,autoCompact=true,respond=()=>answer(),summaryResponse,
+  historicSummary='',working=false}={}){
+ const root=mkdtempSync(join(process.env.PH_TEST_TMP||realpathSync.native(tmpdir()),'pharness-compact-'))
+ const file=join(root,'t.sqlite'),bodies=[],summaries=[],calls=[]
+ const api=service(undefined,file,{botAuto:false,secrets:memoryBox(),members:()=>({}),noFetch:true,searchProvider:null,modelProbe:false,
+  memoryRoot:join(root,'memory'),fetch:async(url,q)=>{
+   if(!q.body)return Response.json({data:[{id:'fixture-mini',...(report==null?{}:{context_window:report})},
+    ...(summaryReport==null?[]:[{id:'fixture-pro',context_window:summaryReport}])]})
+   const body=JSON.parse(q.body)
+   calls.push(body)
+   if(isSummary(body)){
+    summaries.push(body)
+    return summaryResponse?.(body,summaries.length,q.signal)??answer('## Goal\n- existing fact\n- summary '+summaries.length)
+   }
+   bodies.push(body)
+   return respond(body,bodies.length)
   }})
- t.after(async()=>{await api.close();rmSync(root,{recursive:true,force:true})})
+ t.after(async()=>{await api.close();rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:50})})
  const c=(op,a={})=>api.handle({op,...a})
  await c('modelConnect',{endpoint:'https://x.test/v1',key:'k'})
  await c('setTools',{autoCompact})
+ await c('setLang',{lang:'en'})
  const chat=await c('newStandalone')
- const idle=async()=>{for(let i=0;i<6000;i++){const m=(await c('state',{scope:'standalone',chat})).messages;if(!m.some(x=>x.role==='pending'))return m;await wait(5)}throw Error('timeout')}
- // 先攒一段长对话，再把预算调小，让下一轮必然超阈值。
- for(let i=0;i<8;i++){
-  const id=await c('ask',{project:null,chat,agent:'api-auto',text:'第'+i+'轮：'+long(80)})
-  await idle()
+ if(working){
+  const path=join(root,'work')
+  mkdirSync(path)
+  await c('setWorkdir',{chat,path,allow:true})
  }
- await c('setContextLimits',{budget:300,maxMessages:3})
- return {c,chat,idle,bodies,ask:text=>c('ask',{project:null,chat,agent:'api-auto',text})}
+ const db=new DatabaseSync(file)
+ try{
+  const add=db.prepare("INSERT INTO messages(chat,role,body,created) VALUES(?,'user',?,1)")
+  db.exec('BEGIN')
+  for(let i=1;i<=count;i++)add.run(chat,word(i,length))
+  db.exec('COMMIT')
+ }finally{db.close()}
+ if(historicSummary)await c('saveSummary',{chat,summary:historicSummary})
+ const state=()=>c('state',{scope:'standalone',chat})
+ const idle=async()=>{for(let i=0;i<1500;i++){const s=await state();if(!s.messages.some(x=>x.role==='pending'))return s;await wait(5)}throw Error('timeout')}
+ return {c,chat,bodies,summaries,calls,state,idle,ask:(text='CURRENT-TURN')=>c('ask',{chat,agent:'api-auto',text})}
 }
 
-test('an over-budget turn compresses the oldest messages, keeps the newest and the current input',async t=>{
- const f=await app(t)
- await f.ask('当前这一轮：'+long(20))
- const messages=await f.idle()
- const state=await f.c('state',{scope:'standalone',chat:f.chat})
- assert.ok(state.summary?.summary.includes('之前的事'))
+test('segments are sized for the summary model and cover every old message exactly once',{timeout:10000},async t=>{
+ const waiting=Promise.withResolvers(),release=Promise.withResolvers()
+ t.after(()=>release.resolve())
+ const f=await app(t,{count:60,length:550,window:32000,summaryReport:8800,historicSummary:'existing fact',
+  summaryResponse:async(_body,i)=>{
+   if(i===1){waiting.resolve();await release.promise}
+   return answer('## Goal\n- existing fact\n- summary '+i)
+  }})
+ await f.ask()
+ await waiting.promise
+ const busy=await f.state()
+ assert.equal(busy.context.view.compacting,true)
+ assert.equal(busy.context.view.compactedAt,busy.summary.updated)
+ release.resolve()
+ const state=await f.idle()
+ assert.ok(f.summaries.length>=3)
+ const seen=[]
+ for(const [i,b] of f.summaries.entries()){
+  assert.equal(b.model,'fixture-pro')
+  assert.ok(bodyCost(b.messages)+b.max_tokens+128<=8800)
+  const p=b.messages[1].content
+  assert.match(p,/existing fact/)
+  if(i)assert.match(p,new RegExp('summary '+i+'\\b'))
+  assert.doesNotMatch(p,/CURRENT-TURN/)
+  const source=p.split(SUMMARY_MARKERS.messagesBegin)[1].split(SUMMARY_MARKERS.messagesEnd)[0]
+  seen.push(...Array.from(source.matchAll(/\[#(\d+)\][^\n]*\nRECORD-(\d+) /g),m=>{assert.equal(m[1],m[2]);return Number(m[1])}))
+ }
+ assert.deepEqual(seen,Array.from({length:state.summary.covered},(_,i)=>i+1))
+ assert.equal(state.context.view.compacting,false)
+ assert.equal(state.context.view.compactedAt,state.summary.updated)
+ assert.equal(f.bodies.length,1)
+ const sent=f.bodies[0].messages
+ assert.match(sent[0].content,/existing fact/)
+ assert.equal(sent.at(-1).content,'CURRENT-TURN')
+ assert.deepEqual(sent.slice(1,-1).map(m=>m.content),Array.from({length:60-state.summary.covered},(_,i)=>word(state.summary.covered+i+1,550)))
+ assert.ok(sent.some(m=>m.content===word(60,550)))
+ assert.equal(f.bodies[0].model,'fixture-mini')
+ assert.ok(bodyCost(sent)<=32000*0.6)
+})
+
+for(const mode of ['failure','disabled','edited','truncated']){
+ test('the turn finishes safely with compaction state: '+mode,async t=>{
+  let f
+  f=await app(t,{count:18,window:8000,autoCompact:mode!=='disabled',summaryResponse:async()=>{
+   if(mode==='failure')throw Error('fixture error')
+   if(mode==='truncated')return Response.json({choices:[{finish_reason:'length',message:{content:'incomplete'}}]})
+   await f.c('saveSummary',{chat:f.chat,summary:'manual edit'})
+   return answer('automatic draft')
+  }})
+  await f.ask()
+  const state=await f.idle()
+  assert.equal(state.messages.at(-1).body,'finished')
+  assert.equal(state.summary?.summary,mode==='edited'?'manual edit':undefined)
+  assert.equal(f.summaries.length,mode==='disabled'?0:1)
+  assert.equal(state.messages.filter(m=>m.body.startsWith('RECORD-')).length,18)
+  assert.equal(f.bodies[0].messages.at(-1).content,'CURRENT-TURN')
+ })
+}
+
+test('learned overflow summarizes and retries on the same model',async t=>{
+ const f=await app(t,{count:32,report:null,respond:(_body,n)=>n===1?rejected():answer()})
+ await f.ask()
+ const state=await f.idle()
+ assert.equal(state.messages.at(-1).body,'finished')
+ assert.equal(state.context.view.window,8000)
+ assert.equal(state.context.view.windowSource,'learned')
+ assert.equal(f.bodies.length,2)
+ assert.ok(f.summaries.length>0)
+ assert.equal(f.calls[0],f.bodies[0])
+ assert.equal(f.calls.at(-1),f.bodies[1])
  assert.ok(state.summary.covered>0)
- const body=f.bodies.at(-1)
- const sent=JSON.stringify(body.messages)
- assert.match(sent,/Summary of earlier conversation/)
- assert.match(sent,/当前这一轮/)
- // 最近几条原样保留：最新一条历史消息仍在请求里
- const last=messages.filter(m=>m.role!=='pending'&&m.role!=='error').at(-2)
- assert.ok(sent.includes(last.body.slice(0,20)))
- // 被折进去的旧消息不再重复发送
- const folded=messages.find(m=>m.id<=state.summary.covered&&m.role==='user')
- assert.equal(sent.includes(folded.body.slice(0,20)),false)
+ assert.equal(f.bodies[0].messages.length,34)
+ assert.match(f.bodies[1].messages[0].content,/Summary of earlier conversation/)
+ assert.equal(f.bodies[1].messages.at(-1).content,'CURRENT-TURN')
 })
 
-test('compression failure never blocks the turn and leaves no summary',async t=>{
- const f=await app(t,{compactError:Error('模型不可用')})
- await f.ask('当前这一轮')
- const messages=await f.idle()
- assert.ok(messages.some(m=>m.role!=='user'&&/答复/.test(m.body)))
- const state=await f.c('state',{scope:'standalone',chat:f.chat})
- assert.equal(state.summary,null)
+test('a second rejection ends the turn and still learns the latest explicit window',async t=>{
+ const f=await app(t,{count:28,report:null,respond:(_body,n)=>rejected(n===1?10000:9000)})
+ await f.ask()
+ const state=await f.idle()
+ assert.equal(state.messages.at(-1).role,'error')
+ assert.equal(state.context.view.window,9000)
+ assert.equal(f.bodies.length,2)
 })
 
-test('auto compaction can be turned off',async t=>{
- const f=await app(t,{autoCompact:false})
- await f.ask('当前这一轮')
- await f.idle()
- const state=await f.c('state',{scope:'standalone',chat:f.chat})
+test('a stream that already emitted text is never retried',async t=>{
+ const event=x=>'data: '+JSON.stringify(x)+'\n\n'
+ const f=await app(t,{count:20,report:null,respond:()=>new Response(
+  event({choices:[{delta:{content:'partial'}}]})+event({error:{code:'context_length_exceeded',max_context_length:9000}}),
+  {headers:{'content-type':'text/event-stream'}})})
+ await f.ask()
+ const state=await f.idle()
+ assert.equal(state.messages.at(-1).role,'error')
+ assert.equal(state.context.view.window,9000)
+ assert.equal(f.bodies.length,1)
+ assert.equal(f.summaries.length,0)
+})
+
+test('overflow after a side-effecting tool cannot replay it',async t=>{
+ const tool={id:'t1',type:'function',function:{name:'todo_write',arguments:JSON.stringify({items:[{title:'only once',status:'pending'}]})}}
+ const f=await app(t,{working:true,report:null,respond:(_body,n)=>n===1?Response.json({choices:[{message:{tool_calls:[tool]}}]}):rejected()})
+ await f.ask('Implement an example with a task list for this project')
+ const state=await f.idle()
+ assert.equal(state.messages.at(-1).role,'error')
+ assert.equal(f.bodies.length,2)
+ assert.equal(f.summaries.length,0)
+ assert.ok(f.bodies[1].messages.some(m=>m.role==='tool'&&m.tool_call_id==='t1'&&!m.content.startsWith('Tool failed')))
+ const {runs}=await f.c('chatRuns',{chat:f.chat})
+ const {events}=await f.c('chatRuns',{chat:f.chat,run:runs.at(-1).id})
+ assert.equal(events.filter(e=>e.type==='tool_started'&&e.data.name==='todo_write').length,1)
+})
+
+test('state parts use the last sent system and tool costs with model calibration',async t=>{
+ const f=await app(t,{working:true,respond:()=>Response.json({
+  choices:[{message:{content:'finished'}}],usage:{prompt_tokens:100000,completion_tokens:5}
+ })})
+ await f.ask('Please work on the project files')
+ const state=await f.idle()
+ const view=state.context.view,body=f.bodies.at(-1),parts=Object.fromEntries(view.parts.map(p=>[p.key,p.tokens]))
+ assert.ok(body.tools?.length)
+ assert.equal(parts.system,3*estimateTokens(body.messages[0].content)+4)
+ assert.equal(parts.tools,3*estimateTokens(JSON.stringify(body.tools)))
+ assert.equal(view.used,Object.values(parts).reduce((sum,v)=>sum+v,0))
+ assert.equal(state.context.status.used,view.used)
+})
+
+test('state retains 5000 messages and the large-window turn sends the full history',async t=>{
+ const f=await app(t,{window:800000,count:5000,length:8})
+ const state=await f.state()
+ assert.equal(state.context.view.limit,400000)
+ assert.equal(state.context.messages.length,5000)
+ const samples=[]
+ for(let i=0;i<10;i++){
+  const before=performance.now()
+  await f.state()
+  samples.push(performance.now()-before)
+ }
+ t.diagnostic('5000-message state median: '+samples.sort((a,b)=>a-b)[5].toFixed(1)+' ms')
+ await f.ask()
+ const after=await f.idle()
+ assert.equal(after.messages.at(-1).body,'finished')
+ assert.equal(f.bodies[0].messages.length,5002)
+ assert.equal(f.summaries.length,0)
+})
+
+test('canceling an in-progress summary settles the run without advancing coverage',{timeout:10000},async t=>{
+ const entered=Promise.withResolvers()
+ const f=await app(t,{count:18,window:8000,summaryResponse:(_body,_n,signal)=>new Promise((resolve,reject)=>{
+  entered.resolve()
+  signal.addEventListener('abort',()=>reject(signal.reason),{once:true})
+ })})
+ await f.ask()
+ await entered.promise
+ await f.c('stopTurn',{chat:f.chat})
+ const state=await f.idle()
+ const {runs}=await f.c('chatRuns',{chat:f.chat})
+ assert.equal(runs[0].status,'canceled')
  assert.equal(state.summary,null)
+ assert.equal(state.context.view.compacting,false)
+ assert.equal(f.bodies.length,0)
 })

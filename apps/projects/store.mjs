@@ -4,7 +4,7 @@ import { join,isAbsolute,basename,dirname,resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { spawn,execFileSync } from 'node:child_process'
 import { randomUUID,createHash } from 'node:crypto'
-import { assembleContext,contextStatus,normalizeSummary,botLimits,DEFAULT_BUDGET,DEFAULT_MAX_MESSAGES,MAX_CONTEXT_MESSAGES } from './context.mjs'
+import { assembleContext,contextLimit,contextView,estimateTokens,normalizeSummary,resolveModelWindow,AUTO_BUDGET,MAX_CONTEXT_MESSAGES } from './context.mjs'
 import { BACKUP_TABLES,remapNotifyDedupe } from './backup.mjs'
 import { WRITE_FILTER } from './memory.mjs'
 import {QUOTA_COOLDOWN_MS,QUOTA_REASONS,quotaReason} from './classify.mjs'
@@ -302,6 +302,8 @@ export function openStore(file,initial,options={}){
    db.exec('ALTER TABLE prefs ADD COLUMN context_budget_unit TEXT')
   if(!db.prepare('PRAGMA table_info(prefs)').all().some(x=>x.name==='context_max_messages'))
    db.exec('ALTER TABLE prefs ADD COLUMN context_max_messages INTEGER')
+ if(!db.prepare('PRAGMA table_info(prefs)').all().some(x=>x.name==='context_budget_explicit'))
+   db.exec('ALTER TABLE prefs ADD COLUMN context_budget_explicit INTEGER')
   // 接管输入：默认关闭；审计 via 记录这次操作走的是后台还是真实鼠标键盘。
   if(!db.prepare('PRAGMA table_info(prefs)').all().some(x=>x.name==='desktop_drive'))
    db.exec("ALTER TABLE prefs ADD COLUMN desktop_drive TEXT CHECK(desktop_drive IS NULL OR desktop_drive IN ('off','on'))")
@@ -512,16 +514,14 @@ export function openStore(file,initial,options={}){
  }
  // 上下文预算与条数：存入 prefs，可空；缺失或非法时回到默认值。
  function contextLimits(){
-   const row=one('SELECT context_budget,context_budget_unit,context_max_messages FROM prefs WHERE id=1')
-   // 仅迁移未标记的旧字符预算；显式设置 token 时立即写标记，重启不会重复除三。
-   if(row&&row.context_budget_unit!=='tokens'){
-     if(Number.isInteger(row.context_budget)&&row.context_budget>0&&row.context_budget<100000)
-       row.context_budget=Math.max(1,Math.floor(row.context_budget/3))
-     prefsSet({context_budget:row.context_budget,context_budget_unit:'tokens'})
-   }
-   const budget=Number.isInteger(row?.context_budget)&&row.context_budget>0?row.context_budget:DEFAULT_BUDGET
-   const maxMessages=Number.isInteger(row?.context_max_messages)&&row.context_max_messages>0?row.context_max_messages:DEFAULT_MAX_MESSAGES
-   return {budget,maxMessages,auto:!(row?.context_budget>0)&&!(row?.context_max_messages>0)}
+   const row=one('SELECT context_budget,context_budget_unit,context_budget_explicit FROM prefs WHERE id=1')
+   let budget=row?.context_budget
+   if(budget===32000&&!row.context_budget_explicit)budget=null
+   else if(row?.context_budget_unit!=='tokens'&&Number.isInteger(budget)&&budget>0&&budget<100000)
+     budget=Math.max(1,Math.floor(budget/3))
+   if(row&&(budget!==row.context_budget||row.context_budget_unit!=='tokens'))
+     prefsSet({context_budget:budget,context_budget_unit:'tokens'})
+   return {budget:budget>0?budget:AUTO_BUDGET,maxMessages:MAX_CONTEXT_MESSAGES,auto:!(budget>0)}
  }
  function summaryRow(chatId){
    const row=one('SELECT summary,source,source_title,covered,updated FROM chat_summaries WHERE chat=?',chatId)
@@ -533,9 +533,11 @@ export function openStore(file,initial,options={}){
    // 已被摘要覆盖的消息不再重复进入上下文：它们的内容已经在摘要里。
    const covered=Number.isSafeInteger(summary?.covered)?summary.covered:0
    const prior=messages.filter(m=>m.role!=='pending'&&m.role!=='error'&&!(covered>0&&Number.isSafeInteger(m.id)&&m.id<=covered))
-   const opts={summary:summary?.summary||'',messages:prior,budget:limits.budget,maxMessages:limits.maxMessages}
-   const assembled=assembleContext(opts)
-   return {summary:assembled.summary,messages:assembled.messages,meta:assembled.meta,status:contextStatus(opts)}
+   const view=contextLimit(resolveModelWindow(),limits)
+   const assembled=assembleContext({summary:summary?.summary,messages:prior,budget:view.limit,
+     maxMessages:Number.MAX_SAFE_INTEGER,includeStatus:true,summaryMaxChars:100000,keepTail:4})
+   return {...assembled,view:contextView(view,{messages:assembled.meta.used-estimateTokens(assembled.summary),
+     summary:estimateTokens(assembled.summary)},{compactedAt:summary?.updated??null})}
  }
  function select(p){prefsSet({active:p,view:'project'})}
  function add(path){
@@ -758,7 +760,8 @@ export function openStore(file,initial,options={}){
        const old=oldConnection&&existingEntries.get(String(oldConnection.id)+' / '+row.name)
        if(old){
          if(!overwrite('entry',base+' / '+row.name)){count('skipped','model_entries');continue}
-         const keys=['quality','cost','reasoning','vision','tools','source','enabled','edited','updated']
+         const keys=['quality','cost','reasoning','vision','tools','source','enabled','edited','updated',
+           ...['context_window','learned_window'].filter(k=>Object.hasOwn(row,k))]
          run('UPDATE model_entries SET '+keys.map(k=>k+'=?').join(',')+' WHERE id=?',...keys.map(k=>row[k]),old.id)
          count('updated','model_entries')
        }else insert('model_entries',{...row,connection})
@@ -1719,7 +1722,7 @@ export function openStore(file,initial,options={}){
   if(text)lines.push(String(text).replace(/\s+/g,' ').slice(0,300))
   return lines.slice(-6).join('\n').slice(0,2400)
  }
- function call(a){
+ function call(a,{skipContext=false,expectedSummary}={}){
    const p=a.project,c=a.chat,now=Date.now()
    if(Object.hasOwn(desktopOps,a.op))return desktopOps[a.op](a)
    if(a.op==='add')return add(required(a.path,4096))
@@ -1773,13 +1776,11 @@ export function openStore(file,initial,options={}){
      return {settings:{lang:a.lang}}
    }
    if(a.op==='setContextLimits'){
-     // null 表示交给程序自动决定，不再写死数字。
-     const autoBudget=a.budget===null,autoMax=a.maxMessages===null
-     const budget=autoBudget?DEFAULT_BUDGET:Number(a.budget),maxMessages=autoMax?DEFAULT_MAX_MESSAGES:Number(a.maxMessages)
-     if(!Number.isInteger(budget)||budget<100||budget>200000)throw Error('上下文预算需为 100 至 200000 的整数')
-     if(!Number.isInteger(maxMessages)||maxMessages<1||maxMessages>MAX_CONTEXT_MESSAGES)throw Error('上下文消息条数需为 1 至 200 的整数')
-     prefsSet({context_budget:autoBudget?null:budget,context_budget_unit:'tokens',context_max_messages:autoMax?null:maxMessages})
-     return {settings:{context:{budget,maxMessages,auto:autoBudget&&autoMax}}}
+     const {budget}=a
+     if(budget!==null&&(!Number.isInteger(budget)||budget<8000||budget>2000000))throw Error('Context budget must be an integer from 8000 to 2000000')
+     if(a.maxMessages!==null)throw Error('Context message count must be automatic')
+     prefsSet({context_budget:budget,context_budget_unit:'tokens',context_budget_explicit:1,context_max_messages:null})
+     return {settings:{context:contextLimits()}}
    }
    if(a.op==='companionState'){
     const row=one('SELECT chat,name FROM companion_state WHERE id=1')
@@ -2050,7 +2051,6 @@ export function openStore(file,initial,options={}){
      const projects=all('SELECT id,path,name,permission,(SELECT count(*) FROM tasks WHERE project=projects.id AND status!=2) AS pending FROM projects ORDER BY id')
      const prefs=one('SELECT * FROM prefs WHERE id=1')
      const limits=contextLimits()
-     const threadLimits=thread=>thread?.kind==='bot'?botLimits(limits):limits
      const settings={webSearch:webSearchOn(),permission:prefs?.permission||'ask',lang:prefs?.lang==='zh'?'zh':'en',langChosen:prefs?.lang==='zh'||prefs?.lang==='en',context:limits,tools:toolsSettings()}
      const standaloneChats=all("SELECT id,title,pin,archived,updated,workdir FROM chats WHERE project IS NULL AND archived=0 AND (kind IS NULL OR kind='chat') ORDER BY pin DESC,updated DESC,id DESC")
      const view=['project','standalone'].includes(a.scope)?a.scope:(p!=null?'project':prefs?.view||'project')
@@ -2065,7 +2065,7 @@ export function openStore(file,initial,options={}){
        const thread=active?{...chat(null,active.id),scope:view,access:access(null,active.id)}:null
        const messages=thread?all(MESSAGE_QUERY,thread.id):[]
        const summary=thread?summaryRow(thread.id):null
-       const context=thread?threadContext(messages,summary,threadLimits(thread)):null
+       const context=thread&&!skipContext?threadContext(messages,summary,limits):null
        const bot=thread?.kind==='bot'?one('SELECT bot,name,instructions,model,paused,workdir,created,avatar,role,memory FROM bot_config WHERE bot=?',thread.id)??null:null
        return {projects,current:null,tasks:[],chats,thread,messages,summary,context,settings,view,standaloneChats,bot,companion:one('SELECT chat FROM companion_state WHERE id=1')?.chat??null}
      }
@@ -2081,7 +2081,7 @@ export function openStore(file,initial,options={}){
      const thread=active?{...chat(id,active.id),scope:view,access:access(id,active.id)}:null
      const messages=thread?all(MESSAGE_QUERY,thread.id):[]
      const summary=thread?summaryRow(thread.id):null
-     const context=thread?threadContext(messages,summary,threadLimits(thread)):null
+     const context=thread&&!skipContext?threadContext(messages,summary,limits):null
      return {projects,current,tasks,chats,thread,messages,summary,context,settings,view,standaloneChats,bot:null}
    }
    if(a.op==='select'){project(p);select(p);return}
@@ -2163,6 +2163,10 @@ export function openStore(file,initial,options={}){
      case 'open':show(p,c);break
      case 'chatSnapshot':return {thread:{id:c,title:t.title,archived:t.archived},messages:all(MESSAGE_QUERY,c)}
      case 'saveSummary':{
+       if(expectedSummary!==undefined){
+         const current=summaryRow(c)
+         if(JSON.stringify(current)!==JSON.stringify(expectedSummary))return null
+       }
        const summary=normalizeSummary(a.summary,100000)
        if(!summary)throw Error('摘要内容不能为空')
        let source=null,sourceTitle=''
@@ -2269,7 +2273,7 @@ export function openStore(file,initial,options={}){
  const managed={lend:c=>run('INSERT OR IGNORE INTO managed_desktop(chat) VALUES(?)',c),lent:()=>all('SELECT chat FROM managed_desktop').map(r=>r.chat),back:c=>run('DELETE FROM managed_desktop WHERE chat=?',c),
   of:c=>one('SELECT enabled FROM managed WHERE chat IN (?,0) ORDER BY chat DESC LIMIT 1',c??0)?.enabled===1,own:c=>{const r=one('SELECT enabled FROM managed WHERE chat=?',c);return r?r.enabled===1:null},
   set:(c,on)=>on===null?run('DELETE FROM managed WHERE chat=?',c):run('INSERT INTO managed(chat,enabled,updated) VALUES(?,?,?) ON CONFLICT(chat) DO UPDATE SET enabled=excluded.enabled,updated=excluded.updated',c,on?1:0,Date.now())}
- return {chatPaths,allPaths,folderSeals,managed,models,bots,quota,runs,webSearchOn,lang,shellMode,shellChosen,sandboxOn,browserProfile,toolsSettings,unanswered,begin,finish,close,access,exportTables,backupRoots,importTables,imagesFor,dataVersion:currentVersion,record:(p,c,role,text)=>transact(()=>{chat(p,c);const now=Date.now();run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,role,text,now);run('UPDATE chats SET updated=? WHERE id=?',now,c)}),call:a=>READS.has(a.op)?call(a):transact(()=>call(a))}
+ return {chatSummary:summaryRow,chatPaths,allPaths,folderSeals,managed,models,bots,quota,runs,webSearchOn,lang,shellMode,shellChosen,sandboxOn,browserProfile,toolsSettings,unanswered,begin,finish,close,access,exportTables,backupRoots,importTables,imagesFor,dataVersion:currentVersion,record:(p,c,role,text)=>transact(()=>{chat(p,c);const now=Date.now();run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,role,text,now);run('UPDATE chats SET updated=? WHERE id=?',now,c)}),call:(a,options)=>READS.has(a.op)?call(a,options):transact(()=>call(a,options))}
 }
 
 const unit=(v,name)=>{
@@ -2304,6 +2308,10 @@ export function modelCatalog(db,statements=createStatementCache(db)){
   db.exec("ALTER TABLE model_connections ADD COLUMN protocol TEXT NOT NULL DEFAULT 'openai'")
  if(!all('PRAGMA table_info(model_entries)').some(r=>r.name==='specialties'))
   db.exec("ALTER TABLE model_entries ADD COLUMN specialties TEXT NOT NULL DEFAULT '[]'")
+ for(const name of ['context_window','learned_window']){
+  if(!all('PRAGMA table_info(model_entries)').some(r=>r.name===name))
+   db.exec('ALTER TABLE model_entries ADD COLUMN '+name+' INTEGER')
+ }
  function transact(fn){
    if(db.isTransaction)return fn()
    db.exec('BEGIN IMMEDIATE')
@@ -2341,6 +2349,14 @@ export function modelCatalog(db,statements=createStatementCache(db)){
      COALESCE(r.retry_at,0) AS retired_retry_at,COALESCE(r.dismissed,0) AS retired_dismissed,COALESCE(r.ready_at,0) AS retired_ready_at
      FROM model_connections c LEFT JOIN model_retired r ON r.connection=c.id ORDER BY c.id`),
    byBase:base=>one('SELECT * FROM model_connections WHERE base=?',base),
+   learnWindow(id,size,expect){
+     return transact(()=>{
+       const row=one('SELECT e.*,c.id AS owner FROM model_entries e JOIN model_connections c ON c.id=e.connection WHERE e.id=?',id)
+       if(!row||this.fingerprint(row.owner)!==expect)return false
+       run('UPDATE model_entries SET learned_window=? WHERE id=?',size,id)
+       return true
+     })
+   },
    models:()=>all(`SELECT e.*,c.label,c.base,c.status FROM model_entries e JOIN model_connections c ON c.id=e.connection ORDER BY c.id,e.name,e.id`).map(modelView),
    // 同类模型均衡轮换用的使用记录：只保存次数与最近使用时间，不上传、不导出。
    usage:()=>all('SELECT id,uses,last FROM model_usage ORDER BY id'),
@@ -2366,10 +2382,11 @@ export function modelCatalog(db,statements=createStatementCache(db)){
          const next=seen.get(row.name)
          seen.delete(row.name)
          if(!next){if(row.source==='discovered'){run('DELETE FROM model_entries WHERE id=?',row.id);removed++}continue}
+         if(next.contextWindow!=null)run('UPDATE model_entries SET learned_window=CASE WHEN context_window IS ? THEN learned_window END,context_window=? WHERE id=?',next.contextWindow,next.contextWindow,row.id)
          if(row.source==='discovered'&&!row.edited){run('UPDATE model_entries SET quality=?,cost=?,reasoning=?,vision=?,tools=?,specialties=?,updated=? WHERE id=?',...flags(next),now,row.id);updated++}
        }
        for(const m of seen.values()){
-         run("INSERT INTO model_entries(connection,name,quality,cost,reasoning,vision,tools,specialties,source,created,updated) VALUES(?,?,?,?,?,?,?,?,'discovered',?,?)",id,m.id,...flags(m),now,now)
+         run("INSERT INTO model_entries(connection,name,quality,cost,reasoning,vision,tools,specialties,source,created,updated,context_window) VALUES(?,?,?,?,?,?,?,?,'discovered',?,?,?)",id,m.id,...flags(m),now,now,m.contextWindow??null)
          added++
        }
        return {id:Number(id),added,removed,updated}

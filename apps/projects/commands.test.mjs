@@ -145,11 +145,11 @@ test('上下文正文：缩写、占比条与各部分按显示宽度对齐',()=
  assert.ok(en.startsWith('Used 49%  194k / 400k\n############------------'),en);assert.ok(en.includes('System prompt'));assert.ok(en.includes('Model gpt-test · limit from the service'));assert.ok(en.includes('Last summarized 3 min ago'))
  assert.ok(contextText({...VIEW,compacting:true,compactedAt:null},{lang:'zh'}).includes('正在自动总结'))
 })
-test('/context 读 view；后端还没给 view 时退回 status，不报错也不催人压缩',async t=>{
+test('/context 读 view，不催人压缩',async t=>{
  const f=rig(t),chat=await f.call('newStandalone');f.session.chat=chat
  await f.call('message',{chat,text:'第一条'})
  const base=await f.run('/context')
- assert.equal(base.data.view,null);assert.equal(typeof base.data.used,'number');assert.equal(base.data.messages>=1,true);assert.doesNotMatch(base.text,/接近上限|near the limit/)
+ assert.equal(base.data.view.limit,128000);assert.equal(typeof base.data.used,'number');assert.equal(base.data.messages>=1,true);assert.doesNotMatch(base.text,/接近上限|near the limit/)
  const orig=f.c.call;f.c.call=async(op,args)=>{const r=await orig(op,args);return op==='state'&&r?.context?{...r,context:{...r.context,view:VIEW}}:r}
  for(const [lang,head,model,last] of [['zh','已使用 49%  19.4万 / 40万','模型 gpt-test · 上限来源：服务返回','上次总结：3 分钟前'],['en','Used 49%  194k / 400k','Model gpt-test · limit from the service','Last summarized 3 min ago']]){
   f.c.lang=lang

@@ -148,7 +148,7 @@ test('401 and 400 context length errors are not failed over',async()=>{
  await assert.rejects(api2.answer('请证明这个算法的复杂度，并深入分析权衡'),e=>e.contextLength&&e.message===CONTEXT_TOO_LONG)
  s2.plan[A].error={code:'invalid_parameter'}
  await assert.rejects(api2.answer('请证明这个算法的复杂度，并深入分析权衡'),e=>e.status===400)
- assert.deepEqual(s2.chats(),[A,A])
+ assert.deepEqual(s2.chats(),[A,A,A])
  assert.equal(events2.length,0)
 })
 

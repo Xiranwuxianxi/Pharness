@@ -7,6 +7,7 @@ import {
   estimateTokens,
   calibrateTokens,
   DEFAULT_MAX_MESSAGES,
+  resolveModelWindow, contextLimit,
   DEFAULT_SUMMARY_MAX_CHARS,
   DEFAULT_WARN_RATIO,
   SUMMARY_SECTIONS,
@@ -73,8 +74,8 @@ describe('伙伴型人格准则', () => {
 
 describe('常量', () => {
   test('默认值与小标题', () => {
-    assert.equal(DEFAULT_BUDGET, 32000)
-    assert.equal(DEFAULT_MAX_MESSAGES, 200)
+    assert.equal(DEFAULT_BUDGET, 128000)
+    assert.equal(DEFAULT_MAX_MESSAGES, 5000)
     assert.equal(DEFAULT_SUMMARY_MAX_CHARS, 8000)
     assert.equal(DEFAULT_WARN_RATIO, 0.8)
     assert.deepEqual(SUMMARY_SECTIONS.map(s => s.key), ['goal', 'decisions', 'facts', 'todos', 'preferences'])
@@ -145,7 +146,7 @@ describe('assembleContext', () => {
     assert.deepEqual(r, {
       summary: '',
       messages: [],
-      meta: {budget: 32000, used: 0, summaryChars: 0, summaryTruncated: false, includedIds: [], droppedCount: 0, messageTruncated: false},
+      meta: {budget: 128000, used: 0, summaryChars: 0, summaryTruncated: false, includedIds: [], droppedCount: 0, messageTruncated: false},
     })
     assert.deepEqual(assembleContext({messages: null}).messages, [])
   })
@@ -160,7 +161,7 @@ describe('assembleContext', () => {
       {role: 'user', body: 'c', id: 3},
     ])
     assert.deepEqual(r.meta, {
-      budget: 32000, used: 6, summaryChars: 0, summaryTruncated: false,
+      budget: 128000, used: 6, summaryChars: 0, summaryTruncated: false,
       includedIds: [1, 2, 3], droppedCount: 0, messageTruncated: false,
     })
   })
@@ -348,7 +349,7 @@ describe('assembleContext', () => {
 
 describe('contextStatus', () => {
   test('空对话', () => {
-    assert.deepEqual(contextStatus(), {used: 0, budget: 32000, ratio: 0, shouldWarn: false, droppedCount: 0, overBudget: false})
+    assert.deepEqual(contextStatus(), {used: 0, budget: 128000, ratio: 0, shouldWarn: false, droppedCount: 0, overBudget: false})
     assert.deepEqual(contextStatus({messages: []}), contextStatus({}))
   })
 
@@ -577,7 +578,7 @@ describe('模块约束', () => {
   const buf = readFileSync(new URL('./context.mjs', import.meta.url))
 
   test('无外部 IO、无依赖导入', () => {
-    assert.equal(/^\s*import\s/m.test(src), false, '不应有 import')
+    assert.deepEqual(src.match(/^\s*import[^\n]+/gm), ["import {knownWindow} from './model-windows.mjs'"])
     assert.equal(/\bimport\s*\(/.test(src), false, '不应有动态 import')
     assert.equal(/\brequire\s*\(/.test(src), false)
     for (const word of ['node:', 'fetch(', 'process.', 'readFile', 'writeFile', 'sqlite', 'XMLHttpRequest', 'WebSocket']) {
@@ -600,4 +601,37 @@ describe('模块约束', () => {
     const literals = [...code.matchAll(/'([^'\\\n]*)'|`([^`\\]*)`/g)].map(m => m[1] ?? m[2]).filter(s => HAN.test(s))
     for (const s of literals) assert.ok(allowed.has(s), `意外的汉字字面量：${s}`)
   })
+})
+
+test('model window priority and automatic vs explicit limits',()=>{
+  const model='sample',lookup=()=>64000
+  assert.deepEqual(resolveModelWindow({model,service:900000,learned:950000},lookup),
+    {model,window:900000,windowSource:'service'})
+  assert.deepEqual(resolveModelWindow({model,service:900000,learned:12000},lookup),
+    {model,window:12000,windowSource:'learned'})
+  assert.deepEqual(resolveModelWindow({model,service:0,learned:12000},lookup),
+    {model,window:12000,windowSource:'learned'})
+  assert.deepEqual(resolveModelWindow({model},lookup),{model,window:64000,windowSource:'known'})
+  assert.deepEqual(resolveModelWindow({model},()=>null),{model,window:128000,windowSource:'default'})
+  assert.equal(resolveModelWindow({model,ollama:true},()=>null).window,32000)
+  const large=resolveModelWindow({model,service:900000},lookup)
+  assert.equal(contextLimit(large,{budget:400000,auto:true}).limit,400000)
+  assert.equal(contextLimit(large,{budget:800000}).limit,800000)
+  assert.equal(contextLimit(resolveModelWindow({model,service:4096}),{budget:2000000}).limit,4096)
+})
+
+test('the fast token scan matches the reference pattern for any text', () => {
+  const reference = text => {
+    let weight = 0
+    for (const [word] of text.matchAll(/[A-Za-z0-9_]+|[^\s]/gu)) weight += /^[A-Za-z0-9_]+$/.test(word) ? Math.max(13, word.length * 2.5) : /^[\x00-\x7f]$|^\p{P}$/u.test(word) ? 10 : 12
+    return Math.ceil(weight / 10)
+  }
+  const atoms = ['a', 'Z', '9', '_', 'hello', ' ', '\t', '\n', '\u00a0', '\u3000', '\ufeff', '\u2028', '\u0000', '\u001c', '\u0085', '，', '。', '“', '中', '龥', '㐀', '豈', 'é', '한', '😀', '𠀀', '\ud800', '\udc00', '👩‍💻', '-', '$', '€']
+  let seed = 7
+  for (let n = 0; n < 3000; n++) {
+    let text = ''
+    for (let k = 0; k < 12; k++) {seed = seed * 48271 % 2147483647; text += atoms[seed % atoms.length]}
+    assert.equal(estimateTokens(text), reference(text), JSON.stringify(text))
+  }
+  for (let c = 0; c < 65536; c++) assert.equal(estimateTokens(String.fromCharCode(c)), reference(String.fromCharCode(c)), c.toString(16))
 })

@@ -300,13 +300,13 @@ test('命令行写法：帮助和需求里列出的每一种都有对应执行�
   }
 })
 
-test('context：--json 保留原有字段并带上 view；没有 view 时退回 status，不报错',async t=>{
+test('context：--json 保留原有字段并带上 view',async t=>{
   const f=rig(t),chat=await ready(f)
   await f.call('message',{chat,text:'第一条'})
   const plain=await f.run(['context','--chat',String(chat),'--json'])
   assert.equal(plain.code,0,plain.out+plain.err)
   const d=events(plain.out).at(-1).data
-  assert.equal(d.view,null);assert.equal(typeof d.used,'number');assert.equal(typeof d.budget,'number');assert.equal(d.messages>=1,true)
+  assert.equal(d.view.limit,128000);assert.equal(d.view.auto,true);assert.equal(typeof d.used,'number');assert.equal(typeof d.budget,'number');assert.equal(d.messages>=1,true)
   const view={model:'gpt-test',window:400000,windowSource:'learned',limit:400000,auto:true,used:100000,parts:[{key:'messages',tokens:100000}],compacting:false,compactedAt:null}
   const handle=f.api.handle,api={handle:async a=>{const r=await handle.call(f.api,a);return a.op==='state'&&r?.context?{...r,context:{...r.context,view}}:r},remote:false}
   const withView=await f.run(['context','--chat',String(chat),'--json'],{api})

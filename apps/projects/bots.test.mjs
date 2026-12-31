@@ -10,7 +10,7 @@ import {service} from './service.mjs'
 import {openStore,memoryBox,createStatementCache} from './store.mjs'
 import {gateway,PROGRESS_GUIDE} from './gateway.mjs'
 import {promptWithContext} from './cast.mjs'
-import {PARTNER_GUIDE,botLimits,estimateTokens} from './context.mjs'
+import {PARTNER_GUIDE,estimateTokens} from './context.mjs'
 import {BACKEND_EN,BACKEND_ZH} from './public/backend-en.js'
 import {Worker} from 'node:worker_threads'
 import {classify,QUOTA_COOLDOWN_MS,QUOTA_REASONS} from './classify.mjs'
@@ -1197,96 +1197,85 @@ test('Changing or clearing the Bot workdir cancels unprocessed awaiting runs in 
  assert.equal(BACKEND_EN['Bot 的工作目录只能在 Bot 设置中修改'],'The bot working directory can only be changed in the Bot settings.')
 })
 
-test('Token budgets are shared by Bot and ordinary chats; only Bot message count is relaxed',async t=>{
- // v0.19.x: token budgets honor custom values on every path.
- assert.deepEqual(botLimits({budget:1000,maxMessages:2}),{budget:1000,maxMessages:24})
- assert.deepEqual(botLimits({budget:50000,maxMessages:800}),{budget:50000,maxMessages:200})
- assert.deepEqual(botLimits(),{budget:32000,maxMessages:200})
- const calls=[],f=fixture(t,{ask:async(...args)=>{calls.push(args);return 'local reply'}})
- const bot=await f.create({model:'local-agent'})
- const plain=await f.call('newStandalone')
- for(let i=0;i<30;i++)await f.call('message',{project:null,chat:bot,text:'m'+i})
- for(let i=0;i<30;i++)await f.call('message',{project:null,chat:plain,text:'p'+i})
- let bs=await f.state(bot),ps=await f.state(plain)
- assert.deepEqual([bs.context.meta.budget,bs.context.status.budget,bs.context.messages.length,bs.settings.context.budget,bs.settings.context.maxMessages],[32000,32000,30,32000,200])
- assert.deepEqual([ps.context.meta.budget,ps.context.status.budget,ps.context.messages.length,ps.settings.context.budget,ps.settings.context.maxMessages],[32000,32000,30,32000,200])
- const before=bs.context
- await f.call('ask',{project:null,chat:bot,agent:'api-auto',text:'now'})
- await idle(f,bot)
- assert.equal(calls.length,1)
- assert.deepEqual(calls[0][4].context.meta,before.meta,'the executed context matches the ring')
- assert.deepEqual(calls[0][4].context.messages,before.messages)
- await f.call('setContextLimits',{budget:30000,maxMessages:30})
- bs=await f.state(bot);ps=await f.state(plain)
- assert.deepEqual([bs.context.meta.budget,bs.context.status.budget,bs.context.messages.length],[30000,30000,30])
- assert.deepEqual([ps.context.meta.budget,ps.context.status.budget,ps.context.messages.length],[30000,30000,30])
- await f.call('setContextLimits',{budget:6000,maxMessages:3})
- bs=await f.state(bot);ps=await f.state(plain)
- assert.deepEqual([bs.context.meta.budget,bs.context.status.budget,bs.context.messages.length],[6000,6000,24])
- assert.deepEqual([ps.context.meta.budget,ps.context.status.budget,ps.context.messages.length],[6000,6000,3])
+test('Bot and ordinary chats both retain more than 200 messages when the budget allows',async t=>{
+ const f=fixture(t)
+ const bot=await f.create({model:'local-agent'}),plain=await f.call('newStandalone')
  f.sql(db=>{
   const add=db.prepare("INSERT INTO messages(chat,role,body,created) VALUES(?,'user',?,1)")
-  for(let i=0;i<30;i++){add.run(bot,'x'+i);add.run(plain,'y'+i)}
+  for(let i=0;i<230;i++){add.run(bot,'b'+i);add.run(plain,'p'+i)}
  })
- await f.call('setContextLimits',{budget:6000,maxMessages:50})
- bs=await f.state(bot);ps=await f.state(plain)
- assert.deepEqual([bs.context.meta.budget,bs.context.status.budget,bs.context.messages.length,bs.settings.context.maxMessages],[6000,6000,50,50])
- assert.deepEqual([ps.context.meta.budget,ps.context.status.budget,ps.context.messages.length],[6000,6000,50])
+ for(const chat of [bot,plain]){
+  const state=await f.state(chat)
+  assert.equal(state.context.messages.length,230)
+  assert.equal(state.context.view.limit,128000)
+  assert.equal(state.context.view.auto,true)
+ }
+ await f.call('setContextLimits',{budget:8000,maxMessages:null})
+ for(const chat of [bot,plain]){
+  const state=await f.state(chat)
+  assert.equal(state.context.messages.length,230)
+  assert.equal(state.context.view.limit,8000)
+  assert.equal(state.context.view.auto,false)
+ }
 })
 
 test('legacy character prefs migrate once, survive reopen and preserve explicit token settings',async t=>{
  const f=fixture(t),chat=await f.call('newStandalone')
  f.sql(db=>db.prepare("UPDATE prefs SET context_budget=8000,context_budget_unit=NULL,context_max_messages=12 WHERE id=1").run())
- for(let i=0;i<2;i++)assert.deepEqual((await f.state(chat)).settings.context,{budget:2666,maxMessages:12,auto:false})
+ for(let i=0;i<2;i++)assert.deepEqual((await f.state(chat)).settings.context,{budget:2666,maxMessages:5000,auto:false})
  f.sql(db=>assert.deepEqual({...db.prepare('SELECT context_budget,context_budget_unit FROM prefs WHERE id=1').get()},{context_budget:2666,context_budget_unit:'tokens'}))
  const reopened=openStore(f.file)
  try{
   assert.equal(reopened.call({op:'state',scope:'standalone',chat}).settings.context.budget,2666)
-  reopened.call({op:'setContextLimits',budget:32000,maxMessages:8})
+  f.sql(db=>db.prepare("UPDATE prefs SET context_budget=32000,context_budget_unit='tokens' WHERE id=1").run())
+  assert.equal(reopened.call({op:'state',scope:'standalone',chat}).settings.context.auto,true)
+  reopened.call({op:'setContextLimits',budget:32000,maxMessages:null})
  }finally{reopened.close()}
  assert.equal((await f.state(chat)).settings.context.budget,32000)
  f.sql(db=>db.prepare("UPDATE prefs SET context_budget=150000,context_budget_unit=NULL WHERE id=1").run())
  assert.equal((await f.state(chat)).settings.context.budget,150000,'unmarked budgets >=100000 are conservatively retained')
  f.sql(db=>db.prepare("UPDATE prefs SET context_budget=NULL,context_budget_unit=NULL WHERE id=1").run())
- assert.equal((await f.state(chat)).settings.context.budget,32000)
+ assert.equal((await f.state(chat)).settings.context.budget,400000)
 })
 
-test('ordinary, project and Bot conversations start at 32000 tokens; current local/API turns bypass history selection',async t=>{
+test('ordinary, project and Bot conversations use automatic limits; current local/API turns bypass history selection',async t=>{
  const calls=[],f=fixture(t,{ask:async(...args)=>{calls.push(args);return 'local reply'}})
  const bot=await f.create({model:'local-agent'}),plain=await f.call('newStandalone')
  const project=Number(await f.call('add',{path:f.root}))
  const projectChat=await f.call('new',{project})
  const projectState=await f.call('state',{project,chat:projectChat,scope:'project'})
  for(const state of [await f.state(bot),await f.state(plain),projectState]){
-  assert.equal(state.settings.context.budget,32000)
-  assert.equal(state.context.meta.budget,32000)
-  assert.equal(state.context.status.budget,32000)
+  assert.equal(state.settings.context.budget,400000)
+  assert.equal(state.context.view.limit,128000)
+  assert.equal(state.context.status.budget,128000)
  }
- await f.call('setContextLimits',{budget:100,maxMessages:1})
+ await f.call('setContextLimits',{budget:8000,maxMessages:null})
  const text='CURRENT_TURN_'+'!'.repeat(5000)
  await f.call('message',{project:null,chat:bot,text:'OLD_HISTORY_'+'?'.repeat(1000)})
  await f.call('ask',{project:null,chat:bot,agent:'api-auto',text})
  await idle(f,bot)
  assert.equal(calls[0][1],text)
  assert.ok(calls[0][4].context.messages.every(m=>!m.body.includes('CURRENT_TURN_')))
- assert.ok(calls[0][4].context.meta.used<=100)
+ assert.ok(calls[0][4].context.meta.used+text.length<8000)
  await f.connect()
  await f.call('ask',{project:null,chat:plain,agent:'api-auto',text})
- await idle(f,plain)
- const sent=f.remote.calls.at(-1).body.messages
+ const completed=await idle(f,plain)
+ assert.notEqual(completed.messages.at(-1).role,'error',completed.messages.at(-1).body)
+ const sent=f.remote.calls.findLast(c=>c.body)?.body.messages
+ assert.ok(sent)
  assert.deepEqual(sent.at(-1),{role:'user',content:text})
  assert.ok(sent.slice(0,-1).every(m=>!m.content.includes('CURRENT_TURN_')))
  // The same learned factor drives API state/ring usage after the response.
  const state=await f.state(plain)
- assert.equal(state.context.meta.used,state.context.status.used)
- assert.equal(state.context.status.ratio,state.context.meta.used/state.context.meta.budget)
- assert.ok(state.context.meta.droppedCount>0)
- assert.equal(state.context.meta.used,Math.ceil(estimateTokens(state.context.messages[0].body)*0.5))
+ assert.equal(state.context.view.used,state.context.status.used)
+ assert.equal(state.context.status.ratio,state.context.view.used/state.context.view.limit)
+ assert.equal(state.context.meta.droppedCount,0)
+ assert.equal(state.context.meta.used,state.context.messages.reduce((cost,m)=>cost+Math.ceil(estimateTokens(m.body)*0.5)+4,0))
  // Switching an ordinary chat to a local assistant restores the same heuristic used for its dispatch.
  await f.call('ask',{project:null,chat:plain,agent:'local-agent',text:'local now'})
  await idle(f,plain)
  const local=await f.state(plain)
- assert.equal(local.context.meta.used,estimateTokens(local.context.messages[0].body))
+ assert.equal(local.context.meta.used,local.context.messages.reduce((cost,m)=>cost+estimateTokens(m.body)+2,0))
 })
 
 test('Gated schedules: baseline first, quiet when unchanged, evidence runs on change, text bots keep in-run edits',async t=>{

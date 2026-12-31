@@ -106,3 +106,26 @@ test('流到一半报错：上下文过长和限流有各自的说法',async()=>
  assert.equal((await go('context_length_exceeded')).contextLength,true)
  assert.equal((await go('rate_limit_exceeded')).status,429)
 })
+
+test('context limits survive each native model-list translation',async()=>{
+ for(const [protocol,row,window] of [
+   ['responses',{id:'m1',top_provider:{context_length:320000}},320000],
+   ['anthropic',{id:'m1',limits:{max_context_length:200000}},200000],
+   ['gemini',{name:'models/m1',supportedGenerationMethods:['generateContent'],inputTokenLimit:1048576},1048576],
+   ['ollama',{name:'m1',details:{num_ctx:65536}},65536],
+   ['ollama',{name:'m1'},32000]
+ ]){
+  const list=protocol==='gemini'||protocol==='ollama'?{models:[row]}:{data:[row]}
+  const api=gateway(async()=>reply(list),{secrets:secrets()})
+  await api.connect({endpoint:SERVICES[protocol].base,key:'k1',protocol})
+  const view=api.context('hi').view
+  assert.equal(view.window,window,protocol)
+  assert.equal(view.windowSource,window===32000?'default':'service',protocol)
+ }
+})
+
+test('a local Ollama OpenAI-compatible endpoint gets the same fallback window',async()=>{
+ const api=gateway(async()=>reply({data:[{id:'m1'}]}),{secrets:secrets()})
+ await api.connect({endpoint:'http://127.0.0.1:11434/v1',protocol:'openai'})
+ assert.equal(api.context('hi').view.window,32000)
+})

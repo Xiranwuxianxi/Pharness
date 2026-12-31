@@ -388,7 +388,13 @@ export function decodeChat(protocol, json) {
     calls = list(json?.message?.tool_calls).map(openaiCall)
     usage = json
   }
-  return chatResult(protocol, text, calls, usage)
+  const out=chatResult(protocol,text,calls,usage)
+  if((protocol==='anthropic'&&json?.stop_reason==='max_tokens')||
+    (protocol==='gemini'&&firstChoice(json?.candidates)?.finishReason==='MAX_TOKENS')||
+    (protocol==='responses'&&json?.incomplete_details?.reason==='max_output_tokens')||
+    (protocol==='ollama'&&json?.done_reason==='length')||
+    (protocol==='openai'&&firstChoice(json?.choices)?.finish_reason==='length'))out.choices[0].finish_reason='length'
+  return out
 }
 
 function streamTool(calls, index) {
@@ -628,6 +634,20 @@ export function modelsRequest(protocol, key) {
   return { path: modelPaths[protocol] ?? '/models', headers: headersFor(protocol, key) }
 }
 
+export function modelContextWindow(model){
+ const fields=['context_length','context_window','max_context_length','max_model_len','inputTokenLimit',
+   'contextWindow','maxContextLength','maxContextWindow','contextLength','context_size','input_token_limit',
+   'max_input_tokens','maxInputTokens','max_sequence_length','num_ctx']
+ for(const group of [model,model?.top_provider,model?.limits,model?.top_provider?.limits,model?.details]){
+   for(const field of fields){
+     const raw=group?.[field]
+     const n=typeof raw==='string'&&/^\d+$/.test(raw.trim())?Number(raw):raw
+     if(Number.isSafeInteger(n)&&n>0)return n
+   }
+ }
+ return null
+}
+
 export function decodeModels(protocol, json) {
   assertNoError(json)
   const models = list(protocol === 'gemini' || protocol === 'ollama' ? json?.models : json?.data)
@@ -636,7 +656,7 @@ export function decodeModels(protocol, json) {
     const id = protocol === 'gemini' || protocol === 'ollama' ? model?.name : model?.id
     if (typeof id !== 'string' || !id) continue
     if (protocol === 'gemini' && !list(model.supportedGenerationMethods).includes('generateContent')) continue
-    const length = protocol === 'gemini' ? model.inputTokenLimit : model.context_length
+    const length = modelContextWindow(model)
     data.push({ id: protocol === 'gemini' ? modelName(id) : id,
       ...(Number.isFinite(length) && { context_length: length }),
       ...(model.capabilities != null && { capabilities: model.capabilities }) })
