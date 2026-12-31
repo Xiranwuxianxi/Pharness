@@ -16,7 +16,8 @@ function setup(t,{git=false}={}){
  writeFileSync(join(root,'node_modules','dep','index.js'),'module.exports=7\n')
  writeFileSync(join(root,'a.txt'),'old\n');writeFileSync(join(root,'b.txt'),'b\n')
  if(git){
-  const g=(...a)=>execFileSync('git',['-C',root,'-c','user.name=t','-c','user.email=t@example.com','-c','commit.gpgsign=false',...a],{stdio:'pipe'})
+  // 提交后 Git 会在后台整理仓库，临时锁文件会混进前后对比。
+  const g=(...a)=>execFileSync('git',['-C',root,'-c','user.name=t','-c','user.email=t@example.com','-c','commit.gpgsign=false','-c','maintenance.auto=false','-c','gc.auto=0',...a],{stdio:'pipe'})
   writeFileSync(join(root,'.gitignore'),'node_modules/\n*.log\n');g('init','-q');g('add','.');g('commit','-qm','one')
  }
  t.after(()=>rmSync(base,{recursive:true,force:true}))
