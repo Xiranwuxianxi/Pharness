@@ -35,8 +35,10 @@ test('the first desktop use opens the guide once while onboarded is false',()=>{
  assert.match(first,/openOnboard\(\)/)
  assert.match(app,/if\(patch\.mode&&patch\.mode!=='off'\)maybeOnboardFirstUse\(\)/)
  assert.match(app,/if\(value==='read'\|\|value==='control'\)maybeOnboardFirstUse\(\)/)
+ // 权限弹窗的选项里已经写明能做什么，保存后不再弹引导。
+ assert.doesNotMatch(app,/v\.computer==='control'\)maybeOnboardFirstUse/)
  assert.match(app,/el\.id==='desktop-mode'\)setDesktopPref\(\{mode:el\.value\}\)/)
- assert.match(app,/el\.id==='desktop-grant'\)grantDesktop\(el\.value\)/)
+ assert.match(app,/el\.id==='onboard-grant'\)grantDesktop\(el\.value\)/)
 })
 
 test('the four sidebar buttons show distinct icons and visible labels',ctx=>{

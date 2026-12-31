@@ -1626,3 +1626,45 @@ dialog section{min-height:0}
 #log:has(.run-ask) .think{display:none}
 .web-lock{grid-column:1/-1}
 .web-lock p{margin:0;color:var(--muted)}
+
+/* 选项卡片：说明写在选项里 */
+.opts{border:0;margin:0;padding:0;display:grid;gap:6px;min-width:0}
+.opts legend{padding:0 0 6px;font-size:13px;font-weight:600}
+.opt{display:flex!important;flex-direction:row!important;align-items:flex-start;gap:10px!important;padding:8px 12px;border:1px solid var(--line);border-radius:var(--r-2);background:var(--bg);cursor:pointer;transition:border-color 120ms ease,background-color 120ms ease}
+.opt:hover{background:var(--hover)}
+.opt:has(input:checked){border-color:var(--accent);background:var(--accent-soft)}
+.opt input{width:auto!important;height:auto!important;margin:3px 0 0;flex:none}
+.opt span{display:grid;gap:1px;min-width:0}
+#settings .opt b,#dialog .opt b,.opt b{font-size:13px;font-weight:600;color:var(--ink);background:none;padding:0;border:0}
+.opt small{font-size:12px;color:var(--ink-3);overflow-wrap:anywhere;font-weight:400}
+/* 厂商模板 */
+#model-connect{display:grid;gap:10px}
+#model-connect h3,#model-connect .cn-cats{margin:0}
+.provider-grid{display:grid;width:100%;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:6px}
+.provider{justify-content:space-between;min-height:34px;padding:5px 10px;border:1px solid var(--line);border-radius:var(--r-2);background:var(--bg);color:var(--ink);font-size:12.5px}
+.provider span{overflow:hidden;text-overflow:ellipsis}
+.provider.on{border-color:var(--accent);background:var(--accent-soft);font-weight:600}
+.provider i{width:7px;height:7px;border-radius:50%;background:var(--ok);flex:none}
+.provider-form{display:grid;gap:10px;padding:12px;border:1px solid var(--line);border-radius:var(--r-2);background:var(--panel)}
+.provider-form h4{margin:0;font-size:13.5px;font-weight:600}
+.provider-form .key-link{font-size:12.5px;justify-self:start}
+.provider-form [hidden],.mpick-row[hidden]{display:none!important}
+.agent-list{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:6px;width:100%}
+.agent-row{display:flex;align-items:center;gap:6px;min-width:0;padding:8px 10px 8px 12px;border:1px solid var(--line);border-radius:var(--r-2);background:var(--bg)}
+.agent-row>div{flex:1;min-width:0;display:grid;gap:1px}
+.agent-row h4{margin:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:0 8px;font-size:13px;font-weight:600}
+.agent-row small{color:var(--ink-3);font-size:12px;font-weight:400}
+.agent-row small.ok{color:var(--ok)}
+.agent-row small.warn{color:var(--warn)}
+.agent-row button{flex:none;border:1px solid var(--line-2);font-size:12px;padding:3px 10px}
+.agent-row button.primary{border-color:transparent}
+#dialog .bot-check{display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:8px}
+#dialog .bot-check input{width:auto;flex:none}
+#settings-body #permission-form,#settings-body #model-connect{max-width:none}
+.retired-models{flex-basis:100%;font-size:12px;color:var(--ink-3)}
+.retired-models summary{cursor:pointer}
+.retired-models p{display:flex;flex-wrap:wrap;gap:4px 6px;margin:6px 0 2px}
+.retired-models span{padding:1px 6px;border:1px solid var(--line);border-radius:var(--r-1);background:var(--bg)}
+.provider-form .model-test{justify-content:flex-end}
+.provider-form .model-test small{flex:1}
+.provider-form .model-test footer{margin:0;padding:0;border:0}

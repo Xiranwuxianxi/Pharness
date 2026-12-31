@@ -15,7 +15,7 @@ import {goMode, BOT_RULE_ACTIONS, CHAT_PAGE_SIZE, CHAT_RENDER_LIMIT, QUEUE_DELAY
 import {knowledgeView} from './public/knowledge.js'
 import {
   DICT, LANGS, applyDocumentLang, getLang, isUnknownOp,
-  localize, localizeReplyNotice, localizeRouteReason, setLangValue, t,
+  localize, localizeName, localizeReplyNotice, localizeRouteReason, setLangValue, t,
   internalRequest,
 } from './public/i18n.js'
 import {BACKEND_EN, BACKEND_PATTERNS} from './public/backend-en.js'
@@ -604,7 +604,7 @@ function frontHarness({langChosen = true, language = 'en-GB', rpc: handler, ask 
     async ask(...args) { confirms.push(args); return ask(...args) },
   }
   const sandbox = {document, navigator: {language}, __hooks: hooks, __initial: initial,
-    createSlashUi, replyHtml, connectAddHtml, connectCardHtml, connectTitle, createConnectUi, LANGS, getLang, setLangValue, t, localize, isUnknownOp, localizeRouteReason, localizeReplyNotice,
+    createSlashUi, replyHtml, connectAddHtml, connectCardHtml, connectTitle, createConnectUi, LANGS, getLang, setLangValue, t, localize, localizeName, isUnknownOp, localizeRouteReason, localizeReplyNotice,
     applyDocumentLang: () => { document.documentElement.lang = getLang() === 'zh' ? 'zh-CN' : 'en' },
     Date: class extends Date { static now() { return now } },
     setTimeout(fn, ms) { const id = ++timerId; timers.set(id, {fn, at: now + ms}); return id },
@@ -1320,7 +1320,7 @@ test('chat history search opens a full-page dialog that searches titles and mess
   assert.ok(app.includes('if(ticket!==chatSearchTicket||!now)return'), 'stale responses are dropped')
   assert.ok(app.includes("e.target.id==='chat-search-input'&&!e.isComposing"), 'IME composition is respected')
   assert.ok(app.includes('d.showModal()'))
-  assert.ok(app.includes("['previewArchive','webSignIn','pickAgent','archivedRestore','archivedDelete','openSearchResult','permissionRevoke','permissionClear','todoToggle','refsDrop','refsKeep'].includes(b.dataset.go)"), 'result ids stay raw strings')
+  assert.ok(app.includes("['previewArchive','webSignIn','pickAgent','agentChat','agentLogin','providerPick','providerRegion','archivedRestore','archivedDelete','openSearchResult','permissionRevoke','permissionClear','todoToggle','refsDrop','refsKeep'].includes(b.dataset.go)"), 'result ids stay raw strings')
   assert.ok(app.includes("await rpc({op:'open',project:proj,chat})") && app.includes("section='projects';view='project';mode='chat';q='';composing=false;activeKb=null") && app.includes('await refresh(proj,false,chat)'))
   assert.ok(app.includes("await rpc({op:'open',chat})") && app.includes("section='conversations';view='standalone';mode='chat';q='';composing=false;activeKb=null") && app.includes('await refresh(undefined,false,chat)'))
   // 项目对话模式也没有「对话 + 搜索框」那条栏；看板模式保留任务搜索。
@@ -1379,9 +1379,9 @@ test('messages read like a chat: user right, model left, no per-message buttons,
 test('model import has a Test button that calls modelTest without submitting the form', ctx => {
   ctx.after(() => setLangValue('en'))
   const app = stripJsComments(readFileSync(join(here, 'public/app.js'), 'utf8'))
-  assert.ok(app.includes("btn('modelTest',t('models.testBtn'))+'<small id=\"model-test-result\" role=\"status\"></small>"))
+  assert.ok(app.includes("<small id=\"model-test-result\" role=\"status\"></small>'+btn('modelTest',t('models.testBtn'))"))
   assert.ok(app.includes("case 'modelTest':{"))
-  assert.ok(app.includes("rpc({op:'modelTest',endpoint,key,label})"))
+  assert.ok(app.includes("rpc({op:'modelTest',endpoint,key,label,models})"))
   assert.ok(app.includes("button.textContent=t('models.testing')"))
   assert.ok(app.includes("t('models.testOk',{count:r?.count??0,sample:names?t('models.testSample',{names}):''})"))
   assert.ok(app.includes('.slice(0,3)'), 'at most three sample names')
@@ -1541,15 +1541,15 @@ const DYNAMIC_FRAGMENTS = new Map([
   [' 个节点', 'desktop.mjs: covered by BACKEND_PATTERNS /^共 (\\d+) 个节点$/'],
   ['模型服务 HTTP ', 'gateway.mjs: covered by BACKEND_PATTERNS /^模型服务 HTTP (\\d+)$/'],
   ['模型服务拒绝了保存的凭据（HTTP ', 'gateway.mjs: covered by BACKEND_PATTERNS'],
-  ['」已移入废弃区并停止使用，密钥仍然保留。可在「模型路由」一键恢复或删除。', 'gateway.mjs: covered by BACKEND_EN'],
+  ['」已移入等待区并停止使用，密钥仍然保留。可在「模型路由」一键恢复或删除。', 'gateway.mjs: covered by BACKEND_EN'],
   ['无法读取「', 'gateway.mjs: covered by BACKEND_PATTERNS'],
-  ['」保存的密钥，连接已移入废弃区。可在「模型路由」重新导入 Key。', 'gateway.mjs: covered by BACKEND_EN'],
+  ['」保存的密钥，连接已移入等待区。可在「模型路由」重新导入 Key。', 'gateway.mjs: covered by BACKEND_EN'],
   ['模型服务拒绝了这个 Key（HTTP ', 'gateway.mjs: covered by BACKEND_PATTERNS'],
   ['），已保存的列表未改动。', 'gateway.mjs: covered by BACKEND_PATTERNS'],
-  ['」已停用。请先在废弃区恢复后再刷新。', 'gateway.mjs: covered by BACKEND_EN'],
+  ['」已停用。请先在等待区恢复后再刷新。', 'gateway.mjs: covered by BACKEND_EN'],
   ['模型服务仍然拒绝这个 Key（HTTP ', 'gateway.mjs: covered by BACKEND_PATTERNS'],
-  ['」仍在废弃区。', 'gateway.mjs: covered by BACKEND_EN'],
-  ['」的额度还没恢复，仍在废弃区。', 'gateway.mjs: covered by BACKEND_EN'],
+  ['」仍在等待区。', 'gateway.mjs: covered by BACKEND_EN'],
+  ['」的额度还没恢复，仍在等待区。', 'gateway.mjs: covered by BACKEND_EN'],
   ['」在恢复期间已被删除或变更，这次恢复没有生效。', 'gateway.mjs: covered by BACKEND_EN'],
   ['模型 ', 'gateway.mjs: covered by BACKEND_PATTERNS'],
   [' 已不存在（HTTP ', 'gateway.mjs: covered by BACKEND_PATTERNS'],
@@ -1840,13 +1840,13 @@ test('backend & main.rs Chinese user-facing literals are all covered by BACKEND_
     '内容不合法或超过 4000 字限制',
     '默认笔记目录不可用，请在知识库页面手动选择已有目录。Vault 目录不存在或无法访问',
     '模型服务 HTTP 429',
-    '模型服务拒绝了保存的凭据（HTTP 401），「OpenAI」已移入废弃区并停止使用，密钥仍然保留。可在「模型路由」一键恢复或删除。',
-    '无法读取「OpenAI」保存的密钥，连接已移入废弃区。可在「模型路由」重新导入 Key。',
+    '模型服务拒绝了保存的凭据（HTTP 401），「OpenAI」已移入等待区并停止使用，密钥仍然保留。可在「模型路由」一键恢复或删除。',
+    '无法读取「OpenAI」保存的密钥，连接已移入等待区。可在「模型路由」重新导入 Key。',
     '模型服务拒绝了这个 Key（HTTP 403），已保存的列表未改动。',
-    '「OpenAI」已停用。请先在废弃区恢复后再刷新。',
-    '模型服务仍然拒绝这个 Key（HTTP 401），「OpenAI」仍在废弃区。',
-    '「OpenAI」的额度还没恢复，仍在废弃区。',
-    '模型连接已停用并移入废弃区。可在「模型路由」一键恢复、重新导入 Key 或删除。',
+    '「OpenAI」已停用。请先在等待区恢复后再刷新。',
+    '模型服务仍然拒绝这个 Key（HTTP 401），「OpenAI」仍在等待区。',
+    '「OpenAI」的额度还没恢复，仍在等待区。',
+    '模型连接已停用并移入等待区。可在「模型路由」一键恢复、重新导入 Key 或删除。',
     '当前没有支持图片的模型。请先在「模型路由」里连接一个支持视觉的模型，或去掉图片再发。',
     '模型 gpt-4 已不存在（HTTP 404），已从本地列表移除，请重试。',
     '本地资料夹中没有字段：phone',
@@ -2777,7 +2777,7 @@ test('backup UI keeps native dialogs out, registers its dialogs and adds no exte
   assert.match(app, /function anyDialogOpen\(\)\{return \[[^\]]*'backup-dialog','backup-result'[^\]]*\]/)
   for (const op of ['backupExport', 'backupPreview', 'backupApply']) assert.ok(app.includes(`op:'${op}'`), op)
   assert.ok(app.includes("'export_backup'"))
-  assert.equal(/^\s*import\s/m.test(app.replace(/^import \{knowledgeView\} from '\.\/knowledge\.js'\nimport \{createWorkbenchController\} from '\.\/workbench-ui\.js'\nimport \{createOpsController,renderFailoverPillHtml\} from '\.\/ops-ui\.js'\nimport \{createSlashUi\} from '\.\/slash-ui\.js'\nimport \{replyHtml\} from '\.\/reply\.js'\nimport \{[^}]*\} from '\.\/connect-ui\.js'\nimport \{createWebPane\} from '\.\/web-ui\.js'\nimport \{[^}]*\} from '\.\/skill-hub\.js'\nimport \{[^}]*\} from '\.\/i18n\.js'\n/, '')), false, 'no new imports')
+  assert.equal(/^\s*import\s/m.test(app.replace(/^import \{knowledgeView\} from '\.\/knowledge\.js'\nimport \{createWorkbenchController\} from '\.\/workbench-ui\.js'\nimport \{createOpsController,renderFailoverPillHtml\} from '\.\/ops-ui\.js'\nimport \{createSlashUi\} from '\.\/slash-ui\.js'\nimport \{replyHtml\} from '\.\/reply\.js'\nimport \{[^}]*\} from '\.\/connect-ui\.js'\nimport \{createWebPane\} from '\.\/web-ui\.js'\nimport \{[^}]*\} from '\.\/providers\.js'\nimport \{[^}]*\} from '\.\/skill-hub\.js'\nimport \{[^}]*\} from '\.\/i18n\.js'\n/, '')), false, 'no new imports')
   const css = readFileSync(join(here, 'public/style.css'), 'utf8')
   assert.doesNotMatch(css, /@import|url\(\s*['"]?https?:/i)
   const block = app.slice(app.indexOf('const BACKUP_CHOICES'), app.indexOf('const LEVEL_KEYS'))

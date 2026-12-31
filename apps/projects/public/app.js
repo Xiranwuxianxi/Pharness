@@ -5,8 +5,9 @@ import {createSlashUi} from './slash-ui.js'
 import {replyHtml} from './reply.js'
 import {connectAddHtml,connectCardHtml,connectTitle,createConnectUi} from './connect-ui.js'
 import {createWebPane} from './web-ui.js'
+import {REGIONS,planName,providerByBase,providerById,providerGroups,providerName} from './providers.js'
 import {createSkillHub,filterMine,hub,hubNavHtml,hubNoteHtml,localHtml,mineMoreHtml,mineToolsHtml,onlineHtml,originText} from './skill-hub.js'
-import {LANGS,getLang,setLangValue,t,localize,applyDocumentLang,isUnknownOp,needsOtherAssistant,internalRequest,localeTag,localizeRouteReason,localizeReplyNotice} from './i18n.js'
+import {LANGS,getLang,setLangValue,t,localize,applyDocumentLang,isUnknownOp,needsModelName,needsOtherAssistant,internalRequest,localeTag,localizeRouteReason,localizeReplyNotice,localizeName} from './i18n.js'
 // diffkit（stableHash/appendOnly）内联于本文件（与 apps/projects/diffkit.mjs 同算法，i18n.test 校验一致）。
 const $=id=>document.getElementById(id)
 const escape=v=>String(v??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]))
@@ -99,7 +100,23 @@ function payload(op,extra={}){
 let pollTimer,composing=false
 function pending(){return state.messages?.some(m=>m.role==='pending')}
 export const QUEUE_DELAY_MS=3000
-const confirmedSends=new Set()
+// 对同一助手、同一文件夹只说明一次，记在这台设备上，新对话不用再点。
+const stored=(key,init)=>{try{return JSON.parse(localStorage.getItem(key))??init}catch{return init}}
+const store=(key,value)=>{try{localStorage.setItem(key,JSON.stringify(value))}catch{}}
+const confirmedSends=new Set(stored('assistantConfirmed',[]))
+// 每个对话记住自己用的助手：和 Grok 聊的那个，切回来还是 Grok。
+const chatAgents=new Map(stored('assistantByChat',[]))
+function rememberAgent(chat,id){
+ if(chat==null)return
+ chatAgents.delete(chat);chatAgents.set(chat,id)
+ store('assistantByChat',[...chatAgents].slice(-300))
+}
+function useChatAgent(){
+ const th=state.thread
+ if(!th||th.kind==='bot'||!agents.length)return
+ let last='';try{last=localStorage.getItem('assistant')||''}catch{}
+ for(const id of [chatAgents.get(th.id),last])if(id&&agents.some(a=>a.id===id)){selected=id;return}
+}
 let messageQueue=[],queueId=0,queueTimer,dispatching=false,confirmingSend=false,renderedSeq=0
 const chatContext=()=>({scope:solo()?'standalone':'project',project:solo()?undefined:state.current?.id,chat:state.thread?.id})
 const sameChat=(a,b)=>a.scope===b.scope&&a.project===b.project&&a.chat===b.chat
@@ -156,7 +173,7 @@ async function sendMessage(item,queued=false){
   }
  }
 }
-function assistantLabel(id){if(id==='pharness-debate')return t('debate.title');if(id==='api-auto')return t('assistant.autoRoute');return agents.find(a=>a.id===id)?.label||id}
+function assistantLabel(id){if(id==='pharness-debate')return t('debate.title');if(id==='api-auto')return t('assistant.autoRoute');return localizeName(agents.find(a=>a.id===id)?.label||id)}
 function schedulePoll(){
  clearTimeout(pollTimer)
  // v0.21：页面隐藏时停轮询（与 visibilitychange 钩子一致），可见时由 visibilitychange 重新排程。
@@ -296,7 +313,7 @@ async function refresh(p=state.current?.id,keep=false,chat){
   try{sessionStorage.setItem('workspace-page',JSON.stringify(page))}catch{}
  }
  const chatId=state.thread?.id??null
- if(chatId!==desktopChat)desktopState=null
+ if(chatId!==desktopChat){desktopState=null;useChatAgent()}
  if(!activeKb)render(keep)
  if(!keep&&!activeKb&&mode==='chat'&&!anyDialogOpen()&&!state.messages?.length)$('draft')?.focus()
  // 全量渲染后把上次消息快照交给 #log：后续轮询据此判定是否仅追加。
@@ -1174,8 +1191,7 @@ function updateComposer(){
 }
 // 对话右上角菜单：普通对话只留侧栏右键里没有的项；Bot 在侧栏没有右键菜单，保留原有项。
 export function chatActionsHtml(th){
- const canDesktop=desktopAvailable&&desktopState&&desktopState.mode!=='off'&&!desktopState.stopped&&!['read','control'].includes(desktopState.level)
- const extra=btn('export',t('common.export'))+(canDesktop?btn('desktopEnable',t('desktop.barEnable'),'','','',t('desktop.barEnableHint')):'')
+ const extra=btn('export',t('common.export'))
  if(th?.kind!=='bot')return extra
  return btn('pin',th.pin?t('chat.unpin'):t('chat.pin'))+btn('rename',t('chat.rename'))+btn('archive',t('chat.archive'))+extra+btn('delete',t('common.delete'),'','danger')
 }
@@ -1185,7 +1201,7 @@ export function agentsButtonHtml(sel=selected){
  const note=sel==='api-auto'?t('chat.autoRouteNote'):sel?t('chat.singleInputNote'):t('chat.localSaveNote')
  if(!agents.length)return btn('agents',label,'team','','',label+' · '+note)
  return '<details class="bot-menu pick-menu"><summary title="'+escape(label+' · '+note)+'" aria-label="'+escape(label+' · '+note)+'">'+icon('team')+escape(label)+'</summary><div class="bot-menu-list">'+
-  agents.map(a=>btn('pickAgent',a.id==='api-auto'?t('assistant.autoRoute'):a.label+(['missing','broken','login','exhausted'].includes(a.card?.block?.code)?' · '+t('cap.short.'+a.card.block.code):''),'',a.id===sel?'on':'',escape(a.id))).join('')+btn('agents',t('assistant.manage'),'','muted')+'</div></details>'
+  agents.map(a=>btn('pickAgent',a.id==='api-auto'?t('assistant.autoRoute'):localizeName(a.label)+(['missing','broken','login','exhausted'].includes(a.card?.block?.code)?' · '+t('cap.short.'+a.card.block.code):''),'',a.id===sel?'on':'',escape(a.id))).join('')+btn('agents',t('assistant.manage'),'','muted')+'</div></details>'
 }
 // 打开就能聊：沿用上次选的助手，没有就选第一个能用的；不需要用户先去设置。
 async function loadAssistants(){
@@ -1194,6 +1210,7 @@ async function loadAssistants(){
   let last='';try{last=localStorage.getItem('assistant')||''}catch{}
   const good=a=>!a.card?.block||a.card.block.code==='unsupported'
   if(!agents.some(a=>a.id===selected))selected=(agents.find(a=>a.id===last&&good(a))||agents.find(good))?.id||''
+  useChatAgent()
   refreshPicker()
  }catch{}
 }
@@ -1218,7 +1235,7 @@ export function thread(st=state,embedded=false,dock=''){
  // v0.21 M2b：短对话（<= 上限）输出与旧 messages(st) 逐字一致；长对话只渲染尾部窗口并在顶部带「加载更早」。
  const logHtml=(st.messages||[]).length<=CHAT_RENDER_LIMIT?messages(st):windowedLogHtml(st)
  return '<div class="thread'+(bot?' bot-thread':cmp?' companion-thread':'')+'">'+(embedded?'':head)+overview+'<div id="log" role="log">'+logHtml+'</div><div class="to-bottom"><button type="button" id="to-bottom" data-go="toBottom" hidden title="'+escape(t('chat.toBottom'))+'" aria-label="'+escape(t('chat.toBottom'))+'">'+icon('down')+'</button></div>'+
- dock+'<div id="group-panels">'+groupPanelsHtml()+'</div>'+(th.archived?'':('<div class="compose"><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="slash-box" class="slash-box" hidden></div><div id="slash-chip"></div><div id="refs-pill-slot" class="refs-pill"></div><div id="message-queue" aria-live="polite"></div><header>'+chip+picker+btn('optimize','','wand','icon-only','',t('chat.optimizeHint'))+'<small id="saving"></small>'+(ctxOpen||st.summary||st.context?.status?.shouldWarn||st.context?.status?.overBudget?contextPanelHtml(st,ctxOpen):'')+goButtonHtml()+'</header></div>'))+'</div>'
+ dock+'<div id="group-panels">'+groupPanelsHtml()+'</div>'+(th.archived?'':('<div class="compose"><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="slash-box" class="slash-box" hidden></div><div id="slash-chip"></div><div id="refs-pill-slot" class="refs-pill"></div><div id="message-queue" aria-live="polite"></div><header>'+chip+permChip(st)+picker+btn('optimize','','wand','icon-only','',t('chat.optimizeHint'))+'<small id="saving"></small>'+(ctxOpen||st.summary||st.context?.status?.shouldWarn||st.context?.status?.overBudget?contextPanelHtml(st,ctxOpen):'')+goButtonHtml()+'</header></div>'))+'</div>'
 }
 // ===== 连接器面板：已接入的在最前，其余按类别排；点“连接”就在面板里填私密表单 =====
 export const connUi={catalog:null,servers:[],q:'',cat:'',probes:{}}
@@ -1986,6 +2003,44 @@ export function folderChip(st=state){
  const hint=(f.dir?f.dir+' · ':'')+t('folder.hint')
  const mark=f.tone==='ask'||f.tone==='deny'?'<i class="folder-dot" aria-hidden="true"></i>':''
  return '<button type="button" data-go="folder" class="folder-chip'+(f.tone?' '+f.tone:'')+'" title="'+escape(hint)+'" aria-label="'+escape(hint)+'">'+icon('folder')+'<span>'+escape(label)+'</span>'+mark+'</button>'
+}
+// 输入框旁的权限：当前对话的文件夹和电脑操作一处设好，也能让以后的新对话都这样。
+export function permChip(st=state,d=desktopState){
+ const th=st?.thread
+ if(!th||th.archived)return ''
+ const level=d?.level==='control'||d?.level==='read'?d.level:''
+ const hint=t('permChat.hint')+(level?' · '+t('desktop.barActive',{level:t('desktop.level.'+level)}):'')
+ return '<button type="button" data-go="chatPerm" class="folder-chip perm-chip'+(level==='control'?' ok':'')+'" title="'+escape(hint)+'" aria-label="'+escape(hint)+'">'+icon('lock')+'<span>'+escape(t('permChat.chip'))+'</span></button>'
+}
+function paintPermChip(){
+ const old=document.querySelector('.compose .perm-chip')
+ if(old)old.outerHTML=permChip()
+}
+export function chatPermHtml(st=state,d=desktopState){
+ const f=folderState(st),bot=st?.thread?.kind==='bot'
+ const folder=f.dir?optionCards('dir',t('permChat.folder',{name:folderName(f.dir)}),[['allow',t('permChat.dirAllow'),t('permChat.dirAllowDesc',{dir:f.dir})],['deny',t('permChat.dirDeny'),t('permChat.dirDenyDesc')]],f.mode==='full'?'allow':f.mode==='none'?'deny':f.decision==='none'?'':f.decision)+(f.mode==='ask'?'':'<p class="mnote">'+escape(t('permChat.dirShared'))+'</p>'):''
+ const computer=!d?'':d.mode==='off'?'<p class="mnote">'+escape(t('permChat.computerOff'))+'</p>':
+  optionCards('computer',t('permChat.computer'),['none','read','control'].map(k=>[k,t('desktop.level.'+k),t('permChat.computer.'+k)]),d.level||'none')
+ const always=!bot&&(computer.includes('type="radio"')||folder.includes('type="radio"'))
+ return folder+computer+(always?'<label class="bot-check"><input type="checkbox" name="always"><span>'+escape(t('permChat.always'))+'</span></label>':'')
+}
+async function saveChatPerm(v){
+ const th=state.thread,ac=th?.access||{},always=v.always==='on',shared=!!ac.mode&&ac.mode!=='ask'
+ if(v.dir&&!shared&&v.dir!==ac.decision)await rpc(payload('decideDir',{allow:v.dir==='allow',path:ac.dir}))
+ if(v.computer){
+  await desktopCall('desktopGrant',{chat:th.id,level:always?null:v.computer})
+  if(always)await desktopCall('desktopSetPref',{mode:v.computer==='none'?'ask':v.computer})
+ }
+ const permission=v.dir==='allow'?'full':'none'
+ // 目录已经由默认设置决定时，在这里改的就是那条默认设置。
+ if(v.dir&&(shared?permission!==ac.mode:always)){
+  await rpc(solo()?{op:'setPermission',permission}:{op:'projectPermission',project:state.current.id,permission})
+ }
+ await refresh(undefined,false,th.id)
+ // 重新探测桌面环境要一两秒，不让弹窗等它。
+ if(v.computer&&desktopState){desktopState.level=v.computer==='none'?null:v.computer;if(always)desktopState.mode=v.computer==='none'?'ask':v.computer;paintPermChip()}
+ loadDesktop().catch(fail)
+ tell(t(always?'permChat.savedAlways':'permChat.saved'))
 }
 // 目录权限行：在弹窗内显示当前目录与权限状态，允许/拒绝/撤销按钮仍走 decideDir / revokeDir。
 function accessDetail(ac){
@@ -4767,11 +4822,12 @@ function desktopBar(){
  if(!desktopAvailable||!d||(d.mode==='off'&&!d.stopped))return ''
  if(d.stopped)return '<div class="desktop-bar stopped" role="status">'+icon('lock')+'<span>'+escape(t('desktop.barStopped'))+'</span>'+btn('desktopResume',t('desktop.barResume'),'','small','',t('desktop.barResumeHint'))+'</div>'
  if(!state.thread)return ''
- if(d.level==='read'||d.level==='control')return '<div class="desktop-bar" role="status" aria-live="polite" title="'+escape(t('desktop.barBgTitle'))+'">'+icon('lock')+'<span>'+escape(t('desktop.barActive',{level:t('desktop.level.'+d.level)}))+'</span>'+btn('desktopStop',t('desktop.barStop'),'','small','',t('desktop.barStopHint'))+btn('desktopPanel',t('desktop.barPerms'),'','small','',t('desktop.barPermsHint'))+'</div>'
+ if(d.level==='read'||d.level==='control')return '<div class="desktop-bar" role="status" aria-live="polite" title="'+escape(t('desktop.barBgTitle'))+'">'+icon('lock')+'<span>'+escape(t('desktop.barActive',{level:t('desktop.level.'+d.level)}))+'</span>'+btn('desktopStop',t('desktop.barStop'),'','small','',t('desktop.barStopHint'))+btn('chatPerm',t('desktop.barPerms'),'','small','',t('permChat.hint'))+'</div>'
  // 没开启就不占地方；需要时从对话的“更多”菜单里开启。
  return ''
 }
 function updateDesktopBar(){
+ paintPermChip()
  $('desktop-slot').innerHTML=desktopBar()
 }
 function renderGlobalBars(){
@@ -4937,7 +4993,7 @@ async function grantDesktop(value){
   await loadDesktop()
   if(value==='read'||value==='control')maybeOnboardFirstUse()
  }catch(e){fail(e)}
- for(const id of ['desktop-grant','onboard-grant'])if($(id))$(id).value=desktopState?.level||''
+ if($('onboard-grant'))$('onboard-grant').value=desktopState?.level||''
 }
 function desktopProfilesHtml(){
  return desktopNames.map((n,i)=>'<li><span>'+escape(n)+'</span><code>{{'+escape(n)+'}}</code>'+btn('desktopProfileDelete',t('common.delete'),'','small danger',i,t('desktop.profileDeleteHint',{name:n}))+'</li>').join('')||'<li class="empty">'+escape(t('desktop.profileEmpty'))+'</li>'
@@ -4955,7 +5011,7 @@ function desktopPanelHtml(){
   const reason=desktopError?t('desktop.unavailableReason',{reason:localize(desktopError)}):''
   return '<div class="desktop-unavailable" role="alert">'+escape(t('desktop.unavailable',{reason}))+'</div>'
  }
- const d=desktopState||{},caps=d.capabilities||{},grant=d.level||''
+ const d=desktopState||{},caps=d.capabilities||{}
  const cap=v=>v?t('desktop.capAvailable'):t('desktop.capUnavailable')
  const opts=(entries,cur)=>entries.map(([v,l])=>'<option value="'+v+'"'+(cur===v?' selected':'')+'>'+escape(l)+'</option>').join('')
  return '<div class="desktop-section"><label>'+tip('desktop.masterSwitch','desktop.masterNote2')+'<select id="desktop-mode">'+opts(desktopModeOptions(),d.mode)+'</select></label>'+
@@ -4969,8 +5025,6 @@ function desktopPanelHtml(){
   '</div>')+
   '<div class="desktop-section"><h3>'+escape(t('desktop.capHeading'))+'</h3><small>'+escape(t('desktop.capSummary',{platform:d.platform||t('common.unknown'),read:cap(caps.read),control:cap(caps.control),tree:cap(caps.tree)}))+'</small>'+
   (caps.details?.length?'<ul class="desktop-details">'+caps.details.map(x=>'<li>'+escape(localize(x))+'</li>').join('')+'</ul>':'')+'</div>'+
-  '<div class="desktop-section"><h3>'+escape(t('desktop.chatGrantHeading'))+'</h3>'+
-  (state.thread?'<label>'+escape(t('desktop.chatGrantLabel',{title:state.thread.title}))+'<select id="desktop-grant"><option value=""'+(grant===''?' selected':'')+'>'+escape(t('desktop.level.none'))+'</option><option value="read"'+(grant==='read'?' selected':'')+'>'+escape(t('desktop.level.read'))+'</option><option value="control"'+(grant==='control'?' selected':'')+'>'+escape(t('desktop.level.control'))+'</option></select></label>':'<label>'+escape(t('desktop.chatGrantHeading'))+'<select id="desktop-grant" disabled title="'+escape(t('desktop.chatGrantDisabledHint'))+'"><option>'+escape(t('desktop.level.none'))+'</option></select></label><small class="desktop-note">'+escape(t('desktop.needChatForGrant'))+'</small>')+'</div>'+
   '<div class="desktop-section"><h3>'+tip('desktop.profileHeading','desktop.profileNote')+'</h3>'+
   '<ul class="desktop-profiles" id="desktop-profiles">'+desktopProfilesHtml()+'</ul>'+
   '<div class="desktop-profile-form"><label>'+escape(t('desktop.profileNameLabel'))+'<input id="dp-name" maxlength="40" autocomplete="off" placeholder="'+escape(t('desktop.profileNamePlaceholder'))+'"></label><label>'+escape(t('desktop.profileValueLabel'))+'<input id="dp-value" type="password" maxlength="2000" autocomplete="new-password"></label>'+
@@ -4978,11 +5032,10 @@ function desktopPanelHtml(){
   '<div class="desktop-section"><h3>'+escape(t('desktop.auditHeading'))+'</h3><div class="group">'+btn('desktopAuditRefresh',t('common.refresh'),'','small')+btn('desktopAuditClear',t('desktop.auditClear'),'','small danger')+'</div>'+
   '<ul class="desktop-audit" id="desktop-audit"><li class="empty">'+escape(t('desktop.auditLoading'))+'</li></ul></div>'
 }
-async function loadDesktopPanel(slot,focusGrant){
+async function loadDesktopPanel(slot){
  await loadDesktop()
  if(!slot.isConnected)return
  slot.innerHTML=desktopPanelHtml()
- if(focusGrant)$('desktop-grant')?.focus()
  if(!desktopAvailable)return
  try{
   const r=await desktopCall('desktopProfileList')
@@ -5450,6 +5503,12 @@ function field(label,name,val='',type='input'){
  return '<label>'+escape(label)+(type==='input'?'<input name="'+name+'" required maxlength="'+(name==='path'?4096:120)+'" value="'+escape(val)+'">':'<textarea name="'+name+'" maxlength="6000">'+escape(val)+'</textarea>')+'</label>'
 }
 function choice(label,name,choices,v){return '<label>'+escape(label)+'<select name="'+name+'">'+choices.map((x,i)=>'<option value="'+i+'" '+(i===v?'selected':'')+'>'+escape(x)+'</option>').join('')+'</select></label>'}
+// 选项卡片：每个选项自带一句说明，不用再到别处找解释。items: [值,名称,说明]
+export function optionCards(name,label,items,current,hint=''){
+ return '<fieldset class="opts"><legend'+(hint?' class="tip" title="'+escape(hint)+'"':'')+'>'+escape(label)+'</legend>'+items.map(([value,title,desc])=>
+  '<label class="opt"><input type="radio" name="'+name+'" value="'+escape(value)+'"'+(value===current?' checked':'')+'><span><b>'+escape(title)+'</b><small>'+escape(desc)+'</small></span></label>').join('')+'</fieldset>'
+}
+const permissionItems=()=>LEVEL_KEYS.map(k=>[k,levelLabel(k),t('perm.level.'+k+'Desc')])
 function modal(title,body,submit,ok=t('common.save'),extra='',noCancel=false){
  const d=$('dialog')
  if(d.open)return
@@ -5914,10 +5973,7 @@ function settingsBody(tab,isDesktop,st){
  if(tab==='models')return '<div id="agent-settings">'+escape(t('agents.discovering'))+'</div>'+
   (isDesktop?'<div id="model-settings">'+escape(t('common.loading'))+'</div>':'')
  if(tab==='security'){
-  const permIndex=LEVEL_KEYS.indexOf(state.settings?.permission||'ask')
-  return '<form id="permission-form">'+choice(t('settings.globalPerm'),'permission',LEVEL_KEYS.map(levelLabel),permIndex)+
-   '<details class="bot-fold"><summary>'+escape(t('settings.whatItMeans'))+'</summary><small>'+escape(t('settings.globalPermNote'))+'<br>'+escape(t('settings.globalPermDetail'))+'<br>'+escape(t('perm.boundary'))+'</small></details>'+
-   submitRow(t('common.save'))+'</form>'+teamSettingsHtml(st?.settings?.tools)+'<h3>'+escape(t('shell.heading'))+'</h3><div id="shell-settings">'+shellSettingsHtml(st?.settings?.tools)+'</div>'+
+  return '<form id="permission-form">'+optionCards('permission',t('settings.globalPerm'),permissionItems(),state.settings?.permission||'ask',t('settings.globalPermNote')+' '+t('perm.boundary'))+'</form>'+teamSettingsHtml(st?.settings?.tools)+'<h3>'+escape(t('shell.heading'))+'</h3><div id="shell-settings">'+shellSettingsHtml(st?.settings?.tools)+'</div>'+
    '<h3>'+escape(t('security.title'))+'</h3><div id="security-check">'+escape(t('common.loading'))+'</div>'+
    '<h3>'+escape(t('projPerm.title'))+'</h3><div id="project-permissions">'+escape(t('common.loading'))+'</div><h3>'+escape(t('desktop.panelTitle'))+'</h3><div id="desktop-settings">'+escape(t('common.loading'))+'</div>'
  }
@@ -6030,7 +6086,7 @@ function closeSettings(){
  if(settingsTrigger?.isConnected)settingsTrigger.focus()
  else document.querySelector('[data-go=settings]')?.focus()
 }
-function openSettings(tab='general',focusGrant=false){
+function openSettings(tab='general'){
  const d=$('settings')
  settingsTab=tab
  botUi.unmount()
@@ -6049,13 +6105,12 @@ function openSettings(tab='general',focusGrant=false){
   renderUpdateSection()
   if(desktop)loadUpdateStatus()
  }else if(tab==='security'){
-  settingsForm($('permission-form'),async v=>{
-   await rpc({op:'setPermission',permission:LEVEL_KEYS[v.permission]})
-   await refresh()
-  })
+  $('permission-form').onchange=e=>{
+   rpc({op:'setPermission',permission:e.target.value}).then(()=>{tell(t('perm.saved'));return refresh()}).catch(x=>{fail(x);openSettings('security')})
+  }
   loadSecurityCheck($('security-check')).catch(fail)
   loadProjectPermissions($('project-permissions')).catch(fail)
-  loadDesktopPanel($('desktop-settings'),focusGrant).catch(fail)
+  loadDesktopPanel($('desktop-settings')).catch(fail)
  }else if(tab==='models'){
   loadAgents($('agent-settings'))
   if(desktop)loadModels($('model-settings'))
@@ -6075,43 +6130,129 @@ async function loadProjectPermissions(slot){
   if(slot.isConnected)slot.innerHTML=projectPermissionsHtml(null)
  }
 }
+// 本机助手：点开就能聊。每张卡写清现在能不能用、能做什么；要登录的直接打开它自己的登录。
+export function localAgentHtml(a){
+ const name=localizeName(a.label),c=a.card,code=c?.block?.code==='unsupported'?'':c?.block?.code
+ const answered=c?.facts?.answered?.read||c?.facts?.answered?.chat
+ const status=code?t('cap.block.'+code)+(c.block.until?t('cap.until',{time:botTime(c.block.until)}):''):t(answered?'agents.ready':'agents.untried')
+ const files=!['http','CLI'].includes(a.mode)
+ const can=[t('agents.can.chat'),files?t('agents.can.files'):'',c?.facts?.policy?.bot==='allow'?t('agents.can.bot'):'',t('agents.can.team')].filter(Boolean)
+ const dead=code==='missing'||code==='broken'
+ const login=a.login&&!dead&&(code==='login'||c?.facts?.account!=='ok')
+ return '<li class="agent-row" data-state="'+escape(code||'ok')+'"><div><h4>'+escape(name)+'<small class="'+(code?'warn':answered?'ok':'')+'" role="status">'+escape(status)+'</small></h4><small>'+escape(can.join(' · '))+'</small></div>'+
+  (login?btn('agentLogin',t('agents.login'),'','small',escape(a.id),t('agents.loginHint',{name})):'')+
+  btn('agentChat',t('agents.chat'),'','small'+(dead?'':' primary'),escape(a.id),t('agents.chatHint',{name}))+'</li>'
+}
+export function localAgentsHtml(local,more=[]){
+ return '<h3>'+escape(t('agents.title'))+'</h3>'+(local.length?'<ul class="agent-list">'+local.map(localAgentHtml).join('')+'</ul>':'<p>'+escape(t('bot.agentNone'))+'</p>')+
+  (more.length?'<p class="mnote">'+escape(t('agents.more',{names:more.map(localizeName).join(t('conn.sep'))}))+'</p>':'')
+}
 async function loadAgents(slot){
  try{
    const result=await rpc({op:'agents'})
    if(!slot.isConnected)return
    agents=result.agents;notices=result.notices
-   const options=agents.map(a=>(a.id==='api-auto'?t('assistant.autoRoute'):a.label)+' · '+a.mode)
-   const local=agents.filter(a=>a.id!=='api-auto')
-   slot.innerHTML='<h3>'+escape(t('agents.title'))+'</h3>'+(local.length?'<ul class="mlist">'+local.map(a=>'<li class="mrow"><span class="mname">'+escape(a.label)+(a.card?.block&&a.card.block.code!=='unsupported'?'<small>'+escape(t('cap.block.'+a.card.block.code))+'</small>':'')+'</span></li>').join('')+'</ul>':'<p>'+escape(t('bot.agentNone'))+'</p>')+
+   slot.innerHTML=localAgentsHtml(agents.filter(a=>a.id!=='api-auto'),result.more)+
     notices.map(n=>'<small>'+escape(localize(n))+'</small>').join('')
    if(!agents.some(a=>a.id===selected))await loadAssistants();else refreshPicker()
  }catch(e){slot.textContent=localize(e.message)}
+}
+// 和某个本机助手开始聊：当前就是空白对话时直接用，否则新开一个。
+async function chatWith(id){
+ const th=state.thread
+ const blank=th&&!activeKb&&mode==='chat'&&solo()&&th.kind!=='bot'&&!th.archived&&!isCompanionThread(state)&&!state.messages?.length&&!$('draft')?.value.trim()
+ if(!blank){dropQueue();await draftSave;const chat=await rpc({op:'newStandalone'});activeKb=null;section='conversations';view='standalone';mode='chat';q='';rememberAgent(chat,id);await refresh(null,false,chat)}
+ selected=id;rememberAgent(state.thread?.id,id)
+ if($('settings').open)closeSettings()
+ refreshPicker();$('draft')?.focus()
+}
+// 连接模型服务：选厂商就只剩密钥要填；地址和名称收在下面，想改也能改；“自定义”全部自己填。
+let connectRegion='',connectPick=''
+export function modelConnectHtml(info={connections:[]},region=connectRegion||(inZh()?'cn':'intl'),pick=connectPick){
+ const zh=inZh(),p=providerById(pick),custom=pick==='custom'
+ const used=new Set((info.connections||[]).filter(c=>!c.retired).map(c=>providerByBase(c.base)?.name))
+ const tab=(id,label)=>'<button type="button" class="cn-cat'+(region===id?' on':'')+'" data-go="providerRegion" data-id="'+id+'" aria-pressed="'+(region===id)+'">'+escape(label)+'</button>'
+ const head='<h3>'+escape(t('models.importHeading'))+'</h3><div class="cn-cats" role="group" aria-label="'+escape(t('models.importHeading'))+'">'+REGIONS.map(id=>tab(id,t('models.region.'+id))).join('')+tab('custom',t('models.region.custom'))+'</div>'
+ const chips=region==='custom'?'':'<div class="provider-grid">'+providerGroups(region).map(g=>{
+  const on=p&&g.some(x=>x.id===p.id)
+  return '<button type="button" class="provider'+(on?' on':'')+'" data-go="providerPick" data-id="'+(on?p.id:g[0].id)+'" aria-pressed="'+!!on+'"><span>'+escape(zh?g[0].zh:g[0].name)+'</span>'+(used.has(g[0].name)?'<i title="'+escape(t('models.connected'))+'"></i>':'')+'</button>'
+ }).join('')+'</div>'
+ if(!p&&!custom)return head+chips+'<p class="mnote">'+escape(t('models.pickProvider'))+'</p>'
+ const group=p?providerGroups(p.region).find(g=>g[0].name===p.name):[]
+ const plans=group.length>1?'<div class="cn-cats provider-plans" role="group" aria-label="'+escape(t('models.plan'))+'">'+group.map(x=>'<button type="button" class="cn-cat'+(x.id===p.id?' on':'')+'" data-go="providerPick" data-id="'+x.id+'" aria-pressed="'+(x.id===p.id)+'">'+escape(planName(x,zh)||t('models.planPay'))+'</button>').join('')+'</div>':''
+ const saved=p?(info.connections||[]).find(c=>c.base===p.base):null
+ const place='<label>'+escape(t('models.endpointField'))+'<input name="endpoint" required maxlength="400" autocomplete="off" spellcheck="false" placeholder="https://" value="'+escape(p?.base||'')+'"></label>'+
+  '<label>'+escape(t('models.labelField'))+'<input name="label" maxlength="80" autocomplete="off" placeholder="'+escape(t('models.labelPlaceholder'))+'" value="'+escape(saved?.label&&!/[./]/.test(saved.label)?saved.label:providerName(p,zh))+'"></label>'
+ const local=p?.region==='local'
+ const key='<label>'+escape(t(local||custom?'models.keyOptional':saved?.hasKey?'models.keyField':'models.keyOnly'))+'<input type="password" autocomplete="off" name="key"></label>'+
+  (p?.keys?'<a class="key-link" href="'+escape(p.keys)+'" target="_blank" rel="noreferrer">'+escape(t('models.getKey',{name:zh?p.zh:p.name}))+'</a>':'')
+ return head+chips+'<div class="provider-form">'+(p?'<h4>'+escape(zh?p.zh:p.name)+'</h4>'+plans+key+'<details class="madd"><summary>'+escape(t('models.changeAddress'))+'</summary>'+place+'</details>':place+key)+
+  '<label id="model-names" hidden>'+escape(t('models.namesField'))+'<input name="names" maxlength="800" autocomplete="off" spellcheck="false" placeholder="'+escape(t('models.namesPlaceholder'))+'"></label>'+
+  // 测试只验证这组地址与 Key 能否列出模型，不改动已保存连接；type=button，不触发表单提交。
+  '<div id="model-pick"></div><div class="model-test"><small id="model-test-result" role="status"></small>'+btn('modelTest',t('models.testBtn'))+submitRow(t('models.importBtn'))+'</div></div>'
+}
+const MANY_MODELS=30
+const typedNames=form=>String(form.elements.names?.value??'').split(/[\s,，、;；]+/).filter(Boolean)
+const connectValues=form=>({endpoint:form.elements.endpoint?.value??'',key:form.elements.key?.value??'',label:form.elements.label?.value??''})
+function modelNote(msg,ok){const out=$('model-test-result');if(!out)return;out.textContent=msg;out.classList.toggle('ok',ok);out.classList.toggle('danger',!ok)}
+function modelConnectFailed(e){
+ modelNote(localize(e?.message||String(e)),false)
+ // 服务没有模型列表：就地多问一个模型名，不用换地方填。
+ if(needsModelName(e?.raw)&&$('model-names')){$('model-names').hidden=false;$('model-names').querySelector('input').focus()}
+}
+function paintConnect(keep={}){
+ const form=$('model-connect');if(!form)return
+ form.innerHTML=modelConnectHtml(modelInfo)
+ for(const [name,value] of Object.entries(keep))if(form.elements[name])form.elements[name].value=value
+ form.elements.key?.focus()
+}
+function showModelPick(list,checked=true){
+ const box=$('model-pick');if(!box)return
+ box.innerHTML=list.length?'<fieldset class="mpick"><legend>'+escape(t('models.pickLegend',{count:list.length}))+'</legend>'+
+  (list.length>12?'<input id="model-filter" type="search" autocomplete="off" placeholder="'+escape(t('models.filter'))+'" aria-label="'+escape(t('models.filter'))+'">':'')+
+  list.map(m=>'<label class="mpick-row"><input type="checkbox" name="pick" value="'+escape(m.name)+'"'+(checked?' checked':'')+'><span>'+escape(m.name)+'</span>'+
+   (m.vision?'<i class="tag">'+escape(t('models.tagVision'))+'</i>':'')+(m.reasoning?'<i class="tag">'+escape(t('models.tagReasoning'))+'</i>':'')+'</label>').join('')+
+  '<div class="mpick-actions">'+btn('modelPickAll',t('models.pickAll'),'','small')+btn('modelPickNone',t('models.pickNone'),'','small')+
+  '</div></fieldset>':''
+}
+async function submitModelConnect(form){
+ const button=form.querySelector('[type=submit]')
+ if(button.disabled)return
+ const names=typedNames(form),plan=modelImportPayload(connectValues(form),document)
+ if(plan.blocked){modelNote(t('models.pickNoneChosen'),false);return}
+ if(names.length&&!plan.payload.models)plan.payload.models=names
+ button.disabled=true;modelNote(t('models.testing'),true)
+ try{
+  // 模型太多的平台先让用户挑，不一股脑全塞进来。
+  if(!plan.payload.models){
+   const found=await rpc({op:'modelTest',...plan.payload})
+   if(found.count>MANY_MODELS){showModelPick(found.models,false);modelNote(t('models.pickMany',{count:found.count}),true);return}
+  }
+  const r=await rpc({op:'modelConnect',...plan.payload})
+  if(r.count){selected='api-auto';try{localStorage.setItem('assistant',selected)}catch{}rememberAgent(state.thread?.id,selected)}
+  tell(t('models.savedToast',{total:r.total,added:r.added,removed:r.removed,count:r.count,enabledSuffix:''}))
+  connectPick='';await showModels(r);paintConnect();loadAssistants()
+ }catch(e){modelConnectFailed(e)}
+ finally{button.disabled=false}
 }
 async function loadModels(slot){
  try{
    const info=await rpc({op:'modelInfo'})
    if(!slot.isConnected)return
    modelInfo=info
-   slot.innerHTML='<form><div id="model-panel">'+modelPanel(info)+'</div>'+
+   slot.innerHTML='<div id="model-panel">'+modelPanel(info)+'</div>'+
+    '<form id="model-connect">'+modelConnectHtml(info)+'</form>'+
     '<details class="madd"><summary>'+escape(t('models.addSummary'))+'</summary><div class="group"><label>'+escape(t('models.addConn'))+'<select id="m-conn">'+connOptions(info)+'</select></label><label>'+escape(t('models.addName'))+'<input id="m-name" maxlength="200" autocomplete="off"></label></div>'+
     '<div class="group"><label>'+escape(t('models.addQuality'))+'<input id="m-quality" type="number" min="0" max="1" step="0.01" placeholder="'+escape(t('models.autoEstimate'))+'"></label><label>'+escape(t('models.addCost'))+'<input id="m-cost" type="number" min="0" max="1" step="0.01" placeholder="'+escape(t('models.autoEstimate'))+'"></label><label>'+escape(t('models.addReasoning'))+'<select id="m-reason"><option value="">'+escape(t('models.autoEstimate'))+'</option><option value="1">'+escape(t('models.supported'))+'</option><option value="0">'+escape(t('models.unsupported'))+'</option></select></label></div>'+
-    btn('modelAdd',t('models.addBtn'),'plus')+'</details>'+
-    '<h3>'+escape(t('models.importHeading'))+'</h3>'+field(t('models.endpointField'),'endpoint',info.endpoint||'https://api.openai.com/v1')+
-    '<label>'+escape(t('models.labelField'))+'<input name="label" maxlength="80" autocomplete="off" placeholder="'+escape(t('models.labelPlaceholder'))+'"></label>'+
-    '<label>'+escape(t('models.keyField'))+'<input type="password" autocomplete="off" name="key"></label>'+
-    // 测试只验证这组地址与 Key 能否列出模型，不改动已保存连接；type=button，不触发表单提交。
-    '<div class="model-test">'+btn('modelTest',t('models.testBtn'))+'<small id="model-test-result" role="status"></small></div>'+
-    '<div id="model-pick"></div>'+
-    submitRow(t('models.importBtn'),info.connections.length?btn('disconnect',t('models.deleteAllBtn'),'','danger'):'')+'</form>'
-       settingsForm(slot.querySelector('form'),async v=>{
-     const plan=modelImportPayload(v,document)
-     if(plan.blocked){tell(t('models.pickNoneChosen'));return}
-     const r=await rpc({op:'modelConnect',...plan.payload})
-     if(r.count){selected='api-auto';try{localStorage.setItem('assistant',selected)}catch{}}
-     const enabledSuffix=r.count?(solo()?t('models.enabledInChat'):t('models.enabledInProject')):''
-     tell(t('models.savedToast',{total:r.total,added:r.added,removed:r.removed,count:r.count,enabledSuffix}))
-     await refresh();loadAssistants()
-   })
+    btn('modelAdd',t('models.addBtn'),'plus')+'</details>'
+   const form=$('model-connect')
+   form.onsubmit=e=>{e.preventDefault();void submitModelConnect(form)}
+   form.oninput=e=>{
+    if(e.target.id==='model-filter'){const q=e.target.value.trim().toLowerCase();for(const row of form.querySelectorAll('.mpick-row'))row.hidden=!row.textContent.toLowerCase().includes(q);return}
+    // 换了地址或密钥，之前列出的清单就不作数了。
+    if(['endpoint','key'].includes(e.target.name)&&$('model-pick')?.innerHTML){$('model-pick').innerHTML='';modelNote('',true)}
+   }
+   modelWatch()
  }catch(e){slot.textContent=localize(e.message)}
 }
 // 导入模型时尊重当前勾选：有清单就只导入勾选的，一个没勾就不导入，绝不退化成全部导入。
@@ -6120,7 +6261,7 @@ export function pickedModels(root){
   return {listed:boxes.length>0,picked:boxes.filter(x=>x.checked).map(x=>x.value)}
 }
 export function setAllPicked(root,on){
-  for(const x of root?.querySelectorAll?.('#model-pick input[name=pick]')??[])x.checked=!!on
+  for(const x of root?.querySelectorAll?.('#model-pick input[name=pick]')??[])if(!x.closest?.('.mpick-row')?.hidden)x.checked=!!on
 }
 export function modelImportPayload(values,root){
   const {listed,picked}=pickedModels(root)
@@ -6143,33 +6284,40 @@ function rerenderCurrentView(){
 }
 let modelInfo
 const score=v=>Math.round(Number(v)*100)
-function connOptions(info){return info.connections.map(c=>'<option value="'+c.id+'">'+escape(c.label)+(c.status==='active'?'':escape(t('models.expiredSuffix')))+'</option>').join('')}
-// 废弃区：整组停用的连接。密钥保留，可一键恢复；也可以先放着（不再询问）或删除。
-function retiredRow(c){
+function connOptions(info){return info.connections.filter(c=>!c.retired).map(c=>'<option value="'+c.id+'">'+escape(connLabel(c))+'</option>').join('')}
+// 没起名字的连接默认叫域名；认得出厂商就显示厂商名。
+const connLabel=c=>{const p=providerByBase(c.base);return p&&/[./]/.test(c.label)?providerName(p,inZh()):c.label}
+// 等待区：额度用完或密钥失效的连接，连同它的模型一起自动收进来，不再混在可用的里面。
+// 密钥保留；恢复可用后提醒，由用户决定要不要接着用。
+function retiredRow(c,models=[]){
  const r=c.retired,ready=r.readyAt>0&&!r.dismissed
  const why=t(r.reason==='quota'?'models.retiredQuota':'models.retiredKey')
- const state=r.dismissed?t('models.retiredMuted'):ready?t('models.retiredReady'):t('models.retiredWaiting')
- return '<li class="mrow retired'+(ready?' ready':'')+'"><span class="mname">'+escape(c.label)+'<small>'+escape(c.base)+'</small>'+
-  '<small class="why">'+escape(t('models.retiredWhy',{why,state,count:c.count}))+'</small></span>'+
-  btn('modelRestore',t('models.restoreBtn'),'','small',c.id,t('models.restoreHint',{label:c.label}))+
-  (ready?btn('modelSnooze',t('models.snoozeBtn'),'','small',c.id,t('models.snoozeHint',{label:c.label})):'')+
-  (!r.dismissed?btn('modelDismiss',t('models.dismissBtn'),'','small',c.id,t('models.dismissHint',{label:c.label})):'')+
-  btn('modelDrop',t('common.delete'),'','small danger',c.id,t('models.dropHint'))+'</li>'
+ // 自己安排的试探间隔都在一小时内；更久的是服务商给的恢复时间。
+ const until=r.reason==='quota'&&r.retryAt>Date.now()+61*60*1000
+ const state=r.dismissed?t('models.retiredMuted'):ready?t('models.retiredReady'):until?t('models.retiredUntil',{date:new Date(r.retryAt).toLocaleDateString(localeTag(),{month:'long',day:'numeric'})}):t(r.reason==='quota'?'models.retiredWaiting':'models.retiredNewKey')
+ return '<li class="mrow retired'+(ready?' ready':'')+'"><span class="mname">'+escape(connLabel(c))+
+  '<small class="why">'+escape(t('models.retiredWhy',{why,state}))+'</small></span>'+
+  btn('modelRestore',t('models.restoreBtn'),'','small'+(ready?' primary':''),c.id,t('models.restoreHint',{label:connLabel(c)}))+
+  (ready?btn('modelSnooze',t('models.snoozeBtn'),'','small',c.id,t('models.snoozeHint',{label:connLabel(c)})):'')+
+  (!r.dismissed?btn('modelDismiss',t('models.dismissBtn'),'','small',c.id,t('models.dismissHint',{label:connLabel(c)})):'')+
+  btn('modelDrop',t('common.delete'),'','small danger',c.id,t('models.dropHint'))+
+  (models.length?'<details class="retired-models"><summary>'+escape(t('models.retiredModels',{count:models.length}))+'</summary><p>'+models.map(m=>'<span>'+escape(m.name)+'</span>').join('')+'</p></details>':'')+'</li>'
 }
-function modelPanel(info){
- const live=info.connections.filter(c=>c.status==='active')
+export function modelPanel(info){
+ const live=info.connections.filter(c=>!c.retired),liveIds=new Set(live.map(c=>c.id))
  const retired=info.connections.filter(c=>c.retired)
- const retiredHtml=retired.length?'<h3>'+escape(t('models.retiredHeading'))+'</h3><p class="mnote">'+escape(t('models.retiredNote'))+'</p><ul class="mlist">'+retired.map(retiredRow).join('')+'</ul>':''
- const conns=live.map(c=>'<li class="mrow"><span class="mname">'+escape(c.label)+'<small>'+escape(c.base)+'</small></span><b class="'+(c.status==='active'?'ok':'bad')+'">'+escape(c.status==='active'?t('models.statusActive'):t('models.statusExpired'))+'</b><small>'+escape(t('models.connMeta',{count:c.count,keyStatus:c.hasKey?t('models.keySaved'):c.status==='active'?t('models.keyNone'):t('models.keyCleared')}))+'</small>'+
-   btn('modelRefresh',t('common.refresh'),'','small',c.id,t('models.refreshHint',{label:c.label}))+btn('modelDrop',t('common.delete'),'','small danger',c.id,t('models.dropHint'))+'</li>').join('')
- const models=info.models.map(m=>'<li class="mrow'+(m.enabled&&m.status==='active'?'':' off')+'"><span class="mname">'+escape(m.name)+'<small>'+escape(m.label)+(m.status==='active'?'':escape(t('models.connExpiredTag')))+'</small></span><b>'+escape(m.source==='manual'?t('models.sourceManual'):t('models.sourceAuto'))+'</b><small>'+escape(t('models.meta',{quality:score(m.quality),cost:score(m.cost),reasoning:m.reasoning?t('models.tagReasoning'):'',vision:m.vision?t('models.tagVision'):''}))+'</small>'+
+ const waiting=retired.length?'<h3>'+tip('models.retiredHeading','models.retiredNote')+'</h3><ul class="mlist">'+retired.map(c=>retiredRow(c,info.models.filter(m=>m.connection===c.id))).join('')+'</ul>':''
+ const conns=live.map(c=>'<li class="mrow"><span class="mname">'+escape(connLabel(c))+'<small>'+escape(c.base)+'</small></span><b class="ok">'+escape(t('models.statusActive'))+'</b><small>'+escape(t('models.connMeta',{count:c.count,keyStatus:c.hasKey?t('models.keySaved'):t('models.keyNone')}))+'</small>'+
+   btn('modelRefresh',t('common.refresh'),'','small',c.id,t('models.refreshHint',{label:connLabel(c)}))+btn('modelDrop',t('common.delete'),'','small danger',c.id,t('models.dropHint'))+'</li>').join('')
+ const own=info.models.filter(m=>liveIds.has(m.connection)),names=new Map(live.map(c=>[c.id,connLabel(c)]))
+ const models=own.map(m=>'<li class="mrow'+(m.enabled?'':' off')+'"><span class="mname">'+escape(m.name)+'<small>'+escape(names.get(m.connection))+'</small></span><b>'+escape(m.source==='manual'?t('models.sourceManual'):t('models.sourceAuto'))+'</b><small>'+escape(t('models.meta',{quality:score(m.quality),cost:score(m.cost),reasoning:m.reasoning?t('models.tagReasoning'):'',vision:m.vision?t('models.tagVision'):''}))+'</small>'+
    btn('modelToggle',m.enabled?t('models.disable'):t('models.enable'),'','small',m.id,m.enabled?t('models.toggleDisableHint',{name:m.name}):t('models.toggleEnableHint',{name:m.name}))+btn('modelRemove',t('common.delete'),'','small danger',m.id,t('models.removeHint',{name:m.name}))+'</li>').join('')
  const l=info.last
  const metrics=l?'<small>'+escape(t('models.lastRoute',{reason:localizeRouteReason(l.reason),provider:l.provider?' · '+l.provider:''}))+'<br>'+escape(t('models.lastTokens',{input:l.input??t('common.unknown'),output:l.output??t('common.unknown'),cached:l.cached??t('common.unknown'),ms:l.ms}))+'</small>':''
- return retiredHtml+'<h3>'+escape(t('models.connections'))+'</h3><ul class="mlist">'+(conns||'<li class="empty">'+escape(t('models.emptyConns'))+'</li>')+'</ul>'+
-  (info.models.length?'<details class="bot-fold"><summary>'+escape(t('models.sectionTitle',{count:info.count,total:info.total}))+'</summary><ul class="mlist">'+models+'</ul>'+metrics+'</details>':'')
+ return (live.length?'<h3>'+escape(t('models.connections'))+'</h3><ul class="mlist">'+conns+'</ul>':'')+
+  (own.length?'<details class="bot-fold"><summary>'+escape(t('models.sectionTitle',{count:info.count,total:own.length}))+'</summary><ul class="mlist">'+models+'</ul>'+metrics+'</details>':'')+waiting
 }
-// 面板开着且有废弃连接时，每 30 秒重取一次：额度回来后的提示不用用户手动刷新。
+// 面板开着且等待区有连接时，每 30 秒重取一次：额度回来后的提示不用用户手动刷新。
 let modelWatchTimer=null
 function modelWatch(){
  clearTimeout(modelWatchTimer)
@@ -6336,7 +6484,7 @@ async function perform(action,id,source){
   case 'companionRenameCancel':toggleRename(false);break
  case 'settings':openSettings();break
  case 'agents':openSettings('models');break
- case 'pickAgent':selected=String(id);try{localStorage.setItem('assistant',selected)}catch{}refreshPicker();$('draft')?.focus();break
+ case 'pickAgent':selected=String(id);rememberAgent(th?.id,selected);try{localStorage.setItem('assistant',selected)}catch{}refreshPicker();$('draft')?.focus();break
  case 'settingsTab':if(SETTINGS_TABS[id]!==settingsTab)openSettings(SETTINGS_TABS[id]);break
  case 'settingsClose':closeSettings();break
  case 'openBots':await botUi.overview();break
@@ -6456,15 +6604,15 @@ async function perform(action,id,source){
    const dirNote=local&&ac.decision==='allow'?t('chat.sendConfirmDirNote',{dir:ac.dir}):''
    // 已配置好的 API 对话直接发送；只有把内容交给本机外部助手时才说明一次。
    const confirmBody=t('chat.sendConfirmLocal',{agent:assistantLabel(agent),dirNote})
-   // 每个对话对同一助手只确认第一次；换助手或换目录会重新说明。
-   const sendKey=[th.id,agent,ac.decision==='allow'?ac.dir:''].join('|')
+   // 同一助手只确认第一次；换助手或换目录会重新说明。
+   const sendKey=[agent,ac.decision==='allow'?ac.dir:''].join('|')
    if(!bot&&selected&&agent!=='api-auto'&&!confirmedSends.has(sendKey)){
     confirmingSend=true
     let confirmed
     try{confirmed=await askConfirm(t('chat.sendConfirmTitle'),confirmBody,t('chat.sendConfirmOk'))}
     finally{confirmingSend=false}
     if(!confirmed){flushQueue();return}
-    confirmedSends.add(sendKey)
+    confirmedSends.add(sendKey);store('assistantConfirmed',[...confirmedSends].slice(-200))
    }
    if(busy||ticket!==seq||!sameChat(context,chatContext())){flushQueue();return}
    if(enqueue||pending()||currentQueue().length>0){
@@ -6541,9 +6689,6 @@ async function perform(action,id,source){
    $('draft')?.focus()
    break}
  case 'loadEarlier':loadEarlierMessages();break
- case 'disconnect':
-   if(!await askConfirm(t('models.disconnectTitle'),t('models.disconnectConfirm'),t('common.delete')))break
-   await rpc({op:'modelDisconnect'});selected='';closeSettings();await refresh();break
  case 'modelRefresh':{
    tell(t('models.refreshing'))
    let r
@@ -6554,7 +6699,7 @@ async function perform(action,id,source){
    break}
  case 'modelDrop':{
    const c=modelInfo?.connections.find(x=>x.id===id)
-   if(!c||!await askConfirm(t('models.dropTitle'),t('models.dropConfirm',{label:c.label,count:c.count}),t('common.delete')))break
+   if(!c||!await askConfirm(t('models.dropTitle'),t('models.dropConfirm',{label:connLabel(c),count:c.count}),t('common.delete')))break
    await showModels(await rpc({op:'modelDisconnect',connection:id}))
    break}
  case 'modelRemove':{
@@ -6566,31 +6711,30 @@ async function perform(action,id,source){
    const m=modelInfo?.models.find(x=>x.id===id)
    if(m)await showModels(await rpc({op:'modelUpdate',id,enabled:!m.enabled}))
    break}
+ case 'providerRegion':
+  connectRegion=String(id);connectPick=connectRegion==='custom'?'custom':'';paintConnect();break
+ case 'providerPick':{
+  const form=$('model-connect'),before=providerById(connectPick),next=providerById(String(id))
+  // 同一家换套餐时留着已经填的密钥；换厂商就清空，免得把密钥发给别家。
+  const key=before&&next&&before.name===next.name?form?.elements.key?.value??'':''
+  connectPick=String(id);paintConnect({key});break}
+ case 'agentChat':await chatWith(String(id));break
+ case 'agentLogin':
+  await rpc({op:'agentLogin',id:String(id)})
+  tell(t('agents.loginOpened',{name:agents.find(a=>a.id===String(id))?.label||String(id)}));break
  case 'modelTest':{
-   const button=document.querySelector('[data-go=modelTest]'),form=button?.closest('form')
+   const button=document.querySelector('[data-go=modelTest]'),form=$('model-connect')
    if(!form||button.disabled)break
-   const val=k=>form.elements[k]?.value??''
-   const endpoint=val('endpoint'),key=val('key'),label=val('label')
-   const show=(msg,ok)=>{const out=$('model-test-result');if(!out)return;out.textContent=msg;out.classList.toggle('ok',ok);out.classList.toggle('danger',!ok)}
-   button.disabled=true;button.textContent=t('models.testing');show('',true)
+   const {endpoint,key,label}=connectValues(form),models=typedNames(form)
+   button.disabled=true;button.textContent=t('models.testing');modelNote('',true)
    try{
-     const r=await rpc({op:'modelTest',endpoint,key,label})
+     const r=await rpc({op:'modelTest',endpoint,key,label,models})
      const names=(Array.isArray(r?.sample)?r.sample:[]).slice(0,3).map(String).filter(Boolean).join(', ')
-     const msg=t('models.testOk',{count:r?.count??0,sample:names?t('models.testSample',{names}):''})
-     show(msg,true);tell(msg)
-     // 列出完整清单让用户勾选导入；不勾就直接导入等于全部导入。
-     const box=$('model-pick'),list=Array.isArray(r?.models)?r.models:[]
-     if(box&&list.length){
-       box.innerHTML='<fieldset class="mpick"><legend>'+escape(t('models.pickLegend',{count:list.length}))+'</legend>'+
-        list.map(m=>'<label class="mpick-row"><input type="checkbox" name="pick" value="'+escape(m.name)+'" checked><span>'+escape(m.name)+'</span>'+
-         (m.vision?'<i class="tag">'+escape(t('models.tagVision'))+'</i>':'')+(m.reasoning?'<i class="tag">'+escape(t('models.tagReasoning'))+'</i>':'')+'</label>').join('')+
-        '<div class="mpick-actions">'+btn('modelPickAll',t('models.pickAll'),'','small')+btn('modelPickNone',t('models.pickNone'),'','small')+
-        btn('modelImportPicked',t('models.pickImport'),'plus','','',t('models.pickNote'))+'</div></fieldset>'
-     }else if(box)box.innerHTML=''
-   }catch(e){
-     const msg=localize(e?.message||String(e))
-     show(msg,false);tell(msg)
-   }finally{
+     modelNote(t('models.testOk',{count:r?.count??0,sample:names?t('models.testSample',{names}):''}),true)
+     // 列出完整清单让用户勾选导入。
+     showModelPick(Array.isArray(r?.models)?r.models:[],(r?.count??0)<=MANY_MODELS)
+   }catch(e){modelConnectFailed(e)}
+   finally{
      // 设置页可能已重绘：重新取节点再恢复按钮。
      const b=document.querySelector('[data-go=modelTest]')
      if(b){b.disabled=false;b.textContent=t('models.testBtn')}
@@ -6598,26 +6742,15 @@ async function perform(action,id,source){
    break}
  case 'modelPickAll':setAllPicked(document,true);break
  case 'modelPickNone':setAllPicked(document,false);break
- case 'modelImportPicked':{
-   const form=document.querySelector('[data-go=modelImportPicked]')?.closest('form')
-   if(!form)break
-   const val=k=>form.elements[k]?.value??''
-   const plan=modelImportPayload({endpoint:val('endpoint'),key:val('key'),label:val('label')},document)
-   if(plan.blocked){tell(t('models.pickNoneChosen'));break}
-   const r=await rpc({op:'modelConnect',...plan.payload})
-   if(r.count){selected='api-auto';try{localStorage.setItem('assistant',selected)}catch{}}
-   await showModels(r);loadAssistants()
-   tell(t('models.savedToast',{total:r.total,added:r.added,removed:r.removed,count:r.count,enabledSuffix:''}))
-   break}
  case 'modelRestore':{
    const c=modelInfo?.connections.find(x=>x.id===id)
    if(!c)break
-   tell(t('models.restoring',{label:c.label}))
+   tell(t('models.restoring',{label:connLabel(c)}))
    let r
    try{r=await rpc({op:'modelRestore',connection:id})}
    catch(e){await showModels(await rpc({op:'modelInfo'}));throw e}
    await showModels(r)
-   tell(t('models.restored',{label:c.label,count:r.count,total:r.total}))
+   tell(t('models.restored',{label:connLabel(c),count:r.count,total:r.total}))
    break}
  case 'modelSnooze':{
    await showModels(await rpc({op:'modelSnooze',connection:id}))
@@ -6627,7 +6760,7 @@ async function perform(action,id,source){
    const c=modelInfo?.connections.find(x=>x.id===id)
    if(!c)break
    await showModels(await rpc({op:'modelDismiss',connection:id}))
-   tell(t('models.dismissed',{label:c.label}))
+   tell(t('models.dismissed',{label:connLabel(c)}))
    break}
  case 'modelAdd':{
    const val=k=>$(k)?.value.trim()??''
@@ -6664,11 +6797,10 @@ async function perform(action,id,source){
   finally{if($('dialog').open)$('dialog').close();await refresh()}
   break}
  case 'projectPermission':{
-   const p=state.current,values=['inherit','full','ask','none']
-   modal(t('projectPerm.title'),choice(t('projectPerm.field'),'permission',[t('projectPerm.optInherit',{level:levelLabel(state.settings.permission)}),t('projectPerm.optFull'),t('projectPerm.optAsk'),t('projectPerm.optNone')],values.indexOf(p.permission))+
-    '<small>'+escape(t('projectPerm.note',{boundary:t('perm.boundary')}))+'</small>',async v=>{
-      await rpc({op:'projectPermission',project:p.id,permission:values[v.permission]});await refresh()
-    },t('common.save'),btn('desktopPanel',t('settings.desktopBtn'),'lock','','',t('settings.desktopBtnHint')))
+   const p=state.current
+   modal(t('projectPerm.title'),optionCards('permission',t('projectPerm.field'),[['inherit',t('projectPerm.optInherit',{level:levelLabel(state.settings.permission)}),t('projectPerm.inheritDesc')],...permissionItems()],p.permission,t('perm.boundary')),async v=>{
+      await rpc({op:'projectPermission',project:p.id,permission:v.permission});await refresh()
+    })
     break}
  case 'updateCheck':{
    if(!desktop||updateChecking)break
@@ -6713,10 +6845,12 @@ async function perform(action,id,source){
      renderUpdateBanner()
    }
    break}
- case 'desktopPanel':case 'desktopEnable':
-   $('dialog').close()
-   if(!$('settings').open||settingsTab!=='security')openSettings('security',true)
-   else $('desktop-grant')?.focus()
+ case 'chatPerm':
+   if(!th||th.archived)break
+   if($('settings').open)closeSettings()
+   if(!desktopState)await loadDesktop()
+   modal(t('permChat.title'),chatPermHtml(),saveChatPerm)
+   $('dialog').classList.add('move-dialog')
    break
  case 'desktopStop':case 'desktopResume':{
    try{
@@ -7092,7 +7226,7 @@ document.addEventListener('click',e=>{
  const w=e.target.closest('[data-work]');if(w){workAct(w).catch(fail);return}
  const cn=e.target.closest('[data-connect]');if(cn){connectUi.click(cn).catch(fail);return}
  const b=e.target.closest('[data-go]');if(!b)return
- const raw=b.dataset.id,keepRaw=['previewArchive','webSignIn','pickAgent','archivedRestore','archivedDelete','openSearchResult','permissionRevoke','permissionClear','todoToggle','refsDrop','refsKeep'].includes(b.dataset.go)
+ const raw=b.dataset.id,keepRaw=['previewArchive','webSignIn','pickAgent','agentChat','agentLogin','providerPick','providerRegion','archivedRestore','archivedDelete','openSearchResult','permissionRevoke','permissionClear','todoToggle','refsDrop','refsKeep'].includes(b.dataset.go)
  const action=perform(b.dataset.go,raw?(keepRaw?raw:Number(raw)):undefined,b)
  if(e.detail===0&&b.matches('.workspace-switch'))action.then(()=>document.querySelector('.workspace-switch')?.focus({preventScroll:true})).catch(fail)
  else action.catch(fail)
@@ -7216,7 +7350,7 @@ document.addEventListener('change',e=>{
  }
  else if(el.id==='close-action')setDesktopPref({closeAction:el.value}).then(ok=>{if(!ok&&desktopState)el.value=desktopState.closeAction||'minimize'})
  else if(el.id==='desktop-drive')setDesktopPref({drive:el.value}).then(ok=>{if(!ok&&desktopState)el.value=desktopState.drive==='on'?'on':'off'})
- else if(el.id==='desktop-grant')grantDesktop(el.value)
+ else if(el.id==='onboard-grant')grantDesktop(el.value)
  else if(el.id==='backup-keys'){const w=$('backup-keys-warn');if(w)w.hidden=!el.checked}
  else if(el.id==='backup-file'){
   const file=el.files?.[0]
@@ -7224,7 +7358,6 @@ document.addEventListener('change',e=>{
   if(file)backupUi.preview(file,document.querySelector('[data-go=backupPick]')).catch(fail)
  }
  else if(el.id==='onboard-mode')setDesktopPref({mode:el.value})
- else if(el.id==='onboard-grant')grantDesktop(el.value)
 })
 // Esc 原生关闭待确认弹窗：不代替拒绝，只记住该条 id（后端 60 秒超时取消），继续队列下一条。
 $('desktop-confirm').addEventListener('close',()=>{
