@@ -40,11 +40,11 @@ You may already have several AI assistants installed and a few model providers c
 
 ### Teams of agents, everywhere
 
-- **Any conversation.** Your companion, standalone chats, project chats and Bots split work when it helps, run the parts in parallel, then check and merge them. Simple jobs are just done, without a crowd.
+- **Any conversation.** Your companion, standalone chats, project chats and Bots split work when it helps, run the parts in parallel, then check and merge them. Simple requests are handled directly, without pulling in extra agents.
 - **The assistants you already have.** Pharness finds Claude Code, Codex, Gemini / Antigravity, Grok, Kimi, OpenCode, Pi, WorkBuddy, Qwen and others on your computer and works with them alongside your connected models.
 - **One model is enough.** It gets a second, fresh context and acts as its own sub-agent for sharing and checking work.
 - **No stepping on toes.** Assistants that change files each work in their own copy. You see the differences before anything is merged.
-- **Work goes on.** When an assistant runs out of quota or fails, another model or assistant takes over.
+- **Quota fallback.** When an assistant runs out of quota or is rate-limited, a backup model steps in first, then another assistant. Sign-in errors, timeouts, cancellations and file-writing tasks are not switched silently.
 - **Group chat.** Let several models and assistants discuss a question in front of you. Join in at any time, or choose who leads.
 - **Nothing hidden.** Who is working, how far along, how long it took and what came back are all in the conversation.
 
@@ -54,7 +54,7 @@ You may already have several AI assistants installed and a few model providers c
 
 - Always at the top of the sidebar, looking after all projects and tasks. You can rename it.
 - The light around its card shows how busy it is: the more it is doing, the faster it turns. Tell Aevra to speed it up or slow it down.
-- No need to choose a folder first. Say "find last month's quote" and it searches the whole computer.
+- No need to choose a folder first. Say "find last month's quote" and it searches your computer, automatically skipping credentials, browser profiles and system folders.
 - Reads and changes files, runs commands, browses the web, operates desktop apps and controls Pharness itself: creating projects and handing out tasks.
 - To change a setting, just say so in any conversation. No need to open Settings.
 - It asks before steps that need your approval, or you can hand the job over in [Fully Managed mode](#fully-managed-mode).
@@ -80,9 +80,9 @@ You may already have several AI assistants installed and a few model providers c
 
 ### Models
 
-- Pick a provider template and enter only the key. For your own endpoint the API format is detected: OpenAI Chat, OpenAI Responses, Anthropic, Gemini or Ollama.
-- Chooses a model by task difficulty. Connections that run out of quota wait aside until you bring them back with one click.
-- Keeps token usage down by including tools only when needed and sending only relevant memory.
+- Pick a provider template and enter only the key; if the service has no model list, enter a model name too. Custom addresses auto-detect five API formats: OpenAI Chat, OpenAI Responses, Anthropic, Gemini and Ollama. The latter four were tested with mock services, not yet with real accounts one by one.
+- Chooses a model by task difficulty. Connections that run out of quota move to a waiting area until you restore them with one click.
+- Lower token usage: tools load on demand, memory is sent only when relevant, and provider prompt caches still hit.
 - One click beside the message box improves your prompt, and undo brings the original back.
 
 ### Connectors, Skills and MCP
@@ -100,7 +100,7 @@ You may already have several AI assistants installed and a few model providers c
 ### Memory and knowledge
 
 - Keep important facts and preferences and reuse them next time.
-- Your companion, conversations and projects share one memory: say it once and it is known everywhere. Only what is relevant is sent, so nothing is wasted.
+- Your companion, chats and projects share one memory: say it once and it is known everywhere. Only relevant items are sent, with no extra copy kept. Deleting a chat stops using what was said there, and you can see which items were included and remove them one by one.
 - Every new chat opens with four starter ideas: three picking up your ongoing work and one new direction you have not tried. Click one to put the full request into the message box, or ask for another batch.
 - Your connected model comes up with them from memory on this computer. With memory off, only built-in ideas appear and no request is sent.
 - Notes are plain Markdown files that open without Pharness.
@@ -134,13 +134,13 @@ Run `npm run agents` in the repository to see what Pharness found. Local CLI ass
 
 ## Fully Managed Mode
 
-Fully Managed mode starts **off**. Once you explicitly enable it, eligible work proceeds without approval pop-ups at each step. Two different models independently review a risky step, then each checks the other's reasoning. The step runs only if both agree to approve it. Otherwise Pharness pauses and asks you.
+Fully Managed mode starts **off**. Once you explicitly enable it, eligible work proceeds without approval pop-ups at each step. Two models from different providers independently review a risky step, then cross-check each other's reasoning. The step runs only if both agree. If either disagrees, or two different providers aren't available, Pharness falls back to asking you step by step.
 
 ![A risky step goes to two different models for independent review. They cross-check each other's reasoning. Two approvals allow execution. Otherwise Pharness stops and asks you.](docs/assets/managed-review.en.svg)
 
-Commands run in a **built-in sandbox**: nothing to install, no Docker, no resident process. It opens for a command in a throw-away copy, can read your computer, cannot change or delete files outside that copy, and is gone when the reply ends. Its file changes come back for review and can be undone. Commands that need the real folder, such as Git or installing packages, get an automatic backup first, with Restore one click away. One switch turns the sandbox on and off.
+Commands run in a **built-in sandbox**: nothing to install, no Docker, no resident process. It starts with the first command in a throw-away copy and is cleaned up when the reply ends. It can read files on your computer while real files stay untouched; files that tests or builds write along the way are not brought back. Changes made inside come back and are saved automatically only after both models approve them, with one-click undo. Commands that must touch the real folder, such as Git or installing packages, get an automatic backup first, with Restore one click away. One switch turns the sandbox on and off.
 
-Payments, publishing, pushes, privilege escalation and actions involving passwords always stay under your direct control. On Windows the sandbox cannot block network access or reading; macOS and Linux also cut off the internet and hide key folders.
+Payments, publishing, pushes, privilege escalation, actions involving passwords, `git clean`, Git history rewrites and content too large to review always stay under your direct control. On Windows the sandbox cannot block network access or reading, and it cannot block deletion in the few folders another tool has already made writable to low-privilege programs; that is why real files are backed up before they are touched. On macOS and Linux it also cuts off the internet and hides key folders; on the few Linux distributions that cannot create a sandbox, Pharness backs up or asks you first.
 
 ## Guides
 
