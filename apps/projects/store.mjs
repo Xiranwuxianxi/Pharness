@@ -406,7 +406,7 @@ export function openStore(file,initial,options={}){
    }
    for(const [name,type] of [['shell_mode',"TEXT CHECK(shell_mode IS NULL OR shell_mode IN ('off','ask','auto'))"],
     ['browser_profile',"TEXT CHECK(browser_profile IS NULL OR browser_profile IN ('isolated','shared'))"],
-    ['auto_compact','INTEGER'],['skills_on','INTEGER'],['memory_on','INTEGER'],['team_on','INTEGER'],['web_open','TEXT']])
+    ['auto_compact','INTEGER'],['skills_on','INTEGER'],['memory_on','INTEGER'],['team_on','INTEGER'],['web_open','TEXT'],['sandbox','INTEGER']])
     if(!db.prepare('PRAGMA table_info(prefs)').all().some(x=>x.name===name))db.exec('ALTER TABLE prefs ADD COLUMN '+name+' '+type)
    db.exec('COMMIT')
  }catch(e){db.exec('ROLLBACK');db.close();throw e}
@@ -860,6 +860,8 @@ export function openStore(file,initial,options={}){
   })
  }
  const shellMode=()=>one('SELECT shell_mode FROM prefs WHERE id=1')?.shell_mode??'off'
+ // 沙箱默认开；一个开关管开和关。
+ const sandboxOn=()=>(one('SELECT sandbox FROM prefs WHERE id=1')?.sandbox??1)===1
  const lang=()=>one('SELECT lang FROM prefs WHERE id=1')?.lang==='zh'?'zh':'en'
  const browserProfile=()=>one('SELECT browser_profile FROM prefs WHERE id=1')?.browser_profile??'isolated'
  const toolsSettings=()=>{const row=one('SELECT shell_mode,browser_profile,auto_compact,skills_on,memory_on,team_on,web_open FROM prefs WHERE id=1')??{}
@@ -1602,6 +1604,7 @@ export function openStore(file,initial,options={}){
    for(const [key,column] of [['autoCompact','auto_compact'],['skills','skills_on'],['memory','memory_on'],['team','team_on']])
     if(a[key]!==undefined)patch[column]=+oneOf(a[key],[true,false],bad)
    if(a.webOpen!==undefined)patch.web_open=oneOf(a.webOpen,['builtin','system'],bad)
+   if(a.sandbox!==undefined)patch.sandbox=+oneOf(a.sandbox,[true,false],bad)
    if(!Object.keys(patch).length)throw Error(bad)
    prefsSet(patch)
    return {settings:{tools:toolsSettings()}}
@@ -2243,7 +2246,7 @@ export function openStore(file,initial,options={}){
  const managed={lend:c=>run('INSERT OR IGNORE INTO managed_desktop(chat) VALUES(?)',c),lent:()=>all('SELECT chat FROM managed_desktop').map(r=>r.chat),back:c=>run('DELETE FROM managed_desktop WHERE chat=?',c),
   of:c=>one('SELECT enabled FROM managed WHERE chat IN (?,0) ORDER BY chat DESC LIMIT 1',c??0)?.enabled===1,own:c=>{const r=one('SELECT enabled FROM managed WHERE chat=?',c);return r?r.enabled===1:null},
   set:(c,on)=>on===null?run('DELETE FROM managed WHERE chat=?',c):run('INSERT INTO managed(chat,enabled,updated) VALUES(?,?,?) ON CONFLICT(chat) DO UPDATE SET enabled=excluded.enabled,updated=excluded.updated',c,on?1:0,Date.now())}
- return {chatPaths,allPaths,folderSeals,managed,models,bots,quota,runs,webSearchOn,lang,shellMode,shellChosen,browserProfile,toolsSettings,unanswered,begin,finish,close,access,exportTables,backupRoots,importTables,imagesFor,dataVersion:currentVersion,record:(p,c,role,text)=>transact(()=>{chat(p,c);const now=Date.now();run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,role,text,now);run('UPDATE chats SET updated=? WHERE id=?',now,c)}),call:a=>a.op==='state'?call(a):transact(()=>call(a))}
+ return {chatPaths,allPaths,folderSeals,managed,models,bots,quota,runs,webSearchOn,lang,shellMode,shellChosen,sandboxOn,browserProfile,toolsSettings,unanswered,begin,finish,close,access,exportTables,backupRoots,importTables,imagesFor,dataVersion:currentVersion,record:(p,c,role,text)=>transact(()=>{chat(p,c);const now=Date.now();run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,role,text,now);run('UPDATE chats SET updated=? WHERE id=?',now,c)}),call:a=>a.op==='state'?call(a):transact(()=>call(a))}
 }
 
 const unit=(v,name)=>{

@@ -26,6 +26,9 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
+      # The built-in sandbox uses it; desktop packages pull it in through WebKitGTK.
+      - name: Install bubblewrap
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap
       - run: npm test
       - name: Run the command line and background service without a desktop
         if: ${{ !cancelled() }}
@@ -95,6 +98,10 @@ jobs:
           package-manager-cache: false
       - name: Check the native architecture
         run: node -e "require('node:assert').equal(process.arch, '${{ matrix.arch }}')"
+      # The built-in sandbox uses it; desktop packages pull it in through WebKitGTK.
+      - name: Install bubblewrap
+        if: ${{ startsWith(matrix.id, 'linux') }}
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap
       - run: npm test
       - name: Run the command line and background service without a desktop
         if: ${{ !cancelled() }}

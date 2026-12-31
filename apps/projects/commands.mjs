@@ -381,8 +381,12 @@ cmd('managed','extend','[mode:on|off]','Fully managed: stop asking at every step
  }else if(a.mode==='off')s=await c.call('managedSet',{...at,on:false})
  return {data:s,text:s.on?c.t('全托管：开','Fully managed: on'):c.t('全托管：关','Fully managed: off')}
 },{alias:['autopilot'],risk:'confirm'})
+cmd('sandbox','extend','[mode:on|off]','Sandbox: run commands in a throw-away copy; other files cannot be changed or deleted','沙箱：命令在临时副本里运行，其他文件不会被改动或删除',async(c,a)=>{
+ const s=a.mode?await c.call('sandboxSet',{on:a.mode==='on'}):await c.call('sandboxGet')
+ const text=s?.ready===false?c.t('沙箱：这台电脑不支持','Sandbox: not available on this computer'):s?.on?c.t('沙箱：开','Sandbox: on'):c.t('沙箱：关','Sandbox: off')
+ return {data:s,text:text+(s?.kind?' ('+s.kind+')':'')}
+},{risk:'write'})
 cmd('allow-dir','extend','[choice:yes|no]','Let this conversation use its folder','允许或拒绝当前会话访问文件夹',async(c,a)=>{const chat=await ensureChat(c);await c.call('decideDir',{project:P(c),chat,allow:a.choice!=='no'});return {text:a.choice==='no'?c.t('已拒绝','Denied'):c.t('已允许','Allowed')}},{risk:'write'})
-cmd('sandbox','extend','','What is really isolated here','查看隔离环境的真实能力',c=>{const r=[[c.t('文件改动','File changes'),c.t('先写隔离副本，采用前不碰原文件夹','written to an isolated copy first')],[c.t('命令','Commands'),c.t('白名单加逐条批准，去掉密钥类环境变量；不是操作系统沙箱','allowlist plus approval, secrets removed from the environment; not an OS sandbox')],['Codex',c.t('用它自己的系统沙箱','its own OS sandbox')],['Claude Code',c.t('限制工具和工作目录；不是系统沙箱','tools and folder restricted; not an OS sandbox')],[c.t('其他 Agent','Other agents'),c.t('管不住写入，所以不给文件夹','cannot be confined, so they get no folder')],[c.t('网络','Network'),c.t('没有隔离；外发查询按材料询问','not isolated; outgoing queries ask first')]];return {data:r.map(([area,state])=>({area,state})),text:table(r)}})
 cmd('approvals','extend','','What waits for your decision','查看等待批准的请求',async c=>{const l=await c.call('approvals');return {data:l,text:l.length?table(l.map(x=>[x.id,x.kind,x.kind==='command'?[x.program,...x.args].join(' '):x.kind==='folder'?x.path+' · '+x.title:x.query])):c.t('没有等待批准的请求','Nothing is waiting')}},{shell:['approvals']})
 const decide=(name,allow,en,zh)=>cmd(name,'extend','[id] [scope:always]',en,zh,async(c,a)=>{const l=await c.call('approvals'),id=a.id&&/^\d+$/.test(a.id)?'task-'+a.id:a.id??(l.length===1?l[0].id:l.length?usage(l.map(x=>x.id).join('\n')):fail(c.t('没有等待批准的请求','Nothing is waiting'),'not_found'));await c.call('approvalDecide',{id,allow,always:a.scope==='always'});return {data:{id,allow},text:id+' '+(allow?c.t('已批准','approved'):c.t('已拒绝','denied'))}},{shell:[name],risk:'write'})
 decide('approve',true,'Approve one request','批准一个请求')

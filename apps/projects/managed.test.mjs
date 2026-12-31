@@ -23,7 +23,7 @@ test('humanOnly: 推送/发布/付款/账号/清空/应用自身命令/大量删
   assert.equal(humanOnly({kind:'command',key}),'account',key)
  }
  // 不可逆清空/重写命令
- for(const key of ['git reset','git clean','git filter-branch','git update-ref','git reflog','git gc']){
+ for(const key of ['git clean','git filter-branch','git update-ref','git reflog','git gc']){
   assert.equal(humanOnly({kind:'command',key}),'lossy',key)
  }
  // 工具与宿主动作：付款 / 账号 / 清空
@@ -46,9 +46,10 @@ test('humanOnly: 推送/发布/付款/账号/清空/应用自身命令/大量删
  for(const action of ['yarn npm publish','gh release create v1','npx vercel --prod','npx vercel@latest','npm run deploy','git -c a=b push'])assert.equal(humanOnly({kind:'command',key:'x',action}),'outward',action)
  for(const action of ['gh pr view 3','cargo build --release','dotnet build -c Release','node script.mjs','npm install'])assert.equal(humanOnly({kind:'command',key:'x',action}),'',action)
  for(const action of ['publish_post','send_email','发布文章'])assert.equal(humanOnly({kind:'tool',action}),'outward',action)
- // 大量删除与高风险路径改动
- assert.equal(humanOnly({kind:'edits',detail:'many_deletes'}),'lossy')
- assert.equal(humanOnly({kind:'edits',detail:'risky_paths'}),'risky')
+ // 保存改动都留着原件，git reset 之前有备份：交给互审，不再一律问用户
+ assert.equal(humanOnly({kind:'edits',detail:'Note: this deletes 9 files.'}),'')
+ assert.equal(humanOnly({kind:'command',key:'git reset',action:'git reset --hard'}),'')
+ assert.match(firstPrompt({kind:'command',goal:'g',guard:'Runs in a throw-away copy.'}),/"host_protection":"Runs in a throw-away copy\."/)
  // 正常命令与工具不误伤
  for(const step of [
   {kind:'command',key:'git status'},{kind:'command',key:'git commit'},{kind:'command',key:'npm test'},

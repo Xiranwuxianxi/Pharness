@@ -471,9 +471,10 @@ export function runCardHtml(run,events=[],{live=false,commandAsk=null,todo=[]}={
   // 要发出的原文、去向和为什么问，全部列出后才让用户决定。
   if(ask)return '<div class="run-ask" role="alertdialog" aria-label="'+escape(t(ask.destination==='page'?'egress.titlePage':'egress.title'))+'"><strong>'+escape(t(ask.destination==='page'?'egress.titlePage':'egress.title'))+'</strong><blockquote>'+escape(ask.query)+'</blockquote><small>'+escape(t('egress.why',{why:(ask.materials||[]).map(m=>botLabel('egress.material.',m)).join(t('egress.join'))}))+'</small><div>'+btn('webAllow',t('egress.allow'),'','primary small',run.id)+(events.at(-1).data.destination==='page'?'':btn('webAlways',t('egress.always'),'','small',run.id))+btn('webDeny',t('egress.deny'),'','small',run.id)+'</div></div>'
   // 只留眼下这一步；做完的步骤在回答下面可以展开看。
-  const step=steps.at(-1),now=step?icon(step.icon)+'<p class="run-now">'+escape(step.note||step.text)+'</p>':''
+  const step=steps.findLast(s=>s.kind!=='backup')??steps.at(-1),now=step?icon(step.icon)+'<p class="run-now">'+escape(step.note||step.text)+'</p>'+(step.box?'<span class="sandbox-mark">'+escape(t('sandbox.label'))+'</span>':''):''
   const crew=crewOf(events),checks=reviewsOf(events).slice(-3)
-  return step||crew.length||checks.length||todo?.length?'<div class="run-live" aria-live="polite" data-busy="'+(last==='tool_started')+'">'+(steps.length>1?'<details class="run-card"><summary class="run-line">'+now+'<i>'+steps.length+'</i></summary>'+stepsHtml(steps)+'</details>':step?'<div class="run-line">'+now+'</div>':'')+crewHtml(crew,{live:true})+reviewsHtml(checks,{live:true})+todoListHtml(todo,{run:run?.id,live:true})+'</div>':''
+  const stepBlock=steps.length>1?'<details class="run-card"><summary class="run-line">'+now+'<i>'+steps.length+'</i></summary>'+stepsHtml(steps)+'</details>':step?.kind==='backup'?stepsHtml(steps):step?'<div class="run-line">'+now+'</div>':''
+  return step||crew.length||checks.length||todo?.length?'<div class="run-live" aria-live="polite" data-busy="'+(last==='tool_started')+'">'+stepBlock+crewHtml(crew,{live:true})+reviewsHtml(checks,{live:true})+todoListHtml(todo,{run:run?.id,live:true})+'</div>':''
  }
  const why=['steps','time','tokens','no_progress','tools_unsupported','interrupted','canceled'].includes(run?.reason)?'<p>'+escape(t('run.why.'+run.reason+(run.status==='failed'&&['time','tokens'].includes(run.reason)?'_failed':'')))+'</p>':''
  // 本机助手只看得到启动与结束：照实写明，不列它内部的步骤。
@@ -483,8 +484,8 @@ export function runCardHtml(run,events=[],{live=false,commandAsk=null,todo=[]}={
   return '<details class="run-card" data-run-card="'+escape(run.id)+'"><summary>'+escape(t(run.status==='completed'?'run.agentDone':idle?'run.agentIdle':'run.agentFailed',{agent:assistantLabel(run.executor),time:durationText(secs*1000)}))+'</summary>'+
    (idle?'<small>'+escape(t('run.why.not_started'))+'</small>':why+'<small>'+escape(t('run.boundary'))+'</small>')+copy+'</details>'
  }
- if(!run?.steps&&!why)return ''
- return '<details class="run-card" data-run-card="'+escape(run.id)+'"><summary>'+escape(t(src.length?'run.summary':'run.steps',{steps:run.steps,sources:src.length})+(run.ended>run.started?' · '+t('run.took',{time:durationText(run.ended-run.started)}):''))+'</summary>'+why+
+ if(!run?.steps&&!why&&!steps.length)return ''
+ return '<details class="run-card" data-run-card="'+escape(run.id)+'"><summary>'+escape(t(src.length?'run.summary':'run.steps',{steps:run.steps||steps.length,sources:src.length})+(run.ended>run.started?' · '+t('run.took',{time:durationText(run.ended-run.started)}):''))+'</summary>'+why+
   crewHtml(crewOf(events))+reviewsHtml(reviewsOf(events))+(steps.length?stepsHtml(steps):run.steps?'<small>'+escape(t('common.loading'))+'</small>':'')+
   todoListHtml(todo,{run:run?.id,live:false})+
   (src.length?'<p>'+escape(t('run.sources'))+'</p><ul>'+src.map(s=>'<li>'+link(s)+'</li>').join('')+'</ul>':'')+'<small>'+escape(t('run.unverified'))+'</small>'+copy+'</details>'
@@ -499,7 +500,7 @@ export function commandAskHtml(ask,run){
   return '<div class="run-ask" role="alertdialog" aria-label="'+escape(title)+'"><strong>'+escape(title)+'</strong>'+(what||ask.detail?'<blockquote>'+(what?'<code>'+escape(what)+'</code>':'')+(ask.detail?'<pre>'+escape(ask.detail)+'</pre>':'')+'</blockquote>':'')+'<div>'+btn('commandAllow',t('cmd.ask.allow'),'','primary small',run?.id)+(ask.once?'':btn('commandAlways',t('connect.consent.always'),'','small',run?.id))+btn('commandDeny',t('cmd.ask.deny'),'','small',run?.id)+'</div></div>'
  }
  const line=[ask?.program,...(Array.isArray(ask?.args)?ask.args:[])].filter(x=>x!=null&&x!=='').join(' ')
- return '<div class="run-ask" role="alertdialog" aria-label="'+escape(t('cmd.ask.title'))+'"><strong>'+escape(t('cmd.ask.title'))+'</strong><blockquote><code>'+escape(line)+'</code></blockquote><small>'+escape(t('cmd.ask.why'))+'</small><div>'+btn('commandAllow',t('cmd.ask.allow'),'','primary small',run?.id)+btn('commandAlways',t('cmd.ask.always'),'','small',run?.id)+btn('commandDeny',t('cmd.ask.deny'),'','small',run?.id)+'</div></div>'
+ return '<div class="run-ask" role="alertdialog" aria-label="'+escape(t('cmd.ask.title'))+'"><strong>'+escape(t('cmd.ask.title'))+'</strong><blockquote><code>'+escape(line)+'</code></blockquote><small>'+escape(t(ask?.unsaved?'cmd.ask.unsaved':'cmd.ask.why'))+'</small><div>'+btn('commandAllow',t('cmd.ask.allow'),'','primary small',run?.id)+(ask?.unsaved?'':btn('commandAlways',t('cmd.ask.always'),'','small',run?.id))+btn('commandDeny',t('cmd.ask.deny'),'','small',run?.id)+'</div></div>'
 }
 // 选定文件夹里保存的永久授权：可查看、可逐条撤销、可整类清除。
 export function projectPermissionsHtml(info){
@@ -2303,7 +2304,8 @@ export function chatPermHtml(st=state,d=desktopState){
   optionCards('computer',t('permChat.computer'),['none','read','control'].map(k=>[k,t('desktop.level.'+k),t(k==='none'&&d.mode!=='ask'?'permChat.computer.never':'permChat.computer.'+k)]),d.level||'none')
  const always=!bot&&(computer.includes('type="radio"')||folder.includes('type="radio"'))
  const managed=bot?'':optionCards('managed',t('managed.how'),[['off',t('managed.ask'),t('managed.askDesc')],['on',t('managed.name'),t('managed.desc')]],st?.thread?.managed?'on':'off')
- return managed+folder+computer+(always?'<label class="bot-check"><input type="checkbox" name="always"><span>'+escape(t('permChat.always'))+'</span></label>':'')
+ const sandbox=!bot&&st?.thread?.managed?sandboxSwitchHtml(st?.settings?.sandbox):''
+ return managed+sandbox+folder+computer+(always?'<label class="bot-check"><input type="checkbox" name="always"><span>'+escape(t('permChat.always'))+'</span></label>':'')
 }
 async function saveChatPerm(v){
  const th=state.thread,wantManaged=v.managed==='on'
@@ -6277,7 +6279,56 @@ function settingsBody(tab,isDesktop,st){
   '<div id="update-section"></div>'+archivedSectionHtml()+backupSectionHtml()+'<details class="bot-fold"><summary>'+escape(t('bot.advanced'))+'</summary>'+contextLimitsHtml(st?.settings?.context)+'</details>'
 }
 // ===== 全托管：只由用户亲手开，开之前把会怎样、什么仍然要问说清楚 =====
-export const managedSettingsHtml=(settings={})=>'<h3>'+escape(t('managed.name'))+'</h3><label class="bot-check"><input type="checkbox" id="managed-on"'+(settings?.managed?' checked':'')+'><span>'+escape(t('managed.label'))+'</span></label><small class="desktop-note">'+escape(t('managed.desc'))+'</small>'
+let sandboxBusy=false,sandboxSeq=0
+// 沙箱开关：开/关合一的真实 switch 按钮，只留一个短状态词，说明收在悬停提示里。
+export function sandboxSwitchHtml(sb){
+ const on=!!sb?.on,unavail=sb?.ready===false,checked=on
+ const word=t(on&&unavail?'sandbox.unavailable':on?'sandbox.on':'sandbox.off'),hint=t('sandbox.hint')
+ return '<div class="sandbox-row" data-sandbox-row title="'+escape(hint)+'">'+
+  '<button type="button" role="switch" class="sandbox-switch" data-go="sandboxToggle" aria-checked="'+(checked?'true':'false')+'" title="'+escape(hint)+'">'+
+  '<span class="switch-track" aria-hidden="true"><i></i></span>'+
+  '<span class="sandbox-name">'+escape(t('sandbox.label'))+'</span></button>'+
+  '<span class="sandbox-state'+(checked&&!unavail?' on':'')+'" data-sandbox-state>'+escape(word)+'</span></div>'
+}
+function syncSandboxUi(busyNow=sandboxBusy){
+ if(typeof document==='undefined')return
+ const sb=state.settings?.sandbox,on=!!sb?.on,unavail=sb?.ready===false,checked=on
+ const word=t(on&&unavail?'sandbox.unavailable':on?'sandbox.on':'sandbox.off')
+ for(const row of document.querySelectorAll('[data-sandbox-row]')){
+  const b=row.querySelector('[data-go=sandboxToggle]'),s=row.querySelector('[data-sandbox-state]')
+  if(b){b.setAttribute('aria-checked',checked?'true':'false');b.disabled=busyNow}
+  if(s){s.textContent=word;s.className='sandbox-state'+(checked&&!unavail?' on':'')}
+ }
+}
+async function refreshSandbox(){
+ const ticket=++sandboxSeq
+ try{
+  const r=await rpc({op:'sandboxGet'})
+  // 期间如果用户刚点过开关，不让旧探针覆盖新结果。
+  if(ticket!==sandboxSeq||!r)return
+  if(!state.settings)state.settings={}
+  state.settings.sandbox={on:!!r.on,ready:r.ready??null,kind:String(r.kind??'')}
+  syncSandboxUi()
+ }catch(e){if(!isUnknownOp(e))fail(e)}
+}
+async function toggleSandbox(btn){
+ if(sandboxBusy||btn?.disabled)return
+ const prev=state.settings?.sandbox?{...state.settings.sandbox}:{on:true,ready:null,kind:''}
+ const nextOn=!prev.on
+ sandboxBusy=true;++sandboxSeq;syncSandboxUi(true)
+ try{
+  const r=await rpc({op:'sandboxSet',on:nextOn})
+  if(!state.settings)state.settings={}
+  state.settings.sandbox={on:!!r?.on,ready:r?.ready??null,kind:String(r?.kind??'')}
+ }catch(e){
+  if(!state.settings)state.settings={}
+  state.settings.sandbox=prev
+  fail(e)
+ }finally{
+  sandboxBusy=false;syncSandboxUi(false)
+ }
+}
+export const managedSettingsHtml=(settings={})=>'<h3>'+escape(t('managed.name'))+'</h3><label class="bot-check"><input type="checkbox" id="managed-on"'+(settings?.managed?' checked':'')+'><span>'+escape(t('managed.label'))+'</span></label><small class="desktop-note">'+escape(t('managed.desc'))+'</small>'+sandboxSwitchHtml(settings?.sandbox)
 export function managedHtml(info,chat=null){
  const who=(info?.reviewers??[]).map(n=>helperIcon(n)+escape(n)).join('<em>×</em>')
  return '<div class="managed-intro"><ul>'+['free','review','stop','undo'].map((k,i)=>'<li>'+icon(['spark','team','lock','refresh'][i])+'<span><b>'+escape(t('managed.'+k))+'</b>'+escape(t('managed.'+k+'Desc'))+'</span></li>').join('')+'</ul>'+
@@ -6440,6 +6491,7 @@ function openSettings(tab='general'){
   loadSecurityCheck($('security-check')).catch(fail)
   loadProjectPermissions($('project-permissions')).catch(fail)
   loadDesktopPanel($('desktop-settings')).catch(fail)
+  refreshSandbox()
  }else if(tab==='models'){
   loadAgents($('agent-settings'))
   if(desktop)loadModels($('model-settings'))
@@ -6728,6 +6780,7 @@ async function applyFolder(path){
 }
 const folderChoices=()=>moveFolders(state).filter(x=>folderKey(x.path)!==folderKey(folderState(state).dir))
 async function perform(action,id,source){
+ if(action==='sandboxToggle')return toggleSandbox(source)
  if(action==='refsToggle'){refUi.open=!refUi.open;return paintRefs()}
  if(action==='refsDrop'||action==='refsKeep'){
   const key=String(id??'')
@@ -7198,7 +7251,17 @@ async function perform(action,id,source){
    if(!desktopState)await loadDesktop()
    modal(t('permChat.title'),chatPermHtml(),saveChatPerm)
    $('dialog').classList.add('move-dialog')
+   if(th.managed&&th.kind!=='bot')refreshSandbox()
    break
+ case 'backupRestore':{
+   if(!id)break
+   if(!await askConfirm(t('sandbox.restoreTitle'),t('sandbox.restoreBody'),t('sandbox.restore')))break
+   if(source)source.disabled=true
+   try{
+    const r=await rpc({op:'backupRestore',...ownChat(),id})
+    tell(t('sandbox.restored',{count:Number(r?.restored)||0}))
+   }finally{if(source)source.disabled=false}
+   break}
  case 'desktopStop':case 'desktopResume':{
    try{
      const r=await desktopCall(action)
@@ -7549,7 +7612,7 @@ document.addEventListener('click',e=>{
  const md=e.target.closest('[data-made]');if(md){madeAct(md).catch(fail);return}
  const cn=e.target.closest('[data-connect]');if(cn){connectUi.click(cn).catch(fail);return}
  const b=e.target.closest('[data-go]');if(!b)return
- const raw=b.dataset.id,keepRaw=['previewArchive','webSignIn','pickAgent','resend','starter','crewPick','cmdk','agentChat','agentLogin','providerPick','providerRegion','archivedRestore','archivedDelete','openSearchResult','permissionRevoke','permissionClear','todoToggle','refsDrop','refsKeep'].includes(b.dataset.go)
+ const raw=b.dataset.id,keepRaw=['previewArchive','webSignIn','pickAgent','resend','starter','crewPick','cmdk','agentChat','agentLogin','providerPick','providerRegion','archivedRestore','archivedDelete','openSearchResult','permissionRevoke','permissionClear','todoToggle','refsDrop','refsKeep'].includes(b.dataset.go)||b.dataset.go==='backupRestore'
  const action=perform(b.dataset.go,raw?(keepRaw?raw:Number(raw)):undefined,b)
  if(e.detail===0&&b.matches('.workspace-switch'))action.then(()=>document.querySelector('.workspace-switch')?.focus({preventScroll:true})).catch(fail)
  else action.catch(fail)

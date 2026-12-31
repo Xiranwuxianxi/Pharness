@@ -28,7 +28,7 @@ const SHAPES={
  // 命令只记程序名与结果，命令行与输出都不入库：批准界面显示的参数来自内存里的待批准项。
  command_request:{program:text(60),level:text(10)},
  command_decision:{decision:text(20)},
- command_started:{program:text(60),verify:flag,copy:flag,hash:text(64)},
+ command_started:{program:text(60),verify:flag,copy:flag,hash:text(64),box:flag},
  command_finished:{program:text(60),ok:flag,code:text(40),ms:count,timedOut:flag,canceled:flag,verify:flag,copy:flag,hash:text(64)},
  todo_updated:{total:count,done:count,active:count},
  edits_ready:{files:count,risky:list(20,150)},
@@ -45,6 +45,8 @@ const SHAPES={
  review_opinion:{reviewer:text(80),decision:text(10),risk:text(10),round:count,reason:text(300)},
  review_finished:{allow:flag,why:text(20),reason:text(20)},
  review_saved:{files:count},
+ // 在真实文件夹里动手之前留的备份：界面凭 id 还原。
+ backup_saved:{id:text(40),files:count},
  // 网页已在右侧面板打开：界面据此把面板亮出来。
  page_shown:{},
  loop_pivot:{name:text(80),steps:count}

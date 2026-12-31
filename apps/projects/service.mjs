@@ -52,6 +52,9 @@ import {createChanges} from './changes.mjs'
 import {bareSite,createComputerTool,createPharnessTool,createShowPageTool,launch,openOnComputer} from './steward.mjs'
 import {createReadTools} from './harness/tools.mjs'
 import {createCouncil,familyOf,pickReviewers} from './managed.mjs'
+import {createSandbox} from './harness/sandbox.mjs'
+import {createBoxes,needsFolder} from './boxrun.mjs'
+import {createBackups} from './backups.mjs'
 import {PERM_CAPS,createFolderPermissions,grant,permits,revoke} from './permissions.mjs'
 import {todoProgress} from './harness/todo.mjs'
 import {classify,isVerifyCommand,runCommand,formatResult} from './harness/shell.mjs'
@@ -86,7 +89,7 @@ import {BACKUP_TABLES,BACKUP_MAX_FILES,BACKUP_FILE_MAX_BYTES,BACKUP_MAX_BYTES,bu
 import {existsSync,lstatSync,readdirSync,readFileSync,statSync,mkdirSync,writeFileSync,renameSync,rmSync} from 'node:fs'
 import {randomUUID,randomBytes} from 'node:crypto'
 import {cpus,tmpdir} from 'node:os'
-import {execFile} from 'node:child_process'
+import {execFile,spawn as spawnChild} from 'node:child_process'
 import {promisify} from 'node:util'
 import {fileURLToPath} from 'node:url'
 import {resolve,dirname,join,relative,isAbsolute,parse,sep,extname} from 'node:path'
@@ -374,7 +377,9 @@ export function service(initial,file=storagePath(),options={}){
  // 总管班组：crewFlights 为本进程运行中的 worker，crewLive 为本进程负责推进的工作项。
  const crewFlights=new Map(),crewLive=new Set(),crewMerging=new Set(),copyUsers=new Map()
  // 内存数据库（测试）用临时目录，不能碰用户真实的副本。
- const copies=workCopies(join(file===':memory:'?join(tmpdir(),'pharness-memory-'+process.pid):dataDir,'worker-copies'))
+ const localDir=file===':memory:'?join(tmpdir(),'pharness-memory-'+process.pid):dataDir,copiesDir=join(localDir,'worker-copies')
+ const sandbox=options.sandbox??createSandbox({dir:copiesDir})
+ const copies=workCopies(copiesDir,{wipe:dir=>sandbox.clean(dir)}),boxes=createBoxes({copies,sandbox}),backups=createBackups(join(localDir,'backups'))
  let runningVersion=0
  const responseTexts=new WeakMap(),botCaches=new Map()
  const displayCache=compute=>({cache:createVersionCache({compute,serialize:JSON.stringify}),version:-1,value:undefined})
@@ -747,7 +752,7 @@ export function service(initial,file=storagePath(),options={}){
    const toolPrefs=store.toolsSettings()
    const compact=usable&&toolPrefs.autoCompact?async()=>{compactAsked=true}:null
    // 无人值守的运行不执行命令、不调外部服务器：只允许只读工具。
-   const shellHere=()=>usable&&!unattended?shellAdapter({root,chat,run,emit,council,mode:companion||council?(store.shellChosen()??'ask'):undefined}):null
+   const shellHere=()=>usable&&!unattended?shellAdapter({root,chat,run,emit,council,edits:edits?.readOnly?null:edits,mode:companion||council?(store.shellChosen()??'ask'):undefined}):null
    const todo=usable?todoAdapter({chat,run,emit}):null
    const skills=usable&&toolPrefs.skills?skillsAdapter(root):null
    const memory=usable&&toolPrefs.memory?memoryAdapter():null
@@ -811,7 +816,7 @@ export function service(initial,file=storagePath(),options={}){
     if(ev?.phase==='call')streamBuffers.delete(run)
     if(typeof options.toolTrace==='function')options.toolTrace(ev)
    }
-   try{out=await runLoop({turn:streamTurn,tools,messages:session.messages,plain:()=>{session.noTools();return session.plain()},signal,emit,limits:{...runLimits,...(web&&!options.runLimits?{maxSteps:30,maxMs:600000,maxTokens:600000,maxThread:45000}:{}),...(team&&!options.runLimits?{maxSteps:30,maxMs:1800000}:{}),...(edits||companion?{maxSteps:Math.max(runLimits.maxSteps,30),maxArgs:260000}:{}),...(council&&!options.runLimits?{maxSteps:80,maxMs:3600000,maxTokens:2000000,maxThread:45000}:{}),...(Number.isSafeInteger(opts?.maxTokens)&&opts.maxTokens>0?{maxTokens:Math.min(opts.maxTokens,runLimits.maxTokens||opts.maxTokens)}:{})},cost:session.cost,onTool:onToolWrap})}finally{webTools.delete(tools);streamBuffers.delete(run)}
+   try{out=await runLoop({turn:streamTurn,tools,messages:session.messages,plain:()=>{session.noTools();return session.plain()},signal,emit,limits:{...runLimits,...(web&&!options.runLimits?{maxSteps:30,maxMs:600000,maxTokens:600000,maxThread:45000}:{}),...(team&&!options.runLimits?{maxSteps:30,maxMs:1800000}:{}),...(edits||companion?{maxSteps:Math.max(runLimits.maxSteps,30),maxArgs:260000}:{}),...(council&&!options.runLimits?{maxSteps:80,maxMs:3600000,maxTokens:2000000,maxThread:45000}:{}),...(Number.isSafeInteger(opts?.maxTokens)&&opts.maxTokens>0?{maxTokens:Math.min(opts.maxTokens,runLimits.maxTokens||opts.maxTokens)}:{})},cost:session.cost,onTool:onToolWrap})}finally{webTools.delete(tools);streamBuffers.delete(run);boxes.close(run)}
    // 失败或中途停止时留下的部分改动也照样列出，由用户决定。
    if(edits&&!closed){await edits.settle().catch(()=>{});if(council&&out?.status!=='canceled')await saveManaged({chat,run,council,emit,signal}).catch(()=>emit('review_finished',{allow:false,why:'human',reason:'not_saved'}))}
    if(closed)throw Object.assign(Error('Canceled'),{name:'AbortError'})
@@ -951,6 +956,14 @@ export function service(initial,file=storagePath(),options={}){
        if(!state.has(path)&&state.size>=50)throw Object.assign(Error('too_large'),{code:'too_large'})
        if(!opened){await copies.open(copy,root);opened=true;store.runs.edits(run,{copy,root,state:'pending',files:[]})}
        await copies.stage(copy,path,data);await refresh()
+     },
+     /** 中途先把这批改动存进文件夹；save 负责审和写。存成了就从一份空的重新开始。 */
+     async flush(save){
+       if(!state.size)return true
+       await this.settle();await save()
+       if(store.runs.get(run)?.edits?.state!=='merged')return false
+       copy=randomUUID();state=new Map();opened=false
+       return true
      },
      async settle(){
        if(!opened)return
@@ -1235,11 +1248,28 @@ export function service(initial,file=storagePath(),options={}){
    }
    return out.join('\n\n')
  }
- function shellAdapter({root,chat,run,emit,council=null,mode=store.shellMode()}){
+ function shellAdapter({root,chat,run,emit,council=null,edits=null,mode=store.shellMode()}){
    if(mode==='off'||!root)return null
+   // 全托管时这条命令在哪跑：box 进沙箱，real 在真实文件夹（先备份），none 是沙箱用不了；其余时候照旧。
+   // 审的时候说好在哪跑，跑的时候就在哪跑：中途关掉全托管或沙箱，不能让已放行的命令换到没保护的地方。
+   const agreed=new Map()
+   const placeOf=async argv=>{
+    if(!council||!store.managed.of(chat))return ''
+    if(needsFolder(argv)||!store.sandboxOn())return 'real'
+    return (await sandbox.ready()).ok&&await sandbox.safeFrom(root)?'box':'none'
+   }
    return {
-    async approve(argv,{signal}={}){
-     const verdict=classify(argv)
+    async approve(argv,o={}){
+     const verdict=classify(argv),place=await placeOf(argv),answer=await this.decide(argv,verdict,place,o)
+     if(answer!=='allow')return answer
+     const go=()=>{agreed.set(JSON.stringify(argv),place==='none'?'real':place);return 'allow'}
+     // 只读的 Git 命令不改东西；其余要动真实文件夹的，先留一份能还原的备份。
+     if(!place||place==='box'||argv[0]==='git'&&verdict.decision==='allow')return go()
+     try{const b=await backups.save(root,{chat,run,reason:verdict.key});emit('backup_saved',{id:b.id,files:b.files});return go()}
+     // 没备份成就不能照常跑，说清楚这次没有备份，由用户当场决定。
+     catch{const last=await this.ask(argv,verdict,o,true);return last==='allow'?go():last}
+    },
+    async decide(argv,verdict,place,{signal}={}){
      if(verdict.decision==='deny')return 'deny'
      // 永久授权写在选定文件夹的 .pharness/permissions.json 里，可随时查看和撤销；策略禁止仍然优先。
      const saved=folderPermissions.read(root)
@@ -1251,21 +1281,27 @@ export function service(initial,file=storagePath(),options={}){
      if(council&&store.managed.of(chat)){
       const changed=await stagedText({chat,root})
       if(verdict.decision==='allow'&&(!changed||!isVerifyCommand(argv)))return 'allow'
-      if(await council({kind:'command',key:verdict.key,title:verdict.program,action:argv.join(' '),detail:changed+await scriptText(root,argv),folder:root},signal))return 'allow'
+      const guard=place==='box'?'Runs in a throw-away copy. It can read this computer but cannot change or delete anything outside that copy; file changes come back as staged edits that are reviewed separately and can be undone.':'Runs in the real folder. The host saves a full backup of the folder first, so changed or deleted files can be restored.'
+      if(place!=='none'&&await council({kind:'command',key:verdict.key,title:verdict.program,action:argv.join(' '),detail:changed+await scriptText(root,argv),folder:root,guard},signal))return 'allow'
      }
+     return this.ask(argv,verdict,{signal})
+    },
+    /** unsaved：没能先备份，只能当场允许这一次。 */
+    async ask(argv,verdict,{signal}={},unsaved=false){
      let settle,timer,decision='expired'
      const answer=new Promise(resolve=>{settle=resolve;timer=setTimeout(()=>resolve('expired'),options.commandAskMs??120000)})
      const withdraw=()=>settle('withdrawn')
      signal?.addEventListener('abort',withdraw,{once:true})
-     commandAsks.set(run,{chat,root,argv:[...argv],program:verdict.program,key:verdict.key,settle})
+     commandAsks.set(run,{chat,root,argv:[...argv],program:verdict.program,key:verdict.key,settle,unsaved})
      emit('command_request',{program:verdict.program,level:verdict.decision})
      try{
       decision=await answer
+      if(decision==='allow_always'&&unsaved)return 'allow'
       if(decision==='allow_always'){
        if(!commandTrust.has(chat))commandTrust.set(chat,new Set())
        commandTrust.get(chat).add(verdict.key)
        // 写不进文件夹就退回「本对话内记住」，不假装已经永久生效。
-       try{folderPermissions.write(root,grant(saved.permissions,'command',verdict.key))}catch{}
+       try{folderPermissions.write(root,grant(folderPermissions.read(root).permissions,'command',verdict.key))}catch{}
        return 'allow'
       }
       return decision==='allow'?'allow':decision==='expired'?'expired':'deny'
@@ -1282,7 +1318,47 @@ export function service(initial,file=storagePath(),options={}){
      // 副本建不出来就停下——宁可这次不验证，也不让结果变成“跑在旧文件上的绿灯”。
      let cwd=root,note='',cleanup='',copy=false,hash=''
      const staged=()=>{try{const last=store.runs.pendingEdits(chat);return last?.edits?.root===root&&['pending','continued'].includes(last.edits.state)?last:null}catch{return null}}
+     const line=JSON.stringify(argv),place=agreed.get(line)??await placeOf(argv);agreed.delete(line)
+     // 提交、装依赖这类要动真实文件夹的，跑在临时副本里等于白跑：先把改动互审保存，没通过就不跑。
+     if((place==='real'||place==='none')&&council&&edits&&!verify&&!(argv[0]==='git'&&verdict.decision==='allow')){
+      if(!await edits.flush(()=>saveManaged({chat,run,council,emit,signal})).catch(()=>false))return {ok:false,code:'edits_pending',text:'This command changes the real folder, but the edits made in this reply were not approved for automatic saving, so it was not run. Tell the user to check and save the edits first, then ask again.'}
+     }
      const last=staged()
+     const stagedFiles=async()=>{
+      if(!last)return []
+      const {files,hash:h}=await copies.changes(last.edits.copy),out=[];hash=h
+      for(const f of files){const data=await copies.peek(last.edits.copy,f.path);if(data!==undefined)out.push({path:f.path,data})}
+      return out
+     }
+     if(place==='box'){
+      const started=()=>emit('command_started',{program:verdict.program,verify,copy:true,hash,box:true})
+      const finished=o=>emit('command_finished',{program:verdict.program,ms:0,timedOut:false,verify,copy:true,hash,...o})
+      let ran=false
+      try{
+       const files=await stagedFiles();if(last)evidenceVersions.set(chat,'edits:'+last.edits.copy+':'+hash)
+       // 测试和构建只看结果，不把它们顺手写出来的文件带回去。
+       const r=await boxes.use(run,root,{staged:files,edits:verify?null:edits,exec:o=>{
+        const go=()=>{ran=true;started();return runCommand(argv,{...o,spawnKill:spawnChild,timeoutMs,signal})}
+        return verify?gate(signal,go):go()
+       }})
+       const result=r.result,ok=result.code===0&&!result.timedOut&&!result.canceled
+       finished({ok,code:result.canceled?'canceled':result.code==null?'signal':String(result.code),ms:Math.round(result.ms),timedOut:!!result.timedOut,canceled:!!result.canceled})
+       note='\n[ran in the built-in sandbox, in a throw-away copy of the folder with the staged edits applied. Files outside the copy cannot be changed there, and network access may be blocked]'
+       if(r.brought.length)note+='\n[files it changed are now staged edits: '+r.brought.slice(0,20).join(', ')+(r.brought.length>20?' and '+(r.brought.length-20)+' more':'')+']'
+       else if(verify)note+='\n[files written by this check were not kept]'
+       if(r.left.length)note+='\n[NOT brought back: '+r.left.slice(0,20).join(', ')+' — too many files, unusual files, or the original changed meanwhile]'
+       if(r.failed)note+='\n[changes it made could not be collected ('+r.failed+') and are lost; tell the user]'
+       if(r.missing.length)note+='\n[this copy does not include: '+r.missing.join(', ')+']'
+       return {ok,code:result.canceled?'canceled':result.timedOut?'command_timeout':ok?'':'command_failed',text:formatResult(argv,result)+note,truncated:result.truncated}
+      }catch(x){
+       await boxes.close(run)
+       if(!ran)started()
+       finished({ok:false,code:ran?'spawn_failed':'copy_unavailable'})
+       return {ok:false,code:ran?'command_failed':'copy_unavailable',text:(ran?'The program could not be started in the sandbox':'A throw-away copy of the folder could not be built, so this command was not run')+' ('+String(x?.code??'failed')+'). The selected folder was not touched.'}
+      }
+     }
+     // 真实文件夹可能被这条命令改掉，之前的沙箱副本不再准确。
+     if(place==='real')await boxes.close(run)
      if(last){
       const id=randomUUID()
       try{
@@ -1473,6 +1549,7 @@ export function service(initial,file=storagePath(),options={}){
    if(!needsConsent(tool)||commandTrust.get(chat)?.has(key))return 'allow'
    return askOnce({chat,run,emit,council},{kind:'tool',title:row.spec?.title||row.name,name:row.name,action:tool.name,detail:JSON.stringify(args??{},null,1).slice(0,2000),full:JSON.stringify(args??{},null,1),key},signal)
  }
+ const sandboxView=()=>({on:store.sandboxOn(),ready:sandbox.state(),kind:sandbox.kind})
  // ===== 全托管：两个不同的模型互审，都同意才替用户点头 =====
  const reviewersFor=()=>teamHelpers({force:true}).filter(h=>h.modes.includes('think')).sort((a,b)=>Number(!!a.shaky)-Number(!!b.shaky)||(a.kind==='model'?0:1)-(b.kind==='model'?0:1))
  // 只对用户自己在场的普通对话和主 Agent 生效；Bot、定时任务和派出去的活不算。
@@ -1498,12 +1575,12 @@ export function service(initial,file=storagePath(),options={}){
    const e=store.runs.get(run)?.edits;if(e?.state!=='pending')return
    const d=await copies.diff(e.copy,{maxChars:120000}),files=d.files||[];if(!files.length)return
    const gone=files.filter(f=>f.kind==='deleted').length,risky=flagRiskyDiffPaths(files.map(f=>f.path)).paths
-   const body=files.map(f=>'## '+f.path+' ('+f.kind+')\n'+(f.binary?'(binary file, '+f.after+' bytes)':f.text)).join('\n\n')
-   // 太长审不全、删得多、动到自动流程或权限文件：不代为保存。
-   const detail=gone>5||gone&&gone===files.length?'many_deletes':risky.length?'risky_paths':!d.complete||files.some(f=>f.binary)||body.length>24000?'':body
-   if(detail==='')return
+   const body=(gone>5||gone&&gone===files.length?'Note: this deletes '+gone+' files.\n':'')+(risky.length?'Note: automation, permission or build configuration files: '+risky.slice(0,20).join(', ')+'\n':'')+
+    files.map(f=>'## '+f.path+' ('+f.kind+')\n'+f.text).join('\n\n')
+   // 太长或不是文字、审核者看不到全部内容的不代为保存，留给用户。
+   if(!d.complete||body.length>24000||files.some(f=>f.binary))return
    const stop=signal?AbortSignal.any([AbortSignal.timeout(300000),signal]):AbortSignal.timeout(300000)
-   if(!await council({kind:'edits',title:files.length+' files',action:files.map(f=>f.kind+' '+f.path).join('\n'),detail,folder:e.root},stop))return
+   if(!await council({kind:'edits',title:files.length+' files',action:files.map(f=>f.kind+' '+f.path).join('\n'),detail:body,folder:e.root,guard:'The original of every changed or deleted file is kept, so the user can undo this save.'},stop))return
    if(closed||signal?.aborted||!store.managed.of(chat))return
    await editsOp({op:'editsApply',chat,run,hash:d.hash});emit('review_saved',{files:files.length})
  }
@@ -2578,7 +2655,8 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      // 已保存或一直没处理的改动保留 7 天，供撤销或补存。
      if(r.started>Date.now()-7*86400000)keep.add(r.edits.copy)
    }
-   copies.sweep(keep).catch(()=>{})
+   for(const id of boxes.ids())keep.add(id)
+   copies.sweep(keep).catch(()=>{});backups.sweep().catch(()=>{})
  }
  // 启动时与定时器中调用：接不上的运行如实标为中断；其他存活进程在租约内的不动。
  function crewSweep(){
@@ -3353,7 +3431,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    clearInterval(botTimer);clearImmediate(botImmediate)
    updater.close()
    // 桌面模块在返回前已同步取消待确认、写完审计并清理 IPC 文件；返回的 Promise 只等端口释放。
-   const done=Promise.all([connectBridge.close(),desktopApi.close(),browser?.close?.(),Promise.resolve(browserActInstance?.close?.()).catch(()=>{}),imWebhookHost.stopAll().catch(()=>{}),Promise.resolve(runtimeBridges.close()).catch(()=>{})])
+   const done=Promise.all([boxes.closeAll(),connectBridge.close(),desktopApi.close(),browser?.close?.(),Promise.resolve(browserActInstance?.close?.()).catch(()=>{}),imWebhookHost.stopAll().catch(()=>{}),Promise.resolve(runtimeBridges.close()).catch(()=>{})])
    botCaches.clear()
    dispatchRoutes.clear()
    try{imTaskLoop.close()}catch{}
@@ -3447,6 +3525,18 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      const job={...a,excludeRefs:excluded,debateTopic:topic&&shortPaths(topic)}
      setImmediate(()=>dispatch(id,job,dir).catch(()=>console.error('助手消息保存失败，请检查本地数据库。')))
      return {pending:true}
+   }
+   if(a.op==='sandboxGet'||a.op==='sandboxSet'){
+     if(a.op==='sandboxSet')store.call({op:'setTools',sandbox:a.on===true})
+     // 关着就不检查，也不启动任何东西。
+     const on=store.sandboxOn();if(on)await sandbox.ready()
+     return sandboxView()
+   }
+   if(a.op==='backupRestore'){
+     store.access(a.project??null,a.chat)
+     if(turnControllers.has(a.chat))throw Error('它还在干活，先停下或等它做完再还原')
+     try{const r=await backups.restore(a.id,{chat:a.chat});return {restored:r.restored}}
+     catch(x){throw Error(['no_backup','bad_id','bad_backup'].includes(x?.code)?'这份备份已经清理掉了':x?.code==='root_changed'?'原来的文件夹已经不在了，没有还原':x?.code==='restore_partial'?'只还原了一部分，可能有文件正被其他程序占用。关掉它们后再点一次还原':'没有还原成功，文件夹里已有的内容没有丢')}
    }
    if(a.op==='managedGet'||a.op==='managedSet'){
      const chat=Number.isSafeInteger(a.chat)?a.chat:null;if(chat!=null)store.access(a.project??null,chat)
@@ -3761,7 +3851,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      streamText:liveStream&&liveStream.chat===a.chat?liveStream.text:'',
      // 待批准的命令只把参数交给界面，不写进运行事件。
      // argv 是整条命令行，程序名单独给出：参数里不再重复一次，批准卡上的文字才等于真正要跑的命令。
-     commandAsk:ask&&ask.chat===a.chat?{run:id,program:ask.program,args:ask.argv.slice(1),...(ask.kind?{kind:ask.kind,detail:ask.detail,once:!!ask.once}:{})}:null}
+     commandAsk:ask&&ask.chat===a.chat?{run:id,program:ask.program,args:ask.argv.slice(1),...(ask.unsaved?{unsaved:true}:{}),...(ask.kind?{kind:ask.kind,detail:ask.detail,once:!!ask.once}:{})}:null}
    }
    // 停止当前回合：普通对话与项目对话直接中止，Bot 的运行沿用它自己的控制器。
    if(a.op==='runCase'){
@@ -4444,7 +4534,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    const result=store.call(a)
    // 关闭联网立即生效：不再发新查询，正在等的搜索也中断。
    if(a.op==='setWebSearch'&&a.on===false)for(const tools of webTools)tools.revokeWeb()
-   if(a.op==='state'&&result?.settings){result.settings.managed=store.managed.of(null);if(result.thread)result.thread.managed=managedOn({chat:result.thread.id})}
+   if(a.op==='state'&&result?.settings){result.settings.managed=store.managed.of(null);result.settings.sandbox=sandboxView();if(result.thread)result.thread.managed=managedOn({chat:result.thread.id})}
    if(a.op==='state'&&result?.messages?.some(m=>m.cards))result.cards=workCards(result.messages)
    if(a.op==='state'&&result?.context){
      const bot=botOf(result.thread?.id,a.project)

@@ -11,6 +11,8 @@ const STEP_ICONS={read_file:'file',list_files:'folder',search_files:'search',sea
 export function stepIcon(e){
  if(e?.type==='team_started'||e?.type==='team_finished')return 'team'
  if(e?.type==='egress_decision')return 'globe'
+ if(e?.type==='command_started')return 'terminal'
+ if(e?.type==='backup_saved')return 'archive'
  if(e?.type!=='tool_started')return 'alert'
  const n=String(e.data?.name??'')
  return STEP_ICONS[n]||(/^desktop_/.test(n)?'monitor':/^browser_/.test(n)?'globe':/^memory_/.test(n)?'brain':/^mcp__/.test(n)?'plug':'tools')
@@ -18,16 +20,41 @@ export function stepIcon(e){
 /** 把事件并成步骤：一步没成功时，原因写在那一步下面，不另起一行；派给其他助手的活单独成列，不混在这里。 */
 export function stepsOf(events,textOf){
  const out=[]
+ let openCmd=null
  for(const e of Array.isArray(events)?events:[]){
-  if(e.type==='team_started'||e.type==='team_finished'||/^review_/.test(e.type))continue
-  const text=textOf(e);if(!text)continue
-  const bad=(e.type==='tool_result'||e.type==='tool_rejected')&&!e.data?.ok,last=out.at(-1)
+  if(!e||e.type==='team_started'||e.type==='team_finished'||/^review_/.test(e.type))continue
+  // 沙箱标记挂在刚才那条命令上，不另起重复行；独立出现时才补一行。
+  if(e.type==='command_started'){
+   if(openCmd&&e.data?.program&&openCmd.text.trim()===t('run.do.run_command',{what:''}).trim())openCmd.text=t('run.do.run_command',{what:String(e.data.program)})
+   if(e.data?.box){
+    if(openCmd)openCmd.box=true
+    else out.push({text:textOf?.(e)||(e.data?.program?t('run.do.run_command',{what:String(e.data.program)}):t('sandbox.label')),icon:'terminal',bad:false,note:'',box:true})
+   }
+   continue
+  }
+  if(e.type==='command_finished'){openCmd=null;continue}
+  if(e.type==='backup_saved'){
+   const id=e.data?.id!=null?String(e.data.id):''
+   out.splice(openCmd?out.indexOf(openCmd):out.length,0,{kind:'backup',id,files:Number(e.data?.files)||0,text:t('sandbox.backupSaved'),icon:'archive',bad:false,note:''})
+   continue
+  }
+  const text=textOf(e)
+  if(e.type==='tool_result'||e.type==='tool_rejected')openCmd=null
+  if(!text)continue
+  const bad=(e.type==='tool_result'||e.type==='tool_rejected')&&!e.data?.ok,last=out.findLast(x=>x.kind!=='backup')
   if(bad&&last&&!last.note){last.note=text;last.bad=true}
-  else out.push({text,icon:stepIcon(e),bad,note:''})
+  else{
+   const item={text,icon:stepIcon(e),bad,note:''}
+   out.push(item)
+   if(e.type==='tool_started')openCmd=e.data?.name==='run_command'?item:null
+  }
  }
  return out
 }
-export const stepsHtml=steps=>'<ol class="steps">'+steps.map(s=>'<li'+(s.bad?' class="bad"':'')+'>'+icon(s.icon)+'<span>'+escape(s.text)+(s.note?'<small>'+escape(s.note)+'</small>':'')+'</span></li>').join('')+'</ol>'
+const boxMark=s=>s.box?' <span class="sandbox-mark">'+escape(t('sandbox.label'))+'</span>':''
+export const stepsHtml=steps=>'<ol class="steps">'+steps.map(s=>s.kind==='backup'
+ ?'<li class="step-backup">'+icon(s.icon||'archive')+'<span>'+escape(t('sandbox.backupSaved'))+(s.id?' · <button type="button" class="link-btn" data-go="backupRestore" data-id="'+escape(s.id)+'" data-files="'+escape(s.files)+'">'+escape(t('sandbox.restore'))+'</button>':'')+'</span></li>'
+ :'<li'+(s.bad?' class="bad"':'')+'>'+icon(s.icon)+'<span>'+escape(s.text)+boxMark(s)+(s.note?'<small>'+escape(s.note)+'</small>':'')+'</span></li>').join('')+'</ol>'
 // ===== 一起做事的助手 =====
 export const helperIcon=name=>brandIcon(brandOf(name)||String(name),name)
 /** 每件派出去的活一条：谁在做、做什么、做完没有。同一位助手可以同时做几件。 */

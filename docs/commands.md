@@ -128,8 +128,8 @@ Generated from the command registry. Slash commands work in the desktop composer
 | `/presets [name] [text...]` | 可复用任务提示词 | Reusable task prompts |  | 只读 |
 | `/permissions [grant\|revoke\|clear] [key...]` | 查看、调整目录与命令权限 | Folder and command permissions | `permissions list` | 需确认 |
 | `/managed [on\|off]` | 全托管：不再逐步询问，有风险的步骤改由两个模型互审（也可写 /autopilot） | Fully managed: stop asking at every step, two models check risky steps instead |  | 需确认 |
+| `/sandbox [on\|off]` | 沙箱：命令在临时副本里运行，其他文件不会被改动或删除 | Sandbox: run commands in a throw-away copy; other files cannot be changed or deleted |  | 会改动 |
 | `/allow-dir [yes\|no]` | 允许或拒绝当前会话访问文件夹 | Let this conversation use its folder |  | 会改动 |
-| `/sandbox` | 查看隔离环境的真实能力 | What is really isolated here |  | 只读 |
 | `/approvals` | 查看等待批准的请求 | What waits for your decision | `approvals` | 只读 |
 | `/approve [id] [always]` | 批准一个请求 | Approve one request | `approve` | 会改动 |
 | `/deny [id] [always]` | 拒绝一个请求 | Deny one request | `deny` | 会改动 |

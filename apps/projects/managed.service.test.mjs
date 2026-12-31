@@ -1,5 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
+import {execFileSync,spawn} from 'node:child_process'
+import {commandEnv} from './harness/shell.mjs'
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -24,6 +26,9 @@ const fakeDesktopAdapter={
  scroll:async()=>({ok:true}),
 }
 
+// 隔离本身另有测试；这里只看命令该在哪跑、改动和备份怎么走。
+const fakeSandbox=(ok=true,safe=true)=>{let known=null;return {kind:'windows',calls:[],ready:async()=>({ok:known=ok,kind:'windows'}),state:()=>known,allow:async()=>{},clean:async()=>{},safeFrom:async()=>safe,env:()=>commandEnv(),spawn(file,args,opts){this.calls.push(opts.cwd);return spawn(file,args,opts)}}}
+
 async function app(t,{script=['ok'],models=['gpt-4o','claude-sonnet','gemini-pro'],members={},ask,onReview,onTurn,options={}}={}){
  const root=mkdtempSync(join(realpathSync.native(tmpdir()),'pharness-managed-')),dir=join(root,'work')
  mkdirSync(dir)
@@ -37,6 +42,7 @@ async function app(t,{script=['ok'],models=['gpt-4o','claude-sonnet','gemini-pro
   members:()=>members,noFetch:true,searchProvider:null,memoryRoot:join(root,'memory'),modelProbe:false,
   commandAskMs:3000,reviewMs:2000,
   desktopOptions:{adapter:fakeDesktopAdapter,confirmTimeoutMs:3000},
+  sandbox:fakeSandbox(),
   ...(ask?{ask}:{}),
   fetch:async(url,q)=>{
    if(url.endsWith('/models'))return {ok:true,status:200,json:async()=>({data:models.map(id=>({id}))})}
@@ -138,7 +144,7 @@ test('命令互审: 需询问的命令经互审直接跑、被反对时弹给用
  assert.ok(evPush.some(e=>e.type==='command_request'))
 })
 
-test('改动自动保存: 互审通过自动落盘且能用 editsUndo 还原；.github/workflows 不自动保存',async t=>{
+test('改动自动保存: 互审通过自动落盘且能用 editsUndo 还原；自动流程文件也要两个模型看过',async t=>{
  // 1) 普通改动经互审自动保存并可用 editsUndo 还原
  const f=await app(t,{script:[[call('1','write_file',{path:'a.txt',content:'new\n'})],'改好了']})
  await f.c('managedSet',{chat:f.chat,on:true,confirmed:true})
@@ -152,17 +158,15 @@ test('改动自动保存: 互审通过自动落盘且能用 editsUndo 还原；.
  assert.equal(undone.edits.state,'pending')
  assert.equal(readFileSync(join(f.dir,'a.txt'),'utf8'),'old\n')
 
- // 2) 自动流程文件（.github/workflows）绝不自动保存，且不请审核者
+ // 2) 自动流程文件（.github/workflows）标出来给审核者看，都同意才保存
  const wf=await app(t,{script:[[call('1','write_file',{path:'.github/workflows/ci.yml',content:'name: ci\n'})],'准备好了']})
  await wf.c('managedSet',{chat:wf.chat,on:true,confirmed:true})
  await wf.askChat('新建 CI workflow')
  await wf.idle()
- assert.equal(existsSync(join(wf.dir,'.github','workflows','ci.yml')),false)
+ assert.equal(existsSync(join(wf.dir,'.github','workflows','ci.yml')),true)
  const wfRun=await wf.lastRun()
- assert.equal(wfRun.edits.state,'pending')
- assert.equal(wf.reviewCalls.length,0)
- assert.equal((await wf.eventsOf()).some(e=>e.type==='review_saved'),false)
- assert.ok((await wf.eventsOf()).some(e=>e.type==='review_finished'&&e.data.why==='human'&&e.data.reason==='risky'))
+ assert.equal(wfRun.edits.state,'merged')
+ assert.match(wf.reviewCalls[0].prompt,/automation, permission or build configuration files/)
 })
 
 test('中途关闭全托管: 立刻恢复命令询问（含白名单命令）且不再自动保存改动',async t=>{
@@ -321,4 +325,76 @@ test('改过的测试不能借白名单直接跑：先互审，审核者看得�
  assert.equal(ask.program,'node');assert.ok(f.reviewCalls.length>=2);assert.ok(f.reviewCalls.every(r=>/EVIL_MARK/.test(r.prompt)))
  await f.c('commandDecision',{chat:f.chat,run:ask.run,allow:false});await f.idle()
  assert.equal((await f.eventsOf()).some(e=>e.type==='command_started'),false)
+})
+
+const CHANGE='import {writeFileSync} from "node:fs";writeFileSync("a.txt","by command\\n")\n'
+test('沙箱: 命令在副本里跑，改动带回并经互审保存，可以还原',async t=>{
+ const box=fakeSandbox(),f=await app(t,{script:[[call('1','run_command',{command:['node','change.mjs']})],'做好了'],options:{sandbox:box}})
+ writeFileSync(join(f.dir,'change.mjs'),CHANGE)
+ await f.c('managedSet',{chat:f.chat,on:true,confirmed:true})
+ await f.askChat('运行 change.mjs');await f.idle()
+ const ev=await f.eventsOf()
+ assert.ok(ev.some(e=>e.type==='command_started'&&e.data.box===true));assert.equal(ev.some(e=>e.type==='backup_saved'),false)
+ assert.ok(box.calls.length&&box.calls.every(p=>p!==f.dir),'不在真实文件夹里跑')
+ assert.equal(readFileSync(join(f.dir,'a.txt'),'utf8'),'by command\n','互审通过后保存')
+ const run=await f.lastRun();assert.equal(run.edits.state,'merged')
+ await f.c('editsUndo',{chat:f.chat,run:run.id});assert.equal(readFileSync(join(f.dir,'a.txt'),'utf8'),'old\n')
+ assert.deepEqual((await f.c('state',{scope:'standalone',project:null,chat:f.chat})).settings.sandbox,{on:true,ready:true,kind:'windows'})
+})
+test('沙箱关掉: 互审后先备份再直接跑，备份能还原；用不了时回到问用户',async t=>{
+ const box=fakeSandbox(),f=await app(t,{script:[[call('1','run_command',{command:['node','change.mjs']})],'做好了'],options:{sandbox:box}})
+ writeFileSync(join(f.dir,'change.mjs'),CHANGE)
+ await f.c('managedSet',{chat:f.chat,on:true,confirmed:true})
+ assert.equal((await f.c('sandboxSet',{on:false})).on,false)
+ await f.askChat('运行 change.mjs');await f.idle()
+ const saved=(await f.eventsOf()).find(e=>e.type==='backup_saved')
+ assert.ok(saved?.data.id);assert.equal(box.calls.length,0);assert.equal(readFileSync(join(f.dir,'a.txt'),'utf8'),'by command\n')
+ assert.equal((await f.c('backupRestore',{chat:f.chat,id:saved.data.id})).restored,1);assert.equal(readFileSync(join(f.dir,'a.txt'),'utf8'),'old\n')
+ await assert.rejects(f.c('backupRestore',{chat:await f.c('newStandalone'),id:saved.data.id}))
+
+ const no=await app(t,{script:[[call('1','run_command',{command:['node','ok.mjs']})],'好'],options:{sandbox:fakeSandbox(false)}})
+ await no.c('managedSet',{chat:no.chat,on:true,confirmed:true})
+ await no.askChat('运行 ok.mjs')
+ const ask=await no.until(async()=>(await no.runs()).commandAsk,'ask when unavailable')
+ assert.equal(no.reviewCalls.length,0)
+ await no.c('commandDecision',{chat:no.chat,run:ask.run,allow:false});await no.idle()
+})
+
+for(const [name,box] of [['沙箱用不了',()=>fakeSandbox(false)],['这个文件夹沙箱挡不住',()=>fakeSandbox(true,false)]])test(name+': 白名单命令也先备份再跑，备份不了就停下来说明白',async t=>{
+ const test1='import {test} from "node:test";import {writeFileSync} from "node:fs";test("x",()=>writeFileSync("a.txt","by test"))\n'
+ const f=await app(t,{script:[[call('1','run_command',{command:['node','--test']})],'好',[call('2','run_command',{command:['node','--test']})],'好'],options:{sandbox:box()}})
+ writeFileSync(join(f.dir,'x.test.mjs'),test1)
+ await f.c('managedSet',{chat:f.chat,on:true,confirmed:true})
+ await f.askChat('跑测试');await f.idle()
+ const ev=await f.eventsOf(),saved=ev.find(e=>e.type==='backup_saved')
+ assert.ok(saved);assert.ok(ev.indexOf(saved)<ev.findIndex(e=>e.type==='command_started'))
+ assert.equal(readFileSync(join(f.dir,'a.txt'),'utf8'),'by test')
+ await f.c('backupRestore',{chat:f.chat,id:saved.data.id});assert.equal(readFileSync(join(f.dir,'a.txt'),'utf8'),'old\n')
+ // 放一个超过备份上限的文件，备份就做不成
+ writeFileSync(join(f.dir,'big.bin'),Buffer.alloc(65*1024*1024))
+ await f.askChat('再跑一次')
+ const ask=await f.until(async()=>(await f.runs()).commandAsk,'ask when no backup')
+ assert.equal(ask.unsaved,true)
+ await f.c('commandDecision',{chat:f.chat,run:ask.run,allow:false});await f.idle()
+ assert.equal(readFileSync(join(f.dir,'a.txt'),'utf8'),'old\n')
+})
+test('沙箱里写出的二进制文件审核者看不到内容，留给用户保存',async t=>{
+ const f=await app(t,{script:[[call('1','run_command',{command:['node','bin.mjs']})],'做好了']})
+ writeFileSync(join(f.dir,'bin.mjs'),'import {writeFileSync} from "node:fs";writeFileSync("a.txt",Buffer.from([1,0,2]))\n')
+ await f.c('managedSet',{chat:f.chat,on:true,confirmed:true})
+ await f.askChat('运行 bin.mjs');await f.idle()
+ assert.equal((await f.lastRun()).edits.state,'pending');assert.equal(readFileSync(join(f.dir,'a.txt'),'utf8'),'old\n')
+})
+
+for(const ok of [true,false])test('改完接着要动真实文件夹的命令：'+(ok?'先互审保存改动，再在真实文件夹里跑':'改动没通过就不跑'),async t=>{
+ const f=await app(t,{script:[[call('1','write_file',{path:'a.txt',content:'edited\n'})],[call('2','run_command',{command:['git','add','a.txt']})],[call('3','write_file',{path:'b.txt',content:'later\n'})],'好了'],
+  onReview:({prompt})=>!ok&&/"kind":"edits"/.test(prompt)?noJson('no'):okJson()})
+ const git=(...a)=>execFileSync('git',['-C',f.dir,...a],{encoding:'utf8'}).trim();git('init','-q');git('config','core.autocrlf','false')
+ await f.c('managedSet',{chat:f.chat,on:true,confirmed:true})
+ await f.askChat('改完加进暂存区');await f.idle()
+ const ev=await f.eventsOf()
+ assert.equal(git('diff','--cached','--name-only'),ok?'a.txt':'')
+ assert.equal(readFileSync(join(f.dir,'a.txt'),'utf8'),ok?'edited\n':'old\n')
+ assert.equal(existsSync(join(f.dir,'b.txt')),ok)
+ if(!ok)assert.equal(ev.some(e=>e.type==='command_started'),false)
 })
