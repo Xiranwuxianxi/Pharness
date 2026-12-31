@@ -245,7 +245,7 @@ export async function knowledgeView(root,{rpc,escape:e,tell,desktop,seed,tab='li
  root.onkeydown=ev=>{if(ev.target.id==='k-mquery'&&ev.key==='Enter'&&!ev.isComposing)find('[data-k=search]').click()}
  root.onpaste=ev=>{if(view==='new'&&ev.clipboardData.files.length){ev.preventDefault();file(ev.clipboardData.files[0])}}
  root.ondragover=ev=>{if(view==='new')ev.preventDefault()}
- root.ondrop=ev=>{ev.preventDefault();if(view==='new')file(ev.dataTransfer.files[0])}
+ root.ondrop=ev=>{if(view!=='new')return;ev.preventDefault();file(ev.dataTransfer.files[0])}
  if(seed)form(seed);else if(tab==='memory')await showMemory();else await showLibrary()
  return {
   tab:()=>view==='memory'||view==='memEdit'?'memory':'library',

@@ -7,6 +7,9 @@ import {TODO_STATES,normalizeTodos,todoProgressText} from './todo.mjs'
 import {parseCommand} from './shell.mjs'
 import {checkRunCommandArgs} from './preflight.mjs'
 import {parseToolName} from '../mcp.mjs'
+import {isDocument} from '../doc-text.mjs'
+import {isPicture} from '../ocr.mjs'
+import {FILE_HELP} from '../local-files.mjs'
 
 const order=(a,b)=>a<b?-1:a>b?1:0
 const fold=s=>s.normalize('NFC').toLowerCase()
@@ -45,7 +48,7 @@ const BROWSER_ACT=new Set(['browser_snapshot','browser_click','browser_fill','br
 const MEMORY_TOOLS=new Set(['memory_list','memory_read','memory_write','memory_search'])
 const WRITES=new Set(['write_file','edit_file','move_file','delete_file'])
 // 全部工具名（不论本次是否注册）：缺某个工具时，模型常把工具名当文件名写出来。
-export const TOOL_NAMES=new Set(['list_files','search_files','read_file','write_file','edit_file','move_file','delete_file','web_search','open_page','browser_snapshot','browser_click','browser_fill','browser_select','browser_scroll','search_notes','run_command','todo_write','companion_recall','list_skills','read_skill','memory_list','memory_read','memory_search','memory_write','show_page','pharness','computer','group_roster','group_start','delegate_tasks','manage_work','connect_service','project_tasks','compact_context'])
+export const TOOL_NAMES=new Set(['list_files','search_files','read_file','write_file','edit_file','move_file','delete_file','web_search','open_page','browser_snapshot','browser_click','browser_fill','browser_select','browser_scroll','search_notes','run_command','todo_write','companion_recall','list_skills','read_skill','memory_list','memory_read','memory_search','memory_write','show_page','pharness','computer','group_roster','group_start','delegate_tasks','manage_work','connect_service','project_tasks','compact_context','local_files'])
 const NO_RESULTS='No usable results for this query. Do not guess or make up an address, and do not give figures, dates or citations you cannot back with a page you opened or a search result in this conversation. If the question can be asked in English, search again with an English query before you give up. If that also finds nothing, tell the user plainly that the search found nothing, and that they can pass the search engine\'s human check with the button under your reply, or set up a search service key.'
 // 参数或路径不对时给模型一句能照着改的话：不给可恢复信息，模型只会原样重试。
 const HELP={
@@ -58,7 +61,7 @@ const list=(items,minItems=1,maxItems=8)=>({type:'array',items,minItems,maxItems
 const str=(maxLength=1024)=>({type:'string',minLength:1,maxLength})
 const integer=(minimum,maximum)=>({type:'integer',minimum,maximum})
 
-export function createReadTools({root='',search=null,notes=null,limits={},authorized=()=>true,webAllowed=()=>true,approveWeb=null,onMaterial=()=>{},edits=null,openPage=null,browserAct=null,onLinks=()=>{},evidenceVersion=null,shell=null,todo=null,memory=null,skills=null,mcp=null,compact=null,group=null,recall=null,team=null,work=null,connect=null,dispatch=null,host=[]}={}){
+export function createReadTools({root='',search=null,notes=null,limits={},authorized=()=>true,webAllowed=()=>true,approveWeb=null,onMaterial=()=>{},edits=null,openPage=null,browserAct=null,onLinks=()=>{},evidenceVersion=null,shell=null,todo=null,memory=null,skills=null,mcp=null,compact=null,group=null,recall=null,team=null,work=null,connect=null,dispatch=null,host=[],docs=null}={}){
  const defaults={maxOutput:12000,maxFileBytes:256*1024,maxFiles:500,maxEntries:10000,maxDepth:8,maxLineLength:1000,maxResults:100,timeoutMs:5000,webTimeoutMs:60000,shellTimeoutMs:120000,mcpTimeoutMs:240000}
  const ceiling={...defaults,maxOutput:12000,maxFileBytes:4*1024*1024,maxEntries:20000,timeoutMs:30000,webTimeoutMs:120000,shellTimeoutMs:600000,mcpTimeoutMs:600000}
  const cap=Object.fromEntries(Object.entries(defaults).map(([k,v])=>[k,Number.isSafeInteger(limits[k])&&limits[k]>=0?Math.min(limits[k],ceiling[k]):v]))
@@ -75,7 +78,7 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
  if(root){
   add('list_files','List eligible relative paths in deterministic order (at most 500 entries). path may be omitted for the folder root, or name one directory or one file.',obj({path:str(),depth:integer(1,8)}))
   add('search_files','Find literal, case-insensitive text by line in eligible UTF-8 files. path may be omitted for the whole folder, or name one directory or one file. Reports scan completeness.',obj({query:str(200),path:str(),max:integer(1,100)},['query']))
-  add('read_file','Read numbered UTF-8 lines from one eligible relative file (200 lines by default, at most 400).',obj({path:str(),start:integer(1,1000000),lines:integer(1,400)},['path']))
+  add('read_file','Read numbered UTF-8 lines from one eligible relative file (200 lines by default, at most 400).'+(docs?' Word, PowerPoint, Excel, EPUB, PDF, scans and pictures are turned into text.':''),obj({path:str(),start:integer(1,1000000),lines:integer(1,400)},['path']),docs?{timeoutMs:70000}:{})
  }
  // 写类工具只改暂存副本；真正写进文件夹要用户看过差异后点确认。
  if(root&&edits&&!edits.readOnly){
@@ -173,7 +176,15 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
    if(!samePath(await realpath(record.target),record.target))fail('outside_root')
    guard()
   }
-  async function read(rel){return redact(await readRaw(rel)).split(/\r?\n/)}
+  async function read(rel){
+   // 文档和扫描件转成文字再给；只有点名读的那一份才做识别，搜索时用现成的。
+   if(docs&&(isDocument(rel)||isPicture(rel))&&await edits?.peek(rel)===undefined){
+    const {target,st}=await checked(rel);if(!st.isFile())fail('not_text')
+    try{return (await docs(target,{signal:ctx.signal,ocrMs:name==='read_file'?45000:0})).text.split('\n')}
+    catch(e){if(name!=='read_file')fail('not_text');throw e}
+   }
+   return redact(await readRaw(rel)).split(/\r?\n/)
+  }
   async function readRaw(rel){
    const staged=await edits?.peek(rel)
    if(staged===null)fail('not_found')
@@ -416,6 +427,9 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
    const result=await hosted.get(name).run(args,{signal:ctx.signal})
    if(!result||typeof result!=='object')fail('failed')
    if(name==='computer'&&result.ok)onMaterial('screen_content')
+   const tool=hosted.get(name);if(result.ok&&tool.material)onMaterial(tool.material)
+   // 找文件的工具要把完整路径交给模型，不能抹掉；密钥照样遮住。
+   if(tool.paths){const short=trimToolText(redact(String(result.text??'')),cap.maxOutput);return {ok:!!result.ok,code:result.code??'',text:short.text,source:[],truncated:short.truncated,opened:false}}
    return output(!!result.ok,result.code??'',String(result.text??''),[],false,false)
   }
   if(name.startsWith('mcp__')){
@@ -540,9 +554,9 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
    return result
   }catch(e){
    if(signal?.aborted||e?.name==='AbortError')throw abort()
-   const code=['outside_root','bad_args','sensitive','not_text','too_large','timeout','exists','not_found','revoked_before_send','revoked_after_send','copy_unavailable','needs_person','refused','bad_url','unreachable','not_page','no_browser','unreadable','search_failed','search_unreachable','not_authorized','command_denied','command_failed','mcp_unavailable','mcp_timeout','mcp_failed','mcp_not_found','mcp_bad_args','memory_unavailable','memory_denied','skill_not_found'].includes(e?.code)?e.code:
+   const code=['locked','no_text','needs_ocr','ocr_failed','no_ocr','outside_root','bad_args','sensitive','not_text','too_large','timeout','exists','not_found','revoked_before_send','revoked_after_send','copy_unavailable','needs_person','refused','bad_url','unreachable','not_page','no_browser','unreadable','search_failed','search_unreachable','not_authorized','command_denied','command_failed','mcp_unavailable','mcp_timeout','mcp_failed','mcp_not_found','mcp_bad_args','memory_unavailable','memory_denied','skill_not_found'].includes(e?.code)?e.code:
     ['ENOENT','ENOTDIR'].includes(e?.code)?'not_found':e?.code==='ELOOP'?'outside_root':'failed'
-   return output(false,code,HELP[code]??WEB_HELP[code]??'')
+   return output(false,code,HELP[code]??WEB_HELP[code]??(docs&&['locked','no_text','needs_ocr','ocr_failed','no_ocr'].includes(code)?FILE_HELP[code]:''))
   }finally{
    flights.delete(dropWeb);clearTimeout(timer);signal?.removeEventListener('abort',cancel)
    controller.signal.removeEventListener('abort',onAbort)

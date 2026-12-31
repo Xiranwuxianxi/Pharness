@@ -176,7 +176,7 @@ export function render(s,p){
  return {lines:out.slice(0,rows).map(l=>clip(l,cols)),cursor:s.ask?.modal||s.menu?.pick?null:{row:Math.min(rows-1,inputTop+ed.row),col:Math.min(cols-1,4+(s.secret?1:0)+ed.col)},maxScroll}
 }
 function welcome(s,w,h,p,t){
- const block=[...(w>=44?LOGO.map(l=>p.sweep(l,true)):[p.sweep('PHARNESS',true)]),'',p.text(t('你的个人 Agent 助理与伙伴','Your personal agent companion')),'',
+ const block=[...(w>=44?LOGO.map(l=>p.sweep(l,true)):[p.sweep('PHARNESS',true)]),'',p.text(t('多智能体协作的个人主工作台','Your personal multi-agent workspace')),'',
   p.accent('/dispatch ')+p.dim(t('一句话分派给多个项目，并行做完再汇总','split one goal across projects, run in parallel, get one report')),
   p.accent('/agents   ')+p.dim(t('看能用谁，选一个固定用','see who is available, pin one')),
   p.accent('/resume   ')+p.dim(t('接着上次的会话','pick up an earlier conversation')),

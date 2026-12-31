@@ -2,6 +2,7 @@
 // 这里不碰页面状态，也不发请求，只把数据变成 HTML 或文字。
 import {t} from './i18n.js'
 import {icon} from './icons.js'
+import {brandIcon,brandOf} from './brand-icons.js'
 
 const escape=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 
@@ -14,10 +15,11 @@ export function stepIcon(e){
  const n=String(e.data?.name??'')
  return STEP_ICONS[n]||(/^desktop_/.test(n)?'monitor':/^browser_/.test(n)?'globe':/^memory_/.test(n)?'brain':/^mcp__/.test(n)?'plug':'tools')
 }
-/** 把事件并成步骤：一步没成功时，原因写在那一步下面，不另起一行。 */
+/** 把事件并成步骤：一步没成功时，原因写在那一步下面，不另起一行；派给其他助手的活单独成列，不混在这里。 */
 export function stepsOf(events,textOf){
  const out=[]
  for(const e of Array.isArray(events)?events:[]){
+  if(e.type==='team_started'||e.type==='team_finished'||/^review_/.test(e.type))continue
   const text=textOf(e);if(!text)continue
   const bad=(e.type==='tool_result'||e.type==='tool_rejected')&&!e.data?.ok,last=out.at(-1)
   if(bad&&last&&!last.note){last.note=text;last.bad=true}
@@ -26,6 +28,69 @@ export function stepsOf(events,textOf){
  return out
 }
 export const stepsHtml=steps=>'<ol class="steps">'+steps.map(s=>'<li'+(s.bad?' class="bad"':'')+'>'+icon(s.icon)+'<span>'+escape(s.text)+(s.note?'<small>'+escape(s.note)+'</small>':'')+'</span></li>').join('')+'</ol>'
+// ===== 一起做事的助手 =====
+export const helperIcon=name=>brandIcon(brandOf(name)||String(name),name)
+/** 每件派出去的活一条：谁在做、做什么、做完没有。同一位助手可以同时做几件。 */
+export function crewOf(events){
+ const out=[]
+ for(const e of Array.isArray(events)?events:[]){
+  const helper=String(e?.data?.helper??''),title=String(e?.data?.title??'')
+  if(e?.type==='team_started')out.push({helper,title,state:'busy',ms:0})
+  else if(e?.type==='team_finished'){
+   const x=out.find(x=>x.state==='busy'&&x.helper===helper&&x.title===title)
+   if(x){x.state=e.data.ok?'ok':'bad';x.ms=Number(e.data.ms)||0}
+  }
+ }
+ return out
+}
+export function crewHtml(crew,{live=false}={}){
+ if(!crew.length)return ''
+ return '<ul class="crew">'+crew.map(x=>{
+  const state=x.state==='busy'&&!live?'bad':x.state,word=t('crew.'+state)+(x.ms?' · '+durationText(x.ms):'')
+  return '<li data-state="'+state+'" title="'+escape(x.helper+' · '+word)+'">'+helperIcon(x.helper)+'<span><b>'+escape(x.helper)+'</b>'+escape(x.title)+'</span><i role="status" aria-label="'+escape(word)+'">'+(state==='busy'?'':icon(state==='ok'?'check':'alert'))+'</i></li>'
+ }).join('')+'</ul>'
+}
+// ===== 全托管的互审 =====
+/** 每个送审的步骤一条：谁怎么看、最后放没放行。 */
+export function reviewsOf(events){
+ const out=[]
+ for(const e of Array.isArray(events)?events:[]){
+  const d=e?.data??{},last=out.at(-1)
+  if(e?.type==='review_started')out.push({kind:String(d.kind??''),action:String(d.action??''),opinions:[],allow:null,why:'',reason:''})
+  else if(!last)continue
+  else if(e.type==='review_opinion'){const o={by:String(d.reviewer??''),allow:d.decision==='allow',reason:String(d.reason??'')},i=last.opinions.findIndex(x=>x.by===o.by);if(i<0)last.opinions.push(o);else last.opinions[i]=o}
+  else if(e.type==='review_finished'){last.allow=d.allow===true;last.why=String(d.why??'');last.reason=String(d.reason??'')}
+ }
+ return out
+}
+export function reviewsHtml(list,{live=false}={}){
+ if(!list.length)return ''
+ return '<ul class="crew reviews">'+list.map(x=>{
+  const state=x.allow===null?live?'busy':'bad':x.allow?'ok':'bad',what=x.kind==='edits'?t('review.edits'):x.action
+  const word=t(state==='busy'?'review.busy':x.allow?'review.ok':x.why==='human'?'review.human':x.why==='no_reviewers'?'review.none':'review.denied')
+  return '<li data-state="'+state+'"><details><summary>'+icon('lock')+'<span title="'+escape(what)+'"><b>'+escape(word)+'</b>'+escape(what)+'</span>'+x.opinions.map(o=>helperIcon(o.by)).join('')+'<i>'+(state==='busy'?'':icon(state==='ok'?'check':'alert'))+'</i></summary>'+
+   x.opinions.map(o=>'<p>'+helperIcon(o.by)+'<span><b>'+escape(o.by)+' · '+escape(t(o.allow?'review.yes':'review.no'))+'</b>'+escape(o.reason)+'</span></p>').join('')+'</details></li>'
+ }).join('')+'</ul>'
+}
+/** 在输入框里直接说“开启全托管”也行：只认整句话就是这个意思的。 */
+export function managedCommand(text){
+ const s=String(text??'').trim().replace(/[。！!.~]+$/,'')
+ if(/^\/(?:managed|autopilot)(?:\s+on)?$/i.test(s)||/^(?:请|帮我|给我)?(?:开启|打开|启用|进入|切换到|开)(?:一下)?全(?:权)?托管(?:模式)?$/.test(s)||/^(?:please )?(?:turn on|enable|start) (?:the )?(?:fully )?managed(?: mode)?$/i.test(s))return 'on'
+ if(/^\/(?:managed|autopilot)\s+off$/i.test(s)||/^(?:请|帮我|给我)?(?:关闭|关掉|退出|停止|取消)(?:一下)?全(?:权)?托管(?:模式)?$/.test(s)||/^(?:please )?(?:turn off|disable|stop|exit) (?:the )?(?:fully )?managed(?: mode)?$/i.test(s))return 'off'
+ return ''
+}
+const ready=agents=>(agents??[]).filter(a=>a.id!=='api-auto'&&(!a.card?.block||a.card.block.code==='unsupported'))
+/** 主 Agent 的新对话：先看到这台电脑上有哪些助手能一起做事，点一个就点名派给它。 */
+export function crewStartHtml(agents,nameOf=x=>x){
+ const list=ready(agents)
+ return '<div class="starters crew-start"><h2>'+escape(t('crew.start'))+'</h2>'+(list.length?'<div>'+list.slice(0,14).map(a=>{const name=nameOf(a.label);return '<button type="button" data-go="crewPick" data-id="'+escape(name)+'" title="'+escape(t('crew.pickHint',{name}))+'">'+brandIcon(brandOf(a.id+' '+a.label)||a.id,name)+'<span>'+escape(name)+'</span></button>'}).join('')+'</div>':'')+'</div>'
+}
+/** 对话开始后收成标题旁的一排小图标。 */
+export function crewStackHtml(agents,nameOf=x=>x){
+ const list=ready(agents);if(!list.length)return ''
+ const label=t('crew.ready',{names:list.map(a=>nameOf(a.label)).join(t('conn.sep'))})
+ return '<button type="button" class="crew-stack" data-go="agents" title="'+escape(label)+'" aria-label="'+escape(label)+'">'+list.slice(0,6).map(a=>brandIcon(brandOf(a.id+' '+a.label)||a.id,nameOf(a.label))).join('')+(list.length>6?'<small>+'+(list.length-6)+'</small>':'')+'</button>'
+}
 export function durationText(ms){
  const s=Math.max(1,Math.round((Number(ms)||0)/1000))
  return s<60?t('time.secs',{n:s}):s<3600?t('time.mins',{n:Math.round(s/60)}):t('time.hours',{h:Math.floor(s/3600),m:Math.round(s%3600/60)})
@@ -53,9 +118,9 @@ const nameOf=path=>String(path??'').split('/').pop()
 const sizeText=n=>n<1024?n+' B':n<1048576?Math.round(n/1024)+' KB':(n/1048576).toFixed(1)+' MB'
 const fileBtn=(act,run,path,cls,html,hint='')=>'<button type="button" class="'+cls+'" data-made="'+act+'" data-run="'+escape(run)+'" data-path="'+escape(path)+'"'+(hint?' title="'+escape(hint)+'" aria-label="'+escape(hint)+'"':'')+'>'+html+'</button>'
 function fileCard(f,run,waiting){
- const k=fileKind(f.path),open=canRead(f.path)
- return '<div class="file-card">'+fileBtn(open?'open':'reveal',run,f.path,'file-main','<span class="bicon plain">'+icon(k.icon)+'</span><span><strong>'+escape(nameOf(f.path))+'</strong><small>'+escape(t('made.kind.'+k.kind)+' · '+(waiting?t('made.waiting'):sizeText(f.size)))+'</small></span>',f.path)+
-  (open&&!waiting?fileBtn('reveal',run,f.path,'icon',icon('folder'),t('made.reveal')):'')+'</div>'
+ const k=fileKind(f.path)
+ return '<div class="file-card">'+fileBtn('open',run,f.path,'file-main','<span class="bicon plain">'+icon(k.icon)+'</span><span><strong>'+escape(nameOf(f.path))+'</strong><small>'+escape(t('made.kind.'+k.kind)+' · '+(waiting?t('made.waiting'):sizeText(f.size)))+'</small></span>',f.path)+
+  (!waiting?fileBtn('reveal',run,f.path,'icon',icon('folder'),t('made.reveal')):'')+'</div>'
 }
 /** 成品（网页、文档、图片等）做成卡片；改动的代码文件收成一行，点开再看。 */
 export function madeHtml(made,run){
@@ -63,13 +128,15 @@ export function madeHtml(made,run){
  if(!files.length)return ''
  const show=files.filter(f=>fileKind(f.path).kind!=='code').slice(0,4),rest=files.filter(f=>!show.includes(f)),more=Math.max(0,(made.total||0)-files.length)
  return '<div class="made">'+(show.length?'<div class="file-cards">'+show.map(f=>fileCard(f,run,made.waiting===true)).join('')+'</div>':'')+
-  (rest.length&&!made.waiting?'<details class="made-more"><summary>'+escape(t(show.length?'made.more':'made.changed',{count:rest.length+more}))+'</summary><ul>'+rest.map(f=>'<li>'+fileBtn(canRead(f.path)?'open':'reveal',run,f.path,'link',icon(fileKind(f.path).icon)+escape(f.path))+'</li>').join('')+'</ul>'+(more?'<small>'+escape(t('made.hidden',{count:more}))+'</small>':'')+'</details>':'')+'</div>'
+  (rest.length&&!made.waiting?'<details class="made-more"><summary>'+escape(t(show.length?'made.more':'made.changed',{count:rest.length+more}))+'</summary><ul>'+rest.map(f=>'<li>'+fileBtn('open',run,f.path,'link',icon(fileKind(f.path).icon)+escape(f.path))+'</li>').join('')+'</ul>'+(more?'<small>'+escape(t('made.hidden',{count:more}))+'</small>':'')+'</details>':'')+'</div>'
 }
+/** 已经写进文件夹的文件名，一个个都能点开。 */
+export const fileNamesHtml=(files,run)=>files.map(f=>f.kind==='deleted'?escape(f.path):'<span class="file-ref" role="link" tabindex="0" data-made="open" data-run="'+escape(run)+'" data-path="'+escape(f.path)+'">'+escape(f.path)+'</span>').join(t('conn.sep'))
 /** 右侧预览的外框；成品内容由调用方填进 [data-preview-body]。 */
 export function previewHtml(view){
  const both=/\.(html?|md|markdown|svg)$/i.test(view.path),tab=(id)=>'<button type="button" role="tab" data-made="'+id+'" aria-selected="'+(view.tab===id)+'">'+escape(t('made.tab.'+id))+'</button>'
  return '<div class="pv-head"><strong title="'+escape(view.path)+'">'+escape(nameOf(view.path))+'</strong>'+(both?'<div class="pv-tabs" role="tablist">'+tab('result')+tab('source')+'</div>':'')+
-  fileBtn('reload',view.run,view.path,'icon',icon('refresh'),t('made.reload'))+fileBtn('reveal',view.run,view.path,'icon',icon('folder'),t('made.reveal'))+'</div>'+
+  fileBtn('reload',view.run,view.path,'icon',icon('refresh'),t('made.reload'))+fileBtn('launch',view.run,view.path,'icon',icon('external'),t('made.launch'))+fileBtn('reveal',view.run,view.path,'icon',icon('folder'),t('made.reveal'))+'</div>'+
   (view.outside&&!view.external&&view.tab==='result'?'<div class="pv-note"><span>'+escape(t('made.outside'))+'</span>'+fileBtn('external',view.run,view.path,'small',escape(t('made.allowOutside')))+'</div>':'')+
   '<div class="pv-body" data-preview-body></div>'
 }
@@ -103,18 +170,21 @@ export function splitQuote(body){
  return {quote:lines.slice(0,i).map(l=>l.replace(/^> ?/,'')).join('\n'),text:lines.slice(i+1).join('\n')}
 }
 
-// 拖进来的文字文件放在正文后面一起发出去，界面上收成一行。
-export const TEXT_FILE_MAX=12000
+// 旧版本把文字文件的内容放在正文后面，界面上收成一行。
 const FILE_BLOCK=/\n\n<<<file (.+)\n([\s\S]*?)\nfile>>>/g
-export const fileText=(name,content)=>'\n\n<<<file '+String(name).replace(/[\r\n<>]/g,' ').slice(0,200)+'\n'+String(content).replaceAll('\nfile>>>','\nfile>> >')+'\nfile>>>'
+// 附加的文件和文件夹只记路径，助手自己去读。
+const PATH_BLOCK=/\n*<<<path (folder|file) ([^\r\n]+)\npath>>>/g
+export const pathText=({path,dir})=>'\n\n<<<path '+(dir?'folder':'file')+' '+path+'\npath>>>'
+export const baseName=path=>String(path??'').split(/[\\/]/).filter(Boolean).pop()??''
 export function splitFiles(body){
- const files=[],text=String(body??'').replace(FILE_BLOCK,(all,name,content)=>{files.push({name,content});return ''})
- return {text,files}
+ const files=[],paths=[],text=String(body??'').replace(FILE_BLOCK,(all,name,content)=>{files.push({name,content});return ''}).replace(PATH_BLOCK,(all,kind,path)=>{paths.push({path,dir:kind==='folder'});return ''})
+ return {text,files,paths}
 }
 /** 用户说的话：引用、正文、附带的文件分开显示。 */
 export function userBodyHtml(body){
- const {quote,text:rest}=splitQuote(body),{text,files}=splitFiles(rest)
- return (quote?'<blockquote class="quoted">'+escape(quote)+'</blockquote>':'')+escape(text)+files.map(f=>'<details class="sent-file"><summary>'+icon('file')+escape(f.name)+'</summary><pre>'+escape(f.content)+'</pre></details>').join('')
+ const {quote,text:rest}=splitQuote(body),{text,files,paths}=splitFiles(rest)
+ return (quote?'<blockquote class="quoted">'+escape(quote)+'</blockquote>':'')+escape(text)+files.map(f=>'<details class="sent-file"><summary>'+icon('file')+escape(f.name)+'</summary><pre>'+escape(f.content)+'</pre></details>').join('')+
+  (paths.length?'<div class="attaches">'+paths.map(p=>'<span class="attach file-ref" role="link" tabindex="0" data-made="open" data-run="" data-path="'+escape(p.path)+'"'+(p.dir?' data-dir="1"':'')+'>'+icon(p.dir?'folder':fileKind(p.path).icon)+'<span title="'+escape(p.path)+'">'+escape(baseName(p.path))+'</span></span>').join('')+'</div>':'')
 }
 export const quoteChipHtml=q=>q?'<div class="quote-chip">'+icon('quote')+'<span>'+escape(q)+'</span><button type="button" data-go="quoteDrop" title="'+escape(t('attach.remove'))+'" aria-label="'+escape(t('attach.remove'))+'">'+icon('close')+'</button></div>':''
 export const selectBarHtml=()=>'<button type="button" data-go="quoteUse">'+icon('quote')+escape(t('quote.use'))+'</button><button type="button" data-go="quoteAside">'+icon('chat')+escape(t('quote.aside'))+'</button>'
@@ -135,4 +205,4 @@ export function paletteHtml(query=''){
  const q=String(query).trim().toLowerCase(),hit=PALETTE.filter(([id])=>!q||(t('cmdk.'+id)+' '+id).toLowerCase().includes(q))
  return hit.length?'<div class="cmdk">'+hit.map(([id,ico])=>'<button type="button" class="search-item cmdk-item" data-go="cmdk" data-id="'+id+'">'+icon(ico)+'<span>'+escape(t('cmdk.'+id))+'</span></button>').join('')+'</div>':''
 }
-export const attachmentsHtml=list=>list.map((x,i)=>'<span class="attach">'+(x.data?'<img alt="" src="data:'+escape(x.mime)+';base64,'+escape(x.data)+'">':icon('file'))+'<span title="'+escape(x.name)+'">'+escape(x.name)+'</span><button type="button" data-go="attachRemove" data-id="'+i+'" title="'+escape(t('attach.remove'))+'" aria-label="'+escape(t('attach.remove'))+'">'+icon('close')+'</button></span>').join('')
+export const attachmentsHtml=list=>list.map((x,i)=>'<span class="attach">'+(x.data?'<img alt="" src="data:'+escape(x.mime)+';base64,'+escape(x.data)+'">':icon(x.dir?'folder':fileKind(x.name).icon))+'<span title="'+escape(x.path||x.name)+'"'+(x.path?' class="file-ref" role="link" tabindex="0" data-made="open" data-run="" data-path="'+escape(x.path)+'"'+(x.dir?' data-dir="1"':''):'')+'>'+escape(x.name)+'</span><button type="button" data-go="attachRemove" data-id="'+i+'" title="'+escape(t('attach.remove'))+'" aria-label="'+escape(t('attach.remove'))+'">'+icon('close')+'</button></span>').join('')

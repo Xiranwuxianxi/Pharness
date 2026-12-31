@@ -4,6 +4,7 @@ import {mkdirSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs'
 import {mkdir,readFile,readdir,rm,stat,writeFile} from 'node:fs/promises'
 import {dirname,join} from 'node:path'
 import {storagePath} from './store.mjs'
+import {outwardName} from './managed.mjs'
 // 用双引号：ipc.test.mjs 的依赖收集只认单引号且不支持子目录；此文件由 packaging.test.mjs 按目录映射检查。
 import {pngSize,redactRects} from "./desktop/png.mjs"
 import {createDesktopCache} from "./desktop/cache.mjs"
@@ -503,7 +504,7 @@ export function desktop(store,options={}){
  }
 
  // confirmRisky：主 Agent 的有风险动作不直接拦死，而是弹出确认由用户决定。
- async function call(chat,op,args={},{confirmRisky=false}={}){
+ async function call(chat,op,args={},{confirmRisky=false,vouch=null}={}){
    if(closed)throw Error('桌面服务已关闭')
    store.call({op:'desktopGrantGet',chat})
    if(op==='stop'){
@@ -524,7 +525,9 @@ export function desktop(store,options={}){
      const plan=await prepare(chat,op,args,values)
      Object.assign(record,{target:clip(plan.target,120),detail:plan.detail})
      // 判断用原文，不用展开后的真实值。
-     const {risk,reason}=assessRisk({op,args:{...plan.send,text:args.text},element:plan.element,windowInfo:plan.window})
+     let {risk,reason}=assessRisk({op,args:{...plan.send,text:args.text},element:plan.element,windowInfo:plan.window})
+     // 全托管时没人逐步看着：点“发布、发送、付款”这类按钮要用户本人确认。
+     if(vouch&&risk==='control'&&op==='click'&&outwardName(plan.element?.name)){risk='guard';reason='outward';state.risk='ask'}
      record.risk=risk
      // 接管输入会移动真实指针并抢占前台：只在显式开启时启用，并且每次都要人在场确认。
      const drive=state.drive==='on'&&CONTROL.includes(op)&&op!=='focus'
@@ -545,7 +548,9 @@ export function desktop(store,options={}){
        record.via='drive'
      }
      if(drive||(risk==='guard'&&state.risk==='ask')){
-       if(!await confirm(chat,op,plan,record))throw refuse(CANCELLED,'cancelled',{logged:true})
+       // 全托管时，按回车这类操作交给互审；付款、删除按钮和系统设置窗口仍要用户本人点。
+       const vouched=!drive&&reason==='risky_key'&&!!vouch&&await vouch({op,target:record.target,detail:record.detail,keys:clip([...(args.modifiers??[]),args.key??''].join('+'),60)})
+       if(!vouched&&!await confirm(chat,op,plan,record))throw refuse(CANCELLED,'cancelled',{logged:true})
        // 等待期间可能已停止、关闭、撤销授权或删除对话。
        let after
        try{after=gate(chat,op).refusal}catch{after='gone'}

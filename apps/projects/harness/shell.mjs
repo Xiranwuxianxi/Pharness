@@ -100,6 +100,10 @@ export function parseCommand(input){
  return argv
 }
 
+// 带写入参数的格式化命令会直接改文件，不能当成检查放行。
+const FIXERS={prettier:/^(?:--write|-w)$/,stylelint:/^--fix$/,eslint:/^--fix$/,ruff:/^(?:--fix|--unsafe-fixes)$/,gofmt:/^-w$/,shfmt:/^-w$/}
+const rewrites=(program,first,rest)=>rest.some(a=>FIXERS[program]?.test(a))||program==='golangci-lint'&&rest.includes('--fix')||
+ (program==='black'||program==='ruff'&&first==='format'||program==='cargo'&&first==='fmt')&&!rest.some(a=>/^--(?:check|diff|version)$/.test(a))||program==='go'&&first==='fmt'
 /** 判定一条命令：allow / ask / deny，并给出供界面展示与信任记忆使用的键。 */
 export function classify(argv,{platform=process.platform}={}){
  const program=argv[0],rest=argv.slice(1),first=(rest[0]??'').toLowerCase()
@@ -117,6 +121,7 @@ export function classify(argv,{platform=process.platform}={}){
   return {decision:'ask',program,key:runKey,reason:'unlisted'}
  }
  if(ASK_SUBCOMMANDS[program]?.test(first))return {decision:'ask',program,key,reason:'subcommand'}
+ if(rewrites(program,first,rest))return {decision:'ask',program,key,reason:'writes'}
  const pair=ALLOW_PAIRS[program]
  if(pair){
   if(!pair[first])return {decision:'ask',program,key,reason:'unlisted'}

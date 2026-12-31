@@ -127,6 +127,7 @@ Generated from the command registry. Slash commands work in the desktop composer
 | `/hooks` | 生命周期钩子 | Lifecycle hooks | `hooks list` | 只读 |
 | `/presets [name] [text...]` | 可复用任务提示词 | Reusable task prompts |  | 只读 |
 | `/permissions [grant\|revoke\|clear] [key...]` | 查看、调整目录与命令权限 | Folder and command permissions | `permissions list` | 需确认 |
+| `/managed [on\|off]` | 全托管：不再逐步询问，有风险的步骤改由两个模型互审（也可写 /autopilot） | Fully managed: stop asking at every step, two models check risky steps instead |  | 需确认 |
 | `/allow-dir [yes\|no]` | 允许或拒绝当前会话访问文件夹 | Let this conversation use its folder |  | 会改动 |
 | `/sandbox` | 查看隔离环境的真实能力 | What is really isolated here |  | 只读 |
 | `/approvals` | 查看等待批准的请求 | What waits for your decision | `approvals` | 只读 |

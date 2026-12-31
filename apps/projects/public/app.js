@@ -8,7 +8,9 @@ import {createWebPane} from './web-ui.js'
 import {REGIONS,planName,providerByBase,providerById,providerGroups,providerName} from './providers.js'
 import {createSkillHub,filterMine,hub,hubNavHtml,hubNoteHtml,localHtml,mineMoreHtml,onlineHtml,originText} from './skill-hub.js'
 import {icon,paths} from './icons.js'
-import {stepsOf,stepsHtml,durationText,unansweredId,madeHtml,canPreview,previewHtml,usesOutside,fileKind,startersHtml,groupChats,quoteText,userBodyHtml,quoteChipHtml,selectBarHtml,fileText,tocItems,tocHtml,attachmentsHtml,paletteHtml,TEXT_FILE_MAX,IMAGE_TYPES,IMAGE_LIMIT,IMAGE_BYTES,QUOTE_MAX} from './chat-ui.js'
+import {linkFiles} from './file-links.js'
+import {managedCommand,helperIcon,reviewsOf,reviewsHtml,crewHtml,crewOf,crewStackHtml,crewStartHtml,stepsOf,stepsHtml,durationText,unansweredId,madeHtml,canRead,fileNamesHtml,canPreview,previewHtml,usesOutside,fileKind,startersHtml,groupChats,quoteText,userBodyHtml,quoteChipHtml,selectBarHtml,pathText,splitFiles,baseName,tocItems,tocHtml,attachmentsHtml,paletteHtml,IMAGE_TYPES,IMAGE_LIMIT,IMAGE_BYTES,QUOTE_MAX} from './chat-ui.js'
+import {attachItems,dropItems,fileItems} from './drop.js'
 import {brandIcon,brandOf,hasBrand} from './brand-icons.js'
 import {LANGS,getLang,setLangValue,t,localize,applyDocumentLang,isUnknownOp,needsModelName,needsOtherAssistant,internalRequest,localeTag,localizeRouteReason,localizeReplyNotice,localizeName} from './i18n.js'
 // diffkit（stableHash/appendOnly）内联于本文件（与 apps/projects/diffkit.mjs 同算法，i18n.test 校验一致）。
@@ -140,7 +142,7 @@ async function sendMessage(item,queued=false){
  try{
   await draftSave
   const dropped=agent&&refUi.excluded.size?[...refUi.excluded]:null
-  await rpc({...payload(agent?'ask':'message',{text,agent,...(item.resend!=null?{resend:item.resend}:{}),...(item.images?.length?{images:item.images}:{}),...(agent==='api-auto'?slashUi.extra():{}),...(dropped?{excludeRefs:dropped}:{})}),scope,project,chat})
+  await rpc({...payload(agent?'ask':'message',{text,agent,typed:true,...(item.resend!=null?{resend:item.resend}:{}),...(item.images?.length?{images:item.images}:{}),...(agent==='api-auto'?slashUi.extra():{}),...(dropped?{excludeRefs:dropped}:{})}),scope,project,chat})
   // 剔除只对这一次发送生效：发出去就清掉，不会留给下一条。
   if(dropped&&sameChat(item,chatContext())){refUi.excluded.clear();paintRefs()}
   // Sending clears the server draft; retain anything typed after enqueueing.
@@ -163,7 +165,7 @@ async function sendMessage(item,queued=false){
 function assistantLabel(id){if(id==='pharness-debate')return t('debate.title');if(id==='api-auto')return t('assistant.autoRoute');return localizeName(agents.find(a=>a.id===id)?.label||id)}
 /** 交给本机助手之前要的同意：文件夹授权，以及第一次发给这个助手时说明一次。发送和重发走同一处。 */
 async function approveSend(agent,bot,ac=state.thread?.access||{}){
- const local=agent&&agent!=='api-auto'&&agent!=='pi-direct'
+ const local=agent&&agent!=='api-auto'
  // 与服务器端校验一致：需要授权且未决定时不能发送，先允许或拒绝。
  if(local&&ac.dir&&ac.mode==='ask'&&ac.decision==='none'){
   // 独立对话和 Bot 的目录只能由用户自己选，发送即视为允许；项目若专门设成“每次询问”，仍就地问一次。
@@ -428,7 +430,7 @@ export function runStepText(e){
  if(e?.type==='tool_started'&&['write_file','edit_file','move_file','delete_file'].includes(e.data?.name))return t('run.'+e.data.name,{what:oneLine(String(e.data.args?.path??e.data.args?.from??''),80)})
  const a=e?.data?.args||{},q=s=>oneLine(String(s??''),80)
  if(e?.type==='tool_started'){
-  const k={read_file:['run.read',a.path],list_files:['run.list',a.path==='.'?'':a.path],search_files:['run.find',a.query],web_search:['run.web',a.query],open_page:['run.page',a.url]}[e.data?.name]
+  const k={read_file:['run.read',a.path],list_files:['run.list',a.path==='.'?'':a.path],search_files:['run.find',a.query],web_search:['run.web',a.query],open_page:['run.page',a.url],local_files:{find:['run.find',a.query],search:['run.find',a.query],read:['run.read',baseName(a.path)],list:['run.list',baseName(a.path)],work_in:['run.workIn',baseName(a.path)]}[a.action]}[e.data?.name]
   if(e.data?.name==='delegate_tasks')return t('run.delegate_tasks')
   if(k)return t(k[0],{what:q(k[1])}).trim()
   // 内部工具名不给用户看：说清在做什么；接入的外部服务照实写它的名字。
@@ -470,7 +472,8 @@ export function runCardHtml(run,events=[],{live=false,commandAsk=null,todo=[]}={
   if(ask)return '<div class="run-ask" role="alertdialog" aria-label="'+escape(t(ask.destination==='page'?'egress.titlePage':'egress.title'))+'"><strong>'+escape(t(ask.destination==='page'?'egress.titlePage':'egress.title'))+'</strong><blockquote>'+escape(ask.query)+'</blockquote><small>'+escape(t('egress.why',{why:(ask.materials||[]).map(m=>botLabel('egress.material.',m)).join(t('egress.join'))}))+'</small><div>'+btn('webAllow',t('egress.allow'),'','primary small',run.id)+(events.at(-1).data.destination==='page'?'':btn('webAlways',t('egress.always'),'','small',run.id))+btn('webDeny',t('egress.deny'),'','small',run.id)+'</div></div>'
   // 只留眼下这一步；做完的步骤在回答下面可以展开看。
   const step=steps.at(-1),now=step?icon(step.icon)+'<p class="run-now">'+escape(step.note||step.text)+'</p>':''
-  return step||todo?.length?'<div class="run-live" aria-live="polite" data-busy="'+(last==='tool_started')+'">'+(steps.length>1?'<details class="run-card"><summary class="run-line">'+now+'<i>'+steps.length+'</i></summary>'+stepsHtml(steps)+'</details>':step?'<div class="run-line">'+now+'</div>':'')+todoListHtml(todo,{run:run?.id,live:true})+'</div>':''
+  const crew=crewOf(events),checks=reviewsOf(events).slice(-3)
+  return step||crew.length||checks.length||todo?.length?'<div class="run-live" aria-live="polite" data-busy="'+(last==='tool_started')+'">'+(steps.length>1?'<details class="run-card"><summary class="run-line">'+now+'<i>'+steps.length+'</i></summary>'+stepsHtml(steps)+'</details>':step?'<div class="run-line">'+now+'</div>':'')+crewHtml(crew,{live:true})+reviewsHtml(checks,{live:true})+todoListHtml(todo,{run:run?.id,live:true})+'</div>':''
  }
  const why=['steps','time','tokens','no_progress','tools_unsupported','interrupted','canceled'].includes(run?.reason)?'<p>'+escape(t('run.why.'+run.reason+(run.status==='failed'&&['time','tokens'].includes(run.reason)?'_failed':'')))+'</p>':''
  // 本机助手只看得到启动与结束：照实写明，不列它内部的步骤。
@@ -482,7 +485,7 @@ export function runCardHtml(run,events=[],{live=false,commandAsk=null,todo=[]}={
  }
  if(!run?.steps&&!why)return ''
  return '<details class="run-card" data-run-card="'+escape(run.id)+'"><summary>'+escape(t(src.length?'run.summary':'run.steps',{steps:run.steps,sources:src.length})+(run.ended>run.started?' · '+t('run.took',{time:durationText(run.ended-run.started)}):''))+'</summary>'+why+
-  (steps.length?stepsHtml(steps):run.steps?'<small>'+escape(t('common.loading'))+'</small>':'')+
+  crewHtml(crewOf(events))+reviewsHtml(reviewsOf(events))+(steps.length?stepsHtml(steps):run.steps?'<small>'+escape(t('common.loading'))+'</small>':'')+
   todoListHtml(todo,{run:run?.id,live:false})+
   (src.length?'<p>'+escape(t('run.sources'))+'</p><ul>'+src.map(s=>'<li>'+link(s)+'</li>').join('')+'</ul>':'')+'<small>'+escape(t('run.unverified'))+'</small>'+copy+'</details>'
 }
@@ -534,7 +537,7 @@ export function editsCardHtml(run,diff=null){
  const rev=runInfo.reviews?.get(run.id)
  const revHtml=editsReviewHtml(rev)
  return '<section class="edits-card" data-edits="'+escape(state)+'"><strong>'+escape(t('edits.'+state,{count}))+'</strong>'+
-  (state==='pending'?(risky.length?'<p class="danger" role="alert">'+escape(t('edits.risky',{paths:risky.join('、')}))+'</p>':'')+(diff?.error?'<small class="danger" role="alert">'+escape(diff.error)+'</small>':diff?diffFilesHtml(diff.files,'run-'+run.id):'<small>'+escape(t('common.loading'))+'</small>'):'<small>'+e.files.slice(0,8).map(f=>escape(f.path)).join('、')+'</small>')+
+  (state==='pending'?(risky.length?'<p class="danger" role="alert">'+escape(t('edits.risky',{paths:risky.join(t('conn.sep'))}))+'</p>':'')+(diff?.error?'<small class="danger" role="alert">'+escape(diff.error)+'</small>':diff?diffFilesHtml(diff.files,'run-'+run.id):'<small>'+escape(t('common.loading'))+'</small>'):'<small>'+fileNamesHtml(e.files.slice(0,8),run.id)+'</small>')+
   revHtml+
   '<div>'+(state==='pending'?btn('editsApply',t('edits.apply'),'','primary small'+(ready?'':' is-off'),run.id)+btn('editsReview',t('edits.review'),'','small'+(rev?.running?' is-off':''),run.id,t('edits.review.hint'))+btn('editsDiscard',t('edits.discard'),'','small',run.id):btn('editsUndo',t('edits.undo'),'','small',run.id))+'</div></section>'
 }
@@ -685,9 +688,15 @@ function loadMade(run){
  madeUi.lists.set(key,null)
  rpc({op:'madeList',...madeScope(),run:run.id}).then(r=>{madeUi.lists.set(key,r);if(r?.files?.length)decorateRuns()}).catch(()=>{})
 }
+const madeRun=run=>Number(run)||null
 async function madeAct(el){
- const {made:act,run,path}=el.dataset,v=madeUi.view
- if(act==='reveal'){const r=await rpc({op:'madeReveal',...madeScope(),run:Number(run),path});if(!r.ok)tell(madeWhy(r.code));return}
+ let {made:act}=el.dataset;const {run,path,dir}=el.dataset,v=madeUi.view
+ // 右边能看的在右边看；Word、表格、PDF、音视频和文件夹交给电脑上的默认程序。
+ if(act==='open'&&(dir||!canRead(path)))act='launch'
+ if(act==='reveal'||act==='launch'){
+  const r=await rpc({op:act==='launch'?'madeOpen':'madeReveal',...madeScope(),run:madeRun(run),path})
+  tell(r.ok?t(act==='launch'?'made.opened':'made.revealed',{name:path.split(/[\\/]/).filter(Boolean).pop()}):madeWhy(r.code));return
+ }
  if(act==='open')madeUi.view={...madeScope(),run,path,tab:'result',external:false}
  else if(!v)return
  else if(act==='external')v.external=true
@@ -696,7 +705,7 @@ async function madeAct(el){
 }
 async function paintPreview(){
  const v=madeUi.view,box=$('preview-mount'),ticket=++madeUi.seq;if(!v||!box)return
- const scope={chat:v.chat,project:v.project,path:v.path,run:Number(v.run)},page=fileKind(v.path).kind==='page'
+ const scope={chat:v.chat,project:v.project,path:v.path,run:madeRun(v.run)},page=fileKind(v.path).kind==='page'
  const file=await rpc({op:'madeRead',...scope}).catch(e=>({ok:false,code:e.message}))
  const at=page&&v.tab==='result'?await rpc({op:'madeView',...scope,external:v.external}).catch(e=>({ok:false,code:e.message})):null
  if(ticket!==madeUi.seq||madeUi.view!==v)return
@@ -709,8 +718,26 @@ async function paintPreview(){
  }else if(at||!file.ok)body.innerHTML='<p class="cn-empty">'+escape(madeWhy((at??file).code))+'</p>'
  else if(file.image)body.innerHTML='<img alt="" src="'+escape(file.image)+'">'
  else if(v.tab==='result'&&/\.svg$/i.test(v.path))body.innerHTML='<img alt="" src="data:image/svg+xml;charset=utf-8,'+encodeURIComponent(file.content.toWellFormed())+'">'
- else if(v.tab==='result'&&/\.(md|markdown)$/i.test(v.path))body.innerHTML='<div class="pv-doc">'+replyBody(file.content)+'</div>'
+ else if(v.tab==='result'&&/\.(md|markdown)$/i.test(v.path)){body.innerHTML='<div class="pv-doc">'+replyBody(file.content)+'</div>';linkIn(body.firstChild,{run:v.run,from:v.path}).catch(()=>{})}
  else body.innerHTML='<pre>'+escape(file.content)+'</pre>'
+}
+// 对话和预览里提到的本机文件：后台确认存在的才能点。
+function linkIn(el,{run='',from='',files=[]}={}){
+ const scope={...madeScope(),run:madeRun(run)}
+ return linkFiles(el,{run,from,files,hint:t('made.openHint'),check:async refs=>(await rpc({op:'madeRefs',...scope,refs,from})).found||[],
+  image:async path=>(await rpc({op:'madeRead',...scope,path}).catch(()=>null))?.image||''})
+}
+// 只处理看得到的消息：翻到旧消息时再去查，长对话打开不会变慢。
+const nearMsgs=new Set(),nearWatch=typeof IntersectionObserver==='undefined'?null:new IntersectionObserver(list=>{
+ let fresh=false
+ for(const x of list)if(x.isIntersecting&&!nearMsgs.has(x.target.dataset.msg)){nearMsgs.add(x.target.dataset.msg);fresh=true}
+ if(fresh)decorateRuns()
+})
+function linkMessage(el,run){
+ const body=el.querySelector(':scope>.msg-body');if(!body||el.classList.contains('waiting'))return
+ const made=run&&madeUi.lists.get(madeKey(run)),key=(run?madeKey(run):'')+'|'+(made?.files?.length??'')
+ if(body._linked===key)return
+ body._linked=key;linkIn(body,{run:run?.id??'',files:made?.files}).catch(()=>{body._linked=null})
 }
 // 过程卡片是后补的，会把内容撑高：原本停在最下面的，补完仍停在最下面。
 function decorateRuns(){
@@ -722,7 +749,12 @@ function paintRuns(){
  const log=$('log');if(!log?.querySelectorAll||runInfo.chat!==state.thread?.id)return
  const withRun=[...log.querySelectorAll('article.msg[data-msg]')].filter(el=>runInfo.byMsg.has(String(el.dataset.msg)))
  const lastRunMsg=withRun[withRun.length-1],docked=paintTodo()
- for(const el of withRun.slice(-3))loadMade(runInfo.byMsg.get(String(el.dataset.msg)))
+ for(const el of log.querySelectorAll('article.msg[data-msg]')){
+  if(nearWatch&&!el._near){el._near=true;nearWatch.observe(el)}
+  const run=runInfo.byMsg.get(String(el.dataset.msg)),near=nearMsgs.has(el.dataset.msg)||!nearWatch&&withRun.slice(-3).includes(el)
+  if(!near&&el!==lastRunMsg)continue
+  if(run)loadMade(run);linkMessage(el,run)
+ }
  for(const el of log.querySelectorAll('article.msg[data-msg]')){
   const waiting=el.classList.contains('waiting'),run=runInfo.byMsg.get(String(el.dataset.msg)),old=el.querySelector(':scope>.run-slot')
   loadLastEvents(run,el===lastRunMsg)
@@ -739,7 +771,7 @@ function paintRuns(){
 }
 async function loadRuns(){
  const chat=state.thread?.id;if(chat==null)return
- if(runInfo.chat!==chat){runInfo.chat=chat;runInfo.byMsg.clear();runInfo.events.clear();runInfo.todo.clear();runInfo.ask.clear();runInfo.reviews?.clear?.();runInfo.diffs?.clear?.();runInfo.active=null;madeUi.lists.clear();refUi.chat=chat;refUi.runId=0;refUi.refs=[];refUi.excluded.clear();refUi.open=false}
+ if(runInfo.chat!==chat){runInfo.chat=chat;runInfo.byMsg.clear();runInfo.events.clear();runInfo.todo.clear();runInfo.ask.clear();runInfo.reviews?.clear?.();runInfo.diffs?.clear?.();runInfo.active=null;madeUi.lists.clear();nearMsgs.clear();refUi.chat=chat;refUi.runId=0;refUi.refs=[];refUi.excluded.clear();refUi.open=false}
  const r=await rpc({op:'chatRuns',chat}).catch(()=>null)
  if(!r||state.thread?.id!==chat)return
  for(const x of r.runs||[])if(x.message!=null)runInfo.byMsg.set(String(x.message),x)
@@ -1265,32 +1297,52 @@ function syncGo(){
 }
 // ===== 输入框上面的引用和附件：只在这一次发送里带上，切换对话各记各的 =====
 const extras=new Map()
-function draftExtra(chat=state.thread?.id){return extras.get(chat)??{quote:'',images:[],files:[]}}
-function setExtra(patch){extras.set(state.thread?.id,{...draftExtra(),...patch});paintExtra()}
+function draftExtra(chat=state.thread?.id){return extras.get(chat)??{quote:'',images:[],paths:[],loading:0}}
+function setExtra(patch,chat=state.thread?.id){extras.set(chat,{...draftExtra(chat),...patch});paintExtra()}
 function dropExtra(chat=state.thread?.id){extras.delete(chat);paintExtra()}
 function paintExtra(){
  const slot=$('extra-slot');if(!slot)return
- const x=draftExtra(),html=quoteChipHtml(x.quote)+(x.images.length||x.files.length?'<div class="attaches">'+attachmentsHtml([...x.images,...x.files])+'</div>':'')
+ const chat=state.thread?.id,o=optimized.get(chat)
+ if(o&&$('draft')?.value!==o.after)optimized.delete(chat)
+ const x=draftExtra(),html=optBarHtml(optimized.get(chat))+quoteChipHtml(x.quote)+(x.images.length||x.paths.length||x.loading?'<div class="attaches">'+attachmentsHtml([...x.images,...x.paths])+(x.loading?attachWaitHtml():'')+'</div>':'')
  if(slot._html!==html){slot._html=html;slot.innerHTML=html}
 }
-/** 图片随消息发出；文字文件把内容放进消息；其他的请用户选文件夹，让助手自己去读。 */
-async function addFiles(list){
- if(!$('draft')||state.thread?.archived)return
- for(const f of [...list]){
-  const x=draftExtra()
-  if(IMAGE_TYPES.includes(f.type)){
-   if(x.images.length>=IMAGE_LIMIT){tell(t('attach.max',{count:IMAGE_LIMIT}));continue}
+// 复制时附件写成普通路径。
+const plainBody=body=>{const {text,files,paths}=splitFiles(body);return [text,...files.map(f=>f.content),...paths.map(p=>p.path)].join('\n').trim()}
+const attachWaitHtml=()=>'<span class="attach waiting"><i class="web-spin" aria-hidden="true"></i><span>'+escape(t('attach.reading'))+'</span></span>'
+// 能直接看图的是模型；本机助手按路径自己打开图片。
+const seesImages=()=>state.thread?.kind==='bot'?(state.bot?.model||'api-auto')==='api-auto':selected==='api-auto'
+const ownChat=()=>{const p=payload('');return {scope:p.scope,project:p.project,chat:p.chat}}
+/** 交给本机找原件或存副本，返回能用的那些；像密码的文件跳过并说明。 */
+async function takeItems(items,own){
+ const got=await attachItems(items,own,rpc),kept=got.filter(x=>x.path)
+ const secret=got.filter(x=>x.private).map(x=>x.name);if(secret.length)tell(t('attach.private',{name:secret.join(t('conn.sep'))}))
+ return kept.map(({name,path,dir})=>({name,path,dir}))
+}
+/** 图片随消息发出；其他任何文件和文件夹只带路径，助手自己去读。 */
+async function addFiles(items){
+ if(!$('draft')||state.thread?.archived||!items.length)return
+ // 处理大图时用户可能换了对话或助手：都按放下那一刻的算。
+ const own=ownChat(),sees=seesImages(),rest=[],full=()=>draftExtra(own.chat).images.length>=IMAGE_LIMIT&&(tell(t('attach.max',{count:IMAGE_LIMIT})),true)
+ for(const item of items){
+  const f=item.file
+  if(f&&IMAGE_TYPES.includes(f.type)&&sees){
+   if(full())continue
    const small=f.size<=IMAGE_BYTES?f:await shrinkImage(f)
    if(!small||small.size>IMAGE_BYTES){tell(t('attach.big',{name:f.name}));continue}
    const data=await new Promise((yes,no)=>{const r=new FileReader();r.onload=()=>yes(String(r.result).split(',')[1]);r.onerror=no;r.readAsDataURL(small)})
-   setExtra({images:[...draftExtra().images,{name:f.name||t('attach.image'),mime:small.type,data}]})
+   if(full())continue
+   setExtra({images:[...draftExtra(own.chat).images,{name:f.name||t('attach.image'),mime:small.type,data}]},own.chat)
    continue
   }
-  const content=f.size<=TEXT_FILE_MAX*4?await f.text().catch(()=>null):null
-  if(content===null||content.length>TEXT_FILE_MAX||content.includes('\0')||content.includes('\ufffd')){tell(t('attach.unread',{name:f.name}));continue}
-  setExtra({files:[...draftExtra().files,{name:f.name,content}]})
+  rest.push(item)
  }
- $('draft')?.focus()
+ if(rest.length){
+  setExtra({loading:draftExtra(own.chat).loading+1},own.chat)
+  try{const got=await takeItems(rest,own),had=draftExtra(own.chat).paths;setExtra({paths:[...had,...got.filter(g=>!had.some(p=>p.path===g.path))]},own.chat)}
+  finally{setExtra({loading:Math.max(0,draftExtra(own.chat).loading-1)},own.chat)}
+ }
+ if(state.thread?.id===own.chat)$('draft')?.focus()
 }
 // 大照片缩到能发的大小；动图不处理。
 async function shrinkImage(f){
@@ -1319,17 +1371,27 @@ function syncSelectBar(){
  bar.style.top=(hit.box.top>h+14?hit.box.top-h-8:hit.box.bottom+8)+'px'
 }
 // ===== 旁边单独问：右边开一小段对话，不打断、也不写进左边这一段 =====
-const aside={chat:null,from:null,quote:'',agent:'',messages:[],timer:0}
+const aside={turn:0,chat:null,from:null,quote:'',agent:'',messages:[],timer:0,paths:[],loading:false}
+/** 附件要记在它自己的对话上，所以先把这段对话建好。 */
+async function addAsideItems(items){
+ if(!items.length||aside.loading)return
+ const turn=aside.turn;aside.loading=true;paintAside()
+ try{
+  const chat=aside.chat??await rpc({op:'newStandalone',quiet:true});if(turn!==aside.turn)return
+  aside.chat=chat;const got=await takeItems(items,{scope:'standalone',project:null,chat});if(turn!==aside.turn)return
+  aside.paths.push(...got.filter(g=>!aside.paths.some(p=>p.path===g.path)))
+ }finally{if(turn===aside.turn){aside.loading=false;paintAside();$('aside-text')?.focus()}}
+}
 function openAside(quote){
  clearTimeout(aside.timer)
- Object.assign(aside,{chat:null,from:state.thread?.id,quote,agent:selected,messages:[]})
+ Object.assign(aside,{turn:aside.turn+1,chat:null,from:state.thread?.id,quote,agent:selected,messages:[],paths:[],loading:false})
  dockFrame();dockView='aside';syncDock();paintAside();$('aside-text')?.focus()
 }
 function paintAside(){
  const box=$('aside-mount');if(!box)return
  const wait=aside.messages.some(m=>m.role==='pending'),keep=$('aside-text')?.value??''
  box.innerHTML='<div class="aside-log">'+quoteChipHtml(aside.messages.length?'':aside.quote).replace(/<button[\s\S]*?<\/button>/,'')+(aside.messages.map(messageArticle).join('')||'<p class="cn-empty">'+escape(t('aside.hint'))+'</p>')+'</div>'+
-  '<form id="aside-form"><textarea id="aside-text" rows="2" maxlength="12000" placeholder="'+escape(t('aside.placeholder'))+'"></textarea><footer>'+(aside.chat?btn('open',t('aside.open'),'external','small',aside.chat):'')+'<button type="submit" class="small primary"'+(wait?' disabled':'')+'>'+escape(t('aside.send'))+'</button></footer></form>'
+  '<form id="aside-form">'+(aside.paths.length||aside.loading?'<div class="attaches">'+attachmentsHtml(aside.paths).replaceAll('data-go="attachRemove"','data-go="asideRemove"')+(aside.loading?attachWaitHtml():'')+'</div>':'')+'<textarea id="aside-text" rows="2" maxlength="12000" placeholder="'+escape(t('aside.placeholder'))+'"></textarea><footer>'+(aside.chat?btn('open',t('aside.open'),'external','small',aside.chat):'')+'<button type="submit" class="small primary"'+(wait?' disabled':'')+'>'+escape(t('aside.send'))+'</button></footer></form>'
  $('aside-text').value=keep
  const log=box.querySelector('.aside-log');log.scrollTop=log.scrollHeight
 }
@@ -1341,12 +1403,14 @@ async function pollAside(){
  if(!s||aside.messages.some(m=>m.role==='pending'))aside.timer=setTimeout(pollAside,900)
 }
 async function sendAside(){
- const text=$('aside-text')?.value.trim();if(!text||aside.messages.some(m=>m.role==='pending'))return
+ const typed=$('aside-text')?.value.trim();if(!typed&&!aside.paths.length||aside.loading||aside.messages.some(m=>m.role==='pending'))return
+ const text=(typed||t('attach.look'))+aside.paths.map(pathText).join('')
  if(!aside.agent)return perform('agents')
  if(!await approveSend(aside.agent,false,{}))return
- const first=!aside.chat
- if(first)aside.chat=await rpc({op:'newStandalone'})
- await rpc({op:'ask',scope:'standalone',chat:aside.chat,agent:aside.agent,text:first?quoteText(aside.quote,text):text})
+ const first=!aside.messages.length
+ if(!aside.chat)aside.chat=await rpc({op:'newStandalone'})
+ await rpc({op:'ask',scope:'standalone',chat:aside.chat,agent:aside.agent,text:first?quoteText(aside.quote,text):text,typed:true})
+ aside.paths=[]
  if($('aside-text'))$('aside-text').value=''
  await pollAside()
 }
@@ -1373,7 +1437,7 @@ function updateComposer(){
  const queue=$('message-queue')
  if(queue)queue.innerHTML=queueListHtml(currentQueue())
  paintRefs()
- paintExtra()
+ paintExtra();syncOptimize()
  slashUi.paint()
 }
 // 对话右上角菜单：普通对话只留侧栏右键里没有的项；Bot 在侧栏没有右键菜单，保留原有项。
@@ -1406,6 +1470,8 @@ function refreshPicker(){
  if(state.thread?.kind==='bot')return
  const old=document.querySelector('.compose .pick-menu,.compose [data-go=agents]');if(!old)return
  old.outerHTML=agentsButtonHtml(selected)
+ const start=$('crew-start');if(start)start.innerHTML=crewStartHtml(agents,localizeName)
+ paintCompanion()
  updateComposer()
 }
 export const webButtonHtml=()=>desktop?btn('web','','globe','icon','',t('web.title')):''
@@ -1417,13 +1483,14 @@ export function thread(st=state,embedded=false,dock=''){
  const cmp=!bot&&isCompanionThread(st)
  const modelId=bot?String(st.bot?.model||botUi.bots.find(b=>String(b?.id)===String(th.id))?.model||'api-auto'):selected
  const picker=bot?botModelChipHtml(modelId,botUi.agents):agentsButtonHtml(selected)
- const chip=bot?'':folderChip(st)
+ // 主 Agent 能看整台电脑，不用先选文件夹。
+ const chip=bot||cmp?'':folderChip(st)
  const head='<header>'+(bot?botHeaderHtml(st,botUi.bots,botUi.busy):cmp?'<div id="aevra-overview-slot">'+companionOverviewHtml(companionUi.info)+'</div>':'<strong>'+escape(th.title)+'</strong>')+webButtonHtml()+'<details class="bot-menu"><summary title="'+escape(t('bot.menu'))+'" aria-label="'+escape(t('bot.menu'))+'">'+icon('more')+'</summary><div class="bot-menu-list">'+chatActionsHtml(th)+'</div></details></header>'
  const overview=cmp&&embedded?'<div id="aevra-overview-slot">'+companionOverviewHtml(companionUi.info)+'</div>':''
  // v0.21 M2b：短对话（<= 上限）输出与旧 messages(st) 逐字一致；长对话只渲染尾部窗口并在顶部带「加载更早」。
  const logHtml=(st.messages||[]).length<=CHAT_RENDER_LIMIT?messages(st):windowedLogHtml(st)
  return '<div class="thread'+(bot?' bot-thread':cmp?' companion-thread':'')+'">'+(embedded?'':head)+overview+'<div id="log" role="log">'+logHtml+'</div><div class="to-bottom"><button type="button" id="to-bottom" data-go="toBottom" hidden title="'+escape(t('chat.toBottom'))+'" aria-label="'+escape(t('chat.toBottom'))+'">'+icon('down')+'</button></div>'+
- (st.messages?.length||bot||cmp||th.archived?'':startersHtml())+'<div id="todo-dock"></div><div id="toc-slot"></div>'+dock+'<div id="group-panels">'+groupPanelsHtml()+'</div>'+(th.archived?'':('<div class="compose"><div id="extra-slot"></div><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="slash-box" class="slash-box" hidden></div><div id="slash-chip"></div><div id="refs-pill-slot" class="refs-pill"></div><div id="message-queue" aria-live="polite"></div><header>'+chip+permChip(st)+picker+btn('optimize','','wand','icon-only','',t('chat.optimizeHint'))+btn('attach','','paperclip','icon-only','',t('attach.hint'))+'<small id="saving"></small>'+(ctxOpen||st.summary||st.context?.status?.shouldWarn||st.context?.status?.overBudget?contextPanelHtml(st,ctxOpen):'')+goButtonHtml()+'</header></div>'))+'</div>'
+ (st.messages?.length||bot||th.archived?'':cmp?'<div id="crew-start">'+crewStartHtml(agents,localizeName)+'</div>':startersHtml())+'<div id="todo-dock"></div><div id="toc-slot"></div>'+dock+'<div id="group-panels">'+groupPanelsHtml()+'</div>'+(th.archived?'':('<div class="compose"><div id="extra-slot"></div><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="slash-box" class="slash-box" hidden></div><div id="slash-chip"></div><div id="refs-pill-slot" class="refs-pill"></div><div id="message-queue" aria-live="polite"></div><header>'+chip+permChip(st)+picker+btn('optimize','','wand','icon-only','',t('chat.optimizeHint'))+btn('attach','','paperclip','icon-only','',t('attach.hint'))+'<small id="saving"></small>'+(ctxOpen||st.summary||st.context?.status?.shouldWarn||st.context?.status?.overBudget?contextPanelHtml(st,ctxOpen):'')+goButtonHtml()+'</header></div>'))+'</div>'
 }
 // ===== 连接器面板：已接入的在最前，其余按类别排；点“连接”就在面板里填私密表单 =====
 export const connUi={catalog:null,servers:[],q:'',cat:'',probes:{}}
@@ -2222,6 +2289,7 @@ export function permChip(st=state,d=desktopState){
  if(!th||th.archived)return ''
  const level=d?.level==='control'||d?.level==='read'?d.level:''
  const hint=t('permChat.hint')+(level?' · '+t('desktop.barActive',{level:t('desktop.level.'+level)}):'')
+ if(th.managed)return '<button type="button" data-go="chatPerm" class="folder-chip perm-chip managed" title="'+escape(t('managed.chipHint'))+'" aria-label="'+escape(t('managed.chipHint'))+'">'+icon('lock')+'<span>'+escape(t('managed.name'))+'</span></button>'
  return '<button type="button" data-go="chatPerm" class="folder-chip perm-chip'+(level==='control'?' ok':'')+'" title="'+escape(hint)+'" aria-label="'+escape(hint)+'">'+icon('lock')+'<span>'+escape(t('permChat.chip'))+'</span></button>'
 }
 function paintPermChip(){
@@ -2230,14 +2298,20 @@ function paintPermChip(){
 }
 export function chatPermHtml(st=state,d=desktopState){
  const f=folderState(st),bot=st?.thread?.kind==='bot'
- const folder=f.dir?optionCards('dir',t('permChat.folder',{name:folderName(f.dir)}),[['allow',t('permChat.dirAllow'),t('permChat.dirAllowDesc',{dir:f.dir})],['deny',t('permChat.dirDeny'),t('permChat.dirDenyDesc')]],f.mode==='full'?'allow':f.mode==='none'?'deny':f.decision==='none'?'':f.decision)+(f.mode==='ask'?'':'<p class="mnote">'+escape(t('permChat.dirShared'))+'</p>'):''
+ const folder=f.dir&&!isCompanionThread(st)?optionCards('dir',t('permChat.folder',{name:folderName(f.dir)}),[['allow',t('permChat.dirAllow'),t('permChat.dirAllowDesc',{dir:f.dir})],['deny',t('permChat.dirDeny'),t('permChat.dirDenyDesc')]],f.mode==='full'?'allow':f.mode==='none'?'deny':f.decision==='none'?'':f.decision)+(f.mode==='ask'?'':'<p class="mnote">'+escape(t('permChat.dirShared'))+'</p>'):''
  const computer=!d?'':d.mode==='off'?'<p class="mnote">'+escape(t('permChat.computerOff'))+'</p>':
   optionCards('computer',t('permChat.computer'),['none','read','control'].map(k=>[k,t('desktop.level.'+k),t(k==='none'&&d.mode!=='ask'?'permChat.computer.never':'permChat.computer.'+k)]),d.level||'none')
  const always=!bot&&(computer.includes('type="radio"')||folder.includes('type="radio"'))
- return folder+computer+(always?'<label class="bot-check"><input type="checkbox" name="always"><span>'+escape(t('permChat.always'))+'</span></label>':'')
+ const managed=bot?'':optionCards('managed',t('managed.how'),[['off',t('managed.ask'),t('managed.askDesc')],['on',t('managed.name'),t('managed.desc')]],st?.thread?.managed?'on':'off')
+ return managed+folder+computer+(always?'<label class="bot-check"><input type="checkbox" name="always"><span>'+escape(t('permChat.always'))+'</span></label>':'')
 }
 async function saveChatPerm(v){
- const th=state.thread,ac=th?.access||{},always=v.always==='on',shared=!!ac.mode&&ac.mode!=='ask'
+ const th=state.thread,wantManaged=v.managed==='on'
+ if(v.managed&&wantManaged!==!!th.managed){
+  if(wantManaged)setTimeout(()=>openManaged(th.id).catch(fail))
+  else await setManaged(false,th.id)
+ }
+ const ac=th?.access||{},always=v.always==='on',shared=!!ac.mode&&ac.mode!=='ask'
  if(v.dir&&!shared&&v.dir!==ac.decision)await rpc(payload('decideDir',{allow:v.dir==='allow',path:ac.dir}))
  // 没改就不写：否则会把“跟着默认走”悄悄变成单独设置。默认会先问时，“不允许”等于没授权。
  const changed=v.computer&&v.computer!==(desktopState?.level||'none')
@@ -2254,7 +2328,7 @@ async function saveChatPerm(v){
  // 重新探测桌面环境要一两秒，不让弹窗等它。
  if(v.computer&&desktopState){desktopState.level=v.computer==='none'?null:v.computer;if(always)desktopState.mode=v.computer==='none'?'ask':v.computer;paintPermChip()}
  loadDesktop().catch(fail)
- tell(t(always?'permChat.savedAlways':'permChat.saved'))
+ if(!wantManaged||th.managed)tell(t(always?'permChat.savedAlways':'permChat.saved'))
 }
 // 目录权限行：在弹窗内显示当前目录与权限状态，允许/拒绝/撤销按钮仍走 decideDir / revokeDir。
 function accessDetail(ac){
@@ -3164,7 +3238,7 @@ function botCrewHtml(item,bid,o={}){
    '<label>'+escape(t('bot.crew.answer'))+'<textarea name="answer" rows="2" maxlength="2000"'+(locked?' disabled':'')+'></textarea></label>'+
    '<footer><small class="danger" role="alert" hidden></small><button type="submit" class="small"'+(locked||busy.has(botCrewBusyKey('crewAnswer',id,key))?' disabled':'')+'>'+escape(t('bot.crew.sendAnswer'))+'</button></footer></form>':''
   return '<li class="bot-crew-worker"><header><strong>'+escape(w?.title)+'</strong><span>'+escape(w?.state==='done'&&w.accepted?t('bot.crew.adopted'):botLabel('bot.crew.task.',w?.state))+'</span></header>'+
-   '<small>'+escape(w?.seat)+(w?.scene==='edit'?' · '+escape(t('bot.crew.sceneEdit')):'')+(w?.state==='waiting'&&after.length?' · '+escape(t('bot.crew.after'))+' '+after.map(k=>escape(tasks.find(x=>x?.key===k)?.title??k)).join('、'):'')+'</small>'+
+   '<small>'+escape(w?.seat)+(w?.scene==='edit'?' · '+escape(t('bot.crew.sceneEdit')):'')+(w?.state==='waiting'&&after.length?' · '+escape(t('bot.crew.after'))+' '+after.map(k=>escape(tasks.find(x=>x?.key===k)?.title??k)).join(t('conn.sep')):'')+'</small>'+
    (c.state==='proposed'?'<p>'+escape(t('bot.crew.brief'))+': '+escape(w?.brief)+'</p>':'')+
    (w?.summary?'<p>'+escape(w.summary)+'</p>':'')+(w?.error?'<p class="danger">'+escape(localize(String(w.error)))+'</p>':'')+
    (w?.state==='question'?'<p class="bot-crew-question">'+escape(t('bot.crew.question'))+': '+escape(w?.question)+'</p>':'')+adopt+retry+answer+'</li>'
@@ -5134,6 +5208,7 @@ function maybeChooseLanguage(){
    rerenderCurrentView()
    d.close()
    maybeOnboard()
+   introManaged().catch(fail)
   }catch(e){$('lang-choice-error').textContent=t('lang.error')}
   finally{controls.forEach(el=>el.disabled=false)}
  })
@@ -5380,6 +5455,7 @@ export function companionOverviewHtml(info=companionUi.info){
    (companionUi.renaming?'<form class="aevra-name-form" data-cmp-rename><input name="name" maxlength="40" autocomplete="off" spellcheck="false" value="'+escape(companionUi.draft??name)+'" placeholder="'+COMPANION_DEFAULT_NAME+'" aria-label="'+escape(t('companion.renamePrompt'))+'"><button type="submit" class="small primary">'+escape(t('companion.save'))+'</button><button type="button" class="small" data-go="companionRenameCancel">'+escape(t('companion.cancel'))+'</button></form>'
     :'<button type="button" class="aevra-ov-name" data-go="companionRename" aria-expanded="false" title="'+escape(t('companion.rename'))+'"><span>'+escape(name)+'</span>'+icon('chevron')+'</button>')+'</span>'+
   '<span class="aevra-ov-actions">'+
+   (state.messages?.length?crewStackHtml(agents,localizeName):'')+
    (unseen?'<button type="button" data-go="companionReports" class="is-alert">'+escape(t('companion.viewReports'))+' '+unseen+'</button>':'')+
   '</span></div>'
 }
@@ -6190,7 +6266,7 @@ function settingsBody(tab,isDesktop,st){
  if(tab==='models')return '<div id="agent-settings">'+escape(t('agents.discovering'))+'</div>'+
   (isDesktop?'<div id="model-settings">'+escape(t('common.loading'))+'</div>':'')
  if(tab==='security'){
-  return '<form id="permission-form">'+optionCards('permission',t('settings.globalPerm'),permissionItems(),state.settings?.permission||'ask',t('settings.globalPermNote')+' '+t('perm.boundary'))+'</form>'+teamSettingsHtml(st?.settings?.tools)+'<h3>'+escape(t('shell.heading'))+'</h3><div id="shell-settings">'+shellSettingsHtml(st?.settings?.tools)+'</div>'+
+  return '<form id="permission-form">'+optionCards('permission',t('settings.globalPerm'),permissionItems(),state.settings?.permission||'ask',t('settings.globalPermNote')+' '+t('perm.boundary'))+'</form>'+managedSettingsHtml(st?.settings)+teamSettingsHtml(st?.settings?.tools)+'<h3>'+escape(t('shell.heading'))+'</h3><div id="shell-settings">'+shellSettingsHtml(st?.settings?.tools)+'</div>'+
    '<h3>'+escape(t('security.title'))+'</h3><div id="security-check">'+escape(t('common.loading'))+'</div>'+
    '<h3>'+escape(t('projPerm.title'))+'</h3><div id="project-permissions">'+escape(t('common.loading'))+'</div><h3>'+escape(t('desktop.panelTitle'))+'</h3><div id="desktop-settings">'+escape(t('common.loading'))+'</div>'
  }
@@ -6199,6 +6275,39 @@ function settingsBody(tab,isDesktop,st){
   '<section id="project-root"><h3>'+tip('project.rootTitle','project.rootHint')+'</h3><p data-role="root">'+escape(t('common.loading'))+'</p>'+
   '<div class="group">'+btn('rootChange',t('project.rootChange'),'folder')+btn('rootReset',t('project.rootReset'))+'</div></section>'+
   '<div id="update-section"></div>'+archivedSectionHtml()+backupSectionHtml()+'<details class="bot-fold"><summary>'+escape(t('bot.advanced'))+'</summary>'+contextLimitsHtml(st?.settings?.context)+'</details>'
+}
+// ===== 全托管：只由用户亲手开，开之前把会怎样、什么仍然要问说清楚 =====
+export const managedSettingsHtml=(settings={})=>'<h3>'+escape(t('managed.name'))+'</h3><label class="bot-check"><input type="checkbox" id="managed-on"'+(settings?.managed?' checked':'')+'><span>'+escape(t('managed.label'))+'</span></label><small class="desktop-note">'+escape(t('managed.desc'))+'</small>'
+export function managedHtml(info,chat=null){
+ const who=(info?.reviewers??[]).map(n=>helperIcon(n)+escape(n)).join('<em>×</em>')
+ return '<div class="managed-intro"><ul>'+['free','review','stop','undo'].map((k,i)=>'<li>'+icon(['spark','team','lock','refresh'][i])+'<span><b>'+escape(t('managed.'+k))+'</b>'+escape(t('managed.'+k+'Desc'))+'</span></li>').join('')+'</ul>'+
+  (info?.ready?'<p class="managed-pair"><small>'+escape(t('managed.pair'))+'</small>'+who+'</p>':'<p class="mnote">'+escape(t('managed.notReady'))+'</p>')+
+  (info?.ready&&chat!=null?optionCards('scope',t('managed.scope'),[['chat',t('managed.scopeChat'),t('managed.scopeChatDesc')],['all',t('managed.scopeAll'),t('managed.scopeAllDesc')]],'chat'):'')+
+  (info?.ready?'<label class="bot-check"><input type="checkbox" name="agree" required><span>'+escape(t('managed.agree'))+'</span></label>':'')+'</div>'
+}
+async function setManaged(on,chat=null){
+ const own=chat==null?{}:chat===state.thread?.id?ownChat():{chat}
+ await rpc({op:'managedSet',...own,on,...(on?{confirmed:true}:{})})
+ if(state.settings&&chat==null)state.settings.managed=on
+ tell(t(on?'managed.onDone':'managed.offDone'))
+ if(state.thread)await refresh(undefined,false,state.thread.id)
+}
+/** 说明和确认；chat 为空时设的是所有对话的默认。 */
+async function openManaged(chat=null){
+ const info=await rpc({op:'managedGet',...(chat==null?{}:ownChat())})
+ modal(t('managed.title'),managedHtml(info,chat),async v=>{
+  if(!info.ready){setTimeout(()=>openSettings('models'));return}
+  if(v.agree!=='on')throw Error(t('managed.agreeFirst'))
+  if(v.scope==='all'){await setManaged(true);await rpc({op:'managedSet',...ownChat(),on:null})}
+  else await setManaged(true,chat)
+ },t(info.ready?'managed.turnOn':'managed.connect'))
+ $('dialog').classList.add('managed-dialog')
+}
+/** 新装好的第一次：选完语言就说清楚两种干活方式，默认每步先问。 */
+async function introManaged(){
+ const info=await rpc({op:'managedGet'}).catch(()=>null);if(!info||anyDialogOpen())return
+ modal(t('managed.introTitle'),optionCards('how','',[['off',t('managed.ask'),t('managed.askDesc')],['on',t('managed.name'),t('managed.desc')]],'off')+'<p class="mnote">'+escape(t('managed.introNote'))+'</p>',
+  async v=>{if(v.how==='on')setTimeout(()=>openManaged().catch(fail))},t('managed.introOk'),'',true)
 }
 // 多智能体协作开关：默认开，主 agent 自己判断要不要分工。
 export function teamSettingsHtml(tools={}){
@@ -6712,7 +6821,8 @@ async function perform(action,id,source){
  case 'backupExport':await backupUi.exportAll(!!$('backup-keys')?.checked,document.querySelector('[data-go=backupExport]'));break
  case 'backupPick':$('backup-file')?.click();break
  case 'close':$('dialog').close();break
- case 'optimize':openOptimizer();break
+ case 'optimize':await optimizeDraft();break
+ case 'optUndo':undoOptimize();break
  case 'newProject':{
    const info=await rpc({op:'projectRoot'}).catch(()=>null)
    modal(t('project.newTitle'),'<input name="name" required autofocus maxlength="120" autocomplete="off" placeholder="'+escape(t('project.nameField'))+'" aria-label="'+escape(t('project.nameField'))+'"><p class="target-path" data-role="target"></p>',async v=>{
@@ -6754,6 +6864,7 @@ async function perform(action,id,source){
   if(!bot){selected=agent;rememberAgent(th.id,agent);try{localStorage.setItem('assistant',agent)}catch{}refreshPicker()}
   if(!await approveSend(agent,bot)||!sameChat(context,chatContext())||busy)break
   await sendMessage({...context,text:'',agent,resend:from});break}
+ case 'crewPick':setDraft(t('crew.pick',{name:id}));break
  case 'starter':{
   const box=$('draft');if(!box)break
   box.value=t('start.'+id+'.text');box.dispatchEvent(new Event('input',{bubbles:true}));box.focus()
@@ -6764,8 +6875,9 @@ async function perform(action,id,source){
  case 'quoteUse':if(picked){setExtra({quote:picked});getSelection()?.removeAllRanges();$('select-bar')?.remove();$('draft')?.focus()}break
  case 'quoteAside':if(picked){const q=picked;getSelection()?.removeAllRanges();$('select-bar')?.remove();openAside(q)}break
  case 'quoteDrop':setExtra({quote:''});$('draft')?.focus();break
- case 'attachRemove':{const x=draftExtra(),i=Number(id)||0,n=x.images.length;setExtra(i<n?{images:x.images.filter((_,k)=>k!==i)}:{files:x.files.filter((_,k)=>k!==i-n)});break}
- case 'attach':{const f=document.createElement('input');f.type='file';f.multiple=true;f.onchange=()=>addFiles(f.files).catch(fail);f.click();break}
+ case 'attachRemove':{const x=draftExtra(),i=Number(id)||0,n=x.images.length,p=x.paths[i-n];if(p)rpc({op:'attachDrop',...ownChat(),path:p.path}).catch(()=>{});setExtra(i<n?{images:x.images.filter((_,k)=>k!==i)}:{paths:x.paths.filter(y=>y!==p)});break}
+ case 'asideRemove':{const p=aside.paths[Number(id)||0];if(p){aside.paths=aside.paths.filter(x=>x!==p);rpc({op:'attachDrop',scope:'standalone',project:null,chat:aside.chat,path:p.path}).catch(()=>{});paintAside()}break}
+ case 'attach':{const f=document.createElement('input');f.type='file';f.multiple=true;f.onchange=()=>addFiles(fileItems(f.files)).catch(fail);f.click();break}
  case 'tocGo':focusMessage(id,{log:$('log')});{const el=document.querySelector('#log article.msg[data-msg="'+id+'"]');el?.scrollIntoView({block:'start',behavior:reducedMotion()?'auto':'smooth'})}break
  case 'cmdk':chatSearchKeepFocus=true;await closeChatSearch();return perform(id)
  case 'preview':if(madeUi.view){dockView='preview';syncDock()}break
@@ -6823,14 +6935,15 @@ async function perform(action,id,source){
     await refresh(undefined,false,id);break
    }
    mode='chat';await mutate('open',{chat:id});$('draft')?.focus();break
- case 'copy':{const m=state.messages.find(x=>String(x?.id)===String(id));closeMsgMenu();if(m){try{await navigator.clipboard.writeText(String(m.body??''));status(t('opt.copied'))}catch{status(t('opt.copyFailed'))}}break}
+ case 'copy':{const m=state.messages.find(x=>String(x?.id)===String(id));closeMsgMenu();if(m){try{await navigator.clipboard.writeText(plainBody(m.body));status(t('opt.copied'))}catch{status(t('opt.copyFailed'))}}break}
  case 'new':case 'fork':dropQueue();await rpc(payload(action,{message:id}));mode='chat';q='';resetRenderWindow();await refresh();$('draft')?.focus();break
  case 'save':{
    if(!$('draft')||busy||confirmingSend||!th||th.archived)return
    const bot=th.kind==='bot',extra=draftExtra(),images=extra.images.length?extra.images:undefined
+   if(extra.loading)return tell(t('attach.reading'))
    const typed=$('draft').value
-   // 引用在最前，拖进来的文字文件在最后，和正文一起发。
-   const text=typed.trim()||extra.quote||extra.files.length||images?quoteText(extra.quote,typed.trim()?typed:t('attach.look'))+extra.files.map(f=>fileText(f.name,f.content)).join(''):''
+   // 引用在最前，附加的文件和文件夹在最后，和正文一起发。
+   const text=typed.trim()||extra.quote||extra.paths.length||images?quoteText(extra.quote,typed.trim()?typed:t('attach.look'))+extra.paths.map(pathText).join(''):''
    // Bot 会话发送锁定 bot.model（与后端 ask 一致），忽略全局助手选择，也不弹确认。
    // 刚打开就发送时助手可能还没读完：先读到再发，免得话只存在本机、没人回答。
    if(!bot&&!selected&&!agents.length&&$('draft').value.trim()){await loadAssistants();if(!$('draft')||busy)return}
@@ -6838,6 +6951,12 @@ async function perform(action,id,source){
    const context=chatContext(),ticket=seq
    const enqueue=pending()||currentQueue().length>0
    if(!text.trim())return
+   const managed=!bot&&!images&&typed===text?managedCommand(text):''
+   if(managed){
+    setDraft('')
+    if(managed==='on')await openManaged(th.id);else await setManaged(false,th.id)
+    return
+   }
    if(!bot&&!images&&typed===text&&slashUi.send(text))return
    if((selected||bot)&&text.length>16000)return tell(t('chat.tooLong'))
    if(!await approveSend(agent,bot))return
@@ -7129,10 +7248,8 @@ async function perform(action,id,source){
  case 'onboardFinish':await finishOnboard();break
  }
 }
-// 提示词优化：独立对话框（#optimize-dialog）与局部状态，不复用 modal()/#dialog，便于后续与独立对话合并。
-// 只编辑提示词，不执行原任务；采用到草稿走现有 draft op 的保存逻辑，不自动发送。
-const opt={text:'',context:'',mode:'one_click',answers:[],result:null,confirmed:false,busy:false}
-const optTypeLabel=type=>{const k='opt.label.'+type,v=t(k);return v===k?type:v}
+// ===== 一键优化提示词：点一下就改好草稿，能撤销；缺了只有用户知道的信息才弹一张小表单 =====
+const optimizing=new Set(),optimized=new Map()
 // 澄清问题统一成 {text, options[]}；兼容老的字符串项，丢掉空问题与空选项。
 export function normalizeQuestions(list){
  return (Array.isArray(list)?list:[]).map(q=>{
@@ -7148,153 +7265,90 @@ export function optPick(p={choice:null,custom:'',open:false},a={}){
  if(a.type==='input'){const custom=String(a.value??'');return {choice:custom?null:p.choice,custom,open:true}}
  return p
 }
-// 按题目顺序收集「问题：答案」；有选中项用选项文本，否则用输入内容（trim），空的跳过。
+// 按题目顺序收集「问题：答案」；有选中项用选项文本，否则用输入内容（trim），没答的写“不确定”，后台就不会再问。
 export function optAnswers(questions,picks=[]){
  return normalizeQuestions(questions).map((q,i)=>{
   const p=picks[i]||{}
   const a=p.choice!=null&&q.options[p.choice]!=null?q.options[p.choice]:String(p.custom??'').trim()
-  return a?q.text+'：'+a:''
- }).filter(Boolean)
+  return q.text+'：'+(a||t('opt.unsure'))
+ })
 }
 export function optQuestionsHtml(questions){
  const qs=normalizeQuestions(questions)
  if(!qs.length)return ''
  const own=t('opt.ownAnswer'),ph=t('opt.answerPlaceholder')
- return '<div class="opt-questions"><strong>'+escape(t('opt.questions'))+'</strong>'+qs.map((q,i)=>{
+ return '<div class="opt-questions">'+qs.map((q,i)=>{
   const has=q.options.length>0
   const choices=has?'<div class="opt-choices">'+q.options.map((o,j)=>'<button type="button" class="opt-choice" data-qi="'+i+'" data-choice="'+j+'" aria-pressed="false">'+escape(o)+'</button>').join('')+
    '<button type="button" class="opt-own" data-qi="'+i+'" data-own="1" aria-expanded="false">'+escape(own)+'</button></div>':''
   return '<div class="opt-q" data-qi="'+i+'" role="group" aria-label="'+escape(q.text)+'"><span class="opt-q-text">'+escape(q.text)+'</span>'+choices+
    '<input class="opt-own-input" data-q="'+i+'" maxlength="2000" placeholder="'+escape(ph)+'" aria-label="'+escape(q.text)+'"'+(has?' hidden':'')+'></div>'
- }).join('')+'<button type="button" id="opt-continue" class="primary">'+escape(t('opt.continueBtn'))+'</button></div>'
+ }).join('')+'</div>'
 }
-export function optResultHtml(r){
-  const parts=['<b class="opt-type">'+escape(optTypeLabel(r.type))+'</b>']
-  if(r.type==='keep')parts.push('<div class="opt-preview">'+escape(opt.text)+'</div><small>'+escape(t('opt.keepNote'))+'</small>')
-  else if(r.text)parts.push('<textarea id="opt-out" readonly>'+escape(r.text)+'</textarea>')
-  if(r.assumptions?.length)parts.push('<div class="opt-list'+(r.sources?.length?' opt-facts':'')+'"><strong>'+escape(r.sources?.length?t('opt.assumptionsWithSources'):t('opt.assumptions'))+'</strong><ul>'+r.assumptions.map(x=>'<li>'+escape(x)+'</li>').join('')+'</ul></div>')
-  if(r.missing?.length)parts.push('<div class="opt-list"><strong>'+escape(t('opt.missing'))+'</strong><ul>'+r.missing.map(x=>'<li>'+escape(x)+'</li>').join('')+'</ul></div>')
-  if(r.type==='clarify'){const qh=optQuestionsHtml(r.questions);if(qh)parts.push(qh)}
-  if(r.sources?.length)parts.push('<div class="opt-sources"><strong>'+escape(t('opt.sourcesHeading'))+'</strong><ul>'+r.sources.map(s=>'<li><a href="'+escape(s.url)+'" target="_blank" rel="noopener noreferrer">'+escape(s.title||s.url)+'</a><small>'+escape(s.url)+'</small></li>').join('')+'</ul><label class="opt-confirm"><input type="checkbox" id="opt-confirm"> '+escape(t('opt.sourcesConfirm'))+'</label></div>')
-  return parts.join('')
+/** 改完后输入框上面的一行：说明按什么理解改的、查了哪些网页，可以撤销。 */
+export function optBarHtml(o){
+ if(!o)return ''
+ const links=(o.sources||[]).filter(x=>/^https?:\/\//i.test(x.url)).slice(0,5).map((x,i)=>'<a href="'+escape(x.url)+'" target="_blank" rel="noopener noreferrer" title="'+escape(x.title||x.url)+'">'+(i+1)+'</a>').join('')
+ return '<div class="opt-bar">'+icon('wand')+'<span>'+escape(o.assumptions?.length?t('opt.assumed',{what:o.assumptions.join(t('opt.join'))}):t('opt.done'))+(links?'<small>'+escape(t('opt.checked'))+links+'</small>':'')+'</span><button type="button" class="small" data-go="optUndo">'+escape(t('opt.undo'))+'</button></div>'
 }
-function openOptimizer(){
-  const th=state.thread
-  if(!th||th.archived)return
-  const d=$('optimize-dialog')
-  if(d.open)return
-  opt.text=$('draft')?.value||th.draft||''
-  opt.context='';opt.mode='one_click';opt.answers=[];opt.result=null;opt.confirmed=false;opt.busy=false
-  d.className='prompt-opt'
-  d.innerHTML='<form id="opt-form"><header><h2>'+escape(t('opt.title'))+'</h2><button type="button" id="opt-close" title="'+escape(t('common.close'))+'" aria-label="'+escape(t('common.close'))+'">'+icon('close')+'</button></header>'+
-   '<small>'+escape(t('opt.intro'))+'</small>'+
-   '<label>'+escape(t('opt.promptField'))+'<textarea id="opt-text" maxlength="20000">'+escape(opt.text)+'</textarea></label>'+
-   '<label>'+escape(t('opt.contextField'))+'<textarea id="opt-context" maxlength="20000" placeholder="'+escape(t('opt.contextPlaceholder'))+'"></textarea></label>'+
-   '<label>'+escape(t('opt.modeField'))+'<select id="opt-mode"><option value="one_click">'+escape(t('opt.modeOneClick'))+'</option><option value="clarify">'+escape(t('opt.modeClarify'))+'</option></select></label>'+
-   '<small id="opt-status" role="status"></small>'+
-   '<div id="opt-result"></div>'+
-   '<footer><button type="button" id="opt-cancel">'+escape(t('common.cancel'))+'</button><button type="button" id="opt-copy" hidden>'+escape(t('common.copy'))+'</button><button type="button" id="opt-apply" hidden>'+escape(t('opt.applyBtn'))+'</button><button type="submit" id="opt-run" class="primary">'+escape(t('opt.runBtn'))+'</button></footer></form>'
-  const status=(msg,danger=false)=>{const s=$('opt-status');if(!s)return;s.textContent=msg;s.classList.toggle('danger',danger)}
-  const usable=()=>opt.result&&(opt.result.type==='keep'||!!opt.result.text)
-  const canApply=()=>usable()&&(!opt.result.sources?.length||opt.confirmed)
-  const setBusy=v=>{
-   opt.busy=v
-   $('opt-run').disabled=v
-   $('opt-apply').disabled=v||!canApply()
-   const cont=$('opt-continue');if(cont)cont.disabled=v
-   if(v)status(t('opt.busy'))
-  }
-  const show=r=>{
-   opt.result=r;opt.confirmed=false
-   $('opt-result').innerHTML=optResultHtml(r)
-   $('opt-apply').hidden=!usable()
-   $('opt-copy').hidden=!usable()
-   $('opt-apply').disabled=!canApply()
-   const confirm=$('opt-confirm')
-   if(confirm)confirm.onchange=()=>{opt.confirmed=confirm.checked;$('opt-apply').disabled=!canApply()}
-   const qs=r.type==='clarify'?normalizeQuestions(r.questions):[]
-   const picks=qs.map(()=>({choice:null,custom:'',open:false}))
-   const box=$('opt-result')
-   const sync=i=>{
-    const q=box.querySelector('.opt-q[data-qi="'+i+'"]'),p=picks[i]
-    if(!q)return
-    q.querySelectorAll('[data-choice]').forEach(b=>b.setAttribute('aria-pressed',String(Number(b.dataset.choice)===p.choice)))
-    const own=q.querySelector('[data-own]'),input=q.querySelector('[data-q]')
-    if(own){own.setAttribute('aria-expanded',String(p.open));own.hidden=p.open;input.hidden=!p.open}
-    if(input.value!==p.custom)input.value=p.custom
-   }
-   box.onclick=e=>{
-    const b=e.target.closest?.('[data-choice],[data-own]')
-    if(!b||!box.contains(b))return
-    const i=Number(b.dataset.qi)
-    if(!picks[i])return
-    if(b.dataset.own){picks[i]=optPick(picks[i],{type:'own'});sync(i);box.querySelector('[data-q="'+i+'"]')?.focus()}
-    else{picks[i]=optPick(picks[i],{type:'choice',value:Number(b.dataset.choice)});sync(i)}
-   }
-   box.oninput=e=>{
-    const input=e.target.closest?.('[data-q]')
-    const i=Number(input?.dataset.q)
-    if(!input||!picks[i])return
-    picks[i]=optPick(picks[i],{type:'input',value:input.value});sync(i)
-   }
-   const cont=$('opt-continue')
-   if(cont)cont.onclick=()=>{
-    const added=optAnswers(qs,picks)
-    if(!added.length)return status(t('opt.answerRequired'),true)
-    opt.answers=opt.answers.concat(added)
-    submit()
-   }
-   status(r.type==='clarify'?t('opt.clarifyHint'):'')
-  }
-  const submit=async()=>{
-   if(opt.busy)return
-   opt.text=$('opt-text').value
-   opt.context=$('opt-context').value
-   opt.mode=$('opt-mode').value
-   if(!opt.text.trim())return status(t('opt.emptyPrompt'),true)
-   setBusy(true)
-   try{
-    const r=await rpc({op:'optimizePrompt',text:opt.text,context:opt.context,answers:opt.answers,mode:opt.mode})
-    if(d.open)show(r)
-   }catch(e){if(d.open)status(localize(e?.message||String(e)),true)}
-   finally{if(d.open)setBusy(false)}
-  }
-  d.querySelector('#opt-form').onsubmit=e=>{e.preventDefault();submit()}
-  // 澄清回答框内 Enter 触发「带着回答继续优化」，避免隐式表单提交丢掉本轮回答。
-  d.onkeydown=e=>{
-   if(e.key==='Enter'&&!e.isComposing&&e.target.matches?.('[data-q]')){e.preventDefault();$('opt-continue')?.click()}
-  }
-  d.querySelector('#opt-cancel').onclick=()=>d.close()
-  d.querySelector('#opt-close').onclick=()=>d.close()
-  d.querySelector('#opt-apply').onclick=()=>{
-   const r=opt.result
-   if(!r)return
-   if(r.sources?.length&&!opt.confirmed)return status(t('opt.confirmRequired'),true)
-   const text=r.type==='keep'?opt.text:r.text
-   if(!text.trim())return status(t('opt.noUsableResult'),true)
-   const draft=$('draft')
-   if(!draft||!state.thread||state.thread.archived)return status(t('opt.chatChanged'),true)
-   // 与用户输入一致的保存逻辑：更新本地草稿状态并走现有 draft op。
-   draft.value=text
-   state.thread.draft=text
-   const msg=payload('draft',{text})
-   draftSave=draftSave.then(()=>rpc(msg)).catch(fail)
-   d.close()
-   draft.focus()
-  }
-  d.querySelector('#opt-copy').onclick=async()=>{
-   const r=opt.result
-   const text=r?(r.type==='keep'?opt.text:r.text):''
-   try{await navigator.clipboard.writeText(text);status(t('opt.copied'))}
-   catch{
-    const out=$('opt-out')
-    if(out){out.focus();out.select();status(t('opt.selectedForCopy'))}
-    else status(t('opt.copyFailed'),true)
-   }
-  }
-  d.showModal()
-  if(!opt.text.trim())status(t('opt.draftFirst'))
-  else $('opt-text').focus()
+function setDraft(text){
+ const box=$('draft');if(!box)return
+ box.value=text;box.dispatchEvent(new Event('input',{bubbles:true}));box.focus()
+}
+function syncOptimize(){const b=document.querySelector('.compose [data-go=optimize]');if(b){const on=optimizing.has(state.thread?.id);b.disabled=on;b.classList.toggle('working',on);b.title=t(on?'opt.busy':'chat.optimizeHint')}}
+/** final：用户已经填过表单或跳过，这次必须给成品。 */
+async function optimizeDraft(answers=[],final=false){
+ const own=ownChat(),chat=own.chat,text=$('draft')?.value??''
+ if(!chat||state.thread?.archived||optimizing.has(chat))return
+ if(!text.trim())return tell(t('opt.emptyPrompt'))
+ optimizing.add(chat);syncOptimize()
+ let r
+ const given=()=>{const x=draftExtra(chat);return JSON.stringify([$('draft')?.value,x.quote,[...x.paths,...x.images].map(p=>p.name)])},before=given()
+ try{
+  const x=draftExtra(chat),has=[...x.paths,...x.images].map(p=>p.name)
+  r=await rpc({op:'optimizePrompt',...own,text,answers,final,...(x.quote||has.length?{context:[has.length?'Attached: '+has.join(', '):'',x.quote?'Quoted: '+x.quote:''].filter(Boolean).join('\n')}:{})})
+ }finally{optimizing.delete(chat);syncOptimize()}
+ // 等结果时换了对话或又改了字：不覆盖用户的内容。
+ if(state.thread?.id!==chat||given()!==before)return tell(t('opt.stale'))
+ if(r.type==='clarify')return askOptimize(r.questions,chat)
+ if(r.type==='keep'||!r.text?.trim()||r.text.trim()===text.trim())return tell(t('opt.keep'))
+ setDraft(r.text)
+ optimized.set(chat,{before:text,after:r.text,assumptions:r.assumptions,sources:r.sources});paintExtra()
+}
+function undoOptimize(){
+ const o=optimized.get(state.thread?.id);if(!o)return
+ optimized.delete(state.thread.id);setDraft(o.before);paintExtra()
+}
+/** 小表单：选一个或自己写，不确定就空着。 */
+function askOptimize(questions,chat){
+ const d=$('optimize-dialog'),qs=normalizeQuestions(questions),asked=$('draft')?.value;if(d.open)return
+ if(!qs.length)return optimizeDraft([],true).catch(fail)
+ const picks=qs.map(()=>({choice:null,custom:'',open:false}))
+ d.className='prompt-opt'
+ d.innerHTML='<form id="opt-form"><header><h2>'+escape(t('opt.formTitle'))+'</h2><button type="button" data-opt-close title="'+escape(t('common.close'))+'" aria-label="'+escape(t('common.close'))+'">'+icon('close')+'</button></header>'+optQuestionsHtml(qs)+
+  '<footer><button type="button" data-opt-skip>'+escape(t('opt.skip'))+'</button><button type="submit" class="primary">'+escape(t('opt.runBtn'))+'</button></footer></form>'
+ const sync=i=>{
+  const q=d.querySelector('.opt-q[data-qi="'+i+'"]'),p=picks[i];if(!q)return
+  q.querySelectorAll('[data-choice]').forEach(b=>b.setAttribute('aria-pressed',String(Number(b.dataset.choice)===p.choice)))
+  const own=q.querySelector('[data-own]'),input=q.querySelector('[data-q]')
+  if(own){own.setAttribute('aria-expanded',String(p.open));own.hidden=p.open;input.hidden=!p.open}
+  if(input.value!==p.custom)input.value=p.custom
+ }
+ const go=()=>{d.close();if(state.thread?.id!==chat||$('draft')?.value!==asked)return tell(t('opt.stale'));optimizeDraft(optAnswers(qs,picks),true).catch(fail)}
+ d.onclick=e=>{
+  const b=e.target.closest?.('button');if(!b)return
+  if('optClose' in b.dataset)return d.close()
+  if('optSkip' in b.dataset){picks.fill({choice:null,custom:'',open:false});return go()}
+  const i=Number(b.dataset.qi);if(!picks[i])return
+  if(b.dataset.own){picks[i]=optPick(picks[i],{type:'own'});sync(i);d.querySelector('[data-q="'+i+'"]')?.focus()}
+  else if(b.dataset.choice){picks[i]=optPick(picks[i],{type:'choice',value:Number(b.dataset.choice)});sync(i)}
+ }
+ d.oninput=e=>{
+  const input=e.target.closest?.('[data-q]'),i=Number(input?.dataset.q);if(!input||!picks[i])return
+  picks[i]=optPick(picks[i],{type:'input',value:input.value});sync(i)
+ }
+ d.querySelector('form').onsubmit=e=>{e.preventDefault();go()}
+ d.showModal()
 }
 // ===== 消息右键菜单：命中 #log 里的消息时显示「从此处分叉」，不用原生菜单 API =====
 // Capture the row when the menu opens. The visible thread may be a different chat.
@@ -7424,11 +7478,36 @@ document.addEventListener('keydown',e=>{
 })
 document.addEventListener('selectionchange',()=>{clearTimeout(selectTimer);selectTimer=setTimeout(syncSelectBar,140)})
 // 图片和文件拖到对话里，或直接粘贴。
-const withFiles=e=>[...e.dataTransfer?.types||[]].includes('Files')&&$('draft')&&!state.thread?.archived&&!anyDialogOpen()
-document.addEventListener('dragover',e=>{if(!withFiles(e))return;e.preventDefault();e.dataTransfer.dropEffect='copy';document.querySelector('.compose')?.classList.add('dropping')})
-document.addEventListener('dragleave',e=>{if(!e.relatedTarget)document.querySelector('.compose')?.classList.remove('dropping')})
-document.addEventListener('drop',e=>{if(!withFiles(e))return;e.preventDefault();document.querySelector('.compose')?.classList.remove('dropping');addFiles(e.dataTransfer.files).catch(fail)})
-document.addEventListener('paste',e=>{if(e.target?.id!=='draft'||!e.clipboardData?.files?.length)return;e.preventDefault();addFiles(e.clipboardData.files).catch(fail)})
+const hasFiles=e=>[...e.dataTransfer?.types||[]].includes('Files')
+const SEARCH_BOXES='#query,#chat-search-input,#k-query,#k-mquery,[data-wb-search],[data-wb-newpath],[name=query]'
+// 往哪儿放：对话输入框和“旁边单独问”变成附件；其他能写字的地方填进完整路径。知识库、代码编辑和技能面板有自己的处理。
+function dropPlace(e){
+ if(!hasFiles(e)||e.defaultPrevented||e.target.closest?.('[data-caps-drop],.web-view'))return null
+ const box=e.target.closest?.('textarea,input[type=text],input:not([type])')??e.target.closest?.('label,form,.gp-actions,dialog')?.querySelector?.('textarea:not([readonly]):not(:disabled)')
+ if(e.target.closest?.('#aside-mount'))return {el:$('aside-form'),add:addAsideItems}
+ if(box&&box.id!=='draft'&&box.type!=='search'&&!box.readOnly&&!box.disabled&&!box.matches('.wb-text,#connect-config,'+SEARCH_BOXES))return {el:box,add:items=>addPaths(items,box)}
+ return $('draft')&&!state.thread?.archived&&!anyDialogOpen()?{el:document.querySelector('.compose'),add:addFiles}:null
+}
+let dropMark=null
+const markDrop=el=>{if(dropMark===el)return;dropMark?.classList.remove('dropping');dropMark=el;el?.classList.add('dropping')}
+/** 填进光标处；以后真正去做这件事的对话（Bot 或当前对话）才读得到它。 */
+async function addPaths(items,box){
+ const bid=Number(box.closest('[data-bid]')?.dataset.bid),own=Number.isSafeInteger(bid)&&bid>0?{scope:'standalone',project:null,chat:bid}:ownChat()
+ if(!own.chat)return
+ const got=await takeItems(items,own)
+ // 等的时候表单关了：路径没处填，刚给的读取权限也收回。
+ if(!box.isConnected){for(const x of got)rpc({op:'attachDrop',...own,path:x.path}).catch(()=>{});return}
+ const text=got.map(x=>x.path).join('\n');if(!text)return
+ const at=box.selectionStart??box.value.length,gap=at&&!/\s$/.test(box.value.slice(0,at))?' ':''
+ box.setRangeText(gap+text,at,box.selectionEnd??at,'end');box.dispatchEvent(new Event('input',{bubbles:true}));box.focus()
+}
+document.addEventListener('dragover',e=>{if(!hasFiles(e))return;const place=dropPlace(e);markDrop(place?.el??null);if(place){e.preventDefault();e.dataTransfer.dropEffect='copy'}})
+document.addEventListener('dragleave',e=>{if(!e.relatedTarget)markDrop(null)})
+document.addEventListener('drop',e=>{if(!hasFiles(e)||e.defaultPrevented)return;const place=dropPlace(e);markDrop(null);e.preventDefault();place?.add(dropItems(e.dataTransfer)).catch(fail)})
+document.addEventListener('paste',e=>{
+ const id=e.target?.id;if(!e.clipboardData?.files?.length||id!=='draft'&&id!=='aside-text')return
+ e.preventDefault();(id==='draft'?addFiles:addAsideItems)(dropItems(e.clipboardData)).catch(fail)
+})
 document.addEventListener('submit',e=>{if(e.target.id==='aside-form'){e.preventDefault();sendAside().catch(fail)}})
 document.addEventListener('keydown',e=>{if(e.target?.id==='aside-text'&&e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();sendAside().catch(fail)}})
 document.addEventListener('contextmenu',e=>{
@@ -7453,6 +7532,7 @@ document.addEventListener('keydown',e=>{
  const bot=e.target.closest?.('aside .bot-nav-item')
  if(bot){e.preventDefault();openBotSidebarMenu(bot)}
 })
+document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.matches?.('.file-ref')){e.preventDefault();e.target.click()}})
 // 点别处、按 Esc、滚动或窗口变化都关闭消息菜单；点菜单项时先由 data-go 分发再关闭。
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&companionUi.renaming){e.preventDefault();toggleRename(false);return}if(e.key==='Escape'&&$('msg-menu')){e.preventDefault();closeMsgMenu()}})
 document.addEventListener('scroll',e=>{if(e.target!==$('msg-menu'))closeMsgMenu();if(e.target?.id==='log'){syncToBottom();syncToc();$('select-bar')?.remove()}},true)
@@ -7469,7 +7549,7 @@ document.addEventListener('click',e=>{
  const md=e.target.closest('[data-made]');if(md){madeAct(md).catch(fail);return}
  const cn=e.target.closest('[data-connect]');if(cn){connectUi.click(cn).catch(fail);return}
  const b=e.target.closest('[data-go]');if(!b)return
- const raw=b.dataset.id,keepRaw=['previewArchive','webSignIn','pickAgent','resend','starter','cmdk','agentChat','agentLogin','providerPick','providerRegion','archivedRestore','archivedDelete','openSearchResult','permissionRevoke','permissionClear','todoToggle','refsDrop','refsKeep'].includes(b.dataset.go)
+ const raw=b.dataset.id,keepRaw=['previewArchive','webSignIn','pickAgent','resend','starter','crewPick','cmdk','agentChat','agentLogin','providerPick','providerRegion','archivedRestore','archivedDelete','openSearchResult','permissionRevoke','permissionClear','todoToggle','refsDrop','refsKeep'].includes(b.dataset.go)
  const action=perform(b.dataset.go,raw?(keepRaw?raw:Number(raw)):undefined,b)
  if(e.detail===0&&b.matches('.workspace-switch'))action.then(()=>document.querySelector('.workspace-switch')?.focus({preventScroll:true})).catch(fail)
  else action.catch(fail)
@@ -7528,6 +7608,7 @@ document.addEventListener('input',e=>{
  if(e.target.id==='query'&&!e.isComposing&&!composing)search(e.target)
  if(e.target===$('draft')&&state.thread&&!state.thread.archived){
   syncGo()
+  if(optimized.has(state.thread.id))paintExtra()
   const msg=payload('draft',{text:e.target.value})
   state.thread.draft=msg.text
   draftSave=draftSave.then(()=>rpc(msg)).catch(fail)
@@ -7573,6 +7654,10 @@ document.addEventListener('change',e=>{
   }).catch(err=>{
    el.checked=prev;el.disabled=false;fail(err)
   })
+ }
+ else if(el.id==='managed-on'){
+  if(el.checked){el.checked=false;closeSettings();openManaged().catch(fail)}
+  else setManaged(false).catch(x=>{el.checked=true;fail(x)})
  }
  else if(el.id==='team-on'){
   const on=el.checked

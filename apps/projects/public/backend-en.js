@@ -526,8 +526,8 @@ export const BACKEND_EN = {
   'queries 需要 1–3 条搜索词': 'queries must contain 1 to 3 search terms.',
   '每条搜索词必须是非空字符串，且不超过 200 字': 'Each search query must be a non-empty string of at most 200 characters.',
   'rewrite 需要非空 text': 'rewrite requires non-empty text.',
-  'conditional 缺少 text 时必须给出非空 missing': 'conditional requires a non-empty missing list when text is empty.',
-  '当前模式不允许 clarify，请改用 keep/rewrite/conditional': 'clarify is not allowed in this mode; use keep, rewrite, or conditional.',
+  'conditional 需要非空 text': 'conditional requires non-empty text.',
+  '最终交付不允许 clarify，请改用 keep/rewrite/conditional': 'clarify is not allowed in the final result; use keep, rewrite, or conditional.',
   'questions 格式无效': 'Invalid questions format.',
   'clarify 需要非空 questions': 'clarify requires non-empty questions.',
   '请先输入需要优化的提示词': 'Please enter a prompt to optimize first.',
@@ -538,7 +538,6 @@ export const BACKEND_EN = {
   '澄清答案最多 20 项': 'At most 20 clarification answers are allowed.',
   '澄清答案必须是字符串': 'Each clarification answer must be a string.',
   '每条澄清答案最多 2000 字': 'Each clarification answer can be at most 2000 characters.',
-  '模式只能是 one_click 或 clarify': 'Mode must be one_click or clarify.',
   '缺少模型调用依赖，无法优化提示词': 'Model call handler is missing; cannot optimize prompt.',
   '优化过程超出模型调用次数限制，请重试。': 'Optimization exceeded the model call limit. Please try again.',
   '模型返回的优化结果格式不正确，请重试。': 'Model returned an invalid optimization format. Please try again.',
@@ -1037,6 +1036,7 @@ export const BACKEND_EN = {
 }
 
 export const BACKEND_PATTERNS = [
+  [/^(\n\n)?\[Pharness 提醒\] ([\s\S]*)$/, '$1[Pharness note] $2'],
   [/^周几列表格式无效：“([\s\S]*?)”，不能有空项或多余的逗号$/, 'Invalid weekday list: "$1". Remove empty items and extra commas.'],
   [/^未知的星期缩写：“([\s\S]*?)”，可用 mon,tue,wed,thu,fri,sat,sun$/, 'Unknown weekday: "$1". Use mon,tue,wed,thu,fri,sat,sun.'],
   [/^无法识别的时间表：“([\s\S]*?)”。weekly 应为 weekly <days> HH:MM，例如 weekly mon,thu 09:00$/, 'Unrecognized schedule: "$1". Use weekly <days> HH:MM, for example weekly mon,thu 09:00.'],
@@ -1236,4 +1236,12 @@ Object.assign(BACKEND_EN, {
   '电脑操作已在设置里关闭，请先打开': 'Computer control is turned off in Settings. Turn it on first.',
   '这张表单已经处理过了': 'This form has already been handled.',
   '这段配置里有多个服务，请一次只粘贴一个': 'This configuration contains several services. Paste one at a time.',
+  '附件已失效，请重新拖入': 'This attachment is no longer available. Drop it in again.',
+  '没找到这个文件夹在电脑上的位置，把它的完整路径写在话里就能用': 'Could not find where this folder is on the computer. Write its full path in your message to use it.',
+  '这个对话附加的文件太多了，请新建对话': 'This chat has too many attached files. Start a new chat.',
+  '还没有打开文件夹：先用 local_files 的 work_in 打开要处理的那个': 'No folder is open yet: open the one to work on with the work_in action of local_files first.',
+  '开启全托管需要你亲自确认': 'Turning on fully managed needs your own confirmation.',
+  'Bot 不支持全托管': 'Bots cannot be fully managed.',
+  '全托管需要至少两个不同的模型或助手互相审查，请先再连接一个': 'Fully managed needs at least two different models or agents to check each other. Connect one more first.',
+  '这个文件夹自带的命令授权不是在这台电脑上同意的，已忽略': 'The command approvals that came with this folder were not given on this computer, so they are ignored.',
 })

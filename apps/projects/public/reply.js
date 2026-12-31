@@ -1,13 +1,19 @@
 // Assistant replies as formatted text. Everything is escaped before any tag is added; only http(s)
-// links become clickable, and images, raw HTML and other schemes stay as plain text.
+// links become clickable, and images, raw HTML and other schemes stay as plain text. A link to a file on
+// this computer is only marked with data-ref: file-links.js turns it on after the file has been found.
 const esc=v=>v.replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]))
 const MAX=200000
 const anchor=(url,label)=>'<a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">'+label+'</a>'
+/** 指向本机文件的写法；别的协议和页内锚点不算。 */
+const fileUrl=url=>/^file:\/\//i.test(url)||!/^(?:[a-z][a-z\d+.-]+:|#|\/\/)/i.test(url)&&/[^\s?#]/.test(url)
 function inline(text){
  const kept=[],keep=html=>'\u0000'+(kept.push(html)-1)+'\u0000'
  let s=text.replace(/(`{1,2})([^`\n]+)\1(?!`)/g,(_,q,code)=>keep('<code>'+esc(code.trim()||code)+'</code>'))
- s=s.replace(/(!?)\[([^\]\n]{1,500})\]\(([^()\s]{1,2000}(?:\([^()\s]{0,200}\)[^()\s]{0,2000})?)\)/g,(all,image,label,url)=>{
-  if(/^https?:\/\//i.test(url))return keep(anchor(url,esc(label.replace(/\u0000\d+\u0000/g,''))||esc(url)))
+ s=s.replace(/(!?)\[([^\]\n]{0,500})\]\((?:<([^<>\n]{1,1000})>|([^()\s]{1,2000}(?:\([^()\s]{0,200}\)[^()\s]{0,2000})?))\)/g,(all,image,label,boxed,bare)=>{
+  const url=boxed??bare,name=esc(label).replace(/\u0000(\d+)\u0000/g,(_,n)=>(kept[n]??'').replace(/<[^>]*>/g,''))
+  if(!image&&!label)return all
+  if(/^https?:\/\//i.test(url)&&!/\s/.test(url))return keep(anchor(url,name||esc(url)))
+  if(fileUrl(url)&&!url.includes('\u0000'))return keep('<span data-ref="'+esc(url)+'"'+(image?' data-img':'')+'>'+(name||esc(url))+'</span>')
   return image?label:label+' '
  })
  s=s.replace(/https?:\/\/[^\s<>"'`\u0000（）【】「」，。；、！？]+/gi,url=>{const tail=/[.,;:!?*_~)\]]+$/.exec(url)?.[0]??'',cut=tail.startsWith(')')&&url.includes('(')?url:url.slice(0,url.length-tail.length);return keep(anchor(cut,esc(cut)))+url.slice(cut.length)})

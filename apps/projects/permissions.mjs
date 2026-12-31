@@ -2,6 +2,7 @@
 // 只覆盖「可以在首次确认后永久放行」的能力。硬禁止项（自动提交/推送、安装、发布、提权、登录绕过、
 // 私密数据外发、访问本机或内网地址）永远不在这里，策略判定先于本文件。
 import {existsSync,lstatSync,mkdirSync,readFileSync,renameSync,writeFileSync} from 'node:fs'
+import {createHash} from 'node:crypto'
 import {join} from 'node:path'
 
 export const PERM_DIR='.pharness'
@@ -90,4 +91,20 @@ export function writePermissions(dir,perms){
   writeFileSync(tmp,JSON.stringify(next,null,2)+'\n','utf8')
   renameSync(tmp,file)
   return {path:file,permissions:next}
+}
+
+/**
+ * 只认在这台电脑上点过同意的授权：写入时在本机记下内容摘要，读取时核对。
+ * 下载来的文件夹可以自带一份授权文件，不核对就等于替用户同意了里面的命令。
+ */
+export function createFolderPermissions({get,set}){
+  const digest=perms=>createHash('sha256').update(JSON.stringify(PERM_CAPS.map(c=>[c,[...(perms.allow?.[c]??[])].sort()]))).digest('hex')
+  return {
+    read(dir){
+      const saved=readPermissions(dir)
+      if(!PERM_CAPS.some(c=>saved.permissions.allow[c].length)||get(dir)===digest(saved.permissions))return saved
+      return {...saved,permissions:empty(),error:'这个文件夹自带的命令授权不是在这台电脑上同意的，已忽略'}
+    },
+    write(dir,perms){const wrote=writePermissions(dir,perms);set(dir,digest(wrote.permissions));return wrote}
+  }
 }

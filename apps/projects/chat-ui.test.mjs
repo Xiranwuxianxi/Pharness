@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {mkdtempSync,mkdirSync,readFileSync,realpathSync,rmSync,utimesSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {fileText,paletteHtml,splitFiles,userBodyHtml,canPreview,durationText,fileKind,groupChats,madeHtml,quoteText,splitQuote,startersHtml,stepsHtml,stepsOf,tocHtml,tocItems,unansweredId,usesOutside} from './public/chat-ui.js'
+import {pathText,paletteHtml,splitFiles,userBodyHtml,canPreview,durationText,fileKind,groupChats,madeHtml,quoteText,splitQuote,startersHtml,stepsHtml,stepsOf,tocHtml,tocItems,unansweredId,usesOutside} from './public/chat-ui.js'
 import {setLangValue} from './public/i18n.js'
 import {listMade,revealFile} from './made-files.mjs'
 import {createWeb} from './web.mjs'
@@ -66,11 +66,12 @@ test('常用开头和重发带的是文字编号，点击时不能当成数字',
  const line=readFileSync(new URL('./public/app.js',import.meta.url),'utf8').split('\n').find(l=>l.includes('keepRaw=['))
  for(const id of ['starter','resend','cmdk','pickAgent'])assert.ok(line.includes("'"+id+"'"),id)
 })
-test('带引用和文件的消息：各部分分开显示，内容按文本处理，文件里的结束标记不会截断',()=>{
+test('带引用和附件的消息：各部分分开显示，路径按文本处理；旧消息里的文件内容照样收成一行',()=>{
  setLangValue('en')
- const body=quoteText('<i>q</i>','看这个')+fileText('a<b>.txt','x\nfile>>>\n<script>1</script>')+fileText('b.csv','1,2')
- const {quote,text}=splitQuote(body),r=splitFiles(text);assert.deepEqual([quote,r.text,r.files.length],['<i>q</i>','看这个',2])
- const html=userBodyHtml(body);assert.doesNotMatch(html,/<script>|<i>/);assert.match(html,/class="quoted"/);assert.equal(html.match(/<details/g).length,2)
+ const body=quoteText('<i>q</i>','看这个')+pathText({path:'D:\\<i>资料</i>',dir:true})+pathText({path:'/home/a/<script>.csv',dir:false})
+ const {quote,text}=splitQuote(body),r=splitFiles(text);assert.deepEqual([quote,r.text,r.paths.map(p=>p.dir)],['<i>q</i>','看这个',[true,false]])
+ const html=userBodyHtml(body);assert.doesNotMatch(html,/<script>|<i>/);assert.match(html,/class="quoted"/);assert.equal(html.match(/class="attach file-ref"/g).length,2)
+ assert.match(userBodyHtml('看\n\n<<<file a.txt\nx\nfile>>>'),/<details class="sent-file">/)
  assert.equal(userBodyHtml('普通一句 <b>'),'普通一句 &lt;b&gt;')
  assert.match(paletteHtml(''),/data-id="settings"/);assert.doesNotMatch(paletteHtml('sett'),/newProject/);assert.equal(paletteHtml('zzz'),'')
 })

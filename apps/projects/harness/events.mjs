@@ -12,7 +12,7 @@ const list=(items,n)=>v=>Array.isArray(v)?{list:v.filter(x=>typeof x==='string')
 // 结构化短条目：每项按 shape 逐字段裁剪，只留界面要显示的那几项。
 const entries=(items,shape)=>v=>Array.isArray(v)?{items:v.filter(x=>x&&typeof x==='object'&&!Array.isArray(x)).slice(0,items),shape,total:v.length}:null
 // 工具参数只留界面要显示的几项；内容类参数一律不记。
-const ARGS={path:text(300),from:text(300),to:text(300),url:address,part:count,query:text(200),start:count,lines:count,depth:count,max:count}
+const ARGS={action:text(20),path:text(300),from:text(300),to:text(300),url:address,part:count,query:text(200),start:count,lines:count,depth:count,max:count}
 const args=v=>v&&typeof v==='object'&&!Array.isArray(v)?{fields:v,shape:ARGS}:null
 const call={id:text(80),name:text(80)}
 const SHAPES={
@@ -40,6 +40,11 @@ const SHAPES={
  // 协作只记派给谁、做什么标题和结果状态，不记任务正文与回答。
  team_started:{helper:text(80),title:text(80),mode:text(10)},
  team_finished:{helper:text(80),title:text(80),ok:flag,ms:count,files:count},
+ // 全托管的互审：谁同意、谁不同意、为什么，事后都能查。
+ review_started:{kind:text(20),action:text(300)},
+ review_opinion:{reviewer:text(80),decision:text(10),risk:text(10),round:count,reason:text(300)},
+ review_finished:{allow:flag,why:text(20),reason:text(20)},
+ review_saved:{files:count},
  // 网页已在右侧面板打开：界面据此把面板亮出来。
  page_shown:{},
  loop_pivot:{name:text(80),steps:count}

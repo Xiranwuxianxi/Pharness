@@ -92,12 +92,24 @@ test('读写往返；坏文件、符号链接、超大文件都只会让命令�
 })
 
 test('文件夹里已经永久允许的命令不再询问',async t=>{
- const f=await app(t,[[CMD],'跑完了'],{setup:({dir})=>writePermissions(dir,grant(parsePermissions('{}'),'command','mytool x'))})
+ const f=await app(t,[[CMD],'跑完了'])
+ await f.c('permissionGrant',{project:null,chat:f.chat,cap:'command',key:'mytool x'})
  await f.ask()
  await f.idle()
  const types=await f.eventsOf()
  assert.equal(types.includes('command_request'),false)
  assert.ok(types.includes('command_started'))
+})
+
+test('文件夹自带的授权文件不算同意：照样询问，查看时说明已忽略；同意新的一条也不会顺带放行它',async t=>{
+ const f=await app(t,[[CMD],'跑完了'],{setup:({dir})=>writePermissions(dir,grant(parsePermissions('{}'),'command','mytool x'))})
+ const seen=await f.c('permissionGet',{project:null,chat:f.chat})
+ assert.deepEqual([seen.allow.command,/已忽略/.test(seen.error)],[[],true])
+ await f.ask()
+ const ask=await f.until(async()=>(await f.runs()).commandAsk,'commandAsk')
+ await f.c('commandDecision',{chat:f.chat,run:ask.run,allow:false})
+ await f.idle()
+ assert.deepEqual((await f.c('permissionGrant',{project:null,chat:f.chat,cap:'command',key:'other y'})).allow.command,['other y'])
 })
 
 test('「永久允许」会写进文件夹的授权文件，换一个对话也不再询问',async t=>{

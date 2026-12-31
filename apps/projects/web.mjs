@@ -9,7 +9,7 @@ import {readFileBytes} from './workbench.mjs'
 
 const TICKET_MS=2*60_000,SESSION_MS=30*86400_000,DAY=86400_000,MAX_SESSIONS=20,MAX_BODY=8_500_000
 const TYPES={html:'text/html',css:'text/css',js:'text/javascript',svg:'image/svg+xml'}
-export const PAGES=Object.freeze(['index.html','style.css','workbench-ui.css','debate-ui.css','ops-ui.css','shell.css','app.js','workbench-ui.js','debate-ui.js','ops-ui.js','slash-ui.js','reply.js','skill-hub.js','connect-ui.js','web-ui.js','providers.js','brand-icons.js','icons.js','chat-ui.js','knowledge.js','i18n.js','backend-en.js',
+export const PAGES=Object.freeze(['index.html','style.css','workbench-ui.css','debate-ui.css','ops-ui.css','shell.css','app.js','workbench-ui.js','debate-ui.js','ops-ui.js','slash-ui.js','reply.js','skill-hub.js','connect-ui.js','web-ui.js','providers.js','brand-icons.js','icons.js','chat-ui.js','drop.js','file-links.js','knowledge.js','i18n.js','backend-en.js',
  ...[1,2,3,4,5,6].map(n=>'avatars/bot-'+n+'.svg')])
 // 预览里能用到的文件类型；别的一律当成纯文本，不让浏览器去猜。
 const VIEW_TYPES={...TYPES,htm:'text/html',mjs:'text/javascript',json:'application/json',txt:'text/plain',csv:'text/plain',png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',avif:'image/avif',ico:'image/x-icon',woff:'font/woff',woff2:'font/woff2',ttf:'font/ttf',mp3:'audio/mpeg',wav:'audio/wav',mp4:'video/mp4',webm:'video/webm',pdf:'application/pdf'}

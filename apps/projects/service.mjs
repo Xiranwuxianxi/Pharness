@@ -9,8 +9,8 @@ import {webSearch} from './websearch.mjs'
 import {openStore,storagePath,secretBox,memoryBox,dispatchHash,PS_SYSTEM_FIRST} from './store.mjs'
 import {projectUsage} from './diskusage.mjs'
 import {checkAncestors} from './copykit.mjs'
-import {listTree,filePath,readWorkbenchFile,readCodeFile,writeCodeFile,classifyTerminalInput} from './workbench.mjs'
-import {listMade,revealFile} from './made-files.mjs'
+import {listTree,readWorkbenchFile,readCodeFile,writeCodeFile,classifyTerminalInput} from './workbench.mjs'
+import {listMade,openFile,placeRef,revealFile} from './made-files.mjs'
 import {searchWorkbench,createWorkbenchEntry,renameWorkbenchEntry,deleteWorkbenchEntry} from './workbench-ops.mjs'
 import {createEnterpriseHooks} from './enterprise-hooks.mjs'
 import {createImTaskLoop} from './im-loop.mjs'
@@ -20,7 +20,7 @@ import {addressOf,isLocal} from './browser-tabs.mjs'
 import {AVATARS,memberKey,moderatorPrompt,speakerPrompt,parseModerator,nextByRoundRobin,normalizeBody} from './group.mjs'
 import {CONNECTORS,connectorBySlug,installPlan,normalizeSlug} from './connectors.mjs'
 import {probeAgentVoice} from './localprobe.mjs'
-import {ask,discover,openLogin,memberFacts,seatMembers,quotaPeers,withQuota,taskPackagePrompt,WRITE_TIMEOUT_MS} from './cast.mjs'
+import {ask,discover,memberLabel,openLogin,memberFacts,seatMembers,quotaPeers,withQuota,taskPackagePrompt,WRITE_TIMEOUT_MS} from './cast.mjs'
 import {desktop} from './desktop.mjs'
 import {checkChanges,takeSnapshot,evidenceHead,normalizePaths,IGNORED_DIRS} from './evidence.mjs'
 import {createUpdater} from './updater.mjs'
@@ -43,15 +43,16 @@ import {createConnectService} from './connect-service.mjs'
 import {CONNECT_ACTIONS,CONNECT_DESCRIPTION,connectBlockGuide,createRedactor,fillArguments,looksLikeConnect,needsConsent,parseConnectBlock} from './connect-request.mjs'
 import {SERVICES,SERVICE_CATEGORIES,serviceBySlug} from './connector-catalog.mjs'
 import {WORK_ACTIONS,WORK_BOT_ONLY,WORK_SCHEDULES_MAX,looksLikeWork,normalizeWork,parseWorkBlock,resolveWhen,workBlockGuide,workDescription} from './workorder.mjs'
-import {COMPANION_GUIDE,PERMANENT_GUIDE,runtimeGuide,taskProfile} from './prompts.mjs'
-import {canDispatch,canRunUnattended,canWrite,readAccess,resolvePolicy} from './access.mjs'
+import {COMPANION_GUIDE,MANAGED_GUIDE,PERMANENT_GUIDE,runtimeGuide,taskProfile} from './prompts.mjs'
+import {canDispatch,canRunUnattended,canWrite,readAccess,resolvePolicy,teamAccess} from './access.mjs'
 import {workCopies} from './workcopy.mjs'
 import {createGate,createTaskHost,TASK_OPS} from './taskhost.mjs'
 import {createSlash} from './slashhost.mjs'
 import {createChanges} from './changes.mjs'
 import {bareSite,createComputerTool,createPharnessTool,createShowPageTool,launch,openOnComputer} from './steward.mjs'
 import {createReadTools} from './harness/tools.mjs'
-import {PERM_CAPS,grant,permits,readPermissions,revoke,writePermissions} from './permissions.mjs'
+import {createCouncil,familyOf,pickReviewers} from './managed.mjs'
+import {PERM_CAPS,createFolderPermissions,grant,permits,revoke} from './permissions.mjs'
 import {todoProgress} from './harness/todo.mjs'
 import {classify,isVerifyCommand,runCommand,formatResult} from './harness/shell.mjs'
 import {BUILTIN_SKILLS,listSkills,readSkill,readSkillFile,searchSkills,skillFiles,skillRoots,userSkillDir} from './skills.mjs'
@@ -70,6 +71,8 @@ import {createImWebhookHost} from './im-webhook-host.mjs'
 import {createFailoverLog,buildHubStatus} from './hub-status.mjs'
 import {createRuntimeBridges} from './runtime-bridges.mjs'
 import {createTokenLedger} from './token-ledger.mjs'
+import {createDropBox,createLocalFiles,createLocalFilesTool} from './local-files.mjs'
+import {createAttachments,describePaths,pathBlock,shortPaths,splitPaths,typedPaths} from './attachments.mjs'
 import {runLoop,RUN_LIMITS} from './harness/run.mjs'
 import {classifyRunError} from './harness/contracts.mjs'
 import {caseFromRun} from './harness/casefile.mjs'
@@ -221,6 +224,10 @@ function failure(e){
 export function service(initial,file=storagePath(),options={}){
  const store=openStore(file,initial)
  const dataDir=dirname(file===':memory:'?storagePath():file)
+ // 拖进来又找不到原件的东西放这里；整台电脑都能找，只有 Pharness 自己的数据不给看。
+ const dropRoot=options.dropRoot??(file===':memory:'?join(tmpdir(),'pharness-dropped-'+process.pid):join(dataDir,'dropped'))
+ const files=options.localFiles??createLocalFiles({deny:[dataDir],allow:[dropRoot]}),attachments=createAttachments({files,drops:createDropBox(dropRoot),store})
+ if(file!==':memory:')setTimeout(()=>attachments.tidy().catch(()=>{}),60000).unref()
  // 启动时不联网、不解密：连接与模型直接从 SQLite 读取，Key 在首次调用时才解密。
  const secrets=options.secrets||(file===':memory:'?memoryBox():secretBox({dir:join(dirname(file),'model-keys')}))
  // 远程连接器的令牌：明文只在这里解一次，密文进数据库，备份带不走。
@@ -300,7 +307,7 @@ export function service(initial,file=storagePath(),options={}){
  function seats(){
    const configured=members()
    return {members:Object.entries(configured).filter(([id])=>/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/.test(id)).slice(0,64).map(([id,m])=>{
-     const label=typeof m.short==='string'&&/^[\p{L}\p{N} .·_-]{1,80}$/u.test(m.short)&&!/(?:token|secret|password|api.?key|sk-)/i.test(m.short)?m.short:id
+     const label=typeof m.short==='string'&&/^[\p{L}\p{N} .·_-]{1,80}$/u.test(m.short)&&!/(?:token|secret|password|api.?key|sk-)/i.test(m.short)?memberLabel(id,m.short):memberLabel(id)
      return {id,label,kind:m.kind==='http'?'http':m.kind==='acp'?'acp':'cli',access:readAccess(m.kind),quota:store.quota.status(id,quotaPeers(id,configured),now())}
    })}
  }
@@ -664,8 +671,11 @@ export function service(initial,file=storagePath(),options={}){
   const ctx={hasPackageJson:isFile('package.json'),testScript,hasCargoToml:isFile('Cargo.toml'),hasTauri:isFile('src-tauri/tauri.conf.json'),changedFiles:Array.isArray(changedFiles)?changedFiles:[]}
   return formatMicroRules(selectMicroRules(ctx))
  }
- async function harnessTurn(message,{project,chat,text,history,opts,signal,origin,botRun=null,unattended=false,summarized=false,canEdit=true,previousPlan=null,privateRef=false,summaryMeta=null,excludeRefs=[],worker=false,readOnly=false}){
-   const access=store.access(project,chat),root=access.decision==='allow'&&access.dir?access.dir:''
+ async function harnessTurn(message,{project,chat,text,history,opts,signal,origin,botRun=null,unattended=false,summarized=false,canEdit=true,previousPlan=null,privateRef=false,summaryMeta=null,excludeRefs=[],worker=false,readOnly=false,attached=[]}){
+   let access=store.access(project,chat)
+   // 全托管：还没决定的文件夹直接放行；用户明确拒绝过的照样不碰。
+   if(access.dir&&access.mode==='ask'&&access.decision==='none'&&managedOn({chat,origin,worker,unattended})){store.call({op:'decideDir',project,chat,allow:true,path:access.dir});access=store.access(project,chat)}
+   let root=access.decision==='allow'&&access.dir?access.dir:''
    // 主 Agent：和普通对话一样能改文件、跑命令、派活，另外还能操控整个 Pharness 和这台电脑。
    const companion=store.call({op:'companionState'}).chat===chat
    const authorized=()=>{try{const now=store.access(project,chat);return now.decision==='allow'&&now.dir===root}catch{return false}}
@@ -677,22 +687,25 @@ export function service(initial,file=storagePath(),options={}){
    // 说了要安排任务，就给建任务的办法，哪怕没有文件夹也没开联网；不支持工具的模型改用约定的代码块。
    const asksWork=!worker&&!unattended&&['chat','project','bot'].includes(origin)&&looksLikeWork(text)
    const asksConnect=!worker&&!unattended&&['chat','project','bot'].includes(origin)&&looksLikeConnect(text,SERVICE_NAMES)
-   const guided=harnessOn&&!!(root||web||companion||asksWork||asksConnect)
+   // 主 Agent 能看整台电脑，但没有人在场时不行；其他对话只看用户拖进来的那几处。
+   const reach=worker?false:companion&&!unattended?access.mode!=='none':store.chatPaths(chat).length>0
+   const guided=harnessOn&&!!(root||web||companion||reach||asksWork||asksConnect)
    let pendingFiles=[]
    try{pendingFiles=store.runs.pendingEdits(chat)?.edits?.files??[]}catch{}
-   const sessionOpts={...opts,preferTools:!!root||companion,microRules:projectRules(root,pendingFiles),toolGuide:({names,model})=>runtimeGuide({names,model,root:!!root,unattended,date:new Date().toLocaleDateString('en-CA'),text})+(companion?'\n'+COMPANION_GUIDE:''),...(root?{toolReminder:'You have file tools for the folder the user chose, right now. If the request is about the project, folder or a file, call list_files or read_file first; never say you cannot access it and never describe it from memory. Use only relative paths.'}:{})}
-   let session=models.session(text,history,guided?sessionOpts:opts)
+   const sessionOpts={...opts,preferTools:!!root||companion||reach,microRules:projectRules(root,pendingFiles),toolGuide:({names,model})=>runtimeGuide({names,model,root:!!root,unattended,date:new Date().toLocaleDateString('en-CA'),text})+(companion?'\n'+COMPANION_GUIDE:'')+(managedOn({chat,origin,worker,unattended})?'\n'+MANAGED_GUIDE:''),get toolReminder(){return root?'You have file tools for the folder the user chose, right now. If the request is about the project, folder or a file, call list_files or read_file first; never say you cannot access it and never describe it from memory. Use only relative paths.':''}}
+   let ask=text+(attached.length?await describePaths(files,attached,{tools:guided&&models.session(text,history,guided?sessionOpts:opts).supportsTools,signal}):'')
+   let session=models.session(ask,history,guided?sessionOpts:opts)
    const workBlock=asksWork&&!(guided&&session.supportsTools)
    if(workBlock){
      const guide=workBlockGuide({bot:origin==='bot',today:localDay(),existing:workSchedules(project,chat)})
-     session=models.session(text,history,{...(guided?sessionOpts:opts),instructions:[opts?.instructions,guide].filter(Boolean).join('\n\n')})
+     session=models.session(ask,history,{...(guided?sessionOpts:opts),instructions:[opts?.instructions,guide].filter(Boolean).join('\n\n')})
    }
    const connectBlock=asksConnect&&!(guided&&session.supportsTools)
-   if(connectBlock)session=models.session(text,history,{...(guided?sessionOpts:opts),instructions:[opts?.instructions,workBlock?workBlockGuide({bot:origin==='bot',today:localDay(),existing:workSchedules(project,chat)}):'',connectGuide()].filter(Boolean).join('\n\n')})
+   if(connectBlock)session=models.session(ask,history,{...(guided?sessionOpts:opts),instructions:[opts?.instructions,workBlock?workBlockGuide({bot:origin==='bot',today:localDay(),existing:workSchedules(project,chat)}):'',connectGuide()].filter(Boolean).join('\n\n')})
    if(previousPlan)recordSwitch({from:previousPlan,to:session.plan,kind:'quota',reason:'quota',exhausted:true,at:now()})
    // 没有可用工具时也走同一个循环：一样有记录、总时限与用量，只是不带工具。
    const usable=guided&&session.supportsTools,base={chat,message,botRun,origin,policy:usable?'read':'text'}
-   const materials=new Set([...(privateRef?['bot_context']:[]),...(earlierMaterial({history,summary:summarized?'x':'',runOf:id=>store.runs.ofMessage(chat,id)})?['earlier_material']:[])])
+   const materials=new Set([...(attached.length?['opened_files']:[]),...(privateRef?['bot_context']:[]),...(earlierMaterial({history,summary:summarized?'x':'',runOf:id=>store.runs.ofMessage(chat,id)})?['earlier_material']:[])])
    const stepTokens=Number.isSafeInteger(opts?.maxTokens)&&opts.maxTokens>0?Math.min(opts.maxTokens,runLimits.maxTokens||opts.maxTokens):runLimits.maxTokens
    const run=store.runs.start({...base,model:session.model,budget:{...runLimits,maxTokens:stepTokens},materials:[...materials]})
    const onMaterial=label=>{if(!materials.has(label)){materials.add(label);store.runs.materials(run,[...materials])}}
@@ -700,12 +713,14 @@ export function service(initial,file=storagePath(),options={}){
    // 用户自己写的网址、搜索结果和网页里出现过的链接都不是模型编的，直接打开；模型自己拼的地址按材料判断。
    const plain=u=>pageUrl(u)?.href??'',known=new Set(),onLinks=list=>{for(const u of list){const h=plain(u);if(h&&known.size<5000)known.add(h)}}
    for(const m of [text,...history.filter(m=>m.role==='user').map(m=>m.body)])onLinks(String(m??'').match(/https?:\/\/[^\s<>"'（）【】，。；]+/g)??[])
+   const council=managedOn({chat,origin,worker,unattended})?councilFor({chat,run,emit:(...a)=>emit(...a),goal:text,self:()=>session.model}):null
    const approveWeb=async(query,{signal,page=false})=>{
      const verdict=egressDecision({on:webAllowed(),attended:!unattended,materials:page&&known.has(plain(query))?[]:[...materials]})
      if(verdict!=='ask')return verdict
      if(page&&bareSite(query))return 'allow'
      // 用户选过“本对话都允许”：查询直接发。模型自己拼的网址，只有在没碰过文件、笔记或登录页时才一并放行。
      if(store.runs.trusted(chat)&&(!page||[...materials].every(m=>m==='earlier_material')))return 'allow'
+     if(council&&await council({kind:'web',title:page?'open page':'web search',action:query,detail:'The conversation contains: '+[...materials].join(', ')},signal))return 'allow'
      let settle,decision='expired',timer
      const answer=new Promise((resolve,reject)=>{settle=resolve;signal.addEventListener('abort',()=>reject(signal.reason),{once:true});timer=setTimeout(()=>resolve('expired'),options.webAskMs??120000)})
      webAsks.set(run,{chat,query,settle});emit('egress_request',{destination:page?'page':'bing',query,materials:[...materials]})
@@ -725,17 +740,18 @@ export function service(initial,file=storagePath(),options={}){
     return {ok:true,text:recallText(kept)}
    }
    // 只读任务也要看到前一个任务备好的改动，但拿不到任何写入工具。
-   const opened=usable&&editable?await openEdits({project,chat,run,root}):null,edits=opened&&readOnly?{...opened,readOnly:true}:opened
+   const openHere=async()=>{const opened=usable&&root&&canEdit&&!unattended?await openEdits({project,chat,run,root}):null;return opened&&readOnly?{...opened,readOnly:true}:opened}
+   let edits=await openHere()
    // 模型可以请求压缩；是否真的压由宿主按阈值决定，这里只记下请求。
    let compactAsked=false
    const toolPrefs=store.toolsSettings()
    const compact=usable&&toolPrefs.autoCompact?async()=>{compactAsked=true}:null
    // 无人值守的运行不执行命令、不调外部服务器：只允许只读工具。
-   const shell=usable&&!unattended?shellAdapter({root,chat,run,emit,mode:companion?store.shellChosen()??'ask':undefined}):null
+   const shellHere=()=>usable&&!unattended?shellAdapter({root,chat,run,emit,council,mode:companion||council?(store.shellChosen()??'ask'):undefined}):null
    const todo=usable?todoAdapter({chat,run,emit}):null
    const skills=usable&&toolPrefs.skills?skillsAdapter(root):null
    const memory=usable&&toolPrefs.memory?memoryAdapter():null
-   const mcp=usable&&!unattended?await mcpToolset({chat,run,emit}):null
+   const mcp=usable&&!unattended?await mcpToolset({chat,run,emit,council}):null
    const connect=usable&&!worker&&!unattended&&['chat','project','bot'].includes(origin)?{description:CONNECT_DESCRIPTION,actions:CONNECT_ACTIONS,run:async args=>{try{return await connectTool({chat,message},args)}catch(e){return {ok:false,code:'failed',text:publicError(e)}}}}:null
    // 群聊只能由在场的主 agent 发起；自动续跑、定时和后台汇总不建群。
    const group=usable&&!worker&&!unattended?{
@@ -751,23 +767,38 @@ export function service(initial,file=storagePath(),options={}){
    }:null
    // 协作只在有人在场的主对话里打开：定时、自动续跑和只读伙伴不派活。
    // 后台任务自己就是被派出来的，不再往外派。
-   const helpers=usable&&!worker&&!unattended?teamHelpers({self:session.model,files:!!root}).map(h=>edits?h:{...h,modes:h.modes.filter(m=>m!=='write')}):[]
-   const crewmates=helpers.length?createTeam({helpers,emit,explain:teamFailure,call:job=>teamCall({chat,project,root,edits},job)}):null
+   const collaboration=['chat','project'].includes(origin)
+   const helpers=usable&&!worker&&!unattended?teamHelpers({self:session.model,files:!!root||companion&&reach,collaboration}).map(h=>edits||companion&&reach&&canEdit?h:{...h,modes:h.modes.filter(m=>m!=='write')}):[]
+   const crewmates=helpers.length?createTeam({helpers,emit,explain:teamFailure,call:job=>teamCall({chat,project,root,edits,collaboration},job)}):null
    const dispatch=usable&&!worker&&!unattended&&['chat','project'].includes(origin)?dispatchTool({project,chat}):null
    const work=usable&&!worker&&!unattended&&['chat','project','bot'].includes(origin)?{actions:WORK_ACTIONS.filter(x=>origin==='bot'||!WORK_BOT_ONLY.includes(x)),description:workDescription({bot:origin==='bot',today:localDay()}),
      run:async args=>{try{return await workAction({project,chat,message,agent:'api-auto'},args)}catch(e){return {ok:false,code:'work_failed',text:workFailure(e)}}}}:null
    const team=crewmates?{description:teamDescription(helpers),timeoutMs:TEAM_TIMEOUT_MS,delegate:crewmates.delegate}:null
-   const browserActTools=usable&&web&&!unattended&&browserActInstance?.available?.()!==false&&browserActInstance?createBrowserActTools({browser:browserActInstance,onShow:()=>emit('page_shown',{})}):null
-   const askUser=(what,signal)=>askQueued({chat,run,emit},{kind:'host',...what},signal)
+   const browserActTools=usable&&web&&!unattended&&browserActInstance?.available?.()!==false&&browserActInstance?createBrowserActTools({browser:browserActInstance,approveSubmit:x=>askUser({title:'browser',action:x.label||'submit',detail:x.url||'',key:null},signal),onShow:()=>emit('page_shown',{})}):null
+   const askUser=(what,signal)=>askQueued({chat,run,emit,council},{kind:'host',...what},signal)
    const host=usable&&!worker&&!unattended?[
     web?createShowPageTool({choice:()=>store.toolsSettings().webOpen,remember:v=>store.call({op:'setTools',webOpen:v}),show:(url,where,signal)=>showPage({url,where,approveWeb,emit},signal)}):null,
     companion?createPharnessTool({slash,ask:askUser,lang:store.lang(),chat}):null,
-    companion||desktopLevel(chat)?createComputerTool({
-     call:(op,args)=>desktopApi.call(chat,op,args,{confirmRisky:companion}),
+    companion||council||desktopLevel(chat)?createComputerTool({
+     call:(op,args)=>desktopApi.call(chat,op,args,{confirmRisky:companion||!!council,vouch:council&&(x=>council({kind:'host',title:'computer',action:x.op+' '+x.keys+' in '+x.target,detail:x.detail}))}),
      open:(target,signal)=>openOnComputer(target,{signal,ask:(path,sig)=>askUser({title:'Pharness',action:path,detail:'',key:null},sig)}),
-     permit:signal=>permitComputer(chat,askUser,signal)}):null
+     permit:signal=>permitComputer(chat,askUser,signal,!!council&&store.managed.of(chat))}):null
    ].filter(Boolean):[]
-   const tools=usable?createReadTools({root,authorized,edits,webAllowed,approveWeb,onMaterial,onLinks,search:web?findOnWeb:null,openPage:web?openPage:null,browserAct:browserActTools,compact,shell,todo,skills,memory,mcp,group,team,work,connect,dispatch,host,recall:companion?recallFor:null,evidenceVersion:()=>evidenceVersions.get(chat)??'',limits:{timeoutMs:45000,webTimeoutMs:90000}}):{specs:[],run:async()=>({ok:false,code:'unknown_tool',text:''}),revokeWeb(){}}
+   if(usable&&reach){const all=companion&&!unattended;host.push(createLocalFilesTool({files,roots:all?()=>store.access(project,chat).mode==='none'?[]:null:()=>store.chatPaths(chat).map(p=>p.path),workIn:all&&canEdit&&!readOnly?p=>workIn(p):null}))}
+   const makeTools=()=>createReadTools({docs:(path,o)=>files.text(path,null,{...o,trusted:true}),root,authorized,edits,webAllowed,approveWeb,onMaterial,onLinks,search:web?findOnWeb:null,openPage:web?openPage:null,browserAct:browserActTools,compact,shell:shellHere(),todo,skills,memory,mcp,group,team,work,connect,dispatch,host,recall:companion?recallFor:null,evidenceVersion:()=>evidenceVersions.get(chat)??'',limits:{timeoutMs:45000,webTimeoutMs:90000}})
+   // 主 Agent 说要在哪个文件夹里动手，就换到那里；之后的读写和命令都只作用于它。
+   const workIn=async path=>{
+     const dir=statSync(path).isDirectory()?path:dirname(path)
+     if(!files.workable(dir))return {ok:false,code:'bad_path',text:'Pick a specific folder, not a whole drive, the whole user folder or a system folder.'}
+     if(dir===root)return {ok:true,text:'Already working in '+dir+'.'}
+     if(edits&&(await edits.files()).size)return {ok:false,code:'busy',text:'Changes in '+root+' are staged and wait for the user to review. Finish this reply first; continue in the other folder after the user saved or discarded them.'}
+     store.call({op:'setWorkdir',project,chat,path:dir,allow:true})
+     const next=store.access(project,chat);if(next.decision!=='allow')return {ok:false,code:'not_authorized',text:'Folder access is turned off in Settings.'}
+     root=next.dir;edits=await openHere();live=makeTools();session.configureTools?.(live.specs)
+     return {ok:true,text:'Now working in '+root+'. list_files, read_file, write_file, edit_file and run_command use paths relative to it. Changes stay staged until the user saves them.'}
+   }
+   let live=usable?makeTools():{specs:[],run:async()=>({ok:false,code:'unknown_tool',text:''}),revokeWeb(){}}
+   const tools={get specs(){return live.specs},run:(...a)=>live.run(...a),revokeWeb:()=>live.revokeWeb(),available:()=>live.available?.()??live.specs,evidenceVersion:()=>live.evidenceVersion?.()??'',explainUnavailable:n=>live.explainUnavailable?.(n)??''}
     let out
    // Configure the pinned session before reading its messages or budget.
    if(usable)session.configureTools?.(tools.specs)
@@ -780,9 +811,9 @@ export function service(initial,file=storagePath(),options={}){
     if(ev?.phase==='call')streamBuffers.delete(run)
     if(typeof options.toolTrace==='function')options.toolTrace(ev)
    }
-   try{out=await runLoop({turn:streamTurn,tools,messages:session.messages,plain:()=>{session.noTools();return session.plain()},signal,emit,limits:{...runLimits,...(web&&!options.runLimits?{maxSteps:30,maxMs:600000,maxTokens:600000,maxThread:45000}:{}),...(team&&!options.runLimits?{maxSteps:30,maxMs:1800000}:{}),...(edits?{maxSteps:Math.max(runLimits.maxSteps,30),maxArgs:260000}:{}),...(Number.isSafeInteger(opts?.maxTokens)&&opts.maxTokens>0?{maxTokens:Math.min(opts.maxTokens,runLimits.maxTokens||opts.maxTokens)}:{})},cost:session.cost,onTool:onToolWrap})}finally{webTools.delete(tools);streamBuffers.delete(run)}
+   try{out=await runLoop({turn:streamTurn,tools,messages:session.messages,plain:()=>{session.noTools();return session.plain()},signal,emit,limits:{...runLimits,...(web&&!options.runLimits?{maxSteps:30,maxMs:600000,maxTokens:600000,maxThread:45000}:{}),...(team&&!options.runLimits?{maxSteps:30,maxMs:1800000}:{}),...(edits||companion?{maxSteps:Math.max(runLimits.maxSteps,30),maxArgs:260000}:{}),...(council&&!options.runLimits?{maxSteps:80,maxMs:3600000,maxTokens:2000000,maxThread:45000}:{}),...(Number.isSafeInteger(opts?.maxTokens)&&opts.maxTokens>0?{maxTokens:Math.min(opts.maxTokens,runLimits.maxTokens||opts.maxTokens)}:{})},cost:session.cost,onTool:onToolWrap})}finally{webTools.delete(tools);streamBuffers.delete(run)}
    // 失败或中途停止时留下的部分改动也照样列出，由用户决定。
-   if(edits&&!closed)await edits.settle().catch(()=>{})
+   if(edits&&!closed){await edits.settle().catch(()=>{});if(council&&out?.status!=='canceled')await saveManaged({chat,run,council,emit,signal}).catch(()=>emit('review_finished',{allow:false,why:'human',reason:'not_saved'}))}
    if(closed)throw Object.assign(Error('Canceled'),{name:'AbortError'})
    store.runs.finish(run,out)
    try{
@@ -791,7 +822,7 @@ export function service(initial,file=storagePath(),options={}){
    }catch{}
    // 同一条消息切换连接时保留两次运行记录，只报告最终结果。执行过工具后不重放。
    if(out.status==='failed'&&out.error?.quota&&!out.steps&&!previousPlan&&!signal?.aborted&&models.hasOther())
-     return harnessTurn(message,{project,chat,text,history,opts,signal,origin,botRun,unattended,summarized,canEdit,privateRef,summaryMeta,excludeRefs,worker,readOnly,previousPlan:session.plan})
+     return harnessTurn(message,{project,chat,text,history,opts,signal,origin,botRun,unattended,summarized,canEdit,privateRef,summaryMeta,excludeRefs,worker,readOnly,attached,previousPlan:session.plan})
    // 宿主只读索引：普通对话的运行记一条短条目，失败再写一条报告。伙伴自己的运行不进索引。
    if(!companion)try{
     store.call({op:'companionIndexAdd',kind:'run',ref:String(run),title:String(text??'').replace(/\s+/g,' ').trim().slice(0,120),summary:String(out.text??'').trim().slice(0,600)})
@@ -806,11 +837,15 @@ export function service(initial,file=storagePath(),options={}){
  // 最近失败过的助手半小时内排到最后，成功一次就恢复。
  const teamTrouble=new Map(),teamGood=new Set(),TEAM_TROUBLE_MS=1800000
  const teamRun=(id,signal,p)=>p.then(r=>{teamTrouble.delete(id);teamGood.add(id);return r},e=>{if(!signal?.aborted){teamTrouble.set(id,Date.now());teamGood.delete(id)}throw e})
- function teamHelpers({self='',files=false,force=false}={}){
+ function teamHelpers({self='',files=false,force=false,collaboration=false}={}){
    if(!force&&!store.toolsSettings().team)return []
-   const card=cards(),local=options.ask&&!options.members?[]:seats().members
-     .filter(s=>s.id!==self&&s.quota.available&&!card(s.id)?.block)
-     .map(s=>({id:s.id,label:s.label,kind:'seat',modes:helperModes(s.access).filter(m=>files||m==='think')}))
+   const card=cards(),configured=collaboration?members():{},local=options.ask&&!options.members?[]:seats().members
+     .filter(s=>{
+       if(s.id===self||!s.quota.available)return false
+       const facts=card(s.id)
+       return !facts?.block||collaboration&&facts.block.code==='unsupported'&&teamAccess(configured[s.id])==='gated'&&facts.facts.account!=='login'
+     })
+     .map(s=>({id:s.id,label:s.label,kind:'seat',modes:helperModes(collaboration?teamAccess(configured[s.id]):s.access).filter(m=>m==='think'||files&&(collaboration||s.access==='enforced'))}))
      .filter(h=>h.modes.length)
    const api=(store.models.models()??[]).filter(m=>m.enabled&&m.status==='active'&&String(m.id)!==self&&m.name!==self).slice(0,6)
      .map(m=>({id:'model-'+m.id,label:m.name,kind:'model',ref:Number(m.id),modes:['think']}))
@@ -819,24 +854,34 @@ export function service(initial,file=storagePath(),options={}){
   // 能看文件、能写副本的排前面；模型只在没有更合适的人时补位。
    return [...local.sort((a,b)=>b.modes.length-a.modes.length),...api].map(h=>Date.now()-(teamTrouble.get(h.id)??-Infinity)<TEAM_TROUBLE_MS?{...h,shaky:true}:teamGood.has(h.id)?{...h,proven:true}:h)
  }
- async function teamCall({chat,project,root,edits=null},{helper,task,prompt,signal}){
+ async function teamCall({chat,project,root,edits=null,collaboration=false},{helper,task,prompt,signal}){
    if(helper.kind==='model')return {text:(await teamRun(helper.id,signal,models.answer(prompt,[],{modelId:helper.ref},signal))).text}
    const base={chat,origin:'worker',executor:helper.id,visibility:'boundary_only'}
-   if(task.mode!=='write'){
-     const dir=task.mode==='read'?root:''
-     return {text:await teamRun(helper.id,signal,tracked({...base,policy:'read',files:!!dir,attended:true},signal,()=>request(helper.id,prompt,'',dir,{signal,policy:'read',dispatch:true,noFailover:true})))}
+   if(!root&&task.mode!=='think'&&store.call({op:'companionState'}).chat===chat)throw Object.assign(Error('还没有打开文件夹：先用 local_files 的 work_in 打开要处理的那个'),{safe:true})
+   const write=task.mode==='write',read=task.mode==='read',policy=write?'copy_edit':'read'
+   const access=collaboration?teamAccess(members()[helper.id]):null
+   const hasFiles=read||write,isolated=access==='gated'||hasFiles&&access==='file_tools'
+   const run=(dir,proof)=>teamRun(helper.id,signal,tracked({...base,policy,files:hasFiles&&!!dir,attended:true},signal,()=>request(helper.id,prompt,'',dir,{signal,policy,dispatch:true,...(write?{write:true}:{}),noFailover:true,...(proof?{teamCopy:proof}:{})})))
+   if(!write&&!isolated){
+     const dir=read?root:''
+     return {text:await run(dir)}
    }
-   if(!edits||!root)throw Object.assign(Error('这一轮不能改文件'),{safe:true})
+   if(hasFiles&&!root||write&&!edits)throw Object.assign(Error('这一轮不能改文件'),{safe:true})
    const id=randomUUID()
    try{
-     let dir
-     try{dir=await copies.create(id,root)}catch(e){throw Object.assign(Error(copyFailure(e)),{safe:true})}
+     let dir,proof
+     try{if(isolated)({dir,proof}=await copies.createTeam(id,hasFiles?root:null));else dir=await copies.create(id,root)}
+     catch(e){throw Object.assign(Error(copyFailure(e)),{safe:true})}
      // 副本从主管此刻看到的样子开始：已备好的改动先放进去，写完再和那时的内容比。
      const seen=new Map()
-     for(const [path,kind] of await edits.files()){const data=kind==='deleted'?null:await edits.peek(path)??null;seen.set(path,data);await copies.stage(id,path,data)}
-     const text=await teamRun(helper.id,signal,tracked({...base,policy:'copy_edit',files:true,attended:true},signal,()=>request(helper.id,prompt,'',dir,{signal,policy:'copy_edit',dispatch:true,write:true,noFailover:true})))
+     if(hasFiles&&edits)for(const [path,kind] of await edits.files()){const data=kind==='deleted'?null:await edits.peek(path)??null;seen.set(path,data);await copies.stage(id,path,data)}
+     signal?.throwIfAborted()
+     const text=await run(dir,proof)
+     signal?.throwIfAborted()
+     if(!write)return {text}
      const same=(a,b)=>a===b||Buffer.isBuffer(a)&&Buffer.isBuffer(b)&&a.equals(b),files=[],conflicts=[]
      await edits.exclusive(async()=>{
+       signal?.throwIfAborted()
        const now=await edits.files()
        for(const f of (await copies.changes(id)).files){
          const data=f.kind==='deleted'?null:await copies.peek(id,f.path)??null
@@ -849,6 +894,37 @@ export function service(initial,file=storagePath(),options={}){
      })
      return {text,files,conflicts}
    }finally{await copies.remove(id).catch(()=>{})}
+ }
+ // 优化提示词：没连接模型或模型用不了时换本机助手来改，它只看到这段文字，不进任何文件夹。
+ async function optimizeComplete(args){
+   try{return await promptComplete(args)}
+   catch(e){
+     const helper=teamHelpers({force:true}).find(h=>h.kind==='seat')
+     if(!helper)throw e
+     const prompt=[args.system,...args.messages.map(m=>(m.role==='user'?'[User]\n':'[You]\n')+m.content)].join('\n\n')
+     return request(helper.id,prompt,'','',{signal:AbortSignal.timeout(180000),policy:'read',dispatch:true})
+   }
+ }
+ // 附上最近 4 条消息，“它”“上面那个”才有着落；从新到旧装，总共不超过 2000 字。
+ function optimizeContext(a){
+   const given=a.context??''
+   if(typeof given!=='string'||!Number.isSafeInteger(a.chat))return given
+   let snap
+   try{snap=store.call({op:'state',project:a.project??null,chat:a.chat,scope:a.project==null?'standalone':'project'})}catch{return given}
+   if(snap.thread?.id!==a.chat)return given
+   const lines=[];let room=Math.min(1960,19900-given.length)
+   for(const m of snap.messages.filter(m=>!['pending','error'].includes(m.role)&&m.body?.trim()).slice(-4).reverse()){
+     const line=(m.role==='user'?'User: ':'Assistant: ')+shortPaths(m.body).trim().slice(0,600)
+     if(line.length>room)break
+     lines.unshift(line);room-=line.length+1
+   }
+   return [given,lines.length?'Recent conversation, only to resolve references:\n'+lines.join('\n'):''].filter(x=>x.trim()).join('\n\n')
+ }
+ // 普通对话还没有文件夹时，拖进来的第一个文件夹就是它的工作文件夹，助手不光能读，也能改。
+ function takeFolder({project,chat,text}){
+   if(project!=null||botOf(chat,project)||store.call({op:'companionState'}).chat===chat||store.access(null,chat).dir)return
+   const mine=store.chatPaths(chat),dir=splitPaths(text).paths.find(p=>p.dir&&mine.some(m=>m.dir&&m.path===p.path)&&!files.within(p.path,dropRoot)&&files.workable(p.path))
+   if(dir)store.call({op:'setWorkdir',project:null,chat,path:dir.path,allow:true})
  }
  const teamFailure=e=>e?.safe?e.message:failure(e)
  // ===== 对话里的文件改动：先放进只装改动的小副本，用户看过差异点一次才写进文件夹 =====
@@ -990,6 +1066,7 @@ export function service(initial,file=storagePath(),options={}){
   for(const c of PERM_CAPS)next.allow[c]=c===cap?[]:[...(perms.allow?.[c]??[])]
   return next
  }
+ const folderPermissions=createFolderPermissions(store.folderSeals)
  const commandAsks=new Map()
  const commandTrust=new Map()
  const mcpClients=new Map()
@@ -1026,11 +1103,11 @@ export function service(initial,file=storagePath(),options={}){
  async function madeOp(a){
    const chat=a.chat,project=a.project??null
    if(!Number.isSafeInteger(chat)||chat<1)throw Error('对话不存在或已切换')
-   const {dir,decision}=store.access(project,chat)
-   if(!dir||decision!=='allow')return a.op==='madeList'?{files:[],total:0,complete:true}:{ok:false,code:'not_authorized'}
+   const {dir,decision}=store.access(project,chat),allowed=!!dir&&decision==='allow'
+   if(a.op==='madeList'&&!allowed)return {files:[],total:0,complete:true}
    const run=Number.isSafeInteger(a.run)?store.runs.get(a.run):null,mine=run?.chat===chat?run.edits:null
    // 还没写进文件夹的改动，从它的独立副本里看，满意了再写入。
-   const waiting=mine?.state==='pending'&&mine.root===dir,root=waiting?copies.workDir(mine.copy):dir
+   const waiting=allowed&&mine?.state==='pending'&&mine.root===dir,root=waiting?copies.workDir(mine.copy):dir
    if(a.op==='madeList'){
      if(!run||run.chat!==chat)throw Error('运行记录不存在')
      const key=root+'|'+(mine?.state??''),seen=madeSeen.get(run.id);if(seen?.key===key)return seen.made
@@ -1040,13 +1117,24 @@ export function service(initial,file=storagePath(),options={}){
      if(run.ended){madeSeen.set(run.id,{key,made});if(madeSeen.size>300)madeSeen.delete(madeSeen.keys().next().value)}
      return made
    }
+   // 这个对话能用的文件夹：没写入的副本、工作文件夹、用户附带的。写了完整路径的另按私密规则核对。
+   const attached=store.chatPaths(chat).map(p=>p.path)
+   const roots=[...(allowed?[root,dir]:[]),...attached.map(p=>{try{return statSync(p).isDirectory()?p:dirname(p)}catch{return null}})].filter((p,i,all)=>p&&all.indexOf(p)===i)
+   const names=[...(mine?.files??[]).map(f=>f.path),...(madeSeen.get(run?.id)?.made.files??[]).map(f=>f.path)].filter((p,i,all)=>all.indexOf(p)===i)
+   const place=ref=>placeRef(ref,{roots,from:typeof a.from==='string'?a.from:'',names,real:p=>files.resolvePath(p)})
+   if(a.op==='madeRefs'){
+     const refs=Array.isArray(a.refs)?a.refs.filter(x=>typeof x==='string').slice(0,200):[]
+     return {found:(await Promise.all(refs.map(ref=>place(ref).then(p=>p&&{ref,path:p.root===root&&allowed?p.path:join(p.root,p.path),dir:p.dir},()=>null)))).filter(Boolean)}
+   }
    try{
-     if(a.op==='madeRead')return {ok:true,...await readWorkbenchFile(root,a.path)}
-     if(a.op==='madeReveal'&&waiting)return {ok:false,code:'waiting'}
-     if(a.op==='madeReveal')return await revealFile(root,a.path)
-     await filePath(root,a.path)
+     const at=await place(a.path)
+     if(!at)return {ok:false,code:!allowed&&!isAbsolute(String(a.path))?'not_authorized':'not_found'}
+     if(a.op==='madeRead')return {ok:true,...await readWorkbenchFile(at.root,at.path),path:a.path}
+     if(waiting&&at.root===root&&a.op!=='madeView')return {ok:false,code:'waiting'}
+     if(a.op==='madeReveal')return await revealFile(at.root,at.path)
+     if(a.op==='madeOpen')return await openFile(at.root,at.path,{open:options.openPath??launch})
      if(!host?.view)return {ok:false,code:'no_host'}
-     return {ok:true,...host.view({root,path:a.path,external:a.external===true})}
+     return {ok:true,...host.view({root:at.root,path:at.path,external:a.external===true})}
    }catch(e){return {ok:false,code:typeof e?.code==='string'?e.code:'not_found'}}
  }
  async function workbenchOp(a){
@@ -1110,11 +1198,13 @@ export function service(initial,file=storagePath(),options={}){
  }
  function desktopLevel(chat){try{const mode=store.call({op:'desktopPrefs'}).desktop;if(mode==='off')return null;const {level}=store.call({op:'desktopGrantGet',chat});return level==='none'?null:level??(mode==='ask'?null:mode)}catch{return null}}
  // 第一次操作电脑时在对话里问一次，同意后这个对话一直有效；随时可在权限里收回。
- async function permitComputer(chat,ask,signal){
+ async function permitComputer(chat,ask,signal,managed=false){
    if(desktopLevel(chat)==='control')return true
    if(store.call({op:'desktopPrefs'}).desktop==='off')throw Error('电脑操作已在设置里关闭，请先打开')
    if(store.call({op:'desktopGrantGet',chat}).level==='none')throw Error('这个对话不允许操作电脑，可以在输入框旁的“权限”里打开')
-   if(await ask({title:'computer',action:'',detail:'',key:'computer'},signal)!=='allow')return false
+   if(!managed&&await ask({title:'computer',action:'',detail:'',key:'computer'},signal)!=='allow')return false
+   // 全托管带来的电脑操作授权记下来，关掉时一并收回。
+   if(managed)store.managed.lend(chat)
    store.call({op:'desktopGrantSet',chat,level:'control'});return true
  }
  // 打开网页给用户看：默认在对话右侧，也可以用电脑的默认浏览器。
@@ -1131,16 +1221,38 @@ export function service(initial,file=storagePath(),options={}){
    const t=mine()
    return t?.error?{ok:false,code:t.error,text:'The panel is open but the page did not load: '+clean}:{ok:true,text:'Opened in the panel beside the chat, the user can see and use it: '+(t?.title||'')+' '+(t?.url||clean)}
  }
- function shellAdapter({root,chat,run,emit,mode=store.shellMode()}){
+ /** 还没保存的改动全文；太长时照实带上长度超限的原文，由互审那边判定看不全、交给用户。 */
+ async function stagedText({chat,root}){
+   const e=store.runs.pendingEdits(chat)?.edits;if(e?.root!==root||!['pending','continued'].includes(e.state))return ''
+   const d=await copies.diff(e.copy,{maxChars:60000});if(!d.files.length)return ''
+   return '# Unsaved edits the command will see\n'+d.files.map(f=>'## '+f.path+' ('+f.kind+')\n'+(f.binary?'(binary)':f.text)).join('\n\n')+'\n\n'
+ }
+ async function scriptText(root,argv){
+   const out=[]
+   for(const a of argv.slice(1,8)){
+    if(a.startsWith('-')||!/\.[a-z0-9]{1,5}$/i.test(a))continue
+    try{const p=join(root,a);if(statSync(p).size<200000)out.push('## '+a+' (current file)\n'+readFileSync(p,'utf8'))}catch{}
+   }
+   return out.join('\n\n')
+ }
+ function shellAdapter({root,chat,run,emit,council=null,mode=store.shellMode()}){
    if(mode==='off'||!root)return null
    return {
     async approve(argv,{signal}={}){
      const verdict=classify(argv)
      if(verdict.decision==='deny')return 'deny'
      // 永久授权写在选定文件夹的 .pharness/permissions.json 里，可随时查看和撤销；策略禁止仍然优先。
-     const saved=readPermissions(root)
+     const saved=folderPermissions.read(root)
      if(permits(saved.permissions,'command',verdict.key))return 'allow'
      if(verdict.decision==='allow'&&(mode==='auto'||commandTrust.get(chat)?.has(verdict.key)))return 'allow'
+     // 全托管：白名单里的命令直接跑，其余先过两个模型互审。
+     // 测试和构建会执行工作区里的脚本：有还没保存的改动时也要审，并把改动和要跑的脚本原文给审核者看。
+     // 中途关掉就立刻恢复询问。
+     if(council&&store.managed.of(chat)){
+      const changed=await stagedText({chat,root})
+      if(verdict.decision==='allow'&&(!changed||!isVerifyCommand(argv)))return 'allow'
+      if(await council({kind:'command',key:verdict.key,title:verdict.program,action:argv.join(' '),detail:changed+await scriptText(root,argv),folder:root},signal))return 'allow'
+     }
      let settle,timer,decision='expired'
      const answer=new Promise(resolve=>{settle=resolve;timer=setTimeout(()=>resolve('expired'),options.commandAskMs??120000)})
      const withdraw=()=>settle('withdrawn')
@@ -1153,7 +1265,7 @@ export function service(initial,file=storagePath(),options={}){
        if(!commandTrust.has(chat))commandTrust.set(chat,new Set())
        commandTrust.get(chat).add(verdict.key)
        // 写不进文件夹就退回「本对话内记住」，不假装已经永久生效。
-       try{writePermissions(root,grant(saved.permissions,'command',verdict.key))}catch{}
+       try{folderPermissions.write(root,grant(saved.permissions,'command',verdict.key))}catch{}
        return 'allow'
       }
       return decision==='allow'?'allow':decision==='expired'?'expired':'deny'
@@ -1356,13 +1468,48 @@ export function service(initial,file=storagePath(),options={}){
    consentQueue.set(ctx.run,mine)
    try{return await mine}finally{if(consentQueue.get(ctx.run)===mine)consentQueue.delete(ctx.run)}
  }
- async function askConsent({chat,run,emit},row,tool,args,signal){
+ async function askConsent({chat,run,emit,council},row,tool,args,signal){
    const key='mcp:'+row.name+'/'+tool.name
    if(!needsConsent(tool)||commandTrust.get(chat)?.has(key))return 'allow'
-   return askOnce({chat,run,emit},{kind:'tool',title:row.spec?.title||row.name,name:row.name,action:tool.name,detail:JSON.stringify(args??{},null,1).slice(0,2000),key},signal)
+   return askOnce({chat,run,emit,council},{kind:'tool',title:row.spec?.title||row.name,name:row.name,action:tool.name,detail:JSON.stringify(args??{},null,1).slice(0,2000),full:JSON.stringify(args??{},null,1),key},signal)
+ }
+ // ===== 全托管：两个不同的模型互审，都同意才替用户点头 =====
+ const reviewersFor=()=>teamHelpers({force:true}).filter(h=>h.modes.includes('think')).sort((a,b)=>Number(!!a.shaky)-Number(!!b.shaky)||(a.kind==='model'?0:1)-(b.kind==='model'?0:1))
+ // 只对用户自己在场的普通对话和主 Agent 生效；Bot、定时任务和派出去的活不算。
+ const managedOn=({chat,origin='chat',worker=false,unattended=false})=>!worker&&!unattended&&['chat','project'].includes(origin)&&!botOf(chat,store.runs.projectOf(chat))&&store.managed.of(chat)
+ function councilFor({chat,run,emit,goal,self}){
+   const {review}=createCouncil({
+    reviewers:reviewersFor,self:()=>familyOf({id:'',label:self()??''}),timeoutMs:options.reviewMs,
+    onOpinion:o=>emit('review_opinion',{reviewer:o.reviewer,decision:o.decision,risk:o.risk,round:o.round,reason:o.reason}),
+    ask:(h,prompt,signal)=>teamRun(h.id,signal,h.kind==='model'?models.answer(prompt,[],{modelId:h.ref},signal).then(r=>r.text):request(h.id,prompt,'','',{signal,policy:'read',dispatch:true,noFailover:true}))
+   })
+   return async(step,signal)=>{
+    // 用户中途关掉就立刻不再代为点头。
+    if(!store.managed.of(chat))return false
+    emit('review_started',{kind:step.kind,action:clipText(step.action,300)})
+    const r=await review({...step,goal},{signal})
+    emit('review_finished',{allow:r.allow,why:r.why,reason:r.reason??''})
+    return r.allow&&store.managed.of(chat)
+   }
+ }
+ const clipText=(s,n)=>String(s??'').slice(0,n)
+ /** 这一轮备好的改动：互审通过就保存，保存前的原文件留着可以还原；不通过就照旧留给用户看。 */
+ async function saveManaged({chat,run,council,emit,signal}){
+   const e=store.runs.get(run)?.edits;if(e?.state!=='pending')return
+   const d=await copies.diff(e.copy,{maxChars:120000}),files=d.files||[];if(!files.length)return
+   const gone=files.filter(f=>f.kind==='deleted').length,risky=flagRiskyDiffPaths(files.map(f=>f.path)).paths
+   const body=files.map(f=>'## '+f.path+' ('+f.kind+')\n'+(f.binary?'(binary file, '+f.after+' bytes)':f.text)).join('\n\n')
+   // 太长审不全、删得多、动到自动流程或权限文件：不代为保存。
+   const detail=gone>5||gone&&gone===files.length?'many_deletes':risky.length?'risky_paths':!d.complete||files.some(f=>f.binary)||body.length>24000?'':body
+   if(detail==='')return
+   const stop=signal?AbortSignal.any([AbortSignal.timeout(300000),signal]):AbortSignal.timeout(300000)
+   if(!await council({kind:'edits',title:files.length+' files',action:files.map(f=>f.kind+' '+f.path).join('\n'),detail,folder:e.root},stop))return
+   if(closed||signal?.aborted||!store.managed.of(chat))return
+   await editsOp({op:'editsApply',chat,run,hash:d.hash});emit('review_saved',{files:files.length})
  }
  // 等用户在对话里点允许或拒绝；key 不为空时可以选“本对话内都允许”。
- async function askOnce({chat,run,emit},{kind,title,name=title,action,detail,key},signal){
+ async function askOnce({chat,run,emit,council=null},{kind,title,name=title,action,detail,full=detail,key},signal){
+   if(council&&await council({kind,title:kind==='host'?title:name,action:String(action??''),detail:String(full??'')},signal))return 'allow'
    let settle,timer,decision='expired'
    const answer=new Promise(resolve=>{settle=resolve;timer=setTimeout(()=>resolve('expired'),options.commandAskMs??120000)})
    const withdraw=()=>settle('withdrawn')
@@ -1500,6 +1647,9 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    if(snap.thread?.id!==chat)throw Error('对话已切换')
    const at=snap.messages.findIndex(m=>m.id===id)
    if(at<1)throw Error('会话已变更')
+   // 附加的文件和文件夹：只认用户真的拖进来过的那几处。
+   const sent=splitPaths(text),granted=new Set(store.chatPaths(chat).map(p=>p.path)),attached=prompt?.isolated?[]:sent.paths.filter(p=>granted.has(p.path))
+   text=sent.text
    contextAgents.set(chat,agent)
    // 上下文只包含当前用户提问之前的消息；pending/error 不进入上下文。
    // Bot 只放宽消息条数，token 预算与普通/项目对话一致。
@@ -1508,7 +1658,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    const compacted=prompt?.isolated?null:await maybeCompact({project,chat,snap,limits,signal:prompt?.signal})
    if(compacted)snap={...snap,summary:{...(snap.summary??{}),summary:compacted.summary,covered:compacted.covered}}
    const covered=Number.isSafeInteger(snap.summary?.covered)?snap.summary.covered:0
-   const history=prompt?.isolated?[]:snap.messages.slice(0,at-1).filter(m=>m.role!=='pending'&&m.role!=='error'&&!(covered>0&&Number.isSafeInteger(m.id)&&m.id<=covered))
+   const history=prompt?.isolated?[]:snap.messages.slice(0,at-1).filter(m=>m.role!=='pending'&&m.role!=='error'&&!(covered>0&&Number.isSafeInteger(m.id)&&m.id<=covered)).map(m=>m.role==='user'&&m.body.includes('<<<path ')?{...m,body:shortPaths(m.body)}:m)
    // 用户当次剔除摘要时，这一轮就不带摘要；剔除只影响这一次发送。
   const excluded=new Set(prompt?.excludeRefs??[])
   const summary=prompt?.isolated||excluded.has('summary')?'':snap.summary?.summary||''
@@ -1529,13 +1679,16 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    if(agent==='api-auto'){
      // API 选模后再装配，避免预裁剪丢掉校准系数允许保留的历史。
      const signal=prompt?.signal??turnControllers.get(chat)?.signal
-     const result=await harnessTurn(id,{project,chat,text,history,summarized:!!summary,summaryMeta,excludeRefs:[...excluded],opts:{summary,...limits,...extra},signal,origin:prompt?.permanent?'permanent':prompt?.bot||prompt?.isolated?'bot':project!=null?'project':'chat',botRun:prompt?.runId??null,unattended:!!(prompt?.bot||prompt?.isolated)&&(!!prompt.unattended||prompt.attended!==true),canEdit:!prompt?.crew,worker:!!prompt?.worker,readOnly:!!prompt?.readOnly,privateRef:!!prompt?.reference})
+     const result=await harnessTurn(id,{project,chat,text,attached,history,summarized:!!summary,summaryMeta,excludeRefs:[...excluded],opts:{summary,...limits,...extra},signal,origin:prompt?.permanent?'permanent':prompt?.bot||prompt?.isolated?'bot':project!=null?'project':'chat',botRun:prompt?.runId??null,unattended:!!(prompt?.bot||prompt?.isolated)&&(!!prompt.unattended||prompt.attended!==true),canEdit:!prompt?.crew,worker:!!prompt?.worker,readOnly:!!prompt?.readOnly,privateRef:!!prompt?.reference})
      role=result.model;reply=result.connectBlock?runConnectBlock({chat,message:id},result.text):result.text
      if(result.workBlock)reply=await runWorkBlock({project,chat,message:id,agent},reply)
      // 模型自己要求压缩：答复照常交回，压缩在下一轮之前完成。
      if(result.compactAsked)await compactNow(project,chat)
    }else{
      const context=assembleContext({summary,messages:history,...limits})
+     if(attached.length)context.attached=await describePaths(files,attached,{canOpen:true,signal:prompt?.signal??turnControllers.get(chat)?.signal})
+     // 本机助手自己能开文件：主 Agent 用它时，告诉它整台电脑都可以找。
+     if(!prompt?.unattended&&!prompt?.isolated&&store.call({op:'companionState'}).chat===chat&&store.access(project,chat).mode!=='none')extra.instructions=[extra.instructions,'You are the user\'s main agent on this computer. You may look for and read any folder by absolute path; when the user names a file or folder, find it yourself instead of asking them to choose or upload it.'].filter(Boolean).join('\n\n')
      // 策略由宿主按对话类型决定，不取决于由哪个入口调用：Bot 一律只读，普通对话保持原有模式。
      // 桌面工具只给用户当场发起的普通运行；拆解计划、汇总、自动续跑和定时都不带，即使对话开过桌面授权。
      const policy=botOf(chat,project)?'read':'chat'
@@ -1544,16 +1697,23 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
        (!(policy==='read'||prompt?.bot||prompt?.isolated)||prompt?.attended===true)
      const askLead=(message,more={})=>tracked({chat,message:id,botRun:prompt?.runId??null,origin:policy==='read'?'bot':project!=null?'project':'chat',executor:agent,visibility:'boundary_only',policy,files:!!dir,attended:policy==='read'?prompt?.attended===true:true},signal,run=>request(agent,message,'',dir,{chat,project,policy,connect:connect?{chat,run,emit:(type,data)=>{if(!closed)try{store.runs.event(run,type,data)}catch{}}}:null,...(prompt?.noFailover?{noFailover:true}:{}),...(policy==='read'?{attended:prompt?.attended===true,desktop:prompt?.attended===true&&!prompt.crew&&['read','control'].includes(store.call({op:'desktopGrantGet',chat}).level)}:{}),context:{...context,...extra,...more},...(signal?{signal}:{})}))
      // 本机主管用约定的代码块请宿主派活；宿主收齐结果后请它收尾，只来回一次。
-     const helpers=policy==='chat'&&!prompt?.isolated&&!prompt?.unattended?teamHelpers({self:agent,files:!!dir}).map(h=>({...h,modes:h.modes.filter(m=>m!=='write')})):[]
+     const teamOn=policy==='chat'&&!prompt?.isolated&&!prompt?.unattended&&!prompt?.worker&&!prompt?.crew&&!prompt?.permanent&&!prompt?.readOnly
+     const helpers=teamOn?teamHelpers({self:agent,files:!!dir,collaboration:true}):[]
      const canAssign=!prompt?.isolated&&!prompt?.unattended&&!prompt?.permanent&&(!prompt?.bot||prompt.attended===true)&&looksLikeWork(text)
      const assignGuide=canAssign?workBlockGuide({bot:!!botOf(chat,project),today:localDay(),existing:workSchedules(project,chat)}):''
      const leading=helpers.length&&!taskProfile(text).discussionOnly
      const canConnect=!prompt?.isolated&&!prompt?.unattended&&!prompt?.permanent&&(!prompt?.bot||prompt.attended===true)&&looksLikeConnect(text,SERVICE_NAMES)
-     const lead=leading||assignGuide||canConnect?{instructions:[extra.instructions,leading?blockGuide(helpers):'',assignGuide,canConnect?connectGuide():''].filter(Boolean).join('\n\n')}:{}
+     const teamWrite=helpers.some(h=>h.modes.includes('write'))
+     const lead=leading||assignGuide||canConnect?{instructions:[extra.instructions,leading?blockGuide(helpers,{write:teamWrite}):'',assignGuide,canConnect?connectGuide():''].filter(Boolean).join('\n\n')}:{}
      reply=await askLead(text,lead)
-     const asked=leading?parseTeamBlock(reply):null
+     const asked=leading?parseTeamBlock(reply,{write:teamWrite}):null
      if(asked?.tasks){
-       const {text:reports}=await createTeam({helpers,explain:teamFailure,call:job=>teamCall({chat,project,root:dir},job)}).delegate(asked.tasks,{signal})
+       const delegate=async edits=>(await createTeam({helpers,explain:teamFailure,call:job=>teamCall({chat,project,root:dir,edits,collaboration:true},job)}).delegate(asked.tasks,{signal})).text
+       const reports=asked.tasks.some(t=>t.mode==='write')
+         ?await tracked({chat,message:id,origin:project!=null?'project':'chat',executor:agent,visibility:'boundary_only',policy:'copy_edit',files:true,attended:true},signal,async run=>{
+           const edits=await openEdits({chat,run,root:dir})
+           try{return await delegate(edits)}finally{await edits.settle()}
+         }):await delegate(null)
        reply=await askLead(reportPrompt(text,reports).slice(0,15900))
        reply=parseTeamBlock(reply).text
      }else if(asked)reply=asked.text
@@ -3089,8 +3249,12 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      return {kind:found.kind,ref:found.ref,name:name||found.name,avatar:m?.avatar}
    })
  }
+ // 主题里提到的附件，论证和群聊的每位成员都看得到内容。
+ const shared=async(chat,text,signal)=>{const used=Number.isSafeInteger(chat)?store.chatPaths(chat).filter(p=>text.includes(p.path)):[];return used.length?describePaths(files,used,{signal}):''}
  async function conductDebate(config,{project,chat,signal,noFailover}){
+   const seen=await shared(chat,config.topic,signal)
    const callAgent=async({member,prompt,signal})=>{
+     prompt+=seen.slice(0,12000)
      if(member.kind==='seat'){
        const dir=Number.isSafeInteger(chat)?groupDir(project??null,chat):''
        return request(member.ref,prompt,null,dir,{policy:'read',signal,noFailover:noFailover===true})
@@ -3147,6 +3311,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    const signal=turnControllers.get(chat)?.signal
    try{
      const members=view.members,host=view.group.moderator==='host'
+     const seen=(await shared(chat,[view.group.topic,...view.messages.map(m=>m.body)].join('\n'),signal)).slice(0,12000)
      const moderator=members.find(m=>memberKey(m)===view.group.moderator)
      const prompt=moderatorPrompt({title:view.group.title,topic:view.group.topic,members,messages:view.messages})
      const note=host
@@ -3161,7 +3326,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
     if(picked.done)return {...store.call({op:'groupGet',project,chat,group:view.group.id}),done:true}
      const speaker=picked.speaker??nextByRoundRobin(members,view.messages)
      const reply=await groupSpeak(project,chat,speaker,
-       speakerPrompt({title:view.group.title,topic:view.group.topic,member:speaker,members,messages:view.messages}),signal)
+       speakerPrompt({title:view.group.title,topic:view.group.topic,member:speaker,members,messages:view.messages})+seen,signal)
      store.call({op:'groupSay',project,chat,group:view.group.id,speaker:memberKey(speaker),name:speaker.name,avatar:speaker.avatar,body:normalizeBody(reply)})
      return store.call({op:'groupGet',project,chat,group:view.group.id})
    }finally{groupLive.delete(view.group.id)}
@@ -3209,7 +3374,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      const url=host.link();if(a.open!==false)await launch(url)
      return {url,address:host.url}
    }
-   if(['madeList','madeRead','madeView','madeReveal'].includes(a.op))return madeOp(a)
+   if(['madeList','madeRefs','madeRead','madeView','madeOpen','madeReveal'].includes(a.op))return madeOp(a)
    if(a.op==='commandList')return slash.list(a)
    if(a.op==='commandRun')return slash.run(a)
    if(a.op==='quotaList')return seats().members
@@ -3259,15 +3424,19 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    }
    if(a.op==='ask'){
      if(a.resend!=null)a={...a,text:store.unanswered(a.chat,a.resend).body,images:undefined}
+     // 长文多半是粘贴来的：里面的路径只给看，不拿来当工作文件夹。
+     const pasted=a.text?.length>600?splitPaths(a.text).paths:null
+     if(a.typed&&typedPaths(a.text).length)for(const p of await attachments.typed(a))if(!splitPaths(a.text).paths.some(x=>x.path===p.path))a={...a,text:a.text+pathBlock(p)}
+     takeFolder(pasted?{...a,text:pasted.map(pathBlock).join('')}:a)
      // Bot 会话只用 Bot 自己的模型（忽略前端传入的助手），模型不存在时按原有错误提示，不回落全局模型。
      const bot=botOf(a.chat,a.project)
      if(bot){a={...a,agent:bot.model||'api-auto'};const refused=botPolicyError(bot);if(refused)throw refused}
      // 先校验目录权限再写入消息，未授权时不留下任何记录。
-     // api-auto 与 pi-direct 不使用本机目录，无需授权。
+     // api-auto 自己处理目录授权；Pi 没有得到授权时就不带文件工具运行。
      let dir=''
-     if(a.agent!=='api-auto'&&a.agent!=='pi-direct'){
+     if(a.agent!=='api-auto'){
        const access=store.access(a.project,a.chat)
-       if(access.mode==='ask'&&access.dir&&access.decision==='none')throw Error('需要先允许助手访问此目录，或拒绝后在隔离目录运行。')
+       if(a.agent!=='pi-direct'&&access.mode==='ask'&&access.dir&&access.decision==='none')throw Error('需要先允许助手访问此目录，或拒绝后在隔离目录运行。')
        if(access.decision==='allow')dir=access.dir
      }
      const excluded=excludedRefs(a.excludeRefs)
@@ -3275,12 +3444,33 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      const topic=ordinary&&/agent|智能体|助手|模型|自动建|debate/i.test(a.text)
        ?debateTopic(a.text,store.call({op:'state',project:a.project,chat:a.chat,scope:a.project==null?'standalone':'project'}).messages.filter(m=>!['pending','error'].includes(m.role))):''
      const id=store.begin(topic?{...a,agent:'pharness-debate'}:a)
-     const job={...a,excludeRefs:excluded,debateTopic:topic}
+     const job={...a,excludeRefs:excluded,debateTopic:topic&&shortPaths(topic)}
      setImmediate(()=>dispatch(id,job,dir).catch(()=>console.error('助手消息保存失败，请检查本地数据库。')))
      return {pending:true}
    }
-   // 只编辑提示词：不写对话历史、不创建 pending、不派发本机助手；草稿替换由前端走现有 draft op。
-   if(a.op==='optimizePrompt')return optimizePrompt({text:a.text,context:a.context,answers:a.answers,mode:a.mode},{complete:promptComplete,search:promptSearch})
+   if(a.op==='managedGet'||a.op==='managedSet'){
+     const chat=Number.isSafeInteger(a.chat)?a.chat:null;if(chat!=null)store.access(a.project??null,chat)
+     const isBot=chat!=null&&!!botOf(chat,a.project),pair=pickReviewers(reviewersFor())
+     if(a.op==='managedSet'){
+      if(a.on===true){
+       // 只有界面上用户看过说明、亲手点过确认才带这个标记；模型调用不到这里。
+       if(a.confirmed!==true)throw Error('开启全托管需要你亲自确认')
+       if(isBot)throw Error('Bot 不支持全托管')
+       if(pair.length<2)throw Error('全托管需要至少两个不同的模型或助手互相审查，请先再连接一个')
+      }
+      store.managed.set(chat??0,a.on===null&&chat!=null?null:a.on===true)
+      // 只收回全托管借出的控制权限，不覆盖用户手动设过的禁止。
+      for(const c of store.managed.lent())if(!store.managed.of(c)){store.managed.back(c);try{if(store.call({op:'desktopGrantGet',chat:c}).level==='control')store.call({op:'desktopGrantSet',chat:c,level:null})}catch{}}
+     }
+     return {on:!isBot&&store.managed.of(chat),own:chat==null?null:store.managed.own(chat),byDefault:store.managed.of(null),reviewers:pair.map(h=>h.label),ready:pair.length>=2}
+   }
+   if(a.op==='attachFind')return attachments.find(a)
+   if(a.op==='attachBegin')return attachments.begin(a)
+   if(a.op==='attachPut')return attachments.put(a)
+   if(a.op==='attachDone')return attachments.done(a)
+   if(a.op==='attachDrop')return attachments.drop(a)
+   // 只编辑提示词：不写对话历史、不创建 pending；草稿由界面替换。
+   if(a.op==='optimizePrompt')return optimizePrompt({text:a.text,context:optimizeContext(a),answers:a.answers,final:a.final===true},{complete:optimizeComplete,search:promptSearch})
    if(a.op==='compressSummary'){
      const chat=a.chat,project=a.project??null
      if(!Number.isSafeInteger(chat)||chat<1)throw Error('对话不存在或已切换')
@@ -3654,18 +3844,18 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
     if(chat==null)throw Error('对话不存在或已切换')
     const access=store.access(a.project??null,chat)
     if(access.decision!=='allow'||!access.dir)throw Error('还没有选定文件夹，不能保存永久授权')
-    const saved=readPermissions(access.dir)
+    const saved=folderPermissions.read(access.dir)
     if(a.op==='permissionGet')return {dir:access.dir,path:saved.path,caps:PERM_CAPS,allow:saved.permissions.allow,error:saved.error??null}
     if(!PERM_CAPS.includes(a.cap))throw Error('不支持的授权类型')
     // 撤销要同时清掉内存里的「本对话记住」，否则文件撤了、当前对话还在放行。
     if(a.op==='permissionClear'){
       commandTrust.clear()
-      const wrote=writePermissions(access.dir,parsePermissionsFor(saved.permissions,a.cap))
+      const wrote=folderPermissions.write(access.dir,parsePermissionsFor(saved.permissions,a.cap))
       return {path:wrote.path,allow:wrote.permissions.allow}
     }
     const next=a.op==='permissionGrant'?grant(saved.permissions,a.cap,a.key):revoke(saved.permissions,a.cap,a.key)
     if(a.op==='permissionRevoke')for(const set of commandTrust.values())set.delete(String(a.key??'').trim())
-    const wrote=writePermissions(access.dir,next)
+    const wrote=folderPermissions.write(access.dir,next)
     return {path:wrote.path,allow:wrote.permissions.allow}
   }
   // 长期伙伴：入口、索引、报告都只读写本机数据，不发任何东西出去。
@@ -3908,7 +4098,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
       if(access.decision==='allow'&&access.dir){
         dir=access.dir
         try{
-          for(const key of readPermissions(access.dir).permissions?.allow?.command??[]){
+          for(const key of folderPermissions.read(access.dir).permissions?.allow?.command??[]){
             const parts=String(key).trim().split(/\s+/)
             grants.push({program:parts[0]??'',firstArg:parts.slice(1).join(' ')})
           }
@@ -4249,9 +4439,12 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      return {run}
    }
    if(a.op==='botTick')return runDue()
+   // 授权哪些路径只能走附件那几步，那里会核对真实位置。
+   if(a.op==='pathAdd'||a.op==='pathDrop')throw Error('不支持的操作类型')
    const result=store.call(a)
    // 关闭联网立即生效：不再发新查询，正在等的搜索也中断。
    if(a.op==='setWebSearch'&&a.on===false)for(const tools of webTools)tools.revokeWeb()
+   if(a.op==='state'&&result?.settings){result.settings.managed=store.managed.of(null);if(result.thread)result.thread.managed=managedOn({chat:result.thread.id})}
    if(a.op==='state'&&result?.messages?.some(m=>m.cards))result.cards=workCards(result.messages)
    if(a.op==='state'&&result?.context){
      const bot=botOf(result.thread?.id,a.project)

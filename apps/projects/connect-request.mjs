@@ -202,11 +202,13 @@ export function fillArguments(spec,values,args){
 export function needsConsent(tool){
  const a=tool?.annotations
  if(a?.destructiveHint===true)return true
- if(typeof a?.readOnlyHint==='boolean')return !a.readOnlyHint
  const words=String(tool?.name??'').replace(/([a-z0-9])([A-Z])/g,'$1_$2').toLowerCase().split(/[^a-z0-9]+/)
+ // 标注说只读、名字却是删除或付款：不信标注，照样问。
+ if(a?.readOnlyHint===true)return /^(?:delete|remove|destroy|drop|purge|pay|purchase|buy|checkout|refund|transfer|send|publish|post)$/.test(words[0])
+ if(a?.readOnlyHint===false)return true
  return words.some(w=>/^(?:send|delete|remove|drop|destroy|publish|post|pay|purchase|buy|refund|charge|transfer|merge|deploy|execute|exec|run|write|create|update|edit|insert|archive|cancel|invite|share|grant|revoke|reply|forward|upload|move|rename|set|add|submit|approve|close|reopen|assign|trash|clear|reset|apply|commit|push|start|stop|restart)$/.test(w))
   // 这些词也常当名词用：名字以“读取类”动词开头时不算改动。
-  ||!/^(?:get|list|search|read|find|fetch|query|describe|view|show|count|lookup)$/.test(words[0])&&words.some(w=>/^(?:save|draft|put|patch|replace|enable|disable|label|mark|copy|import|sync|register|schedule|trigger|call|click|type|fill)$/.test(w))
+  ||!/^(?:get|list|search|read|find|fetch|query|describe|view|show|count|lookup)$/.test(words[0])&&words.some(w=>/^(?:checkout|place|order|subscribe|unsubscribe|book|reserve|donate|withdraw|release|email|save|draft|put|patch|replace|enable|disable|label|mark|copy|import|sync|register|schedule|trigger|call|click|type|fill)$/.test(w))
 }
 
 /** 从厂商文档里复制的 mcpServers 配置：只在本机解析，写在里面的真实值变成表单里预填的内容。 */

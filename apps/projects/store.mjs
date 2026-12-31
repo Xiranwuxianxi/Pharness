@@ -339,6 +339,15 @@ export function openStore(file,initial,options={}){
     db.exec('ALTER TABLE bot_items ADD COLUMN dispatch TEXT')
    if(!db.prepare('PRAGMA table_info(bot_items)').all().some(x=>x.name==='crew'))
     db.exec('ALTER TABLE bot_items ADD COLUMN crew TEXT')
+   // 用户拖进对话的文件和文件夹：只读，随对话删除。
+   db.exec('CREATE TABLE IF NOT EXISTS chat_paths(chat INTEGER NOT NULL REFERENCES chats ON DELETE CASCADE,path TEXT NOT NULL,dir INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL,PRIMARY KEY(chat,path))')
+  // 在本机点过同意的文件夹授权，记的是授权文件内容的摘要。
+  db.exec('CREATE TABLE IF NOT EXISTS folder_seals(path TEXT PRIMARY KEY,seal TEXT NOT NULL)')
+  // 全托管只由用户亲手开关：chat 为 0 是默认，其余是单个对话的选择。
+  db.exec('CREATE TABLE IF NOT EXISTS managed(chat INTEGER PRIMARY KEY,enabled INTEGER NOT NULL,updated INTEGER NOT NULL)')
+  // 对话编号删掉后可能被新对话用到，不能把全托管带过去。
+  db.exec('CREATE TRIGGER IF NOT EXISTS managed_gone AFTER DELETE ON chats BEGIN DELETE FROM managed WHERE chat=old.id; END')
+  db.exec('CREATE TABLE IF NOT EXISTS managed_desktop(chat INTEGER PRIMARY KEY REFERENCES chats ON DELETE CASCADE)')
    // v0.33：消息图片、运行任务清单、MCP 服务器配置，以及命令/浏览器/压缩等工具开关。
    db.exec(`CREATE TABLE IF NOT EXISTS message_images(id INTEGER PRIMARY KEY AUTOINCREMENT,message INTEGER NOT NULL REFERENCES messages ON DELETE CASCADE,
      name TEXT NOT NULL DEFAULT '',mime TEXT NOT NULL,data BLOB NOT NULL,created INTEGER NOT NULL);
@@ -859,6 +868,8 @@ export function openStore(file,initial,options={}){
  const shellChosen=()=>one('SELECT shell_mode FROM prefs WHERE id=1')?.shell_mode??null
  /** 标题取用户自己写的第一行，开头引用的那段话不算。 */
  const titleLine=body=>{const l=body.split('\n');return (l.find(x=>x.trim()&&!/^> ?/.test(x))??l[0]).trim()}
+ // 英文不在单词中间截断；中文照字数截。
+ const shortTitle=line=>{const c=Array.from(line),cut=c.slice(0,32).join('');return c.length>32&&/\w/.test(c[31])&&/\w/.test(c[32])&&cut.lastIndexOf(' ')>12?cut.slice(0,cut.lastIndexOf(' ')):cut}
  /** 重发：最后一句用户的话后面没有回答（只有失败提示）时，才能换个助手再答一次。 */
  function unanswered(c,message){
    const m=Number.isSafeInteger(message)?one("SELECT id,body FROM messages WHERE id=? AND chat=? AND role='user'",message,c):null
@@ -2081,6 +2092,7 @@ export function openStore(file,initial,options={}){
      // 复制消息前缀与工作目录，不复制目录授权。项目对话的 workdir 恒为 NULL。
      const id=run('INSERT INTO chats(project,title,updated,workdir) VALUES(?,?,?,?)',p??null,'分支 · '+source.title.slice(0,110),now,source.workdir).lastInsertRowid
      run("INSERT INTO messages(chat,role,body,created) SELECT ?,role,body,created FROM messages WHERE chat=? AND id<=? AND role!='pending' ORDER BY id",id,c,a.message)
+     run('INSERT INTO chat_paths(chat,path,dir,created) SELECT ?,path,dir,created FROM chat_paths WHERE chat=?',id,c)
      // 分支带着图片走：新旧消息按顺序一一对应。
      const from=all("SELECT id FROM messages WHERE chat=? AND id<=? AND role!='pending' ORDER BY id",c,a.message)
      const to=all('SELECT id FROM messages WHERE chat=? ORDER BY id',id)
@@ -2100,6 +2112,12 @@ export function openStore(file,initial,options={}){
      if(path&&a.allow===true)run('INSERT INTO chat_grants(chat,path,allowed,updated) VALUES(?,?,1,?)',c,path,now)
      return
    }
+   if(a.op==='pathAdd'){
+     if(chat(p,c).archived)throw Error('请先恢复已归档的对话')
+     if(one('SELECT count(*) AS n FROM chat_paths WHERE chat=?',c).n>=200)throw Error('这个对话附加的文件太多了，请新建对话')
+     run('INSERT OR IGNORE INTO chat_paths(chat,path,dir,created) VALUES(?,?,?,?)',c,required(a.path,4096),a.dir?1:0,now);return
+   }
+   if(a.op==='pathDrop'){scopedChat(p,c);if(one('SELECT 1 FROM messages WHERE chat=? AND instr(body,?)',c,String(a.path??'')))return;run('DELETE FROM chat_paths WHERE chat=? AND path=?',c,String(a.path??''));return}
    if(a.op==='decideDir'){
      const current=access(p,c)
      if(!current.dir||current.mode!=='ask')throw Error('当前对话无需目录授权')
@@ -2154,7 +2172,7 @@ export function openStore(file,initial,options={}){
        if(typeof a.text!=='string'||a.text.length>100000)throw Error('消息长度超过限制')
        if(a.op==='draft'){run('UPDATE chats SET draft=? WHERE id=?',a.text,c);break}
        const body=required(a.text,100000)
-       const title=t.kind!=='bot'&&t.title==='新对话'?Array.from(titleLine(body)).slice(0,32).join(''):t.title
+       const title=t.kind!=='bot'&&t.title==='新对话'?shortTitle(titleLine(body)):t.title
        const id=Number(run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,'user',body,now).lastInsertRowid)
        run("UPDATE chats SET title=?,draft='',updated=? WHERE id=?",title,now,c)
        return id
@@ -2220,7 +2238,12 @@ export function openStore(file,initial,options={}){
   if(!Number.isSafeInteger(messageId)||!one('SELECT 1 FROM messages WHERE id=? AND chat=?',messageId,chatId))return []
   return all('SELECT id,name,mime,data FROM message_images WHERE message=? ORDER BY id',messageId).map(r=>({id:r.id,name:r.name,mime:r.mime,data:Buffer.from(r.data).toString('base64')}))
  }
- return {models,bots,quota,runs,webSearchOn,lang,shellMode,shellChosen,browserProfile,toolsSettings,unanswered,begin,finish,close,access,exportTables,backupRoots,importTables,imagesFor,dataVersion:currentVersion,record:(p,c,role,text)=>transact(()=>{chat(p,c);const now=Date.now();run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,role,text,now);run('UPDATE chats SET updated=? WHERE id=?',now,c)}),call:a=>a.op==='state'?call(a):transact(()=>call(a))}
+ const chatPaths=c=>all('SELECT path,dir FROM chat_paths WHERE chat=? ORDER BY created,rowid',c).map(r=>({path:r.path,dir:!!r.dir})),allPaths=()=>all('SELECT DISTINCT path FROM chat_paths').map(r=>r.path)
+ const folderSeals={get:path=>one('SELECT seal FROM folder_seals WHERE path=?',path)?.seal??null,set:(path,seal)=>run('INSERT INTO folder_seals(path,seal) VALUES(?,?) ON CONFLICT(path) DO UPDATE SET seal=excluded.seal',path,seal)}
+ const managed={lend:c=>run('INSERT OR IGNORE INTO managed_desktop(chat) VALUES(?)',c),lent:()=>all('SELECT chat FROM managed_desktop').map(r=>r.chat),back:c=>run('DELETE FROM managed_desktop WHERE chat=?',c),
+  of:c=>one('SELECT enabled FROM managed WHERE chat IN (?,0) ORDER BY chat DESC LIMIT 1',c??0)?.enabled===1,own:c=>{const r=one('SELECT enabled FROM managed WHERE chat=?',c);return r?r.enabled===1:null},
+  set:(c,on)=>on===null?run('DELETE FROM managed WHERE chat=?',c):run('INSERT INTO managed(chat,enabled,updated) VALUES(?,?,?) ON CONFLICT(chat) DO UPDATE SET enabled=excluded.enabled,updated=excluded.updated',c,on?1:0,Date.now())}
+ return {chatPaths,allPaths,folderSeals,managed,models,bots,quota,runs,webSearchOn,lang,shellMode,shellChosen,browserProfile,toolsSettings,unanswered,begin,finish,close,access,exportTables,backupRoots,importTables,imagesFor,dataVersion:currentVersion,record:(p,c,role,text)=>transact(()=>{chat(p,c);const now=Date.now();run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,role,text,now);run('UPDATE chats SET updated=? WHERE id=?',now,c)}),call:a=>a.op==='state'?call(a):transact(()=>call(a))}
 }
 
 const unit=(v,name)=>{

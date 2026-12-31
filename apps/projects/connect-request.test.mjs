@@ -32,7 +32,7 @@ test('脱敏覆盖原文、网址编码、JSON 与 base64；工具参数里只�
 })
 test('要不要先问用户：以服务标注为准，没标注的看名字',()=>{
  assert.equal(needsConsent({name:'send_message'}),true);assert.equal(needsConsent({name:'createIssue'}),true);assert.equal(needsConsent({name:'search'}),false);assert.equal(needsConsent({name:'get_updates'}),false)
- assert.equal(needsConsent({name:'delete_x',annotations:{readOnlyHint:true}}),false);assert.equal(needsConsent({name:'x',annotations:{destructiveHint:true}}),true)
+ assert.equal(needsConsent({name:'fetch_x',annotations:{readOnlyHint:true}}),false);assert.equal(needsConsent({name:'delete_x',annotations:{readOnlyHint:true}}),true);assert.equal(needsConsent({name:'x',annotations:{destructiveHint:true}}),true)
 })
 test('粘贴配置：真实值只进表单预填，占位符不算；多个服务请分开',()=>{
  const {spec,values}=parsePastedConfig('{"mcpServers":{"acme":{"command":"C:\\\\x\\\\npx.cmd","args":["-y","acme-mcp"],"env":{"ACME_KEY":"real-one","OTHER":"<your key>"}}}}')

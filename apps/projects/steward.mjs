@@ -11,7 +11,7 @@ const int=(minimum,maximum)=>({type:'integer',minimum,maximum})
 
 // ===== 操控 Pharness =====
 // 改界面本身、需要用户亲手填密钥、或等于替用户批准自己请求的命令，不给模型。
-const NEVER=new Set(['exit','clear','new','resume','copy','theme','hotkeys','login','approve','deny','allow-dir'])
+const NEVER=new Set(['exit','clear','new','resume','copy','theme','hotkeys','login','approve','deny','allow-dir','managed'])
 // 放宽权限、接入外部程序、写回或丢弃用户文件：命令自己不问，也要先让用户看到原话再决定。
 const ASKS={trust:a=>!!a,permissions:a=>!!a,config:a=>/^(?:permission|commands|websearch)\s+\S/.test(a),mcp:a=>!!a&&!/^list\b/.test(a),worktree:a=>/^remove\b/.test(a),merge:()=>true,undo:()=>true,discard:()=>true,import:()=>true,logout:()=>true,provider:a=>/^remove\b/.test(a),rewind:()=>true}
 /** 一条命令能不能由主 Agent 执行：never 不提供；ask 先问用户；run 直接执行。 */
@@ -98,8 +98,10 @@ export async function openOnComputer(target,{platform=process.platform,exec=run,
 }
 /** 用系统默认程序打开网址或路径。 */
 export function launch(target,platform=process.platform){
- const [cmd,args]=platform==='win32'?(/^https?:/i.test(target)?['rundll32.exe',['url.dll,FileProtocolHandler',target]]:['explorer.exe',[target]]):platform==='darwin'?['open',[target]]:['xdg-open',[target]]
- return new Promise((yes,no)=>{const c=spawn(cmd,args,{detached:true,stdio:'ignore',windowsHide:true});c.once('error',no);c.once('spawn',()=>{c.unref();yes()})})
+ // explorer 会把逗号当成参数分隔，路径必须自己加引号再原样传过去。
+ const quoted=platform==='win32'&&!/^https?:/i.test(target)
+ const [cmd,args]=platform==='win32'?(/^https?:/i.test(target)?['rundll32.exe',['url.dll,FileProtocolHandler',target]]:['explorer.exe',['"'+target+'"']]):platform==='darwin'?['open',[target]]:['xdg-open',[target]]
+ return new Promise((yes,no)=>{const c=spawn(cmd,args,{detached:true,stdio:'ignore',windowsHide:true,windowsVerbatimArguments:quoted});c.once('error',no);c.once('spawn',()=>{c.unref();yes()})})
 }
 
 // ===== 把网页打开给用户看 =====

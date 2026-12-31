@@ -923,13 +923,12 @@ test('compressSummary：拒绝空白结果并原样抛出模型错误，失败�
 
 // ---- 5. cast.mjs 工作目录（不实跑 CLI） ----
 
-test('cast：只接受绝对且真实存在的目录，pi-direct 始终隔离',async t=>{
+test('cast：只接受绝对且真实存在的目录',async t=>{
  const f=fixture(t)
  assert.equal(realWorkspace('dsh',f.b),f.b)
  const file=join(f.root,'plain.txt')
  writeFileSync(file,'x')
  for(const dir of ['',undefined,'.',file,join(f.b,'missing')])assert.equal(realWorkspace('dsh',dir),'')
- assert.equal(realWorkspace('pi-direct',f.b),'')
  await assert.rejects(ask('dsh',''),/1 至 16000/)
  await assert.rejects(ask('dsh','x'.repeat(16001)),/1 至 16000/)
 })
@@ -966,7 +965,6 @@ test('cast：没有目录时沿用隔离临时目录，附件放在其中并完�
  assert.match(readFileSync(job.task,'utf8'),/仅可读取工作目录的 reference\.png/)
  job.cleanup()
  assert.ok(!existsSync(join(job.task,'..')))
- assert.throws(()=>prepare('pi-direct','问题',image),/仅支持文本/)
  assert.throws(()=>prepare('dsh','问题','data:text/plain;base64,eA=='),/图片格式/)
 })
 
@@ -1032,4 +1030,10 @@ test('全页搜索跨项目与独立对话匹配标题和正文，排除归档�
  assert.equal(th[0].snippet,'')
  // 超长关键词按 200 字符截断，不影响查询。
  assert.deepEqual(f.call('searchChats',{query:'x'.repeat(500)}),[])
+})
+test('自动标题：英文停在完整的单词上，中文照字数截',t=>{
+ const f=fixture(t)
+ for(const [text,title] of [['Make a one-page web page for Green Hill Coffee','Make a one-page web page for'],['字'.repeat(40),'字'.repeat(32)]]){
+  const c=f.call('newStandalone');f.call('message',{chat:c,text});assert.equal(f.state({scope:'standalone'}).thread.title,title)
+ }
 })

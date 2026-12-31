@@ -75,8 +75,7 @@ test('体检：只查真正接入的服务与永久授权，不写任何配置',
   assert.deepEqual(await f.c('mcpServers'),servers)
 
   // 过宽的永久授权要被发现。
-  mkdirSync(join(f.dir,'.pharness'),{recursive:true})
-  writeFileSync(join(f.dir,'.pharness','permissions.json'),JSON.stringify({version:1,allow:{command:['node']}}))
+  await f.c('permissionGrant',{project:null,chat,cap:'command',key:'node'})
   const granted=await f.c('securityCheck',{project:null,chat})
   assert.equal(granted.grants,1)
   assert.ok(granted.findings.some(x=>x.kind==='broad_grant'&&x.subject==='node'))
