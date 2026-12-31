@@ -1232,11 +1232,12 @@ div.bot-live-row{cursor:default}
 #caps-dialog{width:min(1040px,94vw);max-height:88vh;padding:0}
 #caps-dialog>header{display:flex;align-items:center;gap:8px;padding:12px 18px;border-bottom:1px solid var(--line)}
 #caps-dialog>header h2{margin:0;font-size:14px;font-weight:600}
-#caps-dialog>header button{margin-left:auto;width:28px;height:28px;padding:0;border-radius:var(--r-2);color:var(--ink-2)}
+#caps-dialog .caps-search{flex:1;max-width:420px;margin:0 auto;display:flex;flex-direction:row;align-items:center;gap:8px;height:34px;padding:0 11px;border:1px solid var(--line-2);border-radius:17px;background:var(--sunken);color:var(--ink-3)}
+.caps-search:focus-within{border-color:var(--accent);background:var(--bg);box-shadow:0 0 0 3px var(--accent-soft)}
+#caps-dialog .caps-search input{flex:1;min-width:0;height:100%;padding:0;border:0;outline:0;background:none;box-shadow:none;font:inherit;color:var(--ink)}
+.caps-hit{margin-left:6px;padding:0 6px;border-radius:8px;background:var(--sunken);font-style:normal;font-size:11px;color:var(--ink-2)}
+#caps-dialog>header button{width:28px;height:28px;padding:0;border-radius:var(--r-2);color:var(--ink-2)}
 #caps-dialog>header button svg{width:16px;height:16px}
-.cn-tools{display:flex;align-items:center;gap:10px;padding:12px 18px 8px}
-.cn-tools[hidden],#caps-dialog .cn-tools[hidden]{display:none}
-.cn-tools input{flex:1;min-width:0;height:32px;padding:0 10px;border:1px solid var(--line-2);border-radius:var(--r-1);background:var(--bg);font:inherit}
 .cn-cats{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0 12px}
 .cn-cat{min-height:28px;padding:3px 10px;border:1px solid var(--line);border-radius:var(--r-2);background:var(--bg);color:var(--ink-2);font-size:12px;font-weight:400}
 .cn-cat:hover{background:var(--hover);color:var(--ink)}
@@ -1411,9 +1412,10 @@ div.bot-live-row{cursor:default}
 #caps-dialog .caps-drop.over{border-color:var(--accent);background:var(--accent-soft)}
 #caps-dialog .caps-skill{border:1px solid var(--line);border-radius:var(--r-2);padding:12px;background:var(--bg);cursor:grab}
 #caps-dialog .caps-skill.stale{border-color:var(--warn)}
-#caps-dialog .caps-skill header{display:flex;align-items:center;gap:8px;justify-content:space-between}
+#caps-dialog .caps-skill header{display:flex;align-items:center;gap:10px}
+#caps-dialog .caps-skill .cn-head{flex:1}
 #caps-dialog .caps-skill h4{margin:0;font-size:13px;font-weight:600}
-#caps-dialog .caps-skill p{margin:6px 0;font-size:12px;color:var(--ink-2)}
+#caps-dialog .caps-skill p{margin:0;font-size:12px;color:var(--ink-2)}
 #caps-dialog .caps-skill footer{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px}
 #caps-dialog .caps-src,.caps-est,.caps-hint{font-size:11.5px;color:var(--ink-3);word-break:break-all}
 #caps-dialog .caps-flag{font-size:11px;color:var(--warn);background:var(--warn-soft);border-radius:var(--r-1);padding:2px 6px}
@@ -1494,7 +1496,6 @@ div.bot-live-row{cursor:default}
 .hub-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}
 .hub-bar input[type="search"]{flex:1 1 200px;min-width:0;height:32px;padding:0 10px;border:1px solid var(--line-2);border-radius:var(--r-1);background:var(--bg);font:inherit}
 .hub-bar select,.hub-variant select{width:auto;max-width:260px;height:32px;padding:0 8px;border:1px solid var(--line-2);border-radius:var(--r-1);background:var(--bg);font-size:12.5px}
-.hub-search{display:flex;flex-direction:row;align-items:center;flex:1 1 260px;gap:8px;min-width:0}
 .hub-check{display:inline-flex;align-items:center;gap:6px;margin:0;font-size:12.5px;white-space:nowrap}
 .hub-check input,.hub-pick input{width:auto;margin:0}
 .hub-lead{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px;padding:12px;border:1px solid var(--line);border-radius:var(--r-2);background:var(--panel)}
@@ -1581,20 +1582,23 @@ div.bot-live-row{cursor:default}
 #caps-dialog .caps-panel{flex:1;min-height:0;max-height:none}
 #caps-dialog .caps-panel[hidden]{display:none}
 #caps-dialog .cn-body{overflow:visible;max-height:none;padding:0}
-#caps-dialog .cn-tools{padding:0 0 4px}
 #caps-dialog .cn-note{padding:12px 0 0;margin-top:14px}
 #caps-dialog section:not(.connect-card):not(.connect-add){min-height:0;margin:0;padding:0;border:0;border-radius:0;background:none}
 #caps-dialog article:not(.msg){max-width:none;margin:0}
 #caps-dialog article:not(.msg)>p{margin:0;padding:0;border:0;border-radius:0;background:none;white-space:normal}
 #caps-dialog .caps-skill{display:flex;flex-direction:column;gap:6px}
 #caps-dialog .caps-skill>header{margin:0;padding:0;border:0}
-#caps-dialog .caps-skill>p{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+#caps-dialog .caps-skill>p{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;line-height:1.5}
 #caps-dialog .caps-skill>footer{margin-top:auto;padding:0;border:0}
-#caps-dialog .caps-board{grid-template-columns:2fr 1fr 1fr}
+#caps-dialog .caps-board{display:flex;align-items:flex-start}
+#caps-dialog .caps-col{flex:1 1 0;min-width:0}
+#caps-dialog .caps-col[data-col=active]{flex-grow:3}
+#caps-dialog .caps-col.bare:not([data-col=active]){flex:0 0 118px}
+#caps-dialog .caps-col.bare .cn-empty{padding:18px 4px;font-size:12px}
 #caps-dialog .caps-col[data-col="active"] .caps-drop{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr))}
 .cn-mini{display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0;list-style:none}
 .cn-mini li{padding:4px 9px;border:1px solid var(--line);border-radius:var(--r-1);background:var(--panel);color:var(--ink-2);font-size:12px}
-@media(max-width:740px){#caps-dialog .caps-board{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:740px){#caps-dialog .caps-board{flex-direction:column}#caps-dialog .caps-col,#caps-dialog .caps-col.bare:not([data-col=active]){flex:none;width:100%}}
 /* 分组标题已经说了“登录就能用 / 安装就能用”，卡片里不再重复。 */
 [data-conn-group="remote"] .cn-state,[data-conn-group="available"] .cn-state{display:none}
 #caps-dialog .caps-panel{scrollbar-gutter:stable}

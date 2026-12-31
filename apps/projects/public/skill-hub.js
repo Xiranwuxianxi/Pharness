@@ -6,7 +6,7 @@ export const HUB_VIEWS=['mine','local','online']
 export const HUB_PAGE=40
 const IMPORT_BATCH=60
 export const freshHub=()=>({view:'mine',q:'',shown:HUB_PAGE,
- local:null,localBusy:false,localError:'',localQ:'',source:'',onlyNew:true,picked:new Set(),variants:new Map(),localShown:HUB_PAGE,importing:false,
+ local:null,localBusy:false,localError:'',source:'',onlyNew:true,picked:new Set(),variants:new Map(),localShown:HUB_PAGE,importing:false,
  online:{source:'skillhub',q:'',category:'',page:1,items:[],total:0,busy:false,error:'',loaded:false},categories:null,installing:'',note:''})
 export const hub=freshHub()
 
@@ -33,14 +33,11 @@ export function filterMine(view,h=hub){
  }
  return out
 }
-export function mineToolsHtml(h=hub){
- return '<div class="hub-bar"><input type="search" id="hub-q" maxlength="60" value="'+escape(h.q)+'" placeholder="'+escape(t('hub.mine.search'))+'" aria-label="'+escape(t('hub.mine.search'))+'"></div>'
-}
 export const mineMoreHtml=(more)=>more?'<div class="hub-more">'+button('mineMore',t('hub.more',{count:more}))+'</div>':''
 
 /** 当前筛选下能导入的条目；导入哪个版本由用户选，没选就用最新的。 */
 export function localRows(h=hub){
- return (h.local?.skills??[]).filter(s=>has(s,h.localQ)&&(!h.onlyNew||!s.installed)&&(!h.source||s.variants.some(v=>v.source===h.source||v.label===sourceLabel(h)||v.also.includes(sourceLabel(h)))))
+ return (h.local?.skills??[]).filter(s=>has(s,h.q)&&(!h.onlyNew||!s.installed)&&(!h.source||s.variants.some(v=>v.source===h.source||v.label===sourceLabel(h)||v.also.includes(sourceLabel(h)))))
 }
 const sourceLabel=h=>h.local?.sources.find(s=>s.id===h.source)?.label??''
 export const pickOf=(s,h=hub)=>({name:s.name,variant:h.variants.get(s.name)??s.variants[0].id})
@@ -61,7 +58,7 @@ export function localHtml(h=hub){
  if(!h.local.total)return '<p class="cn-empty">'+escape(t('hub.local.none'))+'</p>'
  return '<div class="hub-lead"><div><strong>'+escape(t('hub.local.found',{count:h.local.total,sources:sources.length}))+'</strong><small>'+escape(t(fresh?'hub.local.fresh':'hub.local.allIn',{count:fresh}))+'</small></div>'+
    '<div class="hub-lead-actions">'+button('importAll',t('hub.local.all',{count:fresh}),{cls:'primary',disabled:!fresh||h.importing})+button('importPicked',t('hub.local.picked',{count:h.picked.size}),{disabled:!h.picked.size||h.importing})+'</div></div>'+
-  '<div class="hub-bar"><input type="search" id="hub-local-q" maxlength="60" value="'+escape(h.localQ)+'" placeholder="'+escape(t('hub.local.search'))+'" aria-label="'+escape(t('hub.local.search'))+'">'+
+  '<div class="hub-bar">'+
    '<select id="hub-source" aria-label="'+escape(t('hub.local.source'))+'"><option value="">'+escape(t('hub.local.anySource'))+'</option>'+sources.map(s=>'<option value="'+escape(s.id)+'"'+(h.source===s.id?' selected':'')+'>'+escape(s.label+' ('+s.count+')')+'</option>').join('')+'</select>'+
    '<label class="hub-check"><input type="checkbox" id="hub-new"'+(h.onlyNew?' checked':'')+'><span>'+escape(t('hub.local.onlyNew'))+'</span></label>'+button('pickShown',t('hub.local.pickShown',{count:rows.length}),{disabled:!rows.length})+'</div>'+
   (h.importing?'<p role="status">'+escape(t('hub.local.importing',{done:h.progress?.done??0,total:h.progress?.total??0}))+'</p>':'')+
@@ -80,7 +77,7 @@ export function onlineHtml(h=hub,installed=[]){
  const o=h.online,mine=new Set(installed.map(n=>String(n).toLowerCase()))
  const cats=o.source==='skillhub'&&h.categories?.length?'<div class="hub-chips">'+[{key:'',name:t('hub.online.anyCategory'),nameEn:t('hub.online.anyCategory')},...h.categories].map(c=>button('category',getLang()==='zh'?c.name:c.nameEn||c.name,{cls:'hub-chip',value:c.key,pressed:o.category===c.key})).join('')+'</div>':''
  return '<div class="hub-bar"><div class="hub-sources" role="group" aria-label="'+escape(t('hub.online.where'))+'">'+['skillhub','clawhub'].map(s=>button('site',t('hub.site.'+s),{cls:'hub-tab',value:s,pressed:o.source===s})).join('')+'</div>'+
-  '<form id="hub-search" class="hub-search"><input type="search" id="hub-online-q" maxlength="100" value="'+escape(o.q)+'" placeholder="'+escape(t('hub.online.search'))+'" aria-label="'+escape(t('hub.online.search'))+'"><button type="submit" class="hub-btn primary">'+escape(t('hub.online.go'))+'</button></form></div>'+cats+
+  (o.q.trim()?button('retry',t('hub.online.goFor',{q:o.q.trim()}),{cls:'primary'}):'')+'</div>'+cats+
   (o.error?'<p class="cn-empty" role="alert">'+escape(o.error)+'</p>'+button('retry',t('hub.online.retry')):o.busy&&!o.items.length?'<p class="cn-empty" role="status">'+escape(t('hub.online.loading'))+'</p>':
    o.items.length?'<div class="cn-grid">'+o.items.map(s=>onlineCardHtml(s,h,mine)).join('')+'</div>'+(o.source==='skillhub'&&o.items.length<o.total?'<div class="hub-more">'+button('onlineMore',t(o.busy?'hub.online.loading':'hub.online.more'),{disabled:o.busy})+'</div>':''):
    o.loaded?'<p class="cn-empty">'+escape(t('hub.nothing'))+'</p>':'')+
@@ -192,12 +189,8 @@ export function createSkillHub({rpc,project,paint,confirm,getView,setView,state:
    if(el.id==='hub-new'){h.onlyNew=el.checked;h.localShown=HUB_PAGE;paint();return true}
    return false
   },
-  input(el){
-   if(el.id==='hub-q'){h.q=el.value;h.shown=HUB_PAGE;paint();return true}
-   if(el.id==='hub-local-q'){h.localQ=el.value;h.localShown=HUB_PAGE;paint();return true}
-   if(el.id==='hub-online-q'){h.online.q=el.value;return true}
-   return false
-  },
+  /** 顶部的搜索框管三个视图；在线目录要按回车才发出查询。 */
+  query(q){h.q=q;h.online.q=q;h.shown=HUB_PAGE;h.localShown=HUB_PAGE;paint()},
   submit(){return search()}
  }
 }

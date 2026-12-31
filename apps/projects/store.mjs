@@ -857,16 +857,30 @@ export function openStore(file,initial,options={}){
   return {shell:row.shell_mode??'off',browserProfile:row.browser_profile??'isolated',autoCompact:(row.auto_compact??1)===1,skills:(row.skills_on??1)===1,memory:(row.memory_on??1)===1,team:(row.team_on??1)===1,webOpen:row.web_open==='system'?'system':'builtin'}}
  // 主 Agent 执行命令默认是“每次先问”；只有用户亲手关掉过才算关。
  const shellChosen=()=>one('SELECT shell_mode FROM prefs WHERE id=1')?.shell_mode??null
- function begin({project:p,chat:c,agent,text,images}){
+ /** 重发：最后一句用户的话后面没有回答（只有失败提示）时，才能换个助手再答一次。 */
+ function unanswered(c,message){
+   const m=Number.isSafeInteger(message)?one("SELECT id,body FROM messages WHERE id=? AND chat=? AND role='user'",message,c):null
+   if(!m)throw Error('消息不存在')
+   if(one("SELECT 1 FROM messages WHERE chat=? AND id>? AND role!='error'",c,m.id))throw Error('这句话后面已经有新内容，不能重发')
+   return m
+ }
+ function begin({project:p,chat:c,agent,text,images,resend}){
    const id=transact(()=>{
      const t=chat(p,c)
      if(t.archived)throw Error('请先恢复已归档的对话')
      if(typeof agent!=='string'||!/^[a-zA-Z0-9_-]{1,64}$/.test(agent)||['user','pending','error'].includes(agent))throw Error('请选择本机助手')
      if(one("SELECT 1 FROM messages WHERE chat=? AND role='pending'",c))throw Error('这个对话已有助手正在回复，请稍候')
-     required(text,16000)
-     const pictures=parseImages(images)
-     const userId=call({op:'message',project:p,chat:c,text})
-     for(const image of pictures)run('INSERT INTO message_images(message,name,mime,data,created) VALUES(?,?,?,?,?)',userId,image.name,image.mime,image.data,Date.now())
+     // 重发沿用原来那句话和它的图片，去掉上次的失败提示，不多出一条一样的消息。
+     if(resend!=null){
+       const m=unanswered(c,resend)
+       required(m.body,16000)
+       run("DELETE FROM messages WHERE chat=? AND id>? AND role='error'",c,m.id)
+     }else{
+       required(text,16000)
+       const pictures=parseImages(images)
+       const userId=call({op:'message',project:p,chat:c,text})
+       for(const image of pictures)run('INSERT INTO message_images(message,name,mime,data,created) VALUES(?,?,?,?,?)',userId,image.name,image.mime,image.data,Date.now())
+     }
      const id=run("INSERT INTO messages(chat,role,body,created) VALUES(?,'pending',?,?)",c,agent,Date.now()).lastInsertRowid
      run('INSERT INTO pending_jobs(message,owner_pid,owner_start) VALUES(?,?,?)',id,process.pid,myStart())
      return id
@@ -2204,7 +2218,7 @@ export function openStore(file,initial,options={}){
   if(!Number.isSafeInteger(messageId)||!one('SELECT 1 FROM messages WHERE id=? AND chat=?',messageId,chatId))return []
   return all('SELECT id,name,mime,data FROM message_images WHERE message=? ORDER BY id',messageId).map(r=>({id:r.id,name:r.name,mime:r.mime,data:Buffer.from(r.data).toString('base64')}))
  }
- return {models,bots,quota,runs,webSearchOn,lang,shellMode,shellChosen,browserProfile,toolsSettings,begin,finish,close,access,exportTables,backupRoots,importTables,imagesFor,dataVersion:currentVersion,record:(p,c,role,text)=>transact(()=>{chat(p,c);const now=Date.now();run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,role,text,now);run('UPDATE chats SET updated=? WHERE id=?',now,c)}),call:a=>a.op==='state'?call(a):transact(()=>call(a))}
+ return {models,bots,quota,runs,webSearchOn,lang,shellMode,shellChosen,browserProfile,toolsSettings,unanswered,begin,finish,close,access,exportTables,backupRoots,importTables,imagesFor,dataVersion:currentVersion,record:(p,c,role,text)=>transact(()=>{chat(p,c);const now=Date.now();run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,role,text,now);run('UPDATE chats SET updated=? WHERE id=?',now,c)}),call:a=>a.op==='state'?call(a):transact(()=>call(a))}
 }
 
 const unit=(v,name)=>{

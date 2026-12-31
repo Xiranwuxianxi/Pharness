@@ -3228,6 +3228,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      return done
    }
    if(a.op==='ask'){
+     if(a.resend!=null)a={...a,text:store.unanswered(a.chat,a.resend).body,images:undefined}
      // Bot 会话只用 Bot 自己的模型（忽略前端传入的助手），模型不存在时按原有错误提示，不回落全局模型。
      const bot=botOf(a.chat,a.project)
      if(bot){a={...a,agent:bot.model||'api-auto'};const refused=botPolicyError(bot);if(refused)throw refused}

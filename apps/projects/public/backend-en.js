@@ -585,6 +585,7 @@ export const BACKEND_EN = {
   'Bot 对话不能转为项目对话': 'Bot conversations cannot be moved into a project.',
   'Bot 对话不能转为普通对话': 'Bot conversations cannot be turned into regular conversations.',
   '请选择本机助手': 'Please select a local assistant.',
+  '这句话后面已经有新内容，不能重发': 'There is newer content after this message, so it cannot be sent again.',
   '这个对话已有助手正在回复，请稍候': 'An assistant is already replying in this conversation. Please wait.',
   '桌面操控设置无效': 'Invalid desktop control settings.',
   '桌面授权级别无效': 'Invalid desktop authorization level.',

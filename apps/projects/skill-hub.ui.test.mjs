@@ -84,7 +84,7 @@ test('在线安装：未通过检测时先确认再带 confirm 重发；拒绝�
 test('较晚发出的搜索说了算：慢返回的旧结果不会盖住新结果',async()=>{
  const wait=[],f=make(q=>q.op==='skillCategories'?{items:[]}:new Promise(r=>wait.push({q,r})))
  const a=f.hub.open('online')
- f.hub.input({id:'hub-online-q',value:'ppt',dataset:{}})
+ f.hub.query('ppt')
  const b=f.hub.submit()
  wait[1].r({items:[{owner:'o',slug:'new',name:'new'}],total:1});await b
  wait[0].r({items:[{owner:'o',slug:'old',name:'old'}],total:1});await a

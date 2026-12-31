@@ -6,7 +6,7 @@ import {replyHtml} from './reply.js'
 import {connectAddHtml,connectCardHtml,connectTitle,createConnectUi} from './connect-ui.js'
 import {createWebPane} from './web-ui.js'
 import {REGIONS,planName,providerByBase,providerById,providerGroups,providerName} from './providers.js'
-import {createSkillHub,filterMine,hub,hubNavHtml,hubNoteHtml,localHtml,mineMoreHtml,mineToolsHtml,onlineHtml,originText} from './skill-hub.js'
+import {createSkillHub,filterMine,hub,hubNavHtml,hubNoteHtml,localHtml,mineMoreHtml,onlineHtml,originText} from './skill-hub.js'
 import {icon,paths} from './icons.js'
 import {brandIcon,brandOf,hasBrand} from './brand-icons.js'
 import {LANGS,getLang,setLangValue,t,localize,applyDocumentLang,isUnknownOp,needsModelName,needsOtherAssistant,internalRequest,localeTag,localizeRouteReason,localizeReplyNotice,localizeName} from './i18n.js'
@@ -1266,19 +1266,21 @@ export function connPanelHtml(){
  const mine=connUi.servers.filter(r=>(!connUi.cat||r.category===connUi.cat)&&hit(r.name,r.title,r.titleZh||''))
  const rest=(connUi.catalog?.services||[]).filter(e=>!used.has(e.slug)&&(!connUi.cat||e.category===connUi.cat)&&hit(e.slug,e.name,e.nameZh||'',e.summary,e.summaryZh||''))
  const own=(connUi.catalog?.connectors||[]).filter(e=>(!connUi.cat||e.category===connUi.cat)&&hit(e.slug,connText(e,'name'),connText(e,'summary')))
+ // 搜索时不分类，名字对得上的排最前。
+ const near=e=>{const n=[e.slug,e.name,e.nameZh||''].join(' ').toLowerCase();return words.every(w=>n.includes(w))?0:1}
  const section=(id,title,body)=>body?'<section class="cn-group" data-conn-group="'+id+'"><h3>'+escape(title)+'</h3>'+body+'</section>':''
  const grid=html=>html?'<div class="cn-grid">'+html+'</div>':''
  const chips='<div class="cn-cats" role="group" aria-label="'+escape(t('conn.cats'))+'">'+['',...cats].map(c=>'<button type="button" class="cn-cat'+(connUi.cat===c?' on':'')+'" data-conn-cat="'+c+'" aria-pressed="'+(connUi.cat===c)+'">'+escape(t('conn.cat.'+(c||'all')))+'</button>').join('')+'</div>'
  const body=section('mine',t('conn.group.mine'),grid(mine.map(connMineHtml).join('')))+
-  cats.map(c=>section(c,t('conn.cat.'+c),grid(rest.filter(e=>e.category===c).map(connCardHtml).join('')+own.filter(e=>e.local&&e.category===c&&!used.has(e.slug)).map(connCardHtml).join('')))).join('')+
+  (words.length?section('found',t('conn.group.found'),grid([...rest,...own.filter(e=>e.local&&!used.has(e.slug))].sort((a,b)=>near(a)-near(b)).map(connCardHtml).join(''))):
+  cats.map(c=>section(c,t('conn.cat.'+c),grid(rest.filter(e=>e.category===c).map(connCardHtml).join('')+own.filter(e=>e.local&&e.category===c&&!used.has(e.slug)).map(connCardHtml).join('')))).join(''))+
   section('builtin',t('conn.group.builtin'),own.some(e=>e.transport==='builtin')?'<ul class="cn-mini">'+own.filter(e=>e.transport==='builtin').map(e=>'<li title="'+escape(connText(e,'summary'))+'">'+escape(connText(e,'name'))+'</li>').join('')+'</ul>':'')
  // 目录里没有的，一句话交给助手去查官方文档。
  const ask=words.length?'<p class="cn-ask">'+escape(t(body?'conn.askMore':'conn.empty'))+' <button type="button" class="cn-btn'+(body?'':' primary')+'" data-conn="ask" data-slug="">'+escape(t('conn.btn.ask',{name:connUi.q.trim()}))+'</button></p>':''
  return chips+body+ask
 }
 function connPaint(){
- const body=$('conn-body'),tools=$('conn-q')?.closest('.cn-tools')
- if(tools)tools.hidden=!!capsUi.card
+ const body=$('conn-body')
  if(!body)return
  body.innerHTML=connPanelHtml()
  bindConnectForms(body)
@@ -1295,6 +1297,22 @@ async function askAssistant(text){
  draft.value=text;draft.dispatchEvent(new Event('input',{bubbles:true}))
  await perform('save')
 }
+// 搜索框固定在顶部，三个标签共用；有内容时标签上写明各有几个结果。
+function capsHits(id){
+ const q=connUi.q.trim();if(!q)return null
+ const words=q.toLowerCase().split(/\s+/),hit=(...x)=>{const all=x.join(' ').toLowerCase();return words.every(w=>all.includes(w))}
+ if(id==='skills'){const v=capsUi.skills&&filterMine(capsUi.skills);return v?v.activeTotal+v.stagedTotal+v.discardedTotal:null}
+ if(id==='mcp')return (capsUi.mcp||[]).filter(r=>hit(r.name,r.title||'',r.titleZh||'')).length
+ if(!connUi.catalog)return null
+ return new Set([...connUi.servers.filter(r=>hit(r.name,r.title||'',r.titleZh||'')).map(r=>r.service||r.name.replace(/^cx-/,'')),...(connUi.catalog.services||[]).filter(e=>hit(e.slug,e.name,e.nameZh||'',e.summary,e.summaryZh||'')).map(e=>e.slug)]).size
+}
+function capsQuery(q){
+ const first=!connUi.q&&q
+ connUi.q=q;skillHub().query(q);capsPaint()
+ // 第一次搜索时把另外两类也取来，标签上才有数。
+ if(first)Promise.all(CAPS_TABS.filter(id=>id!==capsUi.tab).map(id=>capsLoadTab(id).catch(()=>{}))).then(()=>{if(connUi.q)capsPaint()})
+}
+function capsSearchLabel(){return t(capsUi.tab==='skills'&&hub.view==='online'?'hub.online.search':'caps.search')}
 // ===== 能力中心：一个对话框三个标签——连接器目录、Skill 三列看板、MCP 服务器表 =====
 // 状态只由用户点击、拖拽或 Alt+方向键改变；磁盘上的 SKILL.md 永远不被移动、删除或改写。
 export const CAPS_TABS=['connectors','skills','mcp']
@@ -1309,15 +1327,15 @@ let capsDrag=''
 const capsProject=()=>solo()?null:(state.current?.id??lastProject??null)
 export function capsTabsHtml(){
  return '<div class="caps-tabs" role="tablist" aria-label="'+escape(t('caps.tabs.label'))+'">'+
-  CAPS_TABS.map(id=>'<button type="button" role="tab" id="caps-tab-'+id+'" class="caps-tab'+(capsUi.tab===id?' on':'')+'" data-caps-tab="'+id+'" aria-selected="'+(capsUi.tab===id?'true':'false')+'" tabindex="'+(capsUi.tab===id?'0':'-1')+'">'+escape(t('caps.tab.'+id))+'</button>').join('')+'</div>'
+  CAPS_TABS.map(id=>'<button type="button" role="tab" id="caps-tab-'+id+'" class="caps-tab'+(capsUi.tab===id?' on':'')+'" data-caps-tab="'+id+'" aria-selected="'+(capsUi.tab===id?'true':'false')+'" tabindex="'+(capsUi.tab===id?'0':'-1')+'">'+escape(t('caps.tab.'+id))+(capsHits(id)==null?'':'<i class="caps-hit">'+capsHits(id)+'</i>')+'</button>').join('')+'</div>'
 }
+const SKILL_ICONS={'bug-fix':'tools','code-review':'checkCircle','make-skill':'puzzle','meeting-notes':'calendar','polish-writing':'pen','team-lead':'team','tidy-data':'sheet','understand-project':'folder','web-research':'globe','weekly-report':'file','write-tests':'list2','deep-research':'scan','industry-report':'briefcase','paper-review':'book','literature-review':'archive','repo-research':'code','make-chart':'chart','write-docs':'fileEdit','design-web-page':'palette','check-ui':'eye','make-slides':'presentation',newsletter:'mail','make-media':'image','make-podcast':'play','find-skill':'search','check-skill':'lock','publish-site':'cloud'}
 function capsSkillCard(s,col){
  const stale=col==='active'&&s.stale===true
- const name=escape(String(s.name??''))
+ const name=escape(String(s.name??'')),own=s.origin?.kind==='builtin'?t('skill.name.'+s.name):'',title=own&&!own.startsWith('skill.name.')?own:String(s.name??'')
  return '<article class="caps-skill'+(stale?' stale':'')+'" draggable="true" tabindex="0" data-skill="'+name+'" data-state="'+col+'" aria-label="'+name+'">'+
-  '<header><h4>'+name+'</h4>'+(stale?'<span class="caps-flag">'+escape(t('caps.skill.idle',{days:String(s.daysUnused??'')}))+'</span>':'')+'</header>'+
+  '<header><span class="bicon plain" aria-hidden="true">'+icon(SKILL_ICONS[s.name]||'puzzle')+'</span><div class="cn-head"><h4>'+escape(title)+'</h4><small class="caps-src" title="'+escape(String(s.source??''))+'">'+escape(originText(s.origin)+(title!==s.name?' · '+s.name:''))+'</small></div>'+(stale?'<span class="caps-flag">'+escape(t('caps.skill.idle',{days:String(s.daysUnused??'')}))+'</span>':'')+'</header>'+
   (s.description?'<p>'+escape(String(s.description))+'</p>':'')+
-  '<small class="caps-src" title="'+escape(String(s.source??''))+'">'+escape(originText(s.origin))+'</small>'+
   '<footer><span class="caps-est">'+escape(t('caps.skill.tokens',{n:String(s.estimatedTokens??0)}))+'</span><span class="caps-actions">'+
    // 按钮写清楚点了会怎样，而不是往哪边挪。
    (col!=='active'?'<button type="button" data-skill-move="left" data-skill="'+name+'">'+escape(t(col==='staged'?'caps.skill.enable':'caps.skill.restore'))+'</button>':'')+
@@ -1341,15 +1359,15 @@ function capsBoardHtml(){
    '<button type="button" data-skill-snooze="'+escape(String(s.name))+'">'+escape(t('caps.skill.snooze'))+'</button>').join('')+'</span></div>':''
  const cols=CAPS_SKILL_COLS.map(col=>{
   const items=v[col]||[]
-  return '<section class="caps-col" data-col="'+col+'"><h3>'+escape(t('caps.skill.col.'+col))+'<span class="caps-n">'+(v[col+'Total']??items.length)+'</span></h3>'+
+  return '<section class="caps-col'+(items.length?'':' bare')+'" data-col="'+col+'"><h3>'+escape(t('caps.skill.col.'+col))+'<span class="caps-n">'+(v[col+'Total']??items.length)+'</span></h3>'+
    '<div class="caps-drop" data-caps-drop="'+col+'">'+(items.map(s=>capsSkillCard(s,col)).join('')||'<p class="cn-empty">'+escape(t('caps.skill.empty'))+'</p>')+'</div></section>'
  }).join('')
- return mineToolsHtml()+banner+'<div class="caps-board">'+cols+'</div>'+mineMoreHtml(v.more)
+ return banner+'<div class="caps-board">'+cols+'</div>'+mineMoreHtml(v.more)
 }
 export function capsMcpHtml(){
- const rows=capsUi.mcp||[]
+ const q=connUi.q.trim().toLowerCase(),all=capsUi.mcp||[],rows=q?all.filter(r=>(r.name+' '+(r.title||'')+' '+(r.titleZh||'')).toLowerCase().includes(q)):all
  if(capsUi.card)return '<div class="cn-open">'+connBtn('back','',t('conn.btn.back'))+connectCardHtml(capsUi.card,{chat:false})+'</div>'
- if(!rows.length)return connectAddHtml()+'<p class="cn-empty">'+escape(t('caps.mcp.none'))+'</p>'
+ if(!rows.length)return connectAddHtml()+'<p class="cn-empty">'+escape(t(all.length?'hub.nothing':'caps.mcp.none'))+'</p>'
  const head=['name','transport','enabled','status','auth','tools','actions'].map(k=>'<th scope="col">'+escape(t('caps.mcp.th.'+k))+'</th>').join('')
  const body=rows.map(r=>{
   const name=escape(String(r.name??'')),title=(inZh()&&r.titleZh)||r.title
@@ -1383,6 +1401,7 @@ function capsPaint(){
  if(!$('caps-dialog'))return
  const tabs=$('caps-tabs')
  if(tabs)tabs.innerHTML=capsTabsHtml()
+ const box=$('conn-q');if(box){box.placeholder=capsSearchLabel();box.setAttribute('aria-label',box.placeholder)}
  for(const id of CAPS_TABS){const p=$('caps-panel-'+id);if(p)p.hidden=id!==capsUi.tab}
  if(capsUi.tab==='connectors')connPaint()
  else if(capsUi.tab==='skills')capsPaintSkills()
@@ -1421,10 +1440,9 @@ async function openCaps(){
  const d=$('caps-dialog')
  if(!d)return
  if(d.open){d.close();return}
- d.innerHTML='<header><h2>'+escape(t('caps.title'))+'</h2><button type="button" id="caps-close" title="'+escape(t('caps.close'))+'" aria-label="'+escape(t('caps.close'))+'">'+icon('close')+'</button></header>'+
+ d.innerHTML='<header><h2>'+escape(t('caps.title'))+'</h2><form id="caps-search" class="caps-search" role="search">'+icon('search')+'<input id="conn-q" type="search" maxlength="60" autocomplete="off"></form><button type="button" id="caps-close" title="'+escape(t('caps.close'))+'" aria-label="'+escape(t('caps.close'))+'">'+icon('close')+'</button></header>'+
   '<div id="caps-tabs"></div>'+
   '<div id="caps-panel-connectors" class="caps-panel" role="tabpanel" aria-labelledby="caps-tab-connectors">'+
-   '<div class="cn-tools"><input id="conn-q" type="search" maxlength="60" placeholder="'+escape(t('conn.search'))+'" aria-label="'+escape(t('conn.search'))+'"></div>'+
    '<div id="conn-body" class="cn-body"></div></div>'+
   '<div id="caps-panel-skills" class="caps-panel" role="tabpanel" aria-labelledby="caps-tab-skills" hidden><div id="caps-skills"></div></div>'+
   '<div id="caps-panel-mcp" class="caps-panel" role="tabpanel" aria-labelledby="caps-tab-mcp" hidden><div id="caps-mcp"></div></div>'
@@ -1432,7 +1450,8 @@ async function openCaps(){
  capsUi.card=null
  $('caps-close').onclick=()=>d.close()
  $('conn-q').value=connUi.q
- $('conn-q').oninput=e=>{connUi.q=e.target.value||'';connPaint()}
+ $('conn-q').oninput=e=>capsQuery(e.target.value||'')
+ $('conn-q').focus()
  d.onkeydown=e=>{
   const tab=e.target.closest?.('[data-caps-tab]')
   if(tab&&(e.key==='ArrowRight'||e.key==='ArrowLeft')){
@@ -1466,7 +1485,6 @@ async function openCaps(){
   capsDrag=''
   if(name)capsSkillMove(name,col.dataset.capsDrop).catch(err=>tell(String(err?.message??err)))
  }
- d.oninput=e=>{skillHub().input(e.target)}
  d.onchange=e=>{skillHub().change(e.target)}
  d.onsubmit=e=>{
   const id=e.target.id
@@ -1476,7 +1494,7 @@ async function openCaps(){
    rpc({op:'connectOpen',text:$('connect-config').value}).then(card=>{capsUi.card=card;capsPaint();d.querySelector('[data-connect-form] input,[data-connect-form] button')?.focus()}).catch(err=>tell(localize(String(err?.message??err))))
    return
   }
-  if(id==='hub-search'){e.preventDefault();skillHub().submit().catch(err=>tell(String(err?.message??err)))}
+  if(id==='caps-search'){e.preventDefault();if(capsUi.tab==='skills'&&hub.view==='online')skillHub().submit().catch(err=>tell(String(err?.message??err)))}
  }
  d.onclick=async e=>{
   const hb=e.target.closest('[data-hub]')
