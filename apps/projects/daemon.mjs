@@ -79,8 +79,8 @@ export async function startDaemon({db=storagePath(),options={},log=()=>{},onStop
  }
  const listen=p=>new Promise((ok,no)=>{const bad=e=>{server.off('listening',good);no(e)},good=()=>{server.off('error',bad);ok()};server.once('error',bad);server.once('listening',good);server.listen(p,'127.0.0.1')})
  // 网页地址尽量不变，收藏了还能用；被别的程序占了就换一个。
- const first=want??(web.lastPort??(db===storagePath()?WEB_PORT:0))
- try{await listen(first).catch(e=>{if(!first||want!=null)throw e;return listen(0)})}catch(e){await done();if(ours())rmSync(lock,{force:true});throw e}
+ const ports=want!=null?[want]:[...(resolve(db)===resolve(storagePath())?[WEB_PORT]:[]),...(web.lastPort?[web.lastPort]:[]),0]
+ try{while(true)try{await listen(ports.shift());break}catch(e){if(!ports.length)throw e;log('port taken: '+e.code)}}catch(e){await done();if(ours())rmSync(lock,{force:true});throw e}
  // 两个进程同时接管同一把旧锁时，只有锁里写着自己的那个继续。
  if(!ours()){server.close();await done();throw Object.assign(Error('后台服务已经在运行'),{safe:true,code:'already_running'})}
  port=server.address().port;web.listening(port);api.setHost?.({link:()=>web.link(),url:'http://127.0.0.1:'+port,kind})
