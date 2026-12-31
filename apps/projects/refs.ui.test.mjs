@@ -28,7 +28,7 @@ test('没有参考时不显示；有参考时显示条数，被剔除的不计�
  assert.match(refsPillHtml(),/Using 2 earlier notes and history/)
  assert.doesNotMatch(refsPillHtml(),/<ul class="refs-panel"/,'默认收起')
  refUi.excluded.add('index:7')
- assert.match(refsPillHtml(),/Using 1 earlier notes and history/)
+ assert.match(refsPillHtml(),/Using 1 earlier note and history/)
  setLangValue('zh')
  assert.match(refsPillHtml(),/已参考 1 条相关历史 \/ 经验/)
 })
