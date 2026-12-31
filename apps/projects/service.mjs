@@ -1084,6 +1084,7 @@ export function service(initial,file=storagePath(),options={}){
  async function permitComputer(chat,ask,signal){
    if(desktopLevel(chat)==='control')return true
    if(store.call({op:'desktopPrefs'}).desktop==='off')throw Error('电脑操作已在设置里关闭，请先打开')
+   if(store.call({op:'desktopGrantGet',chat}).level==='none')throw Error('这个对话不允许操作电脑，可以在输入框旁的“权限”里打开')
    if(await ask({title:'computer',action:'',detail:'',key:'computer'},signal)!=='allow')return false
    store.call({op:'desktopGrantSet',chat,level:'control'});return true
  }
@@ -4245,7 +4246,8 @@ export function publicError(e){
  const msg=String(e?.message??'')
  // Checked first because an abort error also has a numeric code.
  if(e?.name==='TimeoutError'||e?.name==='AbortError')return '等待服务响应超时，请重试'
- if(e?.code)return Object.hasOwn(failures,e.code)?failures[e.code]:'操作未完成，请重试'
+ // 自己写给用户看的错误可以带小写的业务代码，系统错误码是大写的。
+ if(e?.code&&!(e.safe&&/^[a-z_]+$/.test(e.code)))return Object.hasOwn(failures,e.code)?failures[e.code]:'操作未完成，请重试'
  if(msg==='fetch failed')return '无法连接服务，请检查地址和网络'
  const internal=/[\r\n]|(?<![a-z])[a-z]:[\\/]|\\\\|\/(users|home|root|tmp|var|private|opt|etc|mnt)\/|\bsk-[\w-]{8,}|bearer\s+\S/i
  return /\p{Script=Han}/u.test(msg)&&msg.length<=300&&!internal.test(msg)?msg:'操作未完成，请重试'

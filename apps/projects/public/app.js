@@ -2020,15 +2020,17 @@ export function chatPermHtml(st=state,d=desktopState){
  const f=folderState(st),bot=st?.thread?.kind==='bot'
  const folder=f.dir?optionCards('dir',t('permChat.folder',{name:folderName(f.dir)}),[['allow',t('permChat.dirAllow'),t('permChat.dirAllowDesc',{dir:f.dir})],['deny',t('permChat.dirDeny'),t('permChat.dirDenyDesc')]],f.mode==='full'?'allow':f.mode==='none'?'deny':f.decision==='none'?'':f.decision)+(f.mode==='ask'?'':'<p class="mnote">'+escape(t('permChat.dirShared'))+'</p>'):''
  const computer=!d?'':d.mode==='off'?'<p class="mnote">'+escape(t('permChat.computerOff'))+'</p>':
-  optionCards('computer',t('permChat.computer'),['none','read','control'].map(k=>[k,t('desktop.level.'+k),t('permChat.computer.'+k)]),d.level||'none')
+  optionCards('computer',t('permChat.computer'),['none','read','control'].map(k=>[k,t('desktop.level.'+k),t(k==='none'&&d.mode!=='ask'?'permChat.computer.never':'permChat.computer.'+k)]),d.level||'none')
  const always=!bot&&(computer.includes('type="radio"')||folder.includes('type="radio"'))
  return folder+computer+(always?'<label class="bot-check"><input type="checkbox" name="always"><span>'+escape(t('permChat.always'))+'</span></label>':'')
 }
 async function saveChatPerm(v){
  const th=state.thread,ac=th?.access||{},always=v.always==='on',shared=!!ac.mode&&ac.mode!=='ask'
  if(v.dir&&!shared&&v.dir!==ac.decision)await rpc(payload('decideDir',{allow:v.dir==='allow',path:ac.dir}))
- if(v.computer){
-  await desktopCall('desktopGrant',{chat:th.id,level:always?null:v.computer})
+ // 没改就不写：否则会把“跟着默认走”悄悄变成单独设置。默认会先问时，“不允许”等于没授权。
+ const changed=v.computer&&v.computer!==(desktopState?.level||'none')
+ if(changed||always&&v.computer){
+  await desktopCall('desktopGrant',{chat:th.id,level:always||v.computer==='none'&&desktopState?.mode==='ask'?null:v.computer})
   if(always)await desktopCall('desktopSetPref',{mode:v.computer==='none'?'ask':v.computer})
  }
  const permission=v.dir==='allow'?'full':'none'
@@ -6106,7 +6108,10 @@ function openSettings(tab='general'){
   if(desktop)loadUpdateStatus()
  }else if(tab==='security'){
   $('permission-form').onchange=e=>{
-   rpc({op:'setPermission',permission:e.target.value}).then(()=>{tell(t('perm.saved'));return refresh()}).catch(x=>{fail(x);openSettings('security')})
+   // 保存完再允许改下一次，避免先后两次请求颠倒。
+   const all=[...e.currentTarget.querySelectorAll('input')],permission=e.target.value
+   for(const x of all)x.disabled=true
+   rpc({op:'setPermission',permission}).then(()=>{tell(t('perm.saved'));return refresh()}).catch(x=>{fail(x);openSettings('security')}).finally(()=>{for(const x of all)x.disabled=false})
   }
   loadSecurityCheck($('security-check')).catch(fail)
   loadProjectPermissions($('project-permissions')).catch(fail)
@@ -6261,7 +6266,8 @@ export function pickedModels(root){
   return {listed:boxes.length>0,picked:boxes.filter(x=>x.checked).map(x=>x.value)}
 }
 export function setAllPicked(root,on){
-  for(const x of root?.querySelectorAll?.('#model-pick input[name=pick]')??[])if(!x.closest?.('.mpick-row')?.hidden)x.checked=!!on
+  // 全选只选筛出来的；全不选连筛掉的也清空，不会留下看不见的勾。
+ for(const x of root?.querySelectorAll?.('#model-pick input[name=pick]')??[])if(!on||!x.closest?.('.mpick-row')?.hidden)x.checked=!!on
 }
 export function modelImportPayload(values,root){
   const {listed,picked}=pickedModels(root)

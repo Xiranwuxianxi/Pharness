@@ -194,7 +194,9 @@ const canLogin=m=>Array.isArray(m?.cmd)&&!['http','qoder'].includes(m.kind)
 export function loginCommand(id,m){
  if(!canLogin(m))throw Object.assign(Error('这个助手不需要在这里登录'),{safe:true})
  const known=registry.find(r=>r[0]===id)
- return resolveCommand([m.cmd[0],...(LOGIN[id]??known?.[6]??(Array.isArray(m.login)?m.login:[]))])
+ // 由 Node 运行的助手，启动命令是“node + 入口脚本”两段，少一段就只会打开 Node。
+ const own=/(?:^|[\\/])node(?:\.exe)?$/i.test(m.cmd[0])&&/\.[cm]?js$/i.test(m.cmd[1]??'')?2:1
+ return resolveCommand([...m.cmd.slice(0,own),...(LOGIN[id]??known?.[6]??(Array.isArray(m.login)?m.login:[]))])
 }
 export function terminalScript(cmd,platform=process.platform){
  if(cmd.some(x=>/[\0\r\n]/.test(x)))throw Error('助手启动命令无效')
@@ -204,20 +206,23 @@ export function terminalScript(cmd,platform=process.platform){
  }
  return '#!/bin/sh\n'+cmd.map(x=>"'"+x.replaceAll("'","'\\''")+"'").join(' ')+'\n'
 }
-export function openLogin(id,{members=seatMembers(),run=spawn}={}){
+export async function openLogin(id,{members=seatMembers(),run=spawn}={}){
  const m=Object.hasOwn(members,id)?members[id]:null
  if(!m)throw Object.assign(Error('请重新扫描本机助手'),{safe:true})
  const cmd=loginCommand(id,m.cmd?m:{...m,cmd:piArgs()}),dir=dirname(config)
  mkdirSync(dir,{recursive:true,mode:0o700})
  const file=join(dir,'login-'+id+(win?'.cmd':process.platform==='darwin'?'.command':'.sh'))
  writeFileSync(file,terminalScript(cmd),{mode:0o700});if(!win)chmodSync(file,0o700)
- const start=(name,args,more={})=>{const child=run(name,args,{cwd:homedir(),detached:true,stdio:'ignore',...more});child.on?.('error',()=>{});child.unref?.()}
- if(win)start(process.env.ComSpec||'cmd.exe',['/d','/s','/c','"start "" "'+file+'""'],{windowsVerbatimArguments:true,windowsHide:true,detached:false})
- else if(process.platform==='darwin')start('/usr/bin/open',[file])
+ const start=(name,args,more={})=>new Promise((done,no)=>{
+   const child=run(name,args,{cwd:homedir(),detached:true,stdio:'ignore',...more})
+   child.once('spawn',done);child.once('error',()=>no(Object.assign(Error('没能打开终端，请自己在终端里登录这个助手'),{safe:true})));child.unref?.()
+ })
+ if(win)await start(process.env.ComSpec||'cmd.exe',['/d','/s','/c','"start "" "'+file+'""'],{windowsVerbatimArguments:true,windowsHide:true,detached:false})
+ else if(process.platform==='darwin')await start('/usr/bin/open',[file])
  else{
    const term=[['x-terminal-emulator','-e'],['gnome-terminal','--'],['konsole','-e'],['xfce4-terminal','-x'],['xterm','-e']].map(([n,a])=>[which(n),a]).find(([p])=>p)
    if(!term)throw Object.assign(Error('没有找到终端程序，请自己在终端里登录这个助手'),{safe:true})
-   start(term[0],[term[1],file])
+   await start(term[0],[term[1],file])
  }
  return {opened:true}
 }

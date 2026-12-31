@@ -193,8 +193,10 @@ export function openStore(file,initial,options={}){
  CREATE INDEX IF NOT EXISTS chats_project ON chats(project,archived,pin,updated);
  CREATE INDEX IF NOT EXISTS chats_standalone ON chats(archived,pin,updated) WHERE project IS NULL;`
  // v3：桌面操控的按对话授权、审计与本地资料夹。资料夹的值只在本机使用。
+ // desktop_off 单独记“明确不允许”的对话：旧版本打开同一份数据时不会把它误读成已授权。
  const desktopTables=`CREATE TABLE IF NOT EXISTS desktop_grants(chat INTEGER PRIMARY KEY REFERENCES chats ON DELETE CASCADE,
  level TEXT NOT NULL CHECK(level IN ('read','control')),updated INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS desktop_off(chat INTEGER PRIMARY KEY REFERENCES chats ON DELETE CASCADE,updated INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS desktop_audit(id INTEGER PRIMARY KEY AUTOINCREMENT,chat INTEGER,ts INTEGER NOT NULL,op TEXT NOT NULL,
  risk TEXT NOT NULL CHECK(risk IN ('read','control','guard','block')),
  decision TEXT NOT NULL CHECK(decision IN ('allowed','denied','confirmed','cancelled','blocked','failed')),
@@ -282,8 +284,6 @@ export function openStore(file,initial,options={}){
   }catch(e){db.exec('ROLLBACK');db.close();throw e}
  }
   db.exec('PRAGMA foreign_keys=ON;'+schema+indexes+desktopTables+botTables)
- // 默认放行时，单个对话也能明确关掉：off=1 表示这个对话不允许。
- if(!db.prepare('PRAGMA table_info(desktop_grants)').all().some(x=>x.name==='off'))try{db.exec('ALTER TABLE desktop_grants ADD COLUMN off INTEGER NOT NULL DEFAULT 0')}catch(e){if(!/duplicate column/i.test(e.message))throw e}
  // 向后兼容补列：owner_start 记录所有者进程启动时间（毫秒），prefs.lang 记录界面语言，NULL 表示旧版本写入。
  // 可空列不提升 user_version：旧版本不含此列的 INSERT/SELECT 仍能正常读写。
  // 必须放在所有迁移之后：v1→v2 的 CREATE TABLE IF NOT EXISTS 不会改已有表，这里统一补上。
@@ -656,7 +656,7 @@ export function openStore(file,initial,options={}){
         if(project==null){count('skipped','tasks');continue}
         maps.tasks.set(String(row.id),insert('tasks',{...row,project,chat:mapped(maps.chats,row.chat)}))
      }
-     for(const table of ['chat_grants','desktop_grants','chat_summaries'])for(const row of rows(table)){
+     for(const table of ['chat_grants','desktop_grants','desktop_off','chat_summaries'])for(const row of rows(table)){
        const chat=mapped(maps.chats,row.chat)
        if(chat==null){count('skipped',table);continue}
        insert(table,{...row,chat,...(table==='chat_summaries'?{source:mapped(maps.chats,row.source)}:{})},'INSERT OR REPLACE')
@@ -1502,7 +1502,7 @@ export function openStore(file,initial,options={}){
    const row=one('SELECT desktop,desktop_risk,desktop_image,desktop_drive,onboarded,close_action FROM prefs WHERE id=1')
    return {desktop:row?.desktop??'ask',risk:row?.desktop_risk??'guard',image:row?.desktop_image??'redacted',drive:row?.desktop_drive==='on'?'on':'off',onboarded:!!row?.onboarded,
      closeAction:row?.close_action==='quit'?'quit':'minimize',
-     grants:all("SELECT chat,CASE WHEN off THEN 'none' ELSE level END AS level,updated FROM desktop_grants ORDER BY chat"),profile:profileNames()}
+     grants:all("SELECT chat,level,updated FROM desktop_grants UNION ALL SELECT chat,'none',updated FROM desktop_off ORDER BY chat"),profile:profileNames()}
  }
  const desktopOps={
    desktopPrefs,
@@ -1519,12 +1519,14 @@ export function openStore(file,initial,options={}){
    },
    desktopGrantSet(a){
      const id=desktopChat(a.chat),level=oneOf(a.level,['read','control','none',null],'桌面授权级别无效')
-     if(level===null)run('DELETE FROM desktop_grants WHERE chat=?',id)
-     else run(`INSERT INTO desktop_grants(chat,level,updated,off) VALUES(?,?,?,?)
-       ON CONFLICT(chat) DO UPDATE SET level=excluded.level,updated=excluded.updated,off=excluded.off`,id,level==='none'?'read':level,Date.now(),+(level==='none'))
+     transact(()=>{
+       run('DELETE FROM desktop_grants WHERE chat=?',id);run('DELETE FROM desktop_off WHERE chat=?',id)
+       if(level==='none')run('INSERT INTO desktop_off(chat,updated) VALUES(?,?)',id,Date.now())
+       else if(level)run('INSERT INTO desktop_grants(chat,level,updated) VALUES(?,?,?)',id,level,Date.now())
+     })
      return {chat:id,level}
    },
-   desktopGrantGet(a){const row=one('SELECT level,off FROM desktop_grants WHERE chat=?',desktopChat(a.chat));return {level:row?.off?'none':row?.level??null}},
+   desktopGrantGet(a){const id=desktopChat(a.chat);return {level:one('SELECT 1 FROM desktop_off WHERE chat=?',id)?'none':one('SELECT level FROM desktop_grants WHERE chat=?',id)?.level??null}},
    // 动作名用 action 传入：op 已是命令名，同一对象里放不下两个。读取时仍以 op 返回。
    desktopAuditAdd(a){
      const bad='桌面审计记录无效',text=(v,max)=>Array.from(String(v??'')).slice(0,max).join('')

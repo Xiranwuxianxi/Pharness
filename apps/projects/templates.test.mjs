@@ -9,6 +9,7 @@ import {openStore} from './store.mjs'
 import {loginCommand,openLogin,terminalScript} from './cast.mjs'
 import {PROVIDERS,providerByBase,providerGroups} from './public/providers.js'
 import {chatPermHtml,localAgentHtml,localAgentsHtml,modelConnectHtml,modelPanel,optionCards,permChip} from './public/app.js'
+import {publicError} from './service.mjs'
 import {setLangValue} from './public/i18n.js'
 
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json'}})
@@ -64,14 +65,14 @@ test('本机助手卡片：能直接对话；没登录给登录；入口坏了�
  assert.match(localAgentsHtml([],['Gemini CLI']),/Gemini CLI/)
 })
 
-test('登录只运行助手自己的登录命令，脚本里不会夹带别的命令',()=>{
+test('登录只运行助手自己的登录命令，脚本里不会夹带别的命令',async()=>{
  const m={kind:'acp',cmd:[process.execPath,'agent','stdio']}
  assert.deepEqual(loginCommand('grok',m).slice(-1),['login'])
  assert.deepEqual(loginCommand('opencode',m).slice(-2),['auth','login'])
  assert.throws(()=>loginCommand('qwen',{kind:'http',url:'https://x.test'}),/不需要/)
  assert.throws(()=>terminalScript(['C:/a&calc.exe'],'win32'),/不支持/)
  assert.equal(terminalScript(["/a b/it's",'login'],'linux'),"#!/bin/sh\n'/a b/it'\\''s' 'login'\n")
- assert.throws(()=>openLogin('nobody',{members:{},run(){assert.fail('不该启动')}}),/重新扫描/)
+ await assert.rejects(openLogin('nobody',{members:{},run(){assert.fail('不该启动')}}),/重新扫描/)
 })
 
 test('对话权限：选项自带说明，默认放行时也能单独关掉一个对话',t=>{
@@ -118,4 +119,30 @@ test('没有模型列表的服务：填模型名并真发一次确认，之后�
  const r=await g.connect({endpoint,key:'k',models:['one','two']})
  assert.equal(r.count,2);assert.deepEqual(asked,['bad','one','two'])
  assert.equal((await g.refresh({connection:r.connection})).total,2);assert.deepEqual(asked.slice(3),['one'])
+})
+
+test('没有模型列表的服务：错误能传到界面，下架的模型不挡路，空回答不算连上',async()=>{
+ const e=Object.assign(Error('这个服务不提供模型列表，请填写要用的模型名。'),{safe:true,code:'model_name_needed'})
+ assert.equal(publicError(e),e.message)
+ assert.equal(publicError(Object.assign(Error('系统出错'),{code:'EIO',safe:true})),'操作未完成，请重试')
+ let empty=true,gone=false
+ const g=gateway(async(url,init)=>{
+  if(url.endsWith('/models'))return json({},404)
+  if(empty)return json({choices:[]})
+  return gone&&JSON.parse(init.body).model==='a'?json({},404):json({choices:[{message:{content:'ok'}}]})
+ })
+ const endpoint='https://nolist.test/v1'
+ await assert.rejects(g.connect({endpoint,key:'k',models:['a']}),/对话格式/)
+ empty=false
+ const r=await g.connect({endpoint,key:'k',models:['a','b']})
+ gone=true
+ assert.equal((await g.refresh({connection:r.connection})).total,2)
+ // 只是说这类 Key 不能列模型，不等于 Key 失效。
+ const limited=gateway(async()=>json({error:{message:'This API key type cannot list models'}},400))
+ await assert.rejects(limited.test({endpoint,key:'k'}),x=>x.status===400)
+})
+
+test('由 Node 运行的助手登录时带上入口脚本；终端没打开要报错',async()=>{
+ assert.deepEqual(loginCommand('pi',{kind:'pi',cmd:[process.execPath,'/x/cli.js','--p']}).slice(0,2),[process.execPath,'/x/cli.js'])
+ assert.match(readFileSync(new URL('./cast.mjs',import.meta.url),'utf8'),/child\.once\('error',\(\)=>no\(/)
 })

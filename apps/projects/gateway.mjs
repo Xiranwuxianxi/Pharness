@@ -147,6 +147,8 @@ function limitError(status,error,retryAfter){
 const denied=e=>e?.status===401||e?.status===403
 const gone=e=>e?.status===404||e?.status===410
 // 有的服务没有模型列表接口：不算连不上，由用户给出模型名，再真发一次最小请求确认。
+// 只认“Key 本身不对”的说法；例如“这类 Key 不能列模型”不算，否则会误停还能用的连接。
+const BAD_KEY=/(?:invalid|incorrect|wrong|expired|missing|valid)[^.\n]{0,30}api[ _-]?key|api[ _-]?key[^.\n]{0,30}(?:invalid|incorrect|not valid|expired|not found|missing)/i
 const noList=e=>[404,405,501].includes(e?.status)
 const listNames=models=>[...new Set(models.map(m=>m.trim()))]
 const optional=v=>v===''||v==null?undefined:v
@@ -200,7 +202,7 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
        toolsUnsupported=!!body.tools&&/tool|function/i.test(detail)&&/not support|unsupported|unrecognized|unknown (?:field|param)|not (?:allowed|permitted|available)|不支持/i.test(detail)
      }
      // Gemini 和 xAI 用 400 表示 Key 不对。
-     if(!body&&response.status===400&&/api[ _]?key/i.test(errorDetail(await providerError(response))))throw safe('模型服务 HTTP 401',{status:401})
+     if(!body&&response.status===400&&BAD_KEY.test(errorDetail(await providerError(response))))throw safe('模型服务 HTTP 401',{status:401})
      // 只有服务商明确说不支持工具才算，内容审核等其他 400 不能据此改模型能力。
      // 429 有两种：套餐用完（要等很久或换服务）和一时太频繁（稍等即可）。只按类别说明，不回显原文。
      if(response.status===429||response.status===402){
@@ -269,14 +271,24 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
      if(!noList(e))throw e
      if(!names?.length)throw safe('这个服务不提供模型列表，请填写要用的模型名。',{status:e.status,needsModel:true,code:'model_name_needed'})
      if(!known&&names.length>8)throw safe('一次最多填 8 个模型名')
-     for(const model of known?names.slice(0,1):names){
-       try{await http(base,key,'/chat/completions',{model,messages:[{role:'user',content:'ping'}],max_tokens:16})}
-       catch(x){if(gone(x)||x?.status===400)throw safe('服务上没有可用的模型「'+model+'」，或者地址不对。',{status:x.status});throw x}
+     let missing
+     for(const model of known?names.slice(0,3):names){
+       try{
+         const r=await http(base,key,'/chat/completions',{model,messages:[{role:'user',content:'ping'}],max_tokens:16})
+         if(!r?.choices?.[0]?.message)throw safe('服务没有按对话格式回答，请检查地址。')
+         if(known)return names.map(n=>estimate(n))
+       }catch(x){
+         if(!gone(x)&&x?.status!==400)throw x
+         missing=safe('服务上没有可用的模型「'+model+'」，或者地址不对。',{status:x.status})
+         if(!known)throw missing
+       }
      }
+     if(missing)throw missing
      return names.map(n=>estimate(n))
    }
  }
- const saved=c=>catalog.models().filter(m=>m.connection===c.id).map(m=>m.name)
+ // 启用的排前面：确认连接时不会卡在一个已停用、可能早就下架的模型上。
+ const saved=c=>catalog.models().filter(m=>m.connection===c.id).sort((a,b)=>b.enabled-a.enabled).map(m=>m.name)
  function info(){
    const connections=catalog.connections().map(c=>({id:c.id,base:c.base,label:c.label,status:c.status,updated:c.updated,hasKey:!!c.secret,count:0,
      pickAll:c.pick_all!==0,
