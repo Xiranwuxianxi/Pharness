@@ -2,7 +2,7 @@
 // work 供 worker 修改。Git 工作树的 base 只存不能从固定提交恢复的原件和撤销时按需取出的文件。
 import {createHash,randomUUID} from 'node:crypto'
 import {constants} from 'node:fs'
-import {copyFile,link,lstat,mkdir,mkdtemp,readFile,readdir,realpath,rename,rm,rmdir,stat,unlink,writeFile} from 'node:fs/promises'
+import {copyFile,link,lstat,mkdir,mkdtemp,readFile,readdir,realpath,rename,rm,rmdir,stat,symlink,unlink,writeFile} from 'node:fs/promises'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {dirname,join,relative,resolve,sep} from 'node:path'
@@ -101,7 +101,8 @@ async function cleanWorktree(p,meta,id){
  if(meta?.mode!=='worktree'||meta.branch!=='pharness-wt-'+id)return
  if(!await repoRoot(meta.project).catch(()=>false))return
  const hooks=await emptyHooks(p)
- for(const args of [['worktree','remove','--force',resolve(p.work)],['branch','-D',meta.branch],['worktree','prune']]){
+ // 不用 worktree prune：它会顺手清掉用户暂时没接上的其他工作树。
+ for(const args of [['worktree','remove','--force',resolve(p.work)],['branch','-D',meta.branch]]){
   await git(meta.project,args,{hooks}).catch(()=>{})
  }
 }
@@ -131,12 +132,15 @@ async function originalBytes(p,meta,path,want,materialize=false){
  if(materialize)await writeOriginal(p.base,path,data,Object.hasOwn(meta.modes??{},path)?meta.modes[path]:0o644)
  return data
 }
-export function workCopies(store){
+// 借给副本读的依赖目录：太大不复制，只放一个指过去的入口。
+const LENT=['node_modules','.venv','venv','vendor']
+/** wipe(dir)：清掉跑过命令的副本时先用它（Windows 上由沙箱自己删，删不到外面）。 */
+export function workCopies(store,{wipe}={}){
  const proofs=new Map()
  const home=id=>{if(!ID.test(String(id)))fail('bad_copy');return join(store,id)}
  const paths=id=>({root:home(id),base:join(home(id),'base'),work:join(home(id),'work'),meta:join(home(id),'meta.json')})
  async function ready(id){try{return JSON.parse(await readFile(paths(id).meta,'utf8'))}catch{return null}}
- async function create(id,project,{plain=false}={}){
+ async function create(id,project,{plain=false,boxed=false}={}){
   const p=paths(id),root=resolve(project),old=await ready(id)
   if(old){if(old.project!==root||plain)fail('project_changed');return p.work}
   await rm(p.root,{recursive:true,force:true})
@@ -146,7 +150,7 @@ export function workCopies(store){
    const head=await committedHead(root),only=await gitScope(root,!!head)
    const before=await snapshot(root,{...LIMITS,...(only?{only}:{})})
    await mkdir(p.base,{recursive:true})
-   if(head&&!plain){
+   if(head&&!plain&&!boxed){
     const branch='pharness-wt-'+id,hooks=await emptyHooks(p)
     await git(root,['worktree','add','--no-checkout','-b',branch,resolve(p.work),head],{hooks})
     registered={mode:'worktree',project:root,head,branch,baseSnapshot:before,modes:Object.create(null)}
@@ -158,7 +162,8 @@ export function workCopies(store){
     verifySnapshot(before,await snapshot(root,{...LIMITS,only:current}))
    }else{
     await mkdir(p.work,{recursive:true})
-    for(const side of [p.base,p.work]){
+    // 沙箱副本用完就删，不用留对照的原件。
+    for(const side of boxed?[p.work]:[p.base,p.work]){
      for(const path of Object.keys(before)){
       await mkdir(dirname(at(side,path)),{recursive:true})
       await copyFile(at(root,path),at(side,path),constants.COPYFILE_EXCL)
@@ -166,7 +171,7 @@ export function workCopies(store){
      verifySnapshot(before,await snapshot(side,LIMITS))
     }
    }
-   await writeFile(p.meta,JSON.stringify({mode:'copy',project:root,...registered,created:Date.now()}))
+   await writeFile(p.meta,JSON.stringify({mode:'copy',project:root,...registered,...(boxed?{boxed}:{}),created:Date.now()}))
    return p.work
   }catch(e){
    await cleanWorktree(p,registered,id).catch(()=>{})
@@ -305,9 +310,22 @@ export function workCopies(store){
   }
   return {restored:todo.length}
  }
+ async function lend(id){
+  const p=paths(id),meta=await ready(id);if(!meta?.boxed)fail('no_copy')
+  for(const name of LENT){
+   const from=join(meta.project,name),to=join(p.work,name),st=await lstat(from).catch(()=>null)
+   if(st?.isDirectory()&&!st.isSymbolicLink()&&!await lstat(to).catch(()=>null))await symlink(from,to,process.platform==='win32'?'junction':'dir').catch(()=>{})
+  }
+ }
  async function remove(id){
   teamCopies.delete(proofs.get(id));proofs.delete(id)
-  const p=paths(id)
+  const p=paths(id),meta=await ready(id)
+  // 先只摘掉入口本身，再删副本：顺着入口删下去就会删到真实的依赖。摘不掉就整个留着，绝不硬删。
+  if(meta?.boxed){
+   for(const name of LENT){const to=join(p.work,name),st=await lstat(to).catch(()=>null);if(st?.isSymbolicLink())await unlink(to).catch(()=>rmdir(to))}
+   // 跑过的程序可能自己放了指向外面的入口，删除也交给沙箱来做。
+   if(wipe)for(const dir of [p.work,join(p.root,'tmp')])if(await lstat(dir).catch(()=>null))await wipe(resolve(dir))
+  }
   await cleanWorktree(p,await ready(id),id).catch(()=>{})
   await rm(p.root,{recursive:true,force:true})
  }
@@ -317,7 +335,7 @@ export function workCopies(store){
   for(const name of names)if(ID.test(name)&&!keep.has(name))try{if(Date.now()-(await stat(join(store,name))).mtimeMs>3600000)await remove(name)}catch{}
  }
  const workDir=id=>paths(id).work
- return {create,createTeam,open,stage,peek,changes,diff,merge,undo,remove,sweep,workDir}
+ return {create,lend,createTeam,open,stage,peek,changes,diff,merge,undo,remove,sweep,workDir}
 }
 // 从项目根往下逐级确认都是真实目录；遇到尚不存在的一级就停。写入、建目录和删除之前都要先过这一关。
 async function guardDirs(root,dir){
