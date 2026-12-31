@@ -1,6 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {mkdtempSync,mkdirSync,realpathSync,rmSync,writeFileSync} from 'node:fs'
+import {rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join,isAbsolute} from 'node:path'
 import {DatabaseSync} from 'node:sqlite'
@@ -18,6 +19,8 @@ import {neutralize} from './neutral.mjs'
 import './evidence.test.mjs'
 
 const TMP_BASE=process.env.PH_TEST_TMP||realpathSync.native(tmpdir())
+// Windows 上关库后文件仍可能被短暂占用。
+const removeTempDir=root=>rm(root,{recursive:true,force:true,maxRetries:10,retryDelay:50})
 async function dispatchFixture(t,options={}){
  const calls=[]
  const f=fixture(t,{members:()=>({alpha:{kind:'cli',provider:'alpha'},beta:{kind:'acp',provider:'beta'}}),
@@ -478,7 +481,7 @@ function fixture(t,options={}){
  const api=service(undefined,file,{askFirst:true,botAuto:false,botClock:()=>clockNow,fetch:fakeFetch,ask:async()=> 'local answer',secrets:memoryBox(),...options})
  const call=(op,args={})=>api.handle({op,...args})
  const close=async()=>{if(!closed){closed=true;await api.close()}}
- t.after(async()=>{for(const fn of cleanup)await fn();await close();rmSync(root,{recursive:true,force:true})})
+ t.after(async()=>{for(const fn of cleanup)await fn();await close();await removeTempDir(root)})
  return {root,file,api,call,remote,close,cleanup,
    get clock(){return clockNow},set clock(value){clockNow=value},
    async create(args={}){return (await call('botCreate',{name:'Routine',...args})).id},
@@ -526,7 +529,7 @@ const reasonIs=reason=>e=>e.itemReason===reason||e.code===reason
 
 test('Old bot_config tables gain the avatar column without losing rows',async t=>{
  const root=mkdtempSync(join(TMP_BASE,'pharness-bots-migrate-')),file=join(root,'test.sqlite')
- t.after(()=>rmSync(root,{recursive:true,force:true}))
+ t.after(()=>removeTempDir(root))
  const first=service(undefined,file,{askFirst:true,botAuto:false})
  await first.handle({op:'botCreate',name:'Keep me',avatar:'bot-2'})
  const {id}=((await first.handle({op:'botState'})).bots)[0]
@@ -1408,7 +1411,7 @@ test('Unresolved awaiting runs only advance due schedules; gated retries recheck
 test('Startup marks runs of exited processes failed, keeps live ones and never catches up on missed times',async t=>{
  const root=mkdtempSync(join(TMP_BASE,'pharness-bots-restart-')),file=join(root,'test.sqlite')
  let second
- t.after(async()=>{await second?.close();rmSync(root,{recursive:true,force:true})})
+ t.after(async()=>{await second?.close();await removeTempDir(root)})
  const clock=Date.parse('2026-12-01T08:00:00Z')
  const open=()=>service(undefined,file,{askFirst:true,botAuto:false,botClock:()=>clock,secrets:memoryBox()})
  const first=open()
@@ -1906,7 +1909,7 @@ test('Backup import clears receipts/proposals/fails, keeps path config and marks
 
 test('Bot 2.0 columns are added idempotently to older tables and the schema version stays 4',async t=>{
  const root=mkdtempSync(join(TMP_BASE,'pharness-bots-columns-')),file=join(root,'test.sqlite')
- t.after(()=>rmSync(root,{recursive:true,force:true}))
+ t.after(()=>removeTempDir(root))
  const first=service(undefined,file,{askFirst:true,botAuto:false})
  const {id}=await first.handle({op:'botCreate',name:'Legacy',memory:'memo',workdir:root})
  await first.handle({op:'botScheduleAdd',bot:id,rule:'every 1h',gate:'workdir_changed'})
@@ -2347,7 +2350,7 @@ test('v0.18 rules reject hard-denied actions and invalid values; corrupt config 
 
 test('v0.18 migration exposes item operations after reopening an old config/run schema',async t=>{
  const root=mkdtempSync(join(TMP_BASE,'pharness-items-migration-')),file=join(root,'test.sqlite')
- t.after(()=>rmSync(root,{recursive:true,force:true}))
+ t.after(()=>removeTempDir(root))
  let api=service(undefined,file,{askFirst:true,botAuto:false}),bot=(await api.handle({op:'botCreate',name:'Retained'})).id
  await api.close()
  const db=new DatabaseSync(file)
@@ -2680,11 +2683,26 @@ test('v0.19 separate concurrent store connections cannot race past 500 items',as
  f.sql(db=>{const insert=db.prepare("INSERT INTO bot_items(bot,title,created,updated) VALUES(?,'Existing',1,1)");for(let i=0;i<499;i++)insert.run(bot)})
  const moduleUrl=new URL('./store.mjs',import.meta.url).href
  const shared=new SharedArrayBuffer(4),gate=new Int32Array(shared)
+ const release=()=>{Atomics.store(gate,0,1);Atomics.notify(gate,0)}
+ let ready=0
  const jobs=Array.from({length:4},()=>new Promise((resolve,reject)=>{
   const worker=new Worker(`const {parentPort,workerData}=require('node:worker_threads');(async()=>{const {openStore}=await import(workerData.moduleUrl);const store=openStore(workerData.file,undefined,{pidStart:()=>1});const gate=new Int32Array(workerData.shared);parentPort.postMessage('ready');Atomics.wait(gate,0,0);try{store.bots.createItem({bot:workerData.bot,title:'Contender'});parentPort.postMessage('ok')}catch(e){parentPort.postMessage(e.itemReason||e.code||e.message)}finally{store.close()}})().catch(e=>{throw e})`,{eval:true,workerData:{moduleUrl,file:f.file,bot,shared}})
-  worker.on('error',reject);worker.on('message',msg=>{if(msg==='ready'){if(Atomics.add(gate,0,0)===0){ready++;if(ready===4){Atomics.store(gate,0,1);Atomics.notify(gate,0)}}}else resolve(msg)})
+  let result,failure
+  worker.once('error',error=>{failure=error})
+  worker.on('message',msg=>{
+   if(msg==='ready'){if(++ready===4)release()}
+   else result=msg
+  })
+  // 结果消息先于关库，须等线程退出。
+  worker.once('exit',code=>{
+   if(failure)reject(failure)
+   else if(code!==0)reject(new Error(`worker exited with code ${code}`))
+   else if(result===undefined)reject(new Error('worker exited without a result'))
+   else resolve(result)
+  })
  }))
- let ready=0
+ // 有线程提前失败时，唤醒其余线程并等它们退出。
+ f.cleanup.push(async()=>{release();await Promise.allSettled(jobs)})
  const results=await Promise.all(jobs)
  assert.equal(results.filter(x=>x==='ok').length,1);assert.equal(results.filter(x=>x==='item_limit').length,3)
  assert.equal(f.sql(db=>db.prepare('SELECT count(*) AS n FROM bot_items WHERE bot=?').get(bot).n),500)
@@ -2939,7 +2957,7 @@ test('v0.21 botState hits preserve identity and text; writes replace the snapsho
 test('v0.21 cached serialization preserves a request snapshot across interleaved writes and reads',async t=>{
  const root=mkdtempSync(join(TMP_BASE,'pharness-state-wire-')),file=join(root,'test.sqlite')
  const api=service(null,file,{askFirst:true,botAuto:false})
- t.after(async()=>{await api.close();rmSync(root,{recursive:true,force:true})})
+ t.after(async()=>{await api.close();await removeTempDir(root)})
  const {id}=await api.handle({op:'botCreate',name:'Before'})
  const before=await api.handle({op:'botState'}),text=api.resultText(before)
  assert.equal(api.resultText(before),text)
