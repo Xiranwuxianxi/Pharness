@@ -56,7 +56,7 @@ Generated from the command registry. Slash commands work in the desktop composer
 | `/usage [days] [project]` | Token、缓存与调用统计，可只看当前项目 | Tokens, cache and calls, for everything or one project | `usage` | 只读 |
 | `/quota` | 各账户当前额度状态 | Which accounts can be used now | `quota` | 只读 |
 | `/route [order...]` | 查看或设置自动分配的偏好顺序 | Show or set preferred agents for tasks |  | 会改动 |
-| `/login <endpoint> [label]` | 连接 OpenAI 兼容的模型服务 | Connect an OpenAI-compatible model service | `provider add` | 会改动 |
+| `/login [provider] [label]` | 连接模型服务：写厂商名，或自己的地址 | Connect a model service: a provider name, or any address | `provider add` | 会改动 |
 | `/logout <id>` | 移除模型服务与它的 Key | Remove a model service and its key | `provider remove` | 需确认 |
 
 ## 项目与记忆 / Projects and memory

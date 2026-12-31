@@ -116,7 +116,7 @@ test('恢复请求等待期间连接被重新导入：迟到的结果作废，�
  assert.equal(s.calls.at(-1).req.headers.Authorization,'Bearer sk-new','新密钥必须仍然生效')
 })
 
-test('迟到的失败恢复不得把已经恢复的连接打回废弃区',async()=>{
+test('迟到的失败恢复不得把已经恢复的连接打回等待区',async()=>{
  const s=server(),v=fakeVault()
  const api=gateway(s.fetch,{secrets:v.box})
  const r=await api.connect({endpoint:'https://change.test/v1',key:'sk-old'})

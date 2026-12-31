@@ -203,7 +203,7 @@ test('401/403 retires the whole connection with the key kept and stops routing; 
  s.chatStatus=401
  await assert.rejects(api.answer('你好'),e=>{
    assert.ok(e.safe&&e.expired)
-   assert.match(e.message,/废弃区/)
+   assert.match(e.message,/等待区/)
    assert.doesNotMatch(e.message,/sk-very-secret/)
    return true
  })
@@ -216,8 +216,8 @@ test('401/403 retires the whole connection with the key kept and stops routing; 
  assert.equal(v.map.size,1)
  assert.deepEqual(v.removed,[])
  const before=s.calls.length
- await assert.rejects(api.answer('你好'),/废弃区/)
- await assert.rejects(api.refresh(),/废弃区/)
+ await assert.rejects(api.answer('你好'),/等待区/)
+ await assert.rejects(api.refresh(),/等待区/)
  assert.equal(s.calls.length,before)
  // 重新导入 Key 后恢复
  s.chatStatus=200
@@ -227,7 +227,7 @@ test('401/403 retires the whole connection with the key kept and stops routing; 
  assert.equal(api.info().count,2)
  await api.answer('你好')
  assert.equal(s.calls.at(-1).req.headers.Authorization,'Bearer sk-new')
- // 403 刷新同样移入废弃区
+ // 403 刷新同样移入等待区
  s.modelStatus=403
  await assert.rejects(api.refresh(),/HTTP 403/)
  assert.equal(api.info().connections[0].status,'expired')

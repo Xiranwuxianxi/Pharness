@@ -60,13 +60,13 @@ test('没有选中任何模型时不动已保存的列表',async()=>{
  await assert.rejects(api.connect({endpoint:'https://example.org/v1',key:'k',models:[1]}),/选择的模型列表不正确/)
 })
 
-test('凭据失效：整组移入废弃区，密钥保留，可一键恢复',async()=>{
+test('凭据失效：整组移入等待区，密钥保留，可一键恢复',async()=>{
  const s=fakeServer(['alpha-mini','alpha-pro'])
  const v=fakeVault()
  const api=gateway(s.fetch,{secrets:v.box})
  await api.connect({endpoint:'https://example.org/v1',key:'sk-keep-me'})
  s.chatStatus=401
- await assert.rejects(api.answer('你好'),e=>e.safe&&e.expired&&/废弃区/.test(e.message)&&!/sk-keep-me/.test(e.message))
+ await assert.rejects(api.answer('你好'),e=>e.safe&&e.expired&&/等待区/.test(e.message)&&!/sk-keep-me/.test(e.message))
  const c=conn(api)
  assert.equal(c.status,'expired')
  assert.equal(c.hasKey,true,'密钥保留')
@@ -76,7 +76,7 @@ test('凭据失效：整组移入废弃区，密钥保留，可一键恢复',asy
  assert.equal(api.info().count,0,'停用后不参与路由')
  // 停用期间刷新被拒绝，且不打服务。
  const before=s.calls.length
- await assert.rejects(api.refresh(),/废弃区/)
+ await assert.rejects(api.refresh(),/等待区/)
  assert.equal(s.calls.length,before)
  // 一键恢复：密钥还在就能整组回来。
  s.chatStatus=200
@@ -88,7 +88,7 @@ test('凭据失效：整组移入废弃区，密钥保留，可一键恢复',asy
  assert.equal(s.calls.at(-1).req.headers.Authorization,'Bearer sk-keep-me')
 })
 
-test('额度用完：移入废弃区并记下原因，恢复前不会自动回到路由',async()=>{
+test('额度用完：移入等待区并记下原因，恢复前不会自动回到路由',async()=>{
  const s=fakeServer(['alpha-mini'])
  const api=gateway(s.fetch,{secrets:fakeVault().box})
  await api.connect({endpoint:'https://example.org/v1',key:'k'})
@@ -113,7 +113,7 @@ test('试探只提示、不自动恢复；不再询问后不再试探',async()=>
  s.error={code:'insufficient_quota'}
  await assert.rejects(api.answer('你好'),e=>e.safe)
  assert.equal(conn(api).status,'expired')
- // 额度还没回来：试探失败，连接仍在废弃区。
+ // 额度还没回来：试探失败，连接仍在等待区。
  let probe=await api.probeRetired({now:Date.now()+3600000})
  assert.deepEqual(probe.ready,[])
  assert.equal(conn(api).status,'expired')
@@ -131,7 +131,7 @@ test('试探只提示、不自动恢复；不再询问后不再试探',async()=>
  api.dismiss({connection:c.id})
  assert.equal(conn(api).retired.dismissed,true)
  assert.deepEqual((await api.probeRetired({now:Date.now()+7200000})).ready,[])
- // 用户自己去废弃区点恢复。
+ // 用户自己去等待区点恢复。
  const r=await api.restore({connection:c.id})
  assert.equal(conn(api).status,'active')
  assert.deepEqual(names(r),['alpha-mini'])

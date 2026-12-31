@@ -97,13 +97,13 @@ test('Saved connections and models survive a restart, route immediately and neve
  server.models=['alpha-mini']
  const refreshed=await second.handle({op:'modelRefresh'})
  assert.deepEqual(refreshed.models.map(m=>m.name).sort(),['alpha-mini','my-custom'])
- // 401：对话里写入脱敏错误，连接整组移入废弃区，密钥保留
+ // 401：对话里写入脱敏错误，连接整组移入等待区，密钥保留
  server.chat=401
  await second.handle({op:'ask',agent:'api-auto',project,chat,text:'再问一次'})
  for(let i=0;i<3000&&(await second.handle({op:'state',project,chat})).messages.at(-1).role==='pending';i++)await wait(10)
  const failed=(await second.handle({op:'state',project,chat})).messages.at(-1)
  assert.equal(failed.role,'error')
- assert.match(failed.body,/废弃区/)
+ assert.match(failed.body,/等待区/)
  assert.doesNotMatch(failed.body,/sk-persist-secret/)
  const expired=await second.handle({op:'modelInfo'})
  assert.equal(expired.connections[0].status,'expired')

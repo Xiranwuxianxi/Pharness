@@ -51,7 +51,7 @@ test('402 insufficient_quota on the primary switches to a connection on another 
  assert.equal(s.calls.at(-1).auth,'Bearer '+SECRETS[2])
  assert.equal(events.length,1)
  assert.equal(api.info().last.provider,'b.example/v1')
- // 额度用完的连接照旧移入废弃区（原因为额度），下一次直接走备用连接。
+ // 额度用完的连接照旧移入等待区（原因为额度），下一次直接走备用连接。
  const a=api.info().connections.find(c=>c.base===A)
  assert.equal(a.status,'expired')
  assert.equal(a.retired.reason,'quota')
@@ -118,7 +118,7 @@ test('rate limits switch with a non-exhausted rate_limit event',async()=>{
  assert.equal(events[0].kind,'rate_limit')
  assert.equal(events[0].reason,'rate_limit')
  assert.equal(events[0].exhausted,false)
- // 请求过频不会把连接移入废弃区。
+ // 请求过频不会把连接移入等待区。
  assert.equal(api.info().connections.find(c=>c.base===A).status,'active')
 })
 

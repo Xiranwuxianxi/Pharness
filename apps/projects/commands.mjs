@@ -4,6 +4,7 @@ import {existsSync,readFileSync,statSync,writeFileSync} from 'node:fs'
 import {basename,dirname,isAbsolute,join,resolve} from 'node:path'
 import {cpus,totalmem,freemem} from 'node:os'
 import {inLang} from './cli-text.mjs'
+import {PROVIDERS,providerById,providerName} from './public/providers.js'
 
 const fail=(message,code='failed')=>{throw Object.assign(Error(message),{safe:true,code})}
 const usage=message=>fail(message,'usage')
@@ -240,10 +241,13 @@ cmd('usage','model','[days:int] [scope:project]','Tokens, cache and calls, for e
 },{shell:['usage']})
 cmd('quota','model','','Which accounts can be used now','各账户当前额度状态',async c=>{const [seats,m]=await Promise.all([c.call('quotaList'),c.call('modelInfo')]),row=q=>q.available?c.t('可用','available'):c.t('冷却到 ','cooling down until ')+when(q.cooldownUntil??q.resetAt);return {data:{agents:seats.map(s=>({id:s.id,quota:s.quota})),providers:m.connections.map(x=>({id:x.id,label:x.label,status:x.status}))},text:table([...m.connections.map(x=>['API',x.label,x.retired?c.t('已停用','retired'):x.status??'']),...seats.map(s=>['agent',s.id,row(s.quota)])])+'\n\n'+c.t('只显示实际遇到过的限制；提供方没有公开剩余额度时不猜。','Shows limits actually hit. Remaining quota is not guessed when a provider does not publish it.')}},{shell:['quota']})
 cmd('route','model','[order...]','Show or set preferred agents for tasks','查看或设置自动分配的偏好顺序',async(c,a)=>{if(a.order)await setConfig(c,'prefer',a.order==='auto'?'auto':a.order.split(/[\s,]+/).join(','));const [h,list]=await Promise.all([c.call('hostConfigGet'),c.call('taskAgents')]);return {data:{prefer:h.prefer,agents:list},text:c.t('偏好：','Preferred: ')+(h.prefer.join(' > ')||c.t('自动','automatic'))+'\n'+table(list.map(x=>[x.id,x.label,x.modes.join('/'),x.shaky?c.t('最近失败，排到最后','failed recently, tried last'):'']))}},{risk:'write',example:'/route claude api-auto'})
-cmd('login','model','<endpoint> [label]','Connect an OpenAI-compatible model service','连接 OpenAI 兼容的模型服务',async(c,a)=>{
- const key=await c.secret(c.t('API Key（输入不显示，本地服务可留空；也可以填 $环境变量名）：','API key (hidden; leave empty for a local service, or type $ENV_NAME): '))
- const r=await c.call('modelConnect',{endpoint:a.endpoint,key,label:a.label});return {data:{connection:r.connection,models:r.count},text:c.t('已连接，可用模型 ','Connected. Models: ')+r.count}
-},{shell:['provider add'],risk:'write',example:'/login https://api.example.com/v1',when:c=>c.secret?'':c.t('这里不能安全输入密钥，请在终端里运行','A key cannot be typed safely here. Use a terminal.')})
+cmd('login','model','[provider] [label]','Connect a model service: a provider name, or any address','连接模型服务：写厂商名，或自己的地址',async(c,a)=>{
+ const zh=c.lang==='zh',p=providerById(String(a.provider??'').toLowerCase())
+ if(!a.provider)return {data:PROVIDERS.map(x=>({id:x.id,name:x.name,base:x.base})),text:table(PROVIDERS.map(x=>[x.id,providerName(x,zh)]))+'\n\n'+c.t('用 /login 加上面的名字，例如 /login deepseek；也可以写自己的地址','Use /login with a name above, such as /login deepseek, or your own address')}
+ if(!p&&!/^https?:\/\//i.test(a.provider))fail(c.t('没有这个厂商，输入 /login 看全部，或写完整地址','Unknown provider. Run /login to list them, or give a full address'),'not_found')
+ const key=await c.secret((p?.keys?c.t('取密钥：','Get a key: ')+p.keys+'\n':'')+c.t('API Key（输入不显示，本地服务可留空；也可以填 $环境变量名）：','API key (hidden; leave empty for a local service, or type $ENV_NAME): '))
+ const r=await c.call('modelConnect',{endpoint:p?.base??a.provider,key,label:a.label??(p?providerName(p,zh):undefined)});return {data:{connection:r.connection,models:r.count},text:c.t('已连接，可用模型 ','Connected. Models: ')+r.count}
+},{shell:['provider add'],risk:'write',example:'/login deepseek',when:c=>c.secret?'':c.t('这里不能安全输入密钥，请在终端里运行','A key cannot be typed safely here. Use a terminal.')})
 cmd('logout','model','<id:int>','Remove a model service and its key','移除模型服务与它的 Key',(c,a)=>BY.get('provider').run(c,{action:'remove',id:a.id}),{shell:['provider remove'],risk:'confirm'})
 
 // ===== 项目与知识 =====

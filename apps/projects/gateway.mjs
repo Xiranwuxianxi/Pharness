@@ -146,6 +146,9 @@ function limitError(status,error,retryAfter){
 }
 const denied=e=>e?.status===401||e?.status===403
 const gone=e=>e?.status===404||e?.status===410
+// 有的服务没有模型列表接口：不算连不上，由用户给出模型名，再真发一次最小请求确认。
+const noList=e=>[404,405,501].includes(e?.status)
+const listNames=models=>[...new Set(models.map(m=>m.trim()))]
 const optional=v=>v===''||v==null?undefined:v
 export const CONTEXT_TOO_LONG='本次内容超出模型上下文上限。请开启摘要压缩历史，或缩短本次输入后重试。'
 
@@ -174,8 +177,11 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
  async function http(base,key,path,body,signal,onDelta){
    if(signal?.aborted)throw abortError()
    let response
+   // Anthropic 的模型列表只认它自己的请求头；对话接口兼容 Bearer。
+   const claude=!body&&hostOf(base)==='api.anthropic.com'
+   const auth=!key?{}:claude?{'x-api-key':key,'anthropic-version':'2023-06-01'}:{Authorization:'Bearer '+key}
    try{
-     response=await send(base+path,{method:body?'POST':'GET',headers:{...(key?{Authorization:'Bearer '+key}:{}),'Content-Type':'application/json'},
+     response=await send(base+path+(claude?'?limit=1000':''),{method:body?'POST':'GET',headers:{...auth,'Content-Type':'application/json'},
        redirect:'error',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(90000)]):AbortSignal.timeout(body?90000:12000),body:body?JSON.stringify(body):undefined})
    }catch(e){if(signal?.aborted)throw abortError();throw safe(e?.name==='TimeoutError'?'模型服务响应超时，已保留本地列表。':'无法连接模型服务，请检查网络或地址；已保留本地列表。',{network:true})}
    if(!response.ok){
@@ -193,6 +199,8 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
        }
        toolsUnsupported=!!body.tools&&/tool|function/i.test(detail)&&/not support|unsupported|unrecognized|unknown (?:field|param)|not (?:allowed|permitted|available)|不支持/i.test(detail)
      }
+     // Gemini 和 xAI 用 400 表示 Key 不对。
+     if(!body&&response.status===400&&/api[ _]?key/i.test(errorDetail(await providerError(response))))throw safe('模型服务 HTTP 401',{status:401})
      // 只有服务商明确说不支持工具才算，内容审核等其他 400 不能据此改模型能力。
      // 429 有两种：套餐用完（要等很久或换服务）和一时太频繁（稍等即可）。只按类别说明，不回显原文。
      if(response.status===429||response.status===402){
@@ -232,7 +240,7 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
      throw await expire(c,null,expect)
    }
  }
- // 整组停用并移入废弃区：密钥保留，等用户决定恢复还是删除。
+ // 整组停用并移入等待区：密钥保留，等用户决定恢复还是删除。
  const PROBE_BACKOFF_MS=30*60*1000
  function retire(c,{reason='key',retryAt=0,dismissed=0,keepAt=false,expect}={}){
    // 存储层在连接已删或快照过时时返回 null：没写成就不算一次状态变化。
@@ -240,8 +248,8 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
  }
  async function expire(c,status,expect){
    retire(c,{reason:'key',expect})
-   return safe(status?'模型服务拒绝了保存的凭据（HTTP '+status+'），「'+c.label+'」已移入废弃区并停止使用，密钥仍然保留。可在「模型路由」一键恢复或删除。'
-     :'无法读取「'+c.label+'」保存的密钥，连接已移入废弃区。可在「模型路由」重新导入 Key。',{status,expired:true})
+   return safe(status?'模型服务拒绝了保存的凭据（HTTP '+status+'），「'+c.label+'」已移入等待区并停止使用，密钥仍然保留。可在「模型路由」一键恢复或删除。'
+     :'无法读取「'+c.label+'」保存的密钥，连接已移入等待区。可在「模型路由」重新导入 Key。',{status,expired:true})
  }
  async function discover(base,key){
    const result=await http(base,key,'/models')
@@ -254,6 +262,21 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    const names=new Set()
    return (Array.isArray(result?.data)?result.data:[]).flatMap(profile).filter(m=>!names.has(m.id)&&names.add(m.id))
  }
+ // 服务不提供列表时用给定的模型名：新填的逐个真发一次，已保存的只确认一个。
+ async function listFor(base,key,names,known=false){
+   try{return await discover(base,key)}
+   catch(e){
+     if(!noList(e))throw e
+     if(!names?.length)throw safe('这个服务不提供模型列表，请填写要用的模型名。',{status:e.status,needsModel:true,code:'model_name_needed'})
+     if(!known&&names.length>8)throw safe('一次最多填 8 个模型名')
+     for(const model of known?names.slice(0,1):names){
+       try{await http(base,key,'/chat/completions',{model,messages:[{role:'user',content:'ping'}],max_tokens:16})}
+       catch(x){if(gone(x)||x?.status===400)throw safe('服务上没有可用的模型「'+model+'」，或者地址不对。',{status:x.status});throw x}
+     }
+     return names.map(n=>estimate(n))
+   }
+ }
+ const saved=c=>catalog.models().filter(m=>m.connection===c.id).map(m=>m.name)
  function info(){
    const connections=catalog.connections().map(c=>({id:c.id,base:c.base,label:c.label,status:c.status,updated:c.updated,hasKey:!!c.secret,count:0,
      pickAll:c.pick_all!==0,
@@ -286,13 +309,13 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    let picked=null
    if(models!==undefined&&models!==null){
      if(!Array.isArray(models)||models.length>500||models.some(m=>typeof m!=='string'||!m.trim()||m.length>200))throw Error('选择的模型列表不正确')
-     picked=new Set(models.map(m=>m.trim()))
+     picked=new Set(listNames(models))
    }
    const old=catalog.byBase(base)
    const name=String(label??'').trim().slice(0,80)||old?.label||named(base)
    const use=typed||(old?.secret?await keyFor(old):'')
    let list
-   try{list=await discover(base,use)}
+   try{list=await listFor(base,use,picked?[...picked]:[])}
    catch(e){
      if(denied(e)&&!typed&&old?.secret)throw await expire(old,e.status)
      if(denied(e))throw safe('模型服务拒绝了这个 Key（HTTP '+e.status+'），已保存的列表未改动。',{status:e.status})
@@ -311,14 +334,14 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    return {...info(),connection:result.id,added:result.added,removed:result.removed}
  }
  // 导入前测试：只探测地址与 Key，不保存连接、模型或密钥。
- async function test({endpoint,key}={}){
+ async function test({endpoint,key,models}={}){
    const base=address(endpoint)
    const env=envRef(key),typed=env?await readEnvKey(env):String(key??'').trim()
    if(/[\r\n]/.test(typed)||typed.length>4096)throw Error('API Key 格式不正确')
    const old=catalog.byBase(base)
    const use=typed||(old?.secret?await keyFor(old):'')
    let list
-   try{list=await discover(base,use)}
+   try{list=await listFor(base,use,Array.isArray(models)?listNames(models.filter(m=>typeof m==='string'&&m.trim()&&m.length<=200)):[])}
    catch(e){
      if(denied(e))throw safe('模型服务拒绝了这个 Key（HTTP '+e.status+'），已保存的列表未改动。',{status:e.status})
      throw e
@@ -333,10 +356,10 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
  // 手动刷新：失败时不改动本地列表。
  async function refresh({connection}={}){
    const c=only(connection)
-   if(c.status!=='active')throw safe('「'+c.label+'」已停用。请先在废弃区恢复后再刷新。')
+   if(c.status!=='active')throw safe('「'+c.label+'」已停用。请先在等待区恢复后再刷新。')
    const key=await keyFor(c)
    let list
-   try{list=await discover(c.base,key)}
+   try{list=await listFor(c.base,key,saved(c),true)}
    catch(e){if(denied(e))throw await expire(c,e.status);throw e}
    if(!list.length)throw safe('服务没有返回文本模型，已保留本地列表。')
    const now=catalog.byBase(c.base)
@@ -364,10 +387,10 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    const use=typed||(c.secret?await keyFor(c,expect):'')
    if(!use)throw safe('「'+c.label+'」没有保存的密钥，请重新导入 Key。')
    let list
-   try{list=await discover(c.base,use);await usable(c,use,list)}
+   try{list=await listFor(c.base,use,saved(c),true);await usable(c,use,list)}
    catch(e){
-     if(denied(e)){retire(c,{reason:'key',dismissed:c.retired_dismissed,expect});throw safe('模型服务仍然拒绝这个 Key（HTTP '+e.status+'），「'+c.label+'」仍在废弃区。',{status:e.status})}
-     if(e?.quota){retire(c,{reason:'quota',retryAt:e.until||Date.now()+PROBE_BACKOFF_MS,dismissed:c.retired_dismissed,expect});throw safe('「'+c.label+'」的额度还没恢复，仍在废弃区。',{status:e.status})}
+     if(denied(e)){retire(c,{reason:'key',dismissed:c.retired_dismissed,expect});throw safe('模型服务仍然拒绝这个 Key（HTTP '+e.status+'），「'+c.label+'」仍在等待区。',{status:e.status})}
+     if(e?.quota){retire(c,{reason:'quota',retryAt:e.until||Date.now()+PROBE_BACKOFF_MS,dismissed:c.retired_dismissed,expect});throw safe('「'+c.label+'」的额度还没恢复，仍在等待区。',{status:e.status})}
      throw e
    }
    if(!list.length)throw safe('服务没有返回文本模型，已保留本地列表。')
@@ -396,14 +419,14 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    catalog.expire(c.id,{reason:c.retired_reason||'key',retryAt:Date.now()+wait,dismissed:c.retired_dismissed,keepAt:true})
    return info()
  }
- // 不再询问：不再提示也不再试探，想恢复自己去废弃区点。
+ // 不再询问：不再提示也不再试探，想恢复自己去等待区点。
  function dismiss({connection}={}){
    const c=only(connection)
    if(c.status==='active')throw Error('这个连接没有停用')
    catalog.dismissRetired(c.id)
    return info()
  }
- // 试探废弃区的连接：通了只记下“可以恢复”，从不自动恢复。
+ // 试探等待区的连接：通了只记下“可以恢复”，从不自动恢复。
  async function probeRetired({now=Date.now()}={}){
    const list=catalog.connections().filter(c=>c.status!=='active'&&c.secret&&!c.retired_dismissed&&!c.retired_ready_at&&(!c.retired_retry_at||c.retired_retry_at<=now))
    const ready=[]
@@ -412,7 +435,7 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
      const expect=snapshot(c)
      try{
        const key=await keyFor(c,expect)
-       const found=await discover(c.base,key)
+       const found=await listFor(c.base,key,saved(c),true)
        if(!found.length)throw Error('empty')
        await usable(c,key,found)
        if(catalog.markReady(c.id,Date.now(),{expect}))ready.push({id:c.id,label:c.label})
@@ -482,13 +505,13 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    // 群聊里点名了具体模型：只在这个模型上路由，绝不静默换成别的。
    if(Number.isSafeInteger(modelId)){
      const forced=rows.find(m=>m.id===modelId)
-     if(!forced)throw safe('指定的模型不可用：它可能已停用、已移入废弃区或已被移除。')
+     if(!forced)throw safe('指定的模型不可用：它可能已停用、已移入等待区或已被移除。')
      const owner=connections.get(forced.connection)
      const key=modelKey(forced,owner)
      const single=route(text,[{id:key,quality:forced.quality,cost:forced.cost,reasoning:!!forced.reasoning,vision:!!forced.vision,tools:!!forced.tools,specialties:forced.specialties}],{prefer:[]})
      return {entry:forced,c:owner,choice:{...single,model:key}}
    }
-   if(!rows.length)throw safe([...connections.values()].some(c=>c.status==='expired')?'模型连接已停用并移入废弃区。可在「模型路由」一键恢复、重新导入 Key 或删除。':'请先在「模型路由」连接模型服务。')
+   if(!rows.length)throw safe([...connections.values()].some(c=>c.status==='expired')?'模型连接已停用并移入等待区。可在「模型路由」一键恢复、重新导入 Key 或删除。':'请先在「模型路由」连接模型服务。')
    // 同名模型可能来自不同服务商：路由键带上服务商标签，保证解析回正确连接。
    const counts=new Map()
    for(const m of rows)counts.set(m.name,(counts.get(m.name)||0)+1)
