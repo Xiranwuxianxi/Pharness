@@ -45,7 +45,7 @@ const BROWSER_ACT=new Set(['browser_snapshot','browser_click','browser_fill','br
 const MEMORY_TOOLS=new Set(['memory_list','memory_read','memory_write','memory_search'])
 const WRITES=new Set(['write_file','edit_file','move_file','delete_file'])
 // 全部工具名（不论本次是否注册）：缺某个工具时，模型常把工具名当文件名写出来。
-export const TOOL_NAMES=new Set(['list_files','search_files','read_file','write_file','edit_file','move_file','delete_file','web_search','open_page','browser_snapshot','browser_click','browser_fill','browser_select','browser_scroll','search_notes','run_command','todo_write','companion_recall','list_skills','read_skill','memory_list','memory_read','memory_search','memory_write','group_roster','group_start','delegate_tasks','manage_work','connect_service','project_tasks','compact_context'])
+export const TOOL_NAMES=new Set(['list_files','search_files','read_file','write_file','edit_file','move_file','delete_file','web_search','open_page','browser_snapshot','browser_click','browser_fill','browser_select','browser_scroll','search_notes','run_command','todo_write','companion_recall','list_skills','read_skill','memory_list','memory_read','memory_search','memory_write','show_page','pharness','computer','group_roster','group_start','delegate_tasks','manage_work','connect_service','project_tasks','compact_context'])
 const NO_RESULTS='No usable results for this query. Do not guess or make up an address, and do not give figures, dates or citations you cannot back with a page you opened or a search result in this conversation. If the question can be asked in English, search again with an English query before you give up. If that also finds nothing, tell the user plainly that the search found nothing, and that they can pass the search engine\'s human check with the button under your reply, or set up a search service key.'
 // 参数或路径不对时给模型一句能照着改的话：不给可恢复信息，模型只会原样重试。
 const HELP={
@@ -58,7 +58,7 @@ const list=(items,minItems=1,maxItems=8)=>({type:'array',items,minItems,maxItems
 const str=(maxLength=1024)=>({type:'string',minLength:1,maxLength})
 const integer=(minimum,maximum)=>({type:'integer',minimum,maximum})
 
-export function createReadTools({root='',search=null,notes=null,limits={},authorized=()=>true,webAllowed=()=>true,approveWeb=null,onMaterial=()=>{},edits=null,openPage=null,browserAct=null,onLinks=()=>{},evidenceVersion=null,shell=null,todo=null,memory=null,skills=null,mcp=null,compact=null,group=null,recall=null,team=null,work=null,connect=null,dispatch=null}={}){
+export function createReadTools({root='',search=null,notes=null,limits={},authorized=()=>true,webAllowed=()=>true,approveWeb=null,onMaterial=()=>{},edits=null,openPage=null,browserAct=null,onLinks=()=>{},evidenceVersion=null,shell=null,todo=null,memory=null,skills=null,mcp=null,compact=null,group=null,recall=null,team=null,work=null,connect=null,dispatch=null,host=[]}={}){
  const defaults={maxOutput:12000,maxFileBytes:256*1024,maxFiles:500,maxEntries:10000,maxDepth:8,maxLineLength:1000,maxResults:100,timeoutMs:5000,webTimeoutMs:60000,shellTimeoutMs:120000,mcpTimeoutMs:240000}
  const ceiling={...defaults,maxOutput:12000,maxFileBytes:4*1024*1024,maxEntries:20000,timeoutMs:30000,webTimeoutMs:120000,shellTimeoutMs:600000,mcpTimeoutMs:600000}
  const cap=Object.fromEntries(Object.entries(defaults).map(([k,v])=>[k,Number.isSafeInteger(limits[k])&&limits[k]>=0?Math.min(limits[k],ceiling[k]):v]))
@@ -122,6 +122,9 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
  }
  if(team)add('delegate_tasks',team.description,obj({tasks:list(obj({title:str(80),brief:str(6000),mode:{type:'string',enum:['think','read','write']},to:str(120)},['title','brief','mode']),1,4)},['tasks']),{sideEffect:'delegate',timeoutMs:team.timeoutMs})
  if(dispatch)add('project_tasks',dispatch.description,obj({action:{type:'string',enum:['start','status','stop']},goal:str(2000),id:{type:'integer'},tasks:list(obj({key:str(40),project:{type:'integer'},title:str(80),brief:str(8000),mode:{type:'string',enum:['think','read','write']},agent:str(120),after:list(str(40),0,8)},['key','title','brief','mode']),1,8)},['action']),{sideEffect:'delegate'})
+ // 宿主直接提供的工具（打开网页、操控 Pharness、操作电脑）：自带说明与执行。
+ const hosted=new Map()
+ for(const h of host)if(h){hosted.set(h.name,h);add(h.name,h.description,h.parameters,{sideEffect:h.sideEffect,timeoutMs:h.timeoutMs})}
  if(compact)add('compact_context','Ask the host to compress the older part of this conversation after your reply. Use it when the conversation has grown long and earlier details are no longer needed. Finish the current answer first.',obj({}),{sideEffect:'plan'})
  for(const spec of browserAct?.specs??[])if(spec&&BROWSER_ACT.has(spec.name))add(spec.name,spec.description,spec.parameters??obj({}),{sideEffect:spec.sideEffect||'browser',timeoutMs:spec.timeoutMs||cap.webTimeoutMs})
  for(const spec of mcp?.specs??[])if(spec&&typeof spec.name==='string'&&/^mcp__[a-z0-9_-]{1,64}__.+$/i.test(spec.name))add(spec.name,spec.description||'External tool from an MCP server the user configured.',spec.parameters??obj({}),{sideEffect:'external',timeoutMs:cap.mcpTimeoutMs})
@@ -409,6 +412,12 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
    if(result.ok)onMaterial('web_page')
    return output(!!result.ok,result.code??'',String(result.text??''),result.source??[],!!result.truncated)
   }
+  if(hosted.has(name)){
+   const result=await hosted.get(name).run(args,{signal:ctx.signal})
+   if(!result||typeof result!=='object')fail('failed')
+   if(name==='computer'&&result.ok)onMaterial('screen_content')
+   return output(!!result.ok,result.code??'',String(result.text??''),[],false,false)
+  }
   if(name.startsWith('mcp__')){
    const parsed=parseToolName(name)
    if(!parsed||!mcp)fail('not_authorized')
@@ -466,7 +475,9 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
   // 命令在用户选定的文件夹里运行，所以和读文件一样要核对该文件夹的授权。
   const folder=files||name==='run_command'
   if(folder&&!authorized())return output(false,'revoked')
-  const web=WEB.has(name),value=name==='open_page'?args.url:args.query
+  // 让浏览器去一个网址和读网页一样是出站：同样先核对地址里有没有带出私有内容。
+  const visit=name==='open_page'||name==='browser_snapshot'&&typeof args.url==='string'
+  const web=WEB.has(name)||visit,value=visit?args.url:args.query
   if(web){
    trace.egress='none';if(!webAllowed())return output(false,'revoked_before_send')
    // 像凭据的查询不拿去问用户，直接不发。
@@ -477,7 +488,7 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
    const gate=new AbortController(),off=()=>{trace.cancel='requested';gate.abort(Object.assign(Error('revoked'),{code:'revoked_before_send'}))},stop=()=>gate.abort(abort())
    flights.add(off);signal?.addEventListener('abort',stop,{once:true})
    try{
-    const verdict=await approveWeb(value,{signal:gate.signal,page:name==='open_page'})
+    const verdict=await approveWeb(value,{signal:gate.signal,page:visit})
     if(gate.signal.aborted)throw gate.signal.reason
     if(verdict!=='allow')return output(false,verdict==='expired'?'approval_expired':'not_approved')
    }catch(e){

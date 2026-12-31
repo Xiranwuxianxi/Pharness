@@ -40,6 +40,8 @@ const SHAPES={
  // 协作只记派给谁、做什么标题和结果状态，不记任务正文与回答。
  team_started:{helper:text(80),title:text(80),mode:text(10)},
  team_finished:{helper:text(80),title:text(80),ok:flag,ms:count,files:count},
+ // 网页已在右侧面板打开：界面据此把面板亮出来。
+ page_shown:{},
  loop_pivot:{name:text(80),steps:count}
 }
 /** 返回可直接入库的 JSON 文本；未知类型只留类型名，不留内容。 */

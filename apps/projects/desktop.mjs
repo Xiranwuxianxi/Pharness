@@ -502,7 +502,8 @@ export function desktop(store,options={}){
    return {state,level,refusal}
  }
 
- async function call(chat,op,args={}){
+ // confirmRisky：主 Agent 的有风险动作不直接拦死，而是弹出确认由用户决定。
+ async function call(chat,op,args={},{confirmRisky=false}={}){
    if(closed)throw Error('桌面服务已关闭')
    store.call({op:'desktopGrantGet',chat})
    if(op==='stop'){
@@ -515,6 +516,7 @@ export function desktop(store,options={}){
    let decision='allowed'
    try{
      const {state,level,refusal}=gate(chat,op)
+     if(confirmRisky&&state.risk==='guard')state.risk='ask'
      if(refusal)throw refuse(refusal,'denied')
      if(!known)throw refuse('未知桌面操作','failed')
      if(!args||typeof args!=='object'||Array.isArray(args))throw invalid()

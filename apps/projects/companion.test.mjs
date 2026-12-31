@@ -51,22 +51,24 @@ test('the companion entry is one persistent conversation that survives a restart
   f.cleanup([f.api,g.api])
   assert.deepEqual(await g.c('companionOpen'),{chat:first.chat,created:false})
   assert.equal((await g.c('companionState')).chat,first.chat)
+  assert.equal((await g.c('state',{scope:'standalone'})).companion,first.chat,'the first render already knows which chat is not an ordinary one')
 })
 
-test('the companion can look but not act: no edits, no commands, no external servers',async t=>{
-  const f=await boot(t,{script:[[call('1','edit_file',{path:'a.txt',find:'内容',replace:'改掉'}),call('2','run_command',{command:'node',args:['--version']}),call('3','companion_recall',{query:'',limit:5})],'我不能动手']})
+test('the companion acts like any other chat: edits are staged and commands wait for the user',async t=>{
+  const f=await boot(t,{script:[[call('1','edit_file',{path:'a.txt',old:'内容',new:'改掉'}),call('2','run_command',{command:'node',args:['--version']}),call('3','companion_recall',{query:'x',limit:5})],'改好了']})
   const {chat}=await f.c('companionOpen')
   await f.c('setWorkdir',{project:null,chat,path:f.dir,allow:true})
   await f.c('setTools',{shell:'ask'})
   await f.ask('把这些改掉并跑一下',chat);await f.idle(chat)
   const names=(f.bodies.at(-1).tools??[]).map(x=>x.function?.name)
-  for(const gone of ['edit_file','write_file','move_file','delete_file','run_command'])assert.ok(!names.includes(gone),gone+' is not offered to the companion')
+  for(const own of ['edit_file','write_file','run_command','pharness','computer','show_page'])assert.ok(names.includes(own),own+' is offered to the companion')
   assert.ok(names.includes('companion_recall')&&names.includes('read_file'))
-  const types=(await f.eventsOf(chat)).map(e=>e.type)
-  assert.ok(types.includes('tool_rejected'),'the model is told the call was rejected')
-  assert.equal(readFileSync(join(f.dir,'a.txt'),'utf8'),'内容\n','the real folder is untouched')
+  const results=Object.fromEntries((await f.eventsOf(chat)).filter(e=>e.type==='tool_result').map(e=>[e.data.name,e.data]))
+  assert.equal(results.edit_file.ok,true)
+  assert.equal(results.run_command.ok,false,'nobody approved it, so it never ran')
+  assert.equal(readFileSync(join(f.dir,'a.txt'),'utf8'),'内容\n','the edit waits as a staged change')
   const system=String(f.bodies.at(-1).messages?.[0]?.content??'')
-  assert.match(system,/Long-term companion/)
+  assert.match(system,/steward of the whole Pharness app/)
 })
 
 test('ordinary runs feed the host index; the companion recalls it on demand',async t=>{

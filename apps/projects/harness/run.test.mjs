@@ -64,8 +64,8 @@ test('an ordinary chat and a Bot use the same loop, read the chosen folder and r
 test('without permission there are no file tools; a text-only model answers exactly as before',async t=>{
  // 有没有能派活的 Agent 由测试给定，不看这台机器装了什么。
  const names=async members=>{const f=await app(t,()=>({message:{content:'ok'}}),{members:()=>members}),chat=await f.c('newStandalone');await f.c('setWorkdir',{project:null,chat,path:f.dir});await f.c('setWebSearch',{on:true});await f.c('ask',{project:null,chat,agent:'api-auto',text:'hi'});await f.done(chat);return f.bodies[0].tools.map(x=>x.function.name)}
- const base=['web_search','open_page','todo_write','memory_list','memory_read','memory_write','memory_search','list_skills','read_skill','group_roster','group_start','manage_work','connect_service','compact_context']
- assert.deepEqual(await names({}),base);assert.deepEqual(await names({helper:{kind:'codex',short:'Helper'}}),[...base.slice(0,-1),'delegate_tasks','compact_context'])
+ const base=['web_search','open_page','todo_write','memory_list','memory_read','memory_write','memory_search','list_skills','read_skill','group_roster','group_start','manage_work','connect_service','delegate_tasks','show_page','compact_context']
+ assert.deepEqual(await names({}),base);assert.deepEqual(await names({helper:{kind:'codex',short:'Helper'}}),base)
  const g=await app(t,()=>({message:{content:'ok'}}),{model:'plain-model'}),chat2=await g.c('newStandalone');await g.c('ask',{project:null,chat:chat2,agent:'api-auto',text:'hi'});await g.done(chat2);assert.equal(g.bodies[0].tools,undefined);assert.deepEqual((await g.c('chatRuns',{chat:chat2})).runs.map(r=>[r.status,r.steps,r.policy]),[['completed',0,'text']])
 })
 test('repeated call ids cannot hang the loop',async()=>{

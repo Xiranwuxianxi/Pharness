@@ -1202,6 +1202,7 @@ Object.assign(BACKEND_EN, {
   '没有认出这段配置，可以直接在对话里说要接什么服务': 'This configuration was not recognized. You can simply say in a chat what you want to connect.',
   '请在下面的表单里填写。': 'Please fill in the form below.',
   '这个服务的接入说明不完整或不安全，没有生成表单': 'The setup description was incomplete or unsafe, so no form was created.',
+  '电脑操作已在设置里关闭，请先打开': 'Computer control is turned off in Settings. Turn it on first.',
   '这张表单已经处理过了': 'This form has already been handled.',
   '这段配置里有多个服务，请一次只粘贴一个': 'This configuration contains several services. Paste one at a time.',
 })

@@ -1,13 +1,9 @@
 import {spawn} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 import {lookup} from 'node:dns/promises'
-import {mkdirSync,mkdtempDisposableSync} from 'node:fs'
-import {createServer,request} from 'node:http'
-import {connect,isIP} from 'node:net'
-import {tmpdir} from 'node:os'
-import {join,resolve as absolute} from 'node:path'
-import {setTimeout as delay} from 'node:timers/promises'
+import {isIP} from 'node:net'
 import {findBrowser,pageUrl,publicHost,CHECK} from './browser.mjs'
+import {addressOf,createTabDriver} from './browser-tabs.mjs'
 import {checkArgs} from './harness/contracts.mjs'
 
 export const BROWSER_ACT_ERRORS=Object.freeze([
@@ -132,197 +128,6 @@ function dom({op,index,value,direction,amount,epoch}){
  return {ok:true}
 }
 
-// Fetch checks each URL, but Chromium could otherwise resolve a different
-// address when connecting. Only tunnel to addresses approved by Fetch.
-// HTTPS stays end-to-end encrypted. No debugging port is exposed.
-function pinnedProxy(){
- const pins=new Map(),sockets=new Set(),password=randomUUID()
- const auth='Basic '+Buffer.from('pharness:'+password).toString('base64')
- const authorized=req=>req.headers['proxy-authorization']===auth
- const challenge='Basic realm="pharness"'
- const server=createServer((req,res)=>{
-  if(!authorized(req))return res.writeHead(407,{'Proxy-Authenticate':challenge}).end()
-  const u=pageUrl(req.url),address=u&&pins.get(u.origin)
-  if(!address||u.protocol!=='http:')return res.writeHead(403).end()
-  const headers={...req.headers,host:u.host,connection:'close'}
-  delete headers['proxy-authorization']
-  delete headers['proxy-connection']
-  const up=request({method:req.method,host:address,port:u.port||80,path:u.pathname+u.search,headers,agent:false},r=>{
-   res.writeHead(r.statusCode,r.headers)
-   r.on('error',()=>res.destroy()).pipe(res)
-  })
-  up.on('error',()=>res.destroy())
-  res.on('close',()=>up.destroy())
-  req.pipe(up)
- })
- server.on('connection',s=>{
-  sockets.add(s)
-  s.on('close',()=>sockets.delete(s))
-  s.on('error',()=>s.destroy())
- })
- server.on('connect',(req,client,head)=>{
-  if(!authorized(req))return client.end('HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: '+challenge+'\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
-  const u=pageUrl('https://'+req.url),address=u&&pins.get(u.origin)
-  if(!address)return client.end('HTTP/1.1 403 Forbidden\r\n\r\n')
-  const up=connect(Number(u.port)||443,address,()=>{
-   client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
-   if(head.length)up.write(head)
-   up.pipe(client)
-   client.pipe(up)
-  })
-  client.on('close',()=>up.destroy())
-  up.on('error',()=>client.destroy())
- })
- return {
-  pin:({url,address})=>pins.set(url.origin,address),
-  password,
-  listen:()=>new Promise((yes,no)=>{
-   server.once('error',no)
-   server.listen(0,'127.0.0.1',()=>yes('http://127.0.0.1:'+server.address().port))
-  }),
-  close(){
-   for(const s of sockets)s.destroy()
-   server.close()
-  }
- }
-}
-
-function pipeDriver({dir,path,start,guard}){
- const proxy=pinnedProxy(),pending=new Map()
- let child,profile,targetId,sessionId,frameId,proxyUrl,closed=false,seq=0,buffer='',blockedCode=''
- let loading=false,contextId
- const exited=Promise.withResolvers()
- function gone(){
-  closed=true
-  for(const p of pending.values())p.reject(error('browser_closed'))
-  pending.clear()
-  proxy.close()
-  exited.resolve()
- }
- function send(method,params={},session){
-  if(closed)fail('browser_closed')
-  const id=++seq,p=Promise.withResolvers()
-  pending.set(id,p)
-  child.stdio[3].write(JSON.stringify({id,method,params,sessionId:session})+'\0')
-  return p.promise
- }
- const cmd=(method,params)=>send(method,params,sessionId)
- async function event({method,params:p,sessionId:sid}){
-  if(sid!==sessionId||closed)return
-  if(method==='Fetch.requestPaused'){
-   const {requestId,request,resourceType}=p
-   try{
-    const checked=await guard(request.url)
-    if(resourceType==='Document'&&isPaymentPage(checked.url))fail('payment_blocked')
-    proxy.pin(checked)
-   }catch(e){
-    if(resourceType==='Document'&&(!p.frameId||p.frameId===frameId))blockedCode=e.code==='payment_blocked'?e.code:'bad_url'
-    return cmd('Fetch.failRequest',{requestId,errorReason:'AccessDenied'})
-   }
-   return cmd('Fetch.continueRequest',{requestId})
-  }
-  if(method==='Fetch.authRequired'){
-   const c=p.authChallenge
-   const local=c.source==='Proxy'&&c.origin.replace(/\/$/,'')===proxyUrl&&c.realm==='pharness'
-   const authChallengeResponse=local?{response:'ProvideCredentials',username:'pharness',password:proxy.password}:{response:'CancelAuth'}
-   return cmd('Fetch.continueWithAuth',{requestId:p.requestId,authChallengeResponse})
-  }
-  if(method==='Page.javascriptDialogOpening')return cmd('Page.handleJavaScriptDialog',{accept:false})
-  if(method==='Page.frameNavigated'&&!p.frame.parentId){
-   contextId=undefined
-   frameId=p.frame.id
-  }
-  if(method==='Page.frameStartedLoading'&&p.frameId===frameId)loading=true
-  if(method==='Page.frameStoppedLoading'&&p.frameId===frameId)loading=false
-  if(method==='Page.loadEventFired')loading=false
- }
- function receive(chunk){
-  buffer+=chunk
-  let end
-  while((end=buffer.indexOf('\0'))>=0){
-   let message
-   try{message=JSON.parse(buffer.slice(0,end))}catch{child.kill();return}
-   buffer=buffer.slice(end+1)
-   if(!message.id){
-    event(message).catch(()=>{if(!closed)child.kill()})
-    continue
-   }
-   const p=pending.get(message.id)
-   pending.delete(message.id)
-   if(message.error)p?.reject(error('unreadable'))
-   else p?.resolve(message.result)
-  }
- }
- async function open(){
-  if(!path)fail('no_browser')
-  proxyUrl=await proxy.listen()
-  if(closed)fail('browser_closed')
-  if(!dir)profile=mkdtempDisposableSync(join(tmpdir(),'pharness-act-'))
-  const folder=dir?absolute(dir):profile.path
-  mkdirSync(folder,{recursive:true})
-  child=start(path,['--remote-debugging-pipe','--headless=new','--user-data-dir='+folder,
-   '--no-first-run','--no-default-browser-check','--disable-extensions','--disable-sync',
-   '--disable-background-networking','--disable-component-update','--disable-quic',
-   '--force-webrtc-ip-handling-policy=disable_non_proxied_udp','--proxy-server='+proxyUrl,
-   '--proxy-bypass-list=<-loopback>','--mute-audio','--window-size=1280,1000','about:blank'],
-   {stdio:['ignore','ignore','ignore','pipe','pipe'],windowsHide:true})
-  child.once('error',gone)
-  child.once('exit',gone)
-  for(const stream of child.stdio.slice(3))stream.on('error',()=>{if(!closed)child.kill()})
-  child.stdio[4].setEncoding('utf8').on('data',receive)
-  await send('Browser.setDownloadBehavior',{behavior:'deny'})
-  targetId=(await send('Target.createTarget',{url:'about:blank'})).targetId
-  sessionId=(await send('Target.attachToTarget',{targetId,flatten:true})).sessionId
-  await cmd('Page.enable')
-  frameId=(await cmd('Page.getFrameTree')).frameTree.frame.id
-  await cmd('Network.enable')
-  await cmd('Network.setBypassServiceWorker',{bypass:true})
-  await cmd('Network.setCacheDisabled',{cacheDisabled:true})
-  await cmd('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}],handleAuthRequests:true})
- }
- async function settled(signal){
-  while(loading&&!blockedCode&&!closed)await delay(25,null,{signal})
-  if(closed)fail('browser_closed')
-  if(blockedCode)fail(blockedCode)
- }
- return {
-  open,
-  async navigate(url,{signal}){
-   blockedCode=''
-   loading=true
-   const nav=await cmd('Page.navigate',{url})
-   if(nav.errorText||nav.isDownload)fail(blockedCode||'unreadable')
-   if(!nav.loaderId)loading=false
-   await settled(signal)
-  },
-  async evaluate(fn,args,{signal}){
-   await settled(signal)
-   const {frameTree}=await cmd('Page.getFrameTree')
-   frameId=frameTree.frame.id
-   contextId??=(await cmd('Page.createIsolatedWorld',{frameId,worldName:'pharness-act'})).executionContextId
-   const expression='('+fn.toString()+')('+JSON.stringify(args)+')'
-   const r=await cmd('Runtime.evaluate',{expression,contextId,returnByValue:true})
-   if(r.exceptionDetails)fail('unreadable')
-   if(args.op!=='snapshot'&&args.op!=='inspect'){
-    // Let the page start a navigation before reading the next document.
-    await delay(75,null,{signal})
-    await settled(signal)
-   }
-   return r.result.value
-  },
-  async close(){
-   if(child&&!closed){
-    if(targetId)send('Target.closeTarget',{targetId}).catch(()=>{})
-    send('Browser.close').catch(()=>{})
-    const kill=setTimeout(()=>child.kill(),1500)
-    await exited.promise
-    clearTimeout(kill)
-   }else gone()
-   profile?.remove()
-  }
- }
-}
-
 const approvals=new WeakMap()
 const directions=['up','down','top','bottom']
 const editable=new Set(['','text','search','email','url','tel','number','date','datetime-local','month','week','time'])
@@ -362,16 +167,47 @@ function controls(page){
 // A driver implements navigate(url,ctx), evaluate(fn,args,ctx) and close().
 // evaluate runs fn(args) in a persistent, isolated world for this document.
 // Network-capable drivers must await ctx.guard(url) for every request.
-export function createInteractiveBrowser({dir,path=findBrowser(),idleMs=180_000,start=spawn,resolve=lookup,driver=null}={}){
- const guard=url=>destination(url,resolve)
- let session=null,latest=null,idle,ending=false,running,queue=Promise.resolve(),closing=queue
+export function createInteractiveBrowser({dir,path=findBrowser(),idleMs=180_000,start=spawn,resolve=lookup,driver=null,upstream}={}){
+ // 一个页面会向同一个域名发几十个请求：核对过的结果留半分钟，不必每次重查；连接固定到核对过的地址，AI 的每个动作仍重新核对。
+ const known=new Map()
+ const lookupOnce=(host,o)=>{
+  const at=Date.now(),hit=known.get(host)
+  if(hit&&at-hit.at<30_000)return hit.found
+  if(known.size>500)known.clear()
+  const found=Promise.resolve(resolve(host,o));known.set(host,{at,found})
+  found.catch(()=>known.delete(host));return found
+ }
+ const guard=url=>destination(url,resolve),guardRequest=url=>destination(url,lookupOnce)
+ let session=null,latest=null,idle,ending=false,running,queue=Promise.resolve(),closing=queue,opening=null,saved=[],savedActive=0,busyView=0
  function stop(){
   clearTimeout(idle)
   latest=null
   const current=session
+  // 闲置关掉后台浏览器时记下开着的网页，用户再看时原样打开。
+  if(current?.state&&!ending){const v=current.state();saved=v.tabs.filter(x=>x.url).map(({title,url})=>({title,url}));savedActive=Math.max(0,v.tabs.filter(x=>x.url).findIndex(x=>x.id===v.active))}
   session=null
   if(current)closing=Promise.resolve().then(()=>current.close?.()).catch(()=>{})
   return closing
+ }
+ // 出错或被停下时，用户可能正看着这一页（例如要自己过验证）：只作废快照，不关页面。
+ function halt(){
+  latest=null
+  if(session?.keep)session.halt()
+  else stop()
+ }
+ const rest=()=>{clearTimeout(idle);if(session&&!ending&&!busyView){idle=setTimeout(stop,idleMs);idle.unref()}}
+ async function begin(ctx){
+  if(session)return session
+  if(opening)return opening
+  opening=(async()=>{
+   await closing
+   if(ending)fail('browser_closed')
+   const next=driver??createTabDriver({dir,path,start,guard:guardRequest,blockPage:isPaymentPage,...(upstream?{upstream}:{})})
+   try{await next.open?.(ctx)}catch(e){Promise.resolve(next.close?.()).catch(()=>{});throw e}
+   if(ending){await next.close?.();fail('browser_closed')}
+   return session=next
+  })()
+  try{return await opening}finally{opening=null}
  }
  // Serialize reads and actions. An interrupted operation loses its document
  // and cannot publish a snapshot after the next operation has begun.
@@ -397,15 +233,15 @@ export function createInteractiveBrowser({dir,path=findBrowser(),idleMs=180_000,
      return work(ctx)
     })()])
    }catch(e){
-    if(active.signal.aborted){stop();throw active.signal.reason}
+    if(active.signal.aborted){halt();throw active.signal.reason}
     const code=BROWSER_ACT_ERRORS.includes(e?.code)?e.code:'unreadable'
-    if(['browser_closed','unreadable','needs_person'].includes(code)||!latest&&['payment_blocked','bad_url','no_browser'].includes(code))stop()
+    if(['browser_closed','unreadable','needs_person'].includes(code)||!latest&&['payment_blocked','bad_url','no_browser'].includes(code))halt()
     throw error(code)
    }finally{
     clearTimeout(timer)
     signal?.removeEventListener('abort',cancel)
     running=null
-    if(session&&!ending){idle=setTimeout(stop,idleMs);idle.unref()}
+    rest()
    }
   })
   queue=task.catch(()=>{})
@@ -447,12 +283,12 @@ export function createInteractiveBrowser({dir,path=findBrowser(),idleMs=180_000,
    }
    if(!session){
     if(!target&&!driver)fail('bad_url')
-    session=driver??pipeDriver({dir,path,start,guard})
-    await session.open?.(ctx)
+    if(driver){session=driver;await session.open?.(ctx)}else await begin(ctx)
     ctx.signal.throwIfAborted()
    }
    latest=null
    if(target)await session.navigate(target.href,ctx)
+   else session.follow?.()
    ctx.signal.throwIfAborted()
    return read(ctx)
   })
@@ -506,7 +342,45 @@ export function createInteractiveBrowser({dir,path=findBrowser(),idleMs=180_000,
    return {ok:true,...change,snapshot}
   })
  }
+ // ===== 右侧“网页”面板：同一批标签页，由用户自己操作 =====
+ const idleView=()=>({version:0,active:saved[savedActive]?'saved-'+savedActive:null,idle:true,tabs:saved.map((x,i)=>({id:'saved-'+i,...x,loading:false,error:'',dialog:null,back:false,forward:false}))})
+ async function viewing(work){
+  if(ending)fail('browser_closed')
+  if(!path&&!driver)fail('no_browser')
+  busyView++;clearTimeout(idle)
+  try{return await work(await begin({}))}
+  catch(e){throw error(['no_browser','bad_url','bad_args','no_tab','too_many_tabs','browser_closed'].includes(e?.code)?e.code:'unreadable')}
+  finally{busyView--;rest()}
+ }
+ // 后台浏览器闲置关掉过：先把记下的网页重新打开。
+ async function revive(s){
+  const list=saved,at=savedActive;saved=[];savedActive=0
+  let on=null
+  for(const [i,x] of list.entries()){const v=await s.show(x.url).catch(()=>null);if(i===at)on=v?.tab??null}
+  if(on)s.select(on)
+ }
+ const view={
+  state:()=>session?.state?session.state():idleView(),
+  open:(url,o)=>viewing(async s=>{if(o?.byUser!==false&&!addressOf(url))fail('bad_url');if(saved.length)await revive(s);return s.show(url,o)}),
+  blank:()=>viewing(async s=>{if(saved.length)await revive(s);return s.blank()}),
+  wake:()=>viewing(async s=>{if(saved.length)await revive(s);return s.state()}),
+  select:id=>{
+   if(!session){savedActive=Math.max(0,saved.findIndex((_,i)=>'saved-'+i===id));return idleView()}
+   return viewing(s=>s.select(id))
+  },
+  close:id=>{
+   if(!session){saved=saved.filter((_,i)=>'saved-'+i!==id);savedActive=Math.min(savedActive,Math.max(0,saved.length-1));return idleView()}
+   return viewing(s=>s.shut(id))
+  },
+  go:(id,action)=>viewing(s=>s.go(id,action)),
+  frame:(id,o)=>viewing(s=>s.frame(id,o)),
+  input:(id,events)=>viewing(s=>s.input(id,events)),
+  pick:(id,o)=>viewing(s=>s.pick(id,o)),
+  dialog:(id,o)=>viewing(s=>s.dialog(id,o)),
+  selection:(id,o)=>viewing(s=>s.selection(id,o))
+ }
  return {
+  view,available:()=>!!path||!!driver,
   snapshot,click:(args={})=>action('click',args),fill:(args={})=>action('fill',args),
   select:(args={})=>action('select',args),scroll:(args={})=>action('scroll',args),
   close(){
@@ -517,7 +391,7 @@ export function createInteractiveBrowser({dir,path=findBrowser(),idleMs=180_000,
  }
 }
 
-export function createBrowserActTools({browser,approveSubmit=null}){
+export function createBrowserActTools({browser,approveSubmit=null,onShow=null}){
  const target={ref:{type:'string',minLength:2,maxLength:4},snapshotId:{type:'string',minLength:1,maxLength:100}}
  const choice={...target,value:{type:'string',maxLength:4000}}
  const spec=(op,description,properties,required=[],timeoutMs=15_000)=>({
@@ -526,7 +400,7 @@ export function createBrowserActTools({browser,approveSubmit=null}){
   sideEffect:op==='snapshot'?'read':'browser',timeoutMs
  })
  const specs=[
-  spec('snapshot','Open a public URL or refresh the current snapshot and element refs.',{url:{type:'string',minLength:1,maxLength:2000}},[],25_000),
+  spec('snapshot','Open a public URL in the web panel beside the chat, where the user watches, and read it with element refs. Without a url, read the page the user is looking at now.',{url:{type:'string',minLength:1,maxLength:2000}},[],25_000),
   spec('click','Click a current ref. Submission and destructive actions require host approval.',target,['ref']),
   spec('fill','Fill an editable, non-sensitive field by ref.',choice,['ref','value']),
   spec('select','Select an option by value or label.',choice,['ref','value']),
@@ -539,6 +413,8 @@ export function createBrowserActTools({browser,approveSubmit=null}){
   if(!entry||!checkArgs(entry.parameters,args).ok)return failure('bad_args')
   const op=name.slice(8),params={...args,signal,timeoutMs:timeoutMs??entry.timeoutMs}
   try{
+   // 一开始打开就亮出面板，用户能看着它加载。
+   if(op==='snapshot'&&args.url)onShow?.()
    let result=await browser[op](params)
    if(op==='click'&&result.needsConfirm&&approveSubmit){
     const snapshotId=approvals.get(result)??params.snapshotId

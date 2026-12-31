@@ -395,7 +395,7 @@ export function openStore(file,initial,options={}){
    }
    for(const [name,type] of [['shell_mode',"TEXT CHECK(shell_mode IS NULL OR shell_mode IN ('off','ask','auto'))"],
     ['browser_profile',"TEXT CHECK(browser_profile IS NULL OR browser_profile IN ('isolated','shared'))"],
-    ['auto_compact','INTEGER'],['skills_on','INTEGER'],['memory_on','INTEGER'],['team_on','INTEGER']])
+    ['auto_compact','INTEGER'],['skills_on','INTEGER'],['memory_on','INTEGER'],['team_on','INTEGER'],['web_open','TEXT']])
     if(!db.prepare('PRAGMA table_info(prefs)').all().some(x=>x.name===name))db.exec('ALTER TABLE prefs ADD COLUMN '+name+' '+type)
    db.exec('COMMIT')
  }catch(e){db.exec('ROLLBACK');db.close();throw e}
@@ -849,9 +849,12 @@ export function openStore(file,initial,options={}){
   })
  }
  const shellMode=()=>one('SELECT shell_mode FROM prefs WHERE id=1')?.shell_mode??'off'
+ const lang=()=>one('SELECT lang FROM prefs WHERE id=1')?.lang==='zh'?'zh':'en'
  const browserProfile=()=>one('SELECT browser_profile FROM prefs WHERE id=1')?.browser_profile??'isolated'
- const toolsSettings=()=>{const row=one('SELECT shell_mode,browser_profile,auto_compact,skills_on,memory_on,team_on FROM prefs WHERE id=1')??{}
-  return {shell:row.shell_mode??'off',browserProfile:row.browser_profile??'isolated',autoCompact:(row.auto_compact??1)===1,skills:(row.skills_on??1)===1,memory:(row.memory_on??1)===1,team:(row.team_on??1)===1}}
+ const toolsSettings=()=>{const row=one('SELECT shell_mode,browser_profile,auto_compact,skills_on,memory_on,team_on,web_open FROM prefs WHERE id=1')??{}
+  return {shell:row.shell_mode??'off',browserProfile:row.browser_profile??'isolated',autoCompact:(row.auto_compact??1)===1,skills:(row.skills_on??1)===1,memory:(row.memory_on??1)===1,team:(row.team_on??1)===1,webOpen:row.web_open==='system'?'system':'builtin'}}
+ // 主 Agent 执行命令默认是“每次先问”；只有用户亲手关掉过才算关。
+ const shellChosen=()=>one('SELECT shell_mode FROM prefs WHERE id=1')?.shell_mode??null
  function begin({project:p,chat:c,agent,text,images}){
    const id=transact(()=>{
      const t=chat(p,c)
@@ -1567,6 +1570,7 @@ export function openStore(file,initial,options={}){
    if(a.browserProfile!==undefined)patch.browser_profile=oneOf(a.browserProfile,['isolated','shared'],bad)
    for(const [key,column] of [['autoCompact','auto_compact'],['skills','skills_on'],['memory','memory_on'],['team','team_on']])
     if(a[key]!==undefined)patch[column]=+oneOf(a[key],[true,false],bad)
+   if(a.webOpen!==undefined)patch.web_open=oneOf(a.webOpen,['builtin','system'],bad)
    if(!Object.keys(patch).length)throw Error(bad)
    prefsSet(patch)
    return {settings:{tools:toolsSettings()}}
@@ -2006,7 +2010,7 @@ export function openStore(file,initial,options={}){
        const summary=thread?summaryRow(thread.id):null
        const context=thread?threadContext(messages,summary,threadLimits(thread)):null
        const bot=thread?.kind==='bot'?one('SELECT bot,name,instructions,model,paused,workdir,created,avatar,role,memory FROM bot_config WHERE bot=?',thread.id)??null:null
-       return {projects,current:null,tasks:[],chats,thread,messages,summary,context,settings,view,standaloneChats,bot}
+       return {projects,current:null,tasks:[],chats,thread,messages,summary,context,settings,view,standaloneChats,bot,companion:one('SELECT chat FROM companion_state WHERE id=1')?.chat??null}
      }
      const id=p??prefs?.active??projects[0]?.id
      if(!id)return {projects,current:null,tasks:[],chats:[],thread:null,messages:[],summary:null,context:null,settings,view,standaloneChats,bot:null}
@@ -2196,7 +2200,7 @@ export function openStore(file,initial,options={}){
   if(!Number.isSafeInteger(messageId)||!one('SELECT 1 FROM messages WHERE id=? AND chat=?',messageId,chatId))return []
   return all('SELECT id,name,mime,data FROM message_images WHERE message=? ORDER BY id',messageId).map(r=>({id:r.id,name:r.name,mime:r.mime,data:Buffer.from(r.data).toString('base64')}))
  }
- return {models,bots,quota,runs,webSearchOn,shellMode,browserProfile,toolsSettings,begin,finish,close,access,exportTables,backupRoots,importTables,imagesFor,dataVersion:currentVersion,record:(p,c,role,text)=>transact(()=>{chat(p,c);const now=Date.now();run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,role,text,now);run('UPDATE chats SET updated=? WHERE id=?',now,c)}),call:a=>a.op==='state'?call(a):transact(()=>call(a))}
+ return {models,bots,quota,runs,webSearchOn,lang,shellMode,shellChosen,browserProfile,toolsSettings,begin,finish,close,access,exportTables,backupRoots,importTables,imagesFor,dataVersion:currentVersion,record:(p,c,role,text)=>transact(()=>{chat(p,c);const now=Date.now();run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,role,text,now);run('UPDATE chats SET updated=? WHERE id=?',now,c)}),call:a=>a.op==='state'?call(a):transact(()=>call(a))}
 }
 
 const unit=(v,name)=>{

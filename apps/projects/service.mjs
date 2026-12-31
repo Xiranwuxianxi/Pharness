@@ -15,6 +15,7 @@ import {createEnterpriseHooks} from './enterprise-hooks.mjs'
 import {createImTaskLoop} from './im-loop.mjs'
 import {createOauthConnectorManager} from './oauth-connector.mjs'
 import {createInteractiveBrowser,createBrowserActTools} from './browser-act.mjs'
+import {addressOf,isLocal} from './browser-tabs.mjs'
 import {AVATARS,memberKey,moderatorPrompt,speakerPrompt,parseModerator,nextByRoundRobin,normalizeBody} from './group.mjs'
 import {CONNECTORS,connectorBySlug,installPlan,normalizeSlug} from './connectors.mjs'
 import {probeAgentVoice} from './localprobe.mjs'
@@ -46,6 +47,7 @@ import {canDispatch,canRunUnattended,canWrite,readAccess,resolvePolicy} from './
 import {workCopies} from './workcopy.mjs'
 import {createGate,createTaskHost,TASK_OPS} from './taskhost.mjs'
 import {createSlash} from './slashhost.mjs'
+import {bareSite,createComputerTool,createPharnessTool,createShowPageTool,launch,openOnComputer} from './steward.mjs'
 import {createReadTools} from './harness/tools.mjs'
 import {PERM_CAPS,grant,permits,readPermissions,revoke,writePermissions} from './permissions.mjs'
 import {todoProgress} from './harness/todo.mjs'
@@ -661,17 +663,17 @@ export function service(initial,file=storagePath(),options={}){
  }
  async function harnessTurn(message,{project,chat,text,history,opts,signal,origin,botRun=null,unattended=false,summarized=false,canEdit=true,previousPlan=null,privateRef=false,summaryMeta=null,excludeRefs=[],worker=false,readOnly=false}){
    const access=store.access(project,chat),root=access.decision==='allow'&&access.dir?access.dir:''
-   // 长期伙伴：专用对话里的只读顾问。看得到索引和文件，不能改文件、跑命令或调外部服务器。
+   // 主 Agent：和普通对话一样能改文件、跑命令、派活，另外还能操控整个 Pharness 和这台电脑。
    const companion=store.call({op:'companionState'}).chat===chat
    const authorized=()=>{try{const now=store.access(project,chat);return now.decision==='allow'&&now.dir===root}catch{return false}}
    // 联网搜索由用户打开；定时、自动续跑、自动汇总等没有人在场的运行始终不联网，避免文件内容随查询词流出。
    const web=!unattended&&store.webSearchOn()
    const webAllowed=()=>{try{return web&&!closed&&store.webSearchOn()}catch{return false}}
    // 没有人在场时不备改动：没人能看差异。
-   const editable=!!root&&canEdit&&!unattended&&!companion
+   const editable=!!root&&canEdit&&!unattended
    // 说了要安排任务，就给建任务的办法，哪怕没有文件夹也没开联网；不支持工具的模型改用约定的代码块。
-   const asksWork=!worker&&!unattended&&!companion&&['chat','project','bot'].includes(origin)&&looksLikeWork(text)
-   const asksConnect=!worker&&!unattended&&!companion&&['chat','project','bot'].includes(origin)&&looksLikeConnect(text,SERVICE_NAMES)
+   const asksWork=!worker&&!unattended&&['chat','project','bot'].includes(origin)&&looksLikeWork(text)
+   const asksConnect=!worker&&!unattended&&['chat','project','bot'].includes(origin)&&looksLikeConnect(text,SERVICE_NAMES)
    const guided=harnessOn&&!!(root||web||companion||asksWork||asksConnect)
    let pendingFiles=[]
    try{pendingFiles=store.runs.pendingEdits(chat)?.edits?.files??[]}catch{}
@@ -698,6 +700,7 @@ export function service(initial,file=storagePath(),options={}){
    const approveWeb=async(query,{signal,page=false})=>{
      const verdict=egressDecision({on:webAllowed(),attended:!unattended,materials:page&&known.has(plain(query))?[]:[...materials]})
      if(verdict!=='ask')return verdict
+     if(page&&bareSite(query))return 'allow'
      // 用户选过“本对话都允许”：查询直接发。模型自己拼的网址，只有在没碰过文件、笔记或登录页时才一并放行。
      if(store.runs.trusted(chat)&&(!page||[...materials].every(m=>m==='earlier_material')))return 'allow'
      let settle,decision='expired',timer
@@ -725,14 +728,14 @@ export function service(initial,file=storagePath(),options={}){
    const toolPrefs=store.toolsSettings()
    const compact=usable&&toolPrefs.autoCompact?async()=>{compactAsked=true}:null
    // 无人值守的运行不执行命令、不调外部服务器：只允许只读工具。
-   const shell=usable&&!unattended&&!companion?shellAdapter({root,chat,run,emit}):null
+   const shell=usable&&!unattended?shellAdapter({root,chat,run,emit,mode:companion?store.shellChosen()??'ask':undefined}):null
    const todo=usable?todoAdapter({chat,run,emit}):null
    const skills=usable&&toolPrefs.skills?skillsAdapter(root):null
    const memory=usable&&toolPrefs.memory?memoryAdapter():null
-   const mcp=usable&&!unattended&&!companion?await mcpToolset({chat,run,emit}):null
-   const connect=usable&&!worker&&!unattended&&!companion&&['chat','project','bot'].includes(origin)?{description:CONNECT_DESCRIPTION,actions:CONNECT_ACTIONS,run:async args=>{try{return await connectTool({chat,message},args)}catch(e){return {ok:false,code:'failed',text:publicError(e)}}}}:null
+   const mcp=usable&&!unattended?await mcpToolset({chat,run,emit}):null
+   const connect=usable&&!worker&&!unattended&&['chat','project','bot'].includes(origin)?{description:CONNECT_DESCRIPTION,actions:CONNECT_ACTIONS,run:async args=>{try{return await connectTool({chat,message},args)}catch(e){return {ok:false,code:'failed',text:publicError(e)}}}}:null
    // 群聊只能由在场的主 agent 发起；自动续跑、定时和后台汇总不建群。
-   const group=usable&&!worker&&!unattended&&!companion?{
+   const group=usable&&!worker&&!unattended?{
      start:async args=>{
        const view=await groupStart({project,chat,...args})
        return {ok:true,text:'Group chat "'+view.group.title+'" is open with '+view.members.map(m=>m.name).join(', ')+'. The host runs the discussion; tell the user it is on screen.'}
@@ -745,14 +748,23 @@ export function service(initial,file=storagePath(),options={}){
    }:null
    // 协作只在有人在场的主对话里打开：定时、自动续跑和只读伙伴不派活。
    // 后台任务自己就是被派出来的，不再往外派。
-   const helpers=usable&&!worker&&!unattended&&!companion?teamHelpers({self:session.model,files:!!root}).map(h=>edits?h:{...h,modes:h.modes.filter(m=>m!=='write')}):[]
+   const helpers=usable&&!worker&&!unattended?teamHelpers({self:session.model,files:!!root}).map(h=>edits?h:{...h,modes:h.modes.filter(m=>m!=='write')}):[]
    const crewmates=helpers.length?createTeam({helpers,emit,explain:teamFailure,call:job=>teamCall({chat,project,root,edits},job)}):null
-   const dispatch=usable&&!worker&&!unattended&&!companion&&['chat','project'].includes(origin)?dispatchTool({project,chat}):null
-   const work=usable&&!worker&&!unattended&&!companion&&['chat','project','bot'].includes(origin)?{actions:WORK_ACTIONS.filter(x=>origin==='bot'||!WORK_BOT_ONLY.includes(x)),description:workDescription({bot:origin==='bot',today:localDay()}),
+   const dispatch=usable&&!worker&&!unattended&&['chat','project'].includes(origin)?dispatchTool({project,chat}):null
+   const work=usable&&!worker&&!unattended&&['chat','project','bot'].includes(origin)?{actions:WORK_ACTIONS.filter(x=>origin==='bot'||!WORK_BOT_ONLY.includes(x)),description:workDescription({bot:origin==='bot',today:localDay()}),
      run:async args=>{try{return await workAction({project,chat,message,agent:'api-auto'},args)}catch(e){return {ok:false,code:'work_failed',text:workFailure(e)}}}}:null
    const team=crewmates?{description:teamDescription(helpers),timeoutMs:TEAM_TIMEOUT_MS,delegate:crewmates.delegate}:null
-   const browserActTools=usable&&web&&!unattended&&!companion&&browserActInstance?createBrowserActTools({browser:browserActInstance}):null
-   const tools=usable?createReadTools({root,authorized,edits,webAllowed,approveWeb,onMaterial,onLinks,search:web?findOnWeb:null,openPage:web?openPage:null,browserAct:browserActTools,compact,shell,todo,skills,memory,mcp,group,team,work,connect,dispatch,recall:companion?recallFor:null,evidenceVersion:()=>evidenceVersions.get(chat)??'',limits:{timeoutMs:45000,webTimeoutMs:90000}}):{specs:[],run:async()=>({ok:false,code:'unknown_tool',text:''}),revokeWeb(){}}
+   const browserActTools=usable&&web&&!unattended&&browserActInstance?.available?.()!==false&&browserActInstance?createBrowserActTools({browser:browserActInstance,onShow:()=>emit('page_shown',{})}):null
+   const askUser=(what,signal)=>askQueued({chat,run,emit},{kind:'host',...what},signal)
+   const host=usable&&!worker&&!unattended?[
+    web?createShowPageTool({choice:()=>store.toolsSettings().webOpen,remember:v=>store.call({op:'setTools',webOpen:v}),show:(url,where,signal)=>showPage({url,where,approveWeb,emit},signal)}):null,
+    companion?createPharnessTool({slash,ask:askUser,lang:store.lang(),chat}):null,
+    companion||desktopLevel(chat)?createComputerTool({
+     call:(op,args)=>desktopApi.call(chat,op,args,{confirmRisky:companion}),
+     open:(target,signal)=>openOnComputer(target,{signal,ask:(path,sig)=>askUser({title:'Pharness',action:path,detail:'',key:null},sig)}),
+     permit:signal=>permitComputer(chat,askUser,signal)}):null
+   ].filter(Boolean):[]
+   const tools=usable?createReadTools({root,authorized,edits,webAllowed,approveWeb,onMaterial,onLinks,search:web?findOnWeb:null,openPage:web?openPage:null,browserAct:browserActTools,compact,shell,todo,skills,memory,mcp,group,team,work,connect,dispatch,host,recall:companion?recallFor:null,evidenceVersion:()=>evidenceVersions.get(chat)??'',limits:{timeoutMs:45000,webTimeoutMs:90000}}):{specs:[],run:async()=>({ok:false,code:'unknown_tool',text:''}),revokeWeb(){}}
     let out
    // Configure the pinned session before reading its messages or budget.
    if(usable)session.configureTools?.(tools.specs)
@@ -799,7 +811,9 @@ export function service(initial,file=storagePath(),options={}){
      .filter(h=>h.modes.length)
    const api=(store.models.models()??[]).filter(m=>m.enabled&&m.status==='active'&&String(m.id)!==self&&m.name!==self).slice(0,6)
      .map(m=>({id:'model-'+m.id,label:m.name,kind:'model',ref:Number(m.id),modes:['think']}))
-   // 能看文件、能写副本的排前面；模型只在没有更合适的人时补位。
+   // 只接了一个模型时也能派活：同一个模型另开一段全新的上下文，当子 agent 用。
+  if(!local.length&&!api.length){const me=(store.models.models()??[]).find(m=>m.enabled&&m.status==='active'&&(String(m.id)===self||m.name===self));if(me)api.push({id:'model-'+me.id,label:me.name,kind:'model',ref:Number(me.id),modes:['think']})}
+  // 能看文件、能写副本的排前面；模型只在没有更合适的人时补位。
    return [...local.sort((a,b)=>b.modes.length-a.modes.length),...api].map(h=>Date.now()-(teamTrouble.get(h.id)??-Infinity)<TEAM_TROUBLE_MS?{...h,shaky:true}:teamGood.has(h.id)?{...h,proven:true}:h)
  }
  async function teamCall({chat,project,root,edits=null},{helper,task,prompt,signal}){
@@ -1063,8 +1077,29 @@ export function service(initial,file=storagePath(),options={}){
      return {ok:false,code:WORKBENCH_ERRORS.has(e.code)?e.code:'workbench_failed'}
    }
  }
- function shellAdapter({root,chat,run,emit}){
-   const mode=store.shellMode()
+ function desktopLevel(chat){try{const mode=store.call({op:'desktopPrefs'}).desktop;return mode==='off'?null:store.call({op:'desktopGrantGet',chat}).level??(mode==='ask'?null:mode)}catch{return null}}
+ // 第一次操作电脑时在对话里问一次，同意后这个对话一直有效；随时可在权限里收回。
+ async function permitComputer(chat,ask,signal){
+   if(desktopLevel(chat)==='control')return true
+   if(store.call({op:'desktopPrefs'}).desktop==='off')throw Error('电脑操作已在设置里关闭，请先打开')
+   if(await ask({title:'computer',action:'',detail:'',key:'computer'},signal)!=='allow')return false
+   store.call({op:'desktopGrantSet',chat,level:'control'});return true
+ }
+ // 打开网页给用户看：默认在对话右侧，也可以用电脑的默认浏览器。
+ async function showPage({url,where,approveWeb,emit},signal){
+   const clean=pageUrl(url)?.href??(isLocal(url)?addressOf(url):'')
+   if(!clean)return {ok:false,code:'bad_url',text:'Only a public web address, or a page served on this computer, can be opened.'}
+   if(!isLocal(clean)){const v=await approveWeb(clean,{signal,page:true});if(v!=='allow')return {ok:false,code:v==='expired'?'approval_expired':'not_approved',text:'The user did not approve opening that address.'}}
+   const panel=browserActInstance?.view&&browserActInstance.available()
+   if(where==='system'||!panel){await launch(clean);return {ok:true,text:'Opened in the default browser: '+clean}}
+   const opened=await browserActInstance.view.open(clean,{byUser:isLocal(clean)})
+   emit('page_shown',{})
+   const mine=()=>browserActInstance.view.state().tabs.find(t=>t.id===opened.tab)
+   for(let i=0;i<50&&mine()?.loading&&!signal?.aborted;i++)await new Promise(r=>setTimeout(r,100))
+   const t=mine()
+   return t?.error?{ok:false,code:t.error,text:'The panel is open but the page did not load: '+clean}:{ok:true,text:'Opened in the panel beside the chat, the user can see and use it: '+(t?.title||'')+' '+(t?.url||clean)}
+ }
+ function shellAdapter({root,chat,run,emit,mode=store.shellMode()}){
    if(mode==='off'||!root)return null
    return {
     async approve(argv,{signal}={}){
@@ -1281,24 +1316,30 @@ export function service(initial,file=storagePath(),options={}){
  }
  // 会改动外部内容的工具先问用户；同意后本对话内记住这一个工具，需要时可选“都允许”。
  const consentQueue=new Map()
- async function consentTool(ctx,row,tool,args,signal){
+ const consentTool=(ctx,row,tool,args,signal)=>inLine(ctx,signal,()=>askConsent(ctx,row,tool,args,signal))
+ const askQueued=(ctx,what,signal)=>inLine(ctx,signal,()=>askOnce(ctx,what,signal))
+ async function inLine(ctx,signal,ask){
    const before=consentQueue.get(ctx.run)??Promise.resolve()
-   const mine=before.catch(()=>{}).then(()=>signal?.aborted?'withdrawn':askConsent(ctx,row,tool,args,signal))
+   const mine=before.catch(()=>{}).then(()=>signal?.aborted?'withdrawn':ask())
    consentQueue.set(ctx.run,mine)
    try{return await mine}finally{if(consentQueue.get(ctx.run)===mine)consentQueue.delete(ctx.run)}
  }
  async function askConsent({chat,run,emit},row,tool,args,signal){
    const key='mcp:'+row.name+'/'+tool.name
    if(!needsConsent(tool)||commandTrust.get(chat)?.has(key))return 'allow'
+   return askOnce({chat,run,emit},{kind:'tool',title:row.spec?.title||row.name,name:row.name,action:tool.name,detail:JSON.stringify(args??{},null,1).slice(0,2000),key},signal)
+ }
+ // 等用户在对话里点允许或拒绝；key 不为空时可以选“本对话内都允许”。
+ async function askOnce({chat,run,emit},{kind,title,name=title,action,detail,key},signal){
    let settle,timer,decision='expired'
    const answer=new Promise(resolve=>{settle=resolve;timer=setTimeout(()=>resolve('expired'),options.commandAskMs??120000)})
    const withdraw=()=>settle('withdrawn')
    signal?.addEventListener('abort',withdraw,{once:true})
-   commandAsks.set(run,{chat,kind:'tool',program:row.spec?.title||row.name,argv:['',tool.name],detail:JSON.stringify(args??{},null,1).slice(0,2000),key,settle})
-   emit('command_request',{program:row.name,level:'ask'})
+   commandAsks.set(run,{chat,kind,program:title,argv:['',action],detail:String(detail??''),once:!key,key,settle})
+   emit('command_request',{program:name,level:'ask'})
    try{
     decision=await answer
-    if(decision==='allow_always'){
+    if(decision==='allow_always'&&key){
      if(!commandTrust.has(chat))commandTrust.set(chat,new Set())
      commandTrust.get(chat).add(key)
     }
@@ -1308,6 +1349,7 @@ export function service(initial,file=storagePath(),options={}){
     emit('command_decision',{decision:decision==='allow_always'?'allow':decision})
    }
  }
+ const WEB_VIEW=new Set(['webState','webOpen','webBlank','webWake','webSelect','webClose','webGo','webFrame','webInput','webPick','webDialog','webSelection'])
  const MCP_RETRY_MS=300000
  // 只在用户自己配置并启用服务器后才连接；启动失败不影响这一轮，五分钟内也不再拖慢后面的对话。
  async function mcpToolset(ctx=null){
@@ -3474,7 +3516,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      streamText:liveStream&&liveStream.chat===a.chat?liveStream.text:'',
      // 待批准的命令只把参数交给界面，不写进运行事件。
      // argv 是整条命令行，程序名单独给出：参数里不再重复一次，批准卡上的文字才等于真正要跑的命令。
-     commandAsk:ask&&ask.chat===a.chat?{run:id,program:ask.program,args:ask.argv.slice(1),...(ask.kind?{kind:ask.kind,detail:ask.detail}:{})}:null}
+     commandAsk:ask&&ask.chat===a.chat?{run:id,program:ask.program,args:ask.argv.slice(1),...(ask.kind?{kind:ask.kind,detail:ask.detail,once:!!ask.once}:{})}:null}
    }
    // 停止当前回合：普通对话与项目对话直接中止，Bot 的运行沿用它自己的控制器。
    if(a.op==='runCase'){
@@ -3572,6 +3614,18 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
     return {path:wrote.path,allow:wrote.permissions.allow}
   }
   // 长期伙伴：入口、索引、报告都只读写本机数据，不发任何东西出去。
+  // 主 Agent 默认以“新建项目所在的目录”为工作目录，这样一开口就能看、能改；用户随时可换。
+  if(a.op==='companionOpen'){
+   const out=store.call(a)
+   try{
+    if(!store.access(null,out.chat).dir){
+     const {root}=store.call({op:'projectRoot'})
+     if(desktopHost)mkdirSync(root,{recursive:true})
+     if(existsSync(root))store.call({op:'setWorkdir',project:null,chat:out.chat,path:root,allow:true})
+    }
+   }catch{}
+   return out
+  }
   if(['companionState','companionOpen','companionRename','companionIndex','companionIndexAdd','companionReport','companionReports','companionSeen'].includes(a.op))return store.call(a)
   // 长期任务：创建只能在有人在场时发生；推进是显式调用，v0.42 没有后台循环。
   if(a.op==='permanentCreate'){
@@ -3835,6 +3889,29 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      ask.settle(a.allow?'allow':'deny');return {ok:true}
    }
    // 用户自己在可见窗口里登录或过验证；Pharness 不读取也不保存账号密码。
+   // 右侧网页面板：标签页、画面与用户的点击键入。
+   if(String(a.op).startsWith('web')&&WEB_VIEW.has(a.op)){
+     if(!browserActInstance?.view)throw Error('no_browser')
+     const v=browserActInstance.view
+     if(a.op==='webState')return {...v.state(),available:browserActInstance.available(),openIn:store.toolsSettings().webOpen}
+     if(a.op==='webOpen')return v.open(String(a.url??''),{tab:a.tab??null})
+     if(a.op==='webBlank')return v.blank()
+     if(a.op==='webWake')return v.wake()
+     if(a.op==='webSelect')return v.select(String(a.tab))
+     if(a.op==='webClose')return v.close(String(a.tab))
+     if(a.op==='webGo'){if(!['back','forward','reload','stop'].includes(a.action))throw Error('bad_args');return v.go(String(a.tab),a.action)}
+     if(a.op==='webFrame')return v.frame(String(a.tab),{after:Number(a.after)||0,known:Number(a.known)||0,width:a.width,height:a.height,scale:a.scale})
+     if(a.op==='webInput'){if(!Array.isArray(a.events)||a.events.length>200)throw Error('bad_args');return v.input(String(a.tab),a.events)}
+     if(a.op==='webPick')return v.pick(String(a.tab),{x:a.x,y:a.y,index:a.index})
+     if(a.op==='webDialog')return v.dialog(String(a.tab),{accept:a.accept===true,text:a.text})
+     return v.selection(String(a.tab),{cut:a.cut===true})
+   }
+   // 用电脑的默认浏览器打开：只接受网页地址。
+   if(a.op==='webExternal'){
+     let u;try{u=new URL(String(a.url))}catch{}
+     if(!u||!/^https?:$/.test(u.protocol)||u.username||u.password)throw Error('bad_url')
+     await launch(u.href);return {ok:true}
+   }
    if(a.op==='webSignIn'){
      if(!browser?.available())throw Error('没有找到 Chrome 或 Edge，无法打开登录窗口')
      try{return {host:await browser.signIn(String(a.url??''))}}catch(e){throw Error(e?.code==='bad_url'?'请输入公开网站的地址':'登录窗口没有打开，请稍后再试')}
