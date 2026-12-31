@@ -384,6 +384,7 @@ export function openStore(file,initial,options={}){
     CREATE TABLE IF NOT EXISTS companion_index(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL CHECK(kind IN ('run','task','note')),
       ref TEXT NOT NULL,title TEXT NOT NULL,summary TEXT NOT NULL,at INTEGER NOT NULL,UNIQUE(kind,ref));
     CREATE INDEX IF NOT EXISTS companion_index_at ON companion_index(at DESC);
+    CREATE INDEX IF NOT EXISTS messages_said ON messages(id DESC) WHERE role='user';
     CREATE TABLE IF NOT EXISTS companion_reports(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT NOT NULL,body TEXT NOT NULL,
       ref TEXT NOT NULL DEFAULT '',at INTEGER NOT NULL,seen INTEGER NOT NULL DEFAULT 0);
     -- v0.42 permanent: host-owned durable queue. One row per long job, one row per step event.
@@ -924,6 +925,8 @@ export function openStore(file,initial,options={}){
  const RUN_KEEP=1000
  // result 只说明结果的可信程度：运行结束仅代表助手交了答复，不代表已核验。
  const runRow=r=>r?{...r,executor:r.executor??'api-auto',visibility:r.visibility??'native_tools',result:r.status==='completed'?'reported':'unknown',sources:jsonValue(r.sources,[]),usage:jsonValue(r.usage,null),budget:jsonValue(r.budget,null),materials:jsonValue(r.materials,null),edits:jsonValue(r.edits,null),owner_pid:undefined,owner_start:undefined}:null
+ // 只读，不占写锁。
+ const READS=new Set(['state','said','saidText','saidReply','companionIndex'])
  const runs={
    start({chat,message=null,botRun=null,origin,model='',budget=null,executor='api-auto',visibility='native_tools',policy=null,item=null,materials=null}){
      return transact(()=>{
@@ -1823,8 +1826,8 @@ export function openStore(file,initial,options={}){
     const q=String(a.query??'').trim().slice(0,200),limit=Math.min(50,Math.max(1,Number(a.limit)||20))
     const kind=['run','task','note'].includes(a.kind)?a.kind:null
     const items=q
-      ?all('SELECT id,kind,ref,title,summary,at FROM companion_index WHERE (kind=? OR ? IS NULL) AND (title LIKE ? OR summary LIKE ?) ORDER BY at DESC LIMIT ?',kind,kind,'%'+q+'%','%'+q+'%',limit)
-      :all('SELECT id,kind,ref,title,summary,at FROM companion_index WHERE (kind=? OR ? IS NULL) ORDER BY at DESC LIMIT ?',kind,kind,limit)
+      ?all('SELECT i.id,i.kind,i.ref,i.title,i.summary,i.at,p.name AS "where" FROM companion_index i LEFT JOIN chats c ON c.id=i.chat LEFT JOIN projects p ON p.id=c.project WHERE (i.kind=? OR ? IS NULL) AND (i.title LIKE ? OR i.summary LIKE ?) ORDER BY i.at DESC LIMIT ?',kind,kind,'%'+q+'%','%'+q+'%',limit)
+      :all('SELECT i.id,i.kind,i.ref,i.title,i.summary,i.at,p.name AS "where" FROM companion_index i LEFT JOIN chats c ON c.id=i.chat LEFT JOIN projects p ON p.id=c.project WHERE (i.kind=? OR ? IS NULL) ORDER BY i.at DESC LIMIT ?',kind,kind,limit)
     return {items}
   }
   if(a.op==='companionReport'){
@@ -2264,7 +2267,7 @@ export function openStore(file,initial,options={}){
  const managed={lend:c=>run('INSERT OR IGNORE INTO managed_desktop(chat) VALUES(?)',c),lent:()=>all('SELECT chat FROM managed_desktop').map(r=>r.chat),back:c=>run('DELETE FROM managed_desktop WHERE chat=?',c),
   of:c=>one('SELECT enabled FROM managed WHERE chat IN (?,0) ORDER BY chat DESC LIMIT 1',c??0)?.enabled===1,own:c=>{const r=one('SELECT enabled FROM managed WHERE chat=?',c);return r?r.enabled===1:null},
   set:(c,on)=>on===null?run('DELETE FROM managed WHERE chat=?',c):run('INSERT INTO managed(chat,enabled,updated) VALUES(?,?,?) ON CONFLICT(chat) DO UPDATE SET enabled=excluded.enabled,updated=excluded.updated',c,on?1:0,Date.now())}
- return {chatPaths,allPaths,folderSeals,managed,models,bots,quota,runs,webSearchOn,lang,shellMode,shellChosen,sandboxOn,browserProfile,toolsSettings,unanswered,begin,finish,close,access,exportTables,backupRoots,importTables,imagesFor,dataVersion:currentVersion,record:(p,c,role,text)=>transact(()=>{chat(p,c);const now=Date.now();run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,role,text,now);run('UPDATE chats SET updated=? WHERE id=?',now,c)}),call:a=>a.op==='state'?call(a):transact(()=>call(a))}
+ return {chatPaths,allPaths,folderSeals,managed,models,bots,quota,runs,webSearchOn,lang,shellMode,shellChosen,sandboxOn,browserProfile,toolsSettings,unanswered,begin,finish,close,access,exportTables,backupRoots,importTables,imagesFor,dataVersion:currentVersion,record:(p,c,role,text)=>transact(()=>{chat(p,c);const now=Date.now();run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,role,text,now);run('UPDATE chats SET updated=? WHERE id=?',now,c)}),call:a=>READS.has(a.op)?call(a):transact(()=>call(a))}
 }
 
 const unit=(v,name)=>{
