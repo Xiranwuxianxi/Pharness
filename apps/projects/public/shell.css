@@ -3,7 +3,7 @@
 #app{display:contents}
 #shell.docked{grid-template-columns:248px minmax(0,1fr) 280px}
 #shell.docked:has(.wb-tab,[data-wb=terminal][aria-expanded=true]){grid-template-columns:248px minmax(380px,1fr) minmax(0,1.2fr)}
-#shell.docked:has(#dock:is([data-view=web],[data-view=preview])){grid-template-columns:248px minmax(340px,1fr) minmax(0,1.500fr)}
+#shell.docked:has(#dock:is([data-view=web],[data-view=preview],[data-view=aside])){grid-template-columns:248px minmax(340px,1fr) minmax(0,1.500fr)}
 #shell>#app>aside{grid-column:1;grid-row:1;min-height:0;padding:14px 10px 8px;background:var(--chrome);border-right:1px solid var(--line)}
 #shell>#app>main{grid-column:2;grid-row:1;background:var(--bg)}
 #dock{grid-column:3;grid-row:1;display:grid;grid-template-rows:auto minmax(0,1fr);min-width:0;min-height:0;border-left:1px solid var(--line);background:var(--bg)}
@@ -20,6 +20,15 @@
 #dock-tabs button[aria-selected=true]{background:var(--selected);color:var(--ink);font-weight:600}
 #web-mount{min-width:0;min-height:0}
 #dock>[hidden]{display:none}
+/* 旁边单独问 */
+#aside-mount{display:grid;grid-template-rows:minmax(0,1fr) auto;min-width:0;min-height:0}
+.aside-log{display:flex;flex-direction:column;gap:10px;min-height:0;overflow:auto;padding:14px 16px}
+.aside-log .quote-chip span{-webkit-line-clamp:6}
+.aside-log .msg-foot{display:none}
+#aside-form{display:grid;gap:8px;max-width:none;margin:0 12px 12px;padding:10px;border:1px solid var(--line-2);border-radius:14px}
+#aside-form textarea{min-height:44px;padding:2px 4px;border:0;background:none;box-shadow:none;resize:none;font-size:13.5px}
+#aside-form textarea:focus{outline:none}
+#aside-form footer{display:flex;align-items:center;justify-content:flex-end;gap:8px}
 /* 做出的文件：右边看成品 */
 #preview-mount{display:grid;grid-template-rows:auto auto minmax(0,1fr);min-width:0;min-height:0}
 .pv-head{display:flex;align-items:center;gap:6px;height:40px;padding:0 8px 0 14px;border-bottom:1px solid var(--line)}
@@ -50,13 +59,13 @@ main [data-go=workbench][aria-pressed=true]{background:var(--selected);color:var
 @media(max-width:1180px){
  #shell.docked{grid-template-columns:minmax(0,1fr) 260px}
  #shell.docked:has(.wb-tab,[data-wb=terminal][aria-expanded=true]){grid-template-columns:minmax(330px,1fr) minmax(0,1.2fr)}
- #shell.docked:has(#dock:is([data-view=web],[data-view=preview])){grid-template-columns:minmax(330px,1fr) minmax(0,1.500fr)}
+ #shell.docked:has(#dock:is([data-view=web],[data-view=preview],[data-view=aside])){grid-template-columns:minmax(330px,1fr) minmax(0,1.500fr)}
  #shell.docked>#app>aside{display:none}
  #shell.docked>#app>main{grid-column:1}
  #shell.docked #dock{grid-column:2}
 }
 @media(max-width:820px){
- #shell.docked,#shell.docked:has(.wb-tab,[data-wb=terminal][aria-expanded=true]),#shell.docked:has(#dock:is([data-view=web],[data-view=preview])){grid-template-columns:minmax(0,1fr)}
+ #shell.docked,#shell.docked:has(.wb-tab,[data-wb=terminal][aria-expanded=true]),#shell.docked:has(#dock:is([data-view=web],[data-view=preview],[data-view=aside])){grid-template-columns:minmax(0,1fr)}
  #shell.docked>#app>main{display:none}
  #shell.docked #dock{grid-column:1}
 }

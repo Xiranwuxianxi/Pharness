@@ -103,14 +103,36 @@ export function splitQuote(body){
  return {quote:lines.slice(0,i).map(l=>l.replace(/^> ?/,'')).join('\n'),text:lines.slice(i+1).join('\n')}
 }
 
+// 拖进来的文字文件放在正文后面一起发出去，界面上收成一行。
+export const TEXT_FILE_MAX=12000
+const FILE_BLOCK=/\n\n<<<file (.+)\n([\s\S]*?)\nfile>>>/g
+export const fileText=(name,content)=>'\n\n<<<file '+String(name).replace(/[\r\n<>]/g,' ').slice(0,200)+'\n'+String(content).replaceAll('\nfile>>>','\nfile>> >')+'\nfile>>>'
+export function splitFiles(body){
+ const files=[],text=String(body??'').replace(FILE_BLOCK,(all,name,content)=>{files.push({name,content});return ''})
+ return {text,files}
+}
+/** 用户说的话：引用、正文、附带的文件分开显示。 */
+export function userBodyHtml(body){
+ const {quote,text:rest}=splitQuote(body),{text,files}=splitFiles(rest)
+ return (quote?'<blockquote class="quoted">'+escape(quote)+'</blockquote>':'')+escape(text)+files.map(f=>'<details class="sent-file"><summary>'+icon('file')+escape(f.name)+'</summary><pre>'+escape(f.content)+'</pre></details>').join('')
+}
+export const quoteChipHtml=q=>q?'<div class="quote-chip">'+icon('quote')+'<span>'+escape(q)+'</span><button type="button" data-go="quoteDrop" title="'+escape(t('attach.remove'))+'" aria-label="'+escape(t('attach.remove'))+'">'+icon('close')+'</button></div>':''
+export const selectBarHtml=()=>'<button type="button" data-go="quoteUse">'+icon('quote')+escape(t('quote.use'))+'</button><button type="button" data-go="quoteAside">'+icon('chat')+escape(t('quote.aside'))+'</button>'
+
 // ===== 长对话的小目录 =====
 export const TOC_MIN=4
 export function tocItems(messages){
- return (messages||[]).filter(m=>m?.role==='user').map(m=>({id:m.id,text:splitQuote(m.body).text.replace(/\s+/g,' ').trim().slice(0,60)})).filter(x=>x.text)
+ return (messages||[]).filter(m=>m?.role==='user').map(m=>({id:m.id,text:splitFiles(splitQuote(m.body).text).text.replace(/\s+/g,' ').trim().slice(0,60)})).filter(x=>x.text)
 }
 export const tocHtml=items=>items.length<TOC_MIN?'':'<nav class="toc" aria-label="'+escape(t('chat.toc'))+'"><ol>'+items.map(x=>'<li><button type="button" data-go="tocGo" data-id="'+escape(x.id)+'"><i></i><span>'+escape(x.text)+'</span></button></li>').join('')+'</ol></nav>'
 
 // ===== 图片附件 =====
 export const IMAGE_TYPES=['image/png','image/jpeg','image/webp','image/gif']
 export const IMAGE_LIMIT=4,IMAGE_BYTES=2*1024*1024
+// Ctrl+K：上面是常用操作，下面是对话。
+export const PALETTE=[['newStandalone','plus'],['newProject','folder'],['companion','spark'],['connectors','plug'],['settings','gear'],['conversations','chat'],['projects','folder'],['ops','board']]
+export function paletteHtml(query=''){
+ const q=String(query).trim().toLowerCase(),hit=PALETTE.filter(([id])=>!q||(t('cmdk.'+id)+' '+id).toLowerCase().includes(q))
+ return hit.length?'<div class="cmdk">'+hit.map(([id,ico])=>'<button type="button" class="search-item cmdk-item" data-go="cmdk" data-id="'+id+'">'+icon(ico)+'<span>'+escape(t('cmdk.'+id))+'</span></button>').join('')+'</div>':''
+}
 export const attachmentsHtml=list=>list.map((x,i)=>'<span class="attach">'+(x.data?'<img alt="" src="data:'+escape(x.mime)+';base64,'+escape(x.data)+'">':icon('file'))+'<span title="'+escape(x.name)+'">'+escape(x.name)+'</span><button type="button" data-go="attachRemove" data-id="'+i+'" title="'+escape(t('attach.remove'))+'" aria-label="'+escape(t('attach.remove'))+'">'+icon('close')+'</button></span>').join('')

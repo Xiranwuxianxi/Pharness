@@ -8,7 +8,7 @@ import {createWebPane} from './web-ui.js'
 import {REGIONS,planName,providerByBase,providerById,providerGroups,providerName} from './providers.js'
 import {createSkillHub,filterMine,hub,hubNavHtml,hubNoteHtml,localHtml,mineMoreHtml,onlineHtml,originText} from './skill-hub.js'
 import {icon,paths} from './icons.js'
-import {stepsOf,stepsHtml,durationText,unansweredId,madeHtml,canPreview,previewHtml,usesOutside,fileKind,startersHtml,groupChats} from './chat-ui.js'
+import {stepsOf,stepsHtml,durationText,unansweredId,madeHtml,canPreview,previewHtml,usesOutside,fileKind,startersHtml,groupChats,quoteText,userBodyHtml,quoteChipHtml,selectBarHtml,fileText,tocItems,tocHtml,attachmentsHtml,paletteHtml,TEXT_FILE_MAX,IMAGE_TYPES,IMAGE_LIMIT,IMAGE_BYTES,QUOTE_MAX} from './chat-ui.js'
 import {brandIcon,brandOf,hasBrand} from './brand-icons.js'
 import {LANGS,getLang,setLangValue,t,localize,applyDocumentLang,isUnknownOp,needsModelName,needsOtherAssistant,internalRequest,localeTag,localizeRouteReason,localizeReplyNotice,localizeName} from './i18n.js'
 // diffkit（stableHash/appendOnly）内联于本文件（与 apps/projects/diffkit.mjs 同算法，i18n.test 校验一致）。
@@ -140,7 +140,7 @@ async function sendMessage(item,queued=false){
  try{
   await draftSave
   const dropped=agent&&refUi.excluded.size?[...refUi.excluded]:null
-  await rpc({...payload(agent?'ask':'message',{text,agent,...(item.resend!=null?{resend:item.resend}:{}),...(agent==='api-auto'?slashUi.extra():{}),...(dropped?{excludeRefs:dropped}:{})}),scope,project,chat})
+  await rpc({...payload(agent?'ask':'message',{text,agent,...(item.resend!=null?{resend:item.resend}:{}),...(item.images?.length?{images:item.images}:{}),...(agent==='api-auto'?slashUi.extra():{}),...(dropped?{excludeRefs:dropped}:{})}),scope,project,chat})
   // 剔除只对这一次发送生效：发出去就清掉，不会留给下一条。
   if(dropped&&sameChat(item,chatContext())){refUi.excluded.clear();paintRefs()}
   // Sending clears the server draft; retain anything typed after enqueueing.
@@ -162,8 +162,8 @@ async function sendMessage(item,queued=false){
 }
 function assistantLabel(id){if(id==='pharness-debate')return t('debate.title');if(id==='api-auto')return t('assistant.autoRoute');return localizeName(agents.find(a=>a.id===id)?.label||id)}
 /** 交给本机助手之前要的同意：文件夹授权，以及第一次发给这个助手时说明一次。发送和重发走同一处。 */
-async function approveSend(agent,bot){
- const ac=state.thread?.access||{},local=agent&&agent!=='api-auto'&&agent!=='pi-direct'
+async function approveSend(agent,bot,ac=state.thread?.access||{}){
+ const local=agent&&agent!=='api-auto'&&agent!=='pi-direct'
  // 与服务器端校验一致：需要授权且未决定时不能发送，先允许或拒绝。
  if(local&&ac.dir&&ac.mode==='ask'&&ac.decision==='none'){
   // 独立对话和 Bot 的目录只能由用户自己选，发送即视为允许；项目若专门设成“每次询问”，仍就地问一次。
@@ -589,8 +589,25 @@ export function workCardHtml(card,live){
  return '<section class="work-card">'+head([live.status==='done'?'ok':'off',botItemStatusLabel(live.status)])+'<footer>'+workBtn('open',card,t('work.openItem'))+'</footer></section>'
 }
 const state_thread=()=>state.thread?.id
+// 随消息发出的图片，看到这条消息时才取。
+const sentImages=new Map()
+function paintSentImages(log){
+ for(const m of state.messages||[]){
+  if(!m.images)continue
+  const el=log.querySelector('article.msg[data-msg="'+m.id+'"]');if(!el||el.querySelector(':scope>.sent-images'))continue
+  if(!sentImages.has(m.id)){sentImages.set(m.id,null);if(sentImages.size>60)sentImages.delete(sentImages.keys().next().value);rpc(payload('messageImages',{message:m.id})).then(r=>{sentImages.set(m.id,r);decorateWork()}).catch(()=>{})}
+  const list=sentImages.get(m.id);if(!list?.length)continue
+  const box=document.createElement('div');box.className='sent-images'
+  box.innerHTML=list.map(x=>'<img alt="'+escape(x.name)+'" title="'+escape(x.name)+'" src="data:'+escape(x.mime)+';base64,'+escape(x.data)+'">').join('')
+  // 图片会把内容撑高：原本停在最下面的，仍停在最下面。
+  const down=()=>{log.scrollTop=log.scrollHeight},follow=log.scrollHeight-log.clientHeight-log.scrollTop<40
+  el.prepend(box)
+  if(follow){down();for(const img of box.children)img.onload=down}
+ }
+}
 function decorateWork(){
  const log=$('log');if(!log?.querySelectorAll)return
+ paintSentImages(log);paintToc()
  const byId=new Map((state.messages||[]).filter(m=>m.cards).map(m=>[String(m.id),m]))
  for(const el of log.querySelectorAll('article.msg[data-msg]')){
   const m=byId.get(String(el.dataset.msg)),old=el.querySelector(':scope>.work-slot')
@@ -784,7 +801,7 @@ function messageArticle(m){
  if(note)return '<article class="msg note" data-msg="'+escape(m.id)+'"><small>'+escape(t(note))+'</small></article>'
  if(m?.role==='pending')return '<article class="msg ai waiting" data-msg="'+escape(m.id)+'"><div class="msg-body"><span class="think">'+escape(t('chat.thinking'))+'</span></div></article>'
  const bodyText=x=>x.role==='error'?localize(x.body):localizeReplyNotice(x.body)
- return '<article class="msg '+(m.role==='user'?'me':'ai')+(m.role==='error'?' failed':'')+'" data-msg="'+escape(m.id)+'">'+(['user','error'].includes(m.role)?'<div class="msg-body">'+escape(bodyText(m))+'</div>':replyBody(bodyText(m)))+
+ return '<article class="msg '+(m.role==='user'?'me':'ai')+(m.role==='error'?' failed':'')+'" data-msg="'+escape(m.id)+'">'+(m.role==='user'?'<div class="msg-body">'+userBodyHtml(m.body)+'</div>':m.role==='error'?'<div class="msg-body">'+escape(bodyText(m))+'</div>':replyBody(bodyText(m)))+
   // 是谁、什么时候和复制，鼠标移到这条消息上才出现。
   '<div class="msg-foot"><small>'+escape(roleLabel(m.role))+' · '+fmt(m.created==null?Date.now():m.created)+'</small>'+btn('copy','','copy','icon',escape(m.id),t('chat.copyMsg'))+'</div></article>'
 }
@@ -1246,6 +1263,106 @@ function syncGo(){
  b.title=t(mode==='stop'?'run.stop':'chat.ask');b.setAttribute('aria-label',b.title)
  b.innerHTML=icon(mode==='stop'?'stop':'up')
 }
+// ===== 输入框上面的引用和附件：只在这一次发送里带上，切换对话各记各的 =====
+const extras=new Map()
+function draftExtra(chat=state.thread?.id){return extras.get(chat)??{quote:'',images:[],files:[]}}
+function setExtra(patch){extras.set(state.thread?.id,{...draftExtra(),...patch});paintExtra()}
+function dropExtra(chat=state.thread?.id){extras.delete(chat);paintExtra()}
+function paintExtra(){
+ const slot=$('extra-slot');if(!slot)return
+ const x=draftExtra(),html=quoteChipHtml(x.quote)+(x.images.length||x.files.length?'<div class="attaches">'+attachmentsHtml([...x.images,...x.files])+'</div>':'')
+ if(slot._html!==html){slot._html=html;slot.innerHTML=html}
+}
+/** 图片随消息发出；文字文件把内容放进消息；其他的请用户选文件夹，让助手自己去读。 */
+async function addFiles(list){
+ if(!$('draft')||state.thread?.archived)return
+ for(const f of [...list]){
+  const x=draftExtra()
+  if(IMAGE_TYPES.includes(f.type)){
+   if(x.images.length>=IMAGE_LIMIT){tell(t('attach.max',{count:IMAGE_LIMIT}));continue}
+   const small=f.size<=IMAGE_BYTES?f:await shrinkImage(f)
+   if(!small||small.size>IMAGE_BYTES){tell(t('attach.big',{name:f.name}));continue}
+   const data=await new Promise((yes,no)=>{const r=new FileReader();r.onload=()=>yes(String(r.result).split(',')[1]);r.onerror=no;r.readAsDataURL(small)})
+   setExtra({images:[...draftExtra().images,{name:f.name||t('attach.image'),mime:small.type,data}]})
+   continue
+  }
+  const content=f.size<=TEXT_FILE_MAX*4?await f.text().catch(()=>null):null
+  if(content===null||content.length>TEXT_FILE_MAX||content.includes('\0')||content.includes('\ufffd')){tell(t('attach.unread',{name:f.name}));continue}
+  setExtra({files:[...draftExtra().files,{name:f.name,content}]})
+ }
+ $('draft')?.focus()
+}
+// 大照片缩到能发的大小；动图不处理。
+async function shrinkImage(f){
+ if(f.type==='image/gif')return null
+ try{
+  const img=await createImageBitmap(f),k=Math.min(1,2000/Math.max(img.width,img.height)),c=document.createElement('canvas')
+  c.width=Math.round(img.width*k);c.height=Math.round(img.height*k);c.getContext('2d').drawImage(img,0,0,c.width,c.height)
+  return await new Promise(r=>c.toBlob(r,'image/jpeg',.86))
+ }catch{return null}
+}
+// 选中回答里的一段话，旁边出现两个按钮。
+function selectedReply(){
+ const s=getSelection?.(),text=String(s??'').trim();if(!text||!s.rangeCount)return null
+ const at=n=>(n?.nodeType===1?n:n?.parentElement)?.closest?.('#log .msg.ai:not(.waiting) .msg-body'),a=at(s.anchorNode)
+ return a&&a===at(s.focusNode)?{text:text.slice(0,QUOTE_MAX),box:s.getRangeAt(0).getBoundingClientRect()}:null
+}
+let picked='',selectTimer=0
+function syncSelectBar(){
+ const hit=state.thread&&!state.thread.archived&&$('draft')?selectedReply():null,old=$('select-bar')
+ if(!hit){old?.remove();return}
+ picked=hit.text
+ const bar=old??document.body.appendChild(Object.assign(document.createElement('div'),{id:'select-bar'}))
+ if(!old){bar.setAttribute('role','toolbar');bar.innerHTML=selectBarHtml();bar.onmousedown=e=>e.preventDefault()}
+ const w=bar.offsetWidth,h=bar.offsetHeight
+ bar.style.left=Math.max(8,Math.min(innerWidth-w-8,hit.box.left+hit.box.width/2-w/2))+'px'
+ bar.style.top=(hit.box.top>h+14?hit.box.top-h-8:hit.box.bottom+8)+'px'
+}
+// ===== 旁边单独问：右边开一小段对话，不打断、也不写进左边这一段 =====
+const aside={chat:null,from:null,quote:'',agent:'',messages:[],timer:0}
+function openAside(quote){
+ clearTimeout(aside.timer)
+ Object.assign(aside,{chat:null,from:state.thread?.id,quote,agent:selected,messages:[]})
+ dockFrame();dockView='aside';syncDock();paintAside();$('aside-text')?.focus()
+}
+function paintAside(){
+ const box=$('aside-mount');if(!box)return
+ const wait=aside.messages.some(m=>m.role==='pending'),keep=$('aside-text')?.value??''
+ box.innerHTML='<div class="aside-log">'+quoteChipHtml(aside.messages.length?'':aside.quote).replace(/<button[\s\S]*?<\/button>/,'')+(aside.messages.map(messageArticle).join('')||'<p class="cn-empty">'+escape(t('aside.hint'))+'</p>')+'</div>'+
+  '<form id="aside-form"><textarea id="aside-text" rows="2" maxlength="12000" placeholder="'+escape(t('aside.placeholder'))+'"></textarea><footer>'+(aside.chat?btn('open',t('aside.open'),'external','small',aside.chat):'')+'<button type="submit" class="small primary"'+(wait?' disabled':'')+'>'+escape(t('aside.send'))+'</button></footer></form>'
+ $('aside-text').value=keep
+ const log=box.querySelector('.aside-log');log.scrollTop=log.scrollHeight
+}
+async function pollAside(){
+ clearTimeout(aside.timer);const chat=aside.chat;if(!chat)return
+ const s=await rpc({op:'state',scope:'standalone',chat,query:''}).catch(()=>null)
+ if(aside.chat!==chat)return
+ if(s?.thread?.id===chat&&!sameJson(s.messages,aside.messages)){aside.messages=s.messages;if(dockView==='aside')paintAside()}
+ if(!s||aside.messages.some(m=>m.role==='pending'))aside.timer=setTimeout(pollAside,900)
+}
+async function sendAside(){
+ const text=$('aside-text')?.value.trim();if(!text||aside.messages.some(m=>m.role==='pending'))return
+ if(!aside.agent)return perform('agents')
+ if(!await approveSend(aside.agent,false,{}))return
+ const first=!aside.chat
+ if(first)aside.chat=await rpc({op:'newStandalone'})
+ await rpc({op:'ask',scope:'standalone',chat:aside.chat,agent:aside.agent,text:first?quoteText(aside.quote,text):text})
+ if($('aside-text'))$('aside-text').value=''
+ await pollAside()
+}
+// ===== 长对话右侧的小目录 =====
+function paintToc(){
+ const slot=$('toc-slot');if(!slot)return
+ const html=tocHtml(tocItems(state.messages))
+ if(slot._html!==html){slot._html=html;slot.innerHTML=html}
+ syncToc()
+}
+function syncToc(){
+ const log=$('log'),items=[...document.querySelectorAll?.('#toc-slot button')??[]];if(!log||!items.length)return
+ let now=items[0].dataset.id
+ for(const el of log.querySelectorAll('article.msg.me'))if(el.offsetTop-log.offsetTop<=log.scrollTop+80)now=el.dataset.msg
+ for(const b of items)b.classList.toggle('on',b.dataset.id===now)
+}
 function updateComposer(){
  syncToBottom()
  if(!$('draft'))return
@@ -1256,6 +1373,7 @@ function updateComposer(){
  const queue=$('message-queue')
  if(queue)queue.innerHTML=queueListHtml(currentQueue())
  paintRefs()
+ paintExtra()
  slashUi.paint()
 }
 // 对话右上角菜单：普通对话只留侧栏右键里没有的项；Bot 在侧栏没有右键菜单，保留原有项。
@@ -1305,7 +1423,7 @@ export function thread(st=state,embedded=false,dock=''){
  // v0.21 M2b：短对话（<= 上限）输出与旧 messages(st) 逐字一致；长对话只渲染尾部窗口并在顶部带「加载更早」。
  const logHtml=(st.messages||[]).length<=CHAT_RENDER_LIMIT?messages(st):windowedLogHtml(st)
  return '<div class="thread'+(bot?' bot-thread':cmp?' companion-thread':'')+'">'+(embedded?'':head)+overview+'<div id="log" role="log">'+logHtml+'</div><div class="to-bottom"><button type="button" id="to-bottom" data-go="toBottom" hidden title="'+escape(t('chat.toBottom'))+'" aria-label="'+escape(t('chat.toBottom'))+'">'+icon('down')+'</button></div>'+
- (st.messages?.length||bot||cmp||th.archived?'':startersHtml())+'<div id="todo-dock"></div>'+dock+'<div id="group-panels">'+groupPanelsHtml()+'</div>'+(th.archived?'':('<div class="compose"><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="slash-box" class="slash-box" hidden></div><div id="slash-chip"></div><div id="refs-pill-slot" class="refs-pill"></div><div id="message-queue" aria-live="polite"></div><header>'+chip+permChip(st)+picker+btn('optimize','','wand','icon-only','',t('chat.optimizeHint'))+'<small id="saving"></small>'+(ctxOpen||st.summary||st.context?.status?.shouldWarn||st.context?.status?.overBudget?contextPanelHtml(st,ctxOpen):'')+goButtonHtml()+'</header></div>'))+'</div>'
+ (st.messages?.length||bot||cmp||th.archived?'':startersHtml())+'<div id="todo-dock"></div><div id="toc-slot"></div>'+dock+'<div id="group-panels">'+groupPanelsHtml()+'</div>'+(th.archived?'':('<div class="compose"><div id="extra-slot"></div><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="slash-box" class="slash-box" hidden></div><div id="slash-chip"></div><div id="refs-pill-slot" class="refs-pill"></div><div id="message-queue" aria-live="polite"></div><header>'+chip+permChip(st)+picker+btn('optimize','','wand','icon-only','',t('chat.optimizeHint'))+btn('attach','','paperclip','icon-only','',t('attach.hint'))+'<small id="saving"></small>'+(ctxOpen||st.summary||st.context?.status?.shouldWarn||st.context?.status?.overBudget?contextPanelHtml(st,ctxOpen):'')+goButtonHtml()+'</header></div>'))+'</div>'
 }
 // ===== 连接器面板：已接入的在最前，其余按类别排；点“连接”就在面板里填私密表单 =====
 export const connUi={catalog:null,servers:[],q:'',cat:'',probes:{}}
@@ -5390,28 +5508,28 @@ const wbHere=()=>!!wbUi&&!solo()&&state.current?.id===wbProject
 // 只在它所属的项目里露出来；离开项目只是藏起，打开的文件都还在。
 function syncDock(){
  const dock=$('dock');if(!dock)return
- const web=dockView==='web'&&!!webUi,files=dockView==='files'&&wbHere(),preview=dockView==='preview'&&!!madeUi.view&&madeUi.view.chat===state.thread?.id,on=web||files||preview
+ const web=dockView==='web'&&!!webUi,files=dockView==='files'&&wbHere(),preview=dockView==='preview'&&!!madeUi.view&&madeUi.view.chat===state.thread?.id,side=dockView==='aside'&&aside.from===state.thread?.id,on=web||files||preview||side
  // 对话变窄会重新折行：原本停在最下面的，变窄后仍停在最下面。
  const log=$('log'),stick=log&&log.scrollHeight-log.clientHeight-log.scrollTop<40
  dock.hidden=!on
  dock.dataset.view=dockView
- dock.setAttribute('aria-label',t(web?'web.title':preview?'made.title':'wb.title'))
+ dock.setAttribute('aria-label',t(web?'web.title':preview?'made.title':side?'aside.title':'wb.title'))
  $('shell').classList.toggle('docked',on)
  if(stick)log.scrollTop=log.scrollHeight
- if($('dock-tabs'))$('dock-tabs').innerHTML=dockTabsHtml(web?'web':preview?'preview':'files',!solo()&&!!state.current,!!madeUi.view&&madeUi.view.chat===state.thread?.id)
- for(const [id,show] of [['workbench-mount',files],['web-mount',web],['preview-mount',preview]])if($(id))$(id).hidden=!show
+ if($('dock-tabs'))$('dock-tabs').innerHTML=dockTabsHtml(web?'web':preview?'preview':side?'aside':'files',!solo()&&!!state.current,!!madeUi.view&&madeUi.view.chat===state.thread?.id,aside.from!=null&&aside.from===state.thread?.id)
+ for(const [id,show] of [['workbench-mount',files],['web-mount',web],['preview-mount',preview],['aside-mount',side]])if($(id))$(id).hidden=!show
  if(webUi&&webUi.visible!==web)web?webUi.show():webUi.hide()
  document.querySelector('main [data-go=workbench]')?.setAttribute('aria-pressed',String(files))
  document.querySelector('main [data-go=web]')?.setAttribute('aria-pressed',String(web))
 }
 // 文件和网页共用对话右边这一块，点标签切换；各自打开的东西互不影响。
-export function dockTabsHtml(view,project,made=false){
+export function dockTabsHtml(view,project,made=false,side=false){
  const tab=(id,key,ico)=>'<button type="button" role="tab" data-go="'+id+'" aria-selected="'+(id===(view==='files'?'workbench':view))+'">'+icon(ico)+escape(t(key))+'</button>'
- return (project?tab('workbench','wb.title','code'):'')+(desktop?tab('web','web.title','globe'):'')+(made?tab('preview','made.title','eye'):'')
+ return (project?tab('workbench','wb.title','code'):'')+(desktop?tab('web','web.title','globe'):'')+(made?tab('preview','made.title','eye'):'')+(side?tab('aside','aside.title','chat'):'')
 }
 function dockFrame(){
  if($('dock-tabs'))return
- $('dock').innerHTML='<div class="dock-head"><div id="dock-tabs" role="tablist"></div><button type="button" class="small" data-go="dockClose" title="'+escape(t('common.close'))+'" aria-label="'+escape(t('common.close'))+'">'+icon('close')+'</button></div><div id="workbench-mount" hidden></div><div id="web-mount" hidden></div><div id="preview-mount" hidden></div>'
+ $('dock').innerHTML='<div class="dock-head"><div id="dock-tabs" role="tablist"></div><button type="button" class="small" data-go="dockClose" title="'+escape(t('common.close'))+'" aria-label="'+escape(t('common.close'))+'">'+icon('close')+'</button></div><div id="workbench-mount" hidden></div><div id="web-mount" hidden></div><div id="preview-mount" hidden></div><div id="aside-mount" hidden></div>'
 }
 function showWeb(){
  if(!desktop)return
@@ -5973,7 +6091,8 @@ function chatSearchDialog(){
  d.addEventListener('compositionend',e=>{if(e.target.id==='chat-search-input')scheduleChatSearch()})
  d.addEventListener('keydown',e=>{
   if(e.target.id!=='chat-search-input'||e.isComposing)return
-  const first=d.querySelector('.search-item')
+  // 打了字就先开找到的对话；没打字时回车是第一个常用操作。
+  const first=e.target.value.trim()&&d.querySelector('.search-list .search-item')||d.querySelector('.search-item')
   if(e.key==='Enter'&&first){e.preventDefault();first.click()}
   else if(e.key==='ArrowDown'&&first){e.preventDefault();first.focus()}
  })
@@ -6049,7 +6168,8 @@ async function runChatSearch(query){
  let html
  try{
   const items=await rpc({op:'searchChats',query:String(query).trim()})
-  html=chatSearchResultsHtml(Array.isArray(items)?items:[],query)
+  const actions=paletteHtml(query),list=Array.isArray(items)?items:[]
+  html=actions+(list.length||!actions?chatSearchResultsHtml(list,query):'')
  }catch(e){html=chatSearchResultsHtml([],query,localize(e?.message||String(e)))}
  const now=$('chat-search-results')
  if(ticket!==chatSearchTicket||!now)return
@@ -6640,6 +6760,14 @@ async function perform(action,id,source){
   // 要改的那几个字直接选中，打字就能替换。
   const at=box.value.indexOf('____');if(at>=0)box.setSelectionRange(at,at+4)
   break}
+ case 'aside':if(aside.from!=null){dockView='aside';syncDock();paintAside()}break
+ case 'quoteUse':if(picked){setExtra({quote:picked});getSelection()?.removeAllRanges();$('select-bar')?.remove();$('draft')?.focus()}break
+ case 'quoteAside':if(picked){const q=picked;getSelection()?.removeAllRanges();$('select-bar')?.remove();openAside(q)}break
+ case 'quoteDrop':setExtra({quote:''});$('draft')?.focus();break
+ case 'attachRemove':{const x=draftExtra(),i=Number(id)||0,n=x.images.length;setExtra(i<n?{images:x.images.filter((_,k)=>k!==i)}:{files:x.files.filter((_,k)=>k!==i-n)});break}
+ case 'attach':{const f=document.createElement('input');f.type='file';f.multiple=true;f.onchange=()=>addFiles(f.files).catch(fail);f.click();break}
+ case 'tocGo':focusMessage(id,{log:$('log')});{const el=document.querySelector('#log article.msg[data-msg="'+id+'"]');el?.scrollIntoView({block:'start',behavior:reducedMotion()?'auto':'smooth'})}break
+ case 'cmdk':chatSearchKeepFocus=true;await closeChatSearch();return perform(id)
  case 'preview':if(madeUi.view){dockView='preview';syncDock()}break
  case 'securityCheck':{await loadSecurityCheck($('security-check'));break}
  case 'editsReview':{
@@ -6699,8 +6827,10 @@ async function perform(action,id,source){
  case 'new':case 'fork':dropQueue();await rpc(payload(action,{message:id}));mode='chat';q='';resetRenderWindow();await refresh();$('draft')?.focus();break
  case 'save':{
    if(!$('draft')||busy||confirmingSend||!th||th.archived)return
-   const text=$('draft').value
-   const bot=th.kind==='bot'
+   const bot=th.kind==='bot',extra=draftExtra(),images=extra.images.length?extra.images:undefined
+   const typed=$('draft').value
+   // 引用在最前，拖进来的文字文件在最后，和正文一起发。
+   const text=typed.trim()||extra.quote||extra.files.length||images?quoteText(extra.quote,typed.trim()?typed:t('attach.look'))+extra.files.map(f=>fileText(f.name,f.content)).join(''):''
    // Bot 会话发送锁定 bot.model（与后端 ask 一致），忽略全局助手选择，也不弹确认。
    // 刚打开就发送时助手可能还没读完：先读到再发，免得话只存在本机、没人回答。
    if(!bot&&!selected&&!agents.length&&$('draft').value.trim()){await loadAssistants();if(!$('draft')||busy)return}
@@ -6708,19 +6838,20 @@ async function perform(action,id,source){
    const context=chatContext(),ticket=seq
    const enqueue=pending()||currentQueue().length>0
    if(!text.trim())return
-   if(!bot&&slashUi.send(text))return
+   if(!bot&&!images&&typed===text&&slashUi.send(text))return
    if((selected||bot)&&text.length>16000)return tell(t('chat.tooLong'))
    if(!await approveSend(agent,bot))return
    if(busy||ticket!==seq||!sameChat(context,chatContext())){flushQueue();return}
    if(enqueue||pending()||currentQueue().length>0){
-    messageQueue.push({...context,id:++queueId,text,agent,queuedAt:Date.now()})
+    messageQueue.push({...context,id:++queueId,text,agent,...(images?{images}:{}),queuedAt:Date.now()})
+    dropExtra()
     $('draft').value='';th.draft=''
     const msg={op:'draft',...context,text:''}
     draftSave=draftSave.then(()=>rpc(msg)).catch(fail)
     updateComposer()
     await draftSave
     flushQueue()
-   }else await sendMessage({...context,text,agent})
+   }else{await sendMessage({...context,text,agent,...(images?{images}:{})});dropExtra(context.chat)}
    break}
  case 'queueRemove':
    messageQueue=messageQueue.filter(item=>item.id!==id||!sameChat(item,chatContext()))
@@ -7286,6 +7417,20 @@ document.addEventListener('close',()=>{maybeChooseLanguage();maybeOnboard();flus
 document.addEventListener('keydown',e=>{
  if(e.key==='Escape'&&$('settings').open&&!document.querySelector('dialog:modal'))closeSettings()
 })
+document.addEventListener('keydown',e=>{
+ if(!(e.ctrlKey||e.metaKey)||e.altKey||e.shiftKey||e.key.toLowerCase()!=='k'||e.isComposing)return
+ e.preventDefault()
+ if($('chat-search')?.open)closeChatSearch();else if(!document.querySelector('dialog:modal'))openChatSearch()
+})
+document.addEventListener('selectionchange',()=>{clearTimeout(selectTimer);selectTimer=setTimeout(syncSelectBar,140)})
+// 图片和文件拖到对话里，或直接粘贴。
+const withFiles=e=>[...e.dataTransfer?.types||[]].includes('Files')&&$('draft')&&!state.thread?.archived&&!anyDialogOpen()
+document.addEventListener('dragover',e=>{if(!withFiles(e))return;e.preventDefault();e.dataTransfer.dropEffect='copy';document.querySelector('.compose')?.classList.add('dropping')})
+document.addEventListener('dragleave',e=>{if(!e.relatedTarget)document.querySelector('.compose')?.classList.remove('dropping')})
+document.addEventListener('drop',e=>{if(!withFiles(e))return;e.preventDefault();document.querySelector('.compose')?.classList.remove('dropping');addFiles(e.dataTransfer.files).catch(fail)})
+document.addEventListener('paste',e=>{if(e.target?.id!=='draft'||!e.clipboardData?.files?.length)return;e.preventDefault();addFiles(e.clipboardData.files).catch(fail)})
+document.addEventListener('submit',e=>{if(e.target.id==='aside-form'){e.preventDefault();sendAside().catch(fail)}})
+document.addEventListener('keydown',e=>{if(e.target?.id==='aside-text'&&e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();sendAside().catch(fail)}})
 document.addEventListener('contextmenu',e=>{
  const bot=e.target.closest?.('aside .bot-nav-item')
  if(bot){e.preventDefault();openBotSidebarMenu(bot,e.clientX,e.clientY);return}
@@ -7310,7 +7455,7 @@ document.addEventListener('keydown',e=>{
 })
 // 点别处、按 Esc、滚动或窗口变化都关闭消息菜单；点菜单项时先由 data-go 分发再关闭。
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&companionUi.renaming){e.preventDefault();toggleRename(false);return}if(e.key==='Escape'&&$('msg-menu')){e.preventDefault();closeMsgMenu()}})
-document.addEventListener('scroll',e=>{if(e.target!==$('msg-menu'))closeMsgMenu();if(e.target?.id==='log')syncToBottom()},true)
+document.addEventListener('scroll',e=>{if(e.target!==$('msg-menu'))closeMsgMenu();if(e.target?.id==='log'){syncToBottom();syncToc();$('select-bar')?.remove()}},true)
 // 点到菜单外面就收起 Bot 头部菜单。
 document.addEventListener('click',e=>{for(const m of document.querySelectorAll('details.bot-menu[open]'))if(!m.querySelector('summary').contains(e.target))m.open=false})
 window.addEventListener('resize',()=>closeMsgMenu())
@@ -7324,7 +7469,7 @@ document.addEventListener('click',e=>{
  const md=e.target.closest('[data-made]');if(md){madeAct(md).catch(fail);return}
  const cn=e.target.closest('[data-connect]');if(cn){connectUi.click(cn).catch(fail);return}
  const b=e.target.closest('[data-go]');if(!b)return
- const raw=b.dataset.id,keepRaw=['previewArchive','webSignIn','pickAgent','resend','starter','agentChat','agentLogin','providerPick','providerRegion','archivedRestore','archivedDelete','openSearchResult','permissionRevoke','permissionClear','todoToggle','refsDrop','refsKeep'].includes(b.dataset.go)
+ const raw=b.dataset.id,keepRaw=['previewArchive','webSignIn','pickAgent','resend','starter','cmdk','agentChat','agentLogin','providerPick','providerRegion','archivedRestore','archivedDelete','openSearchResult','permissionRevoke','permissionClear','todoToggle','refsDrop','refsKeep'].includes(b.dataset.go)
  const action=perform(b.dataset.go,raw?(keepRaw?raw:Number(raw)):undefined,b)
  if(e.detail===0&&b.matches('.workspace-switch'))action.then(()=>document.querySelector('.workspace-switch')?.focus({preventScroll:true})).catch(fail)
  else action.catch(fail)

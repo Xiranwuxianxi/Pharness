@@ -857,6 +857,8 @@ export function openStore(file,initial,options={}){
   return {shell:row.shell_mode??'off',browserProfile:row.browser_profile??'isolated',autoCompact:(row.auto_compact??1)===1,skills:(row.skills_on??1)===1,memory:(row.memory_on??1)===1,team:(row.team_on??1)===1,webOpen:row.web_open==='system'?'system':'builtin'}}
  // 主 Agent 执行命令默认是“每次先问”；只有用户亲手关掉过才算关。
  const shellChosen=()=>one('SELECT shell_mode FROM prefs WHERE id=1')?.shell_mode??null
+ /** 标题取用户自己写的第一行，开头引用的那段话不算。 */
+ const titleLine=body=>{const l=body.split('\n');return (l.find(x=>x.trim()&&!/^> ?/.test(x))??l[0]).trim()}
  /** 重发：最后一句用户的话后面没有回答（只有失败提示）时，才能换个助手再答一次。 */
  function unanswered(c,message){
    const m=Number.isSafeInteger(message)?one("SELECT id,body FROM messages WHERE id=? AND chat=? AND role='user'",message,c):null
@@ -2152,7 +2154,7 @@ export function openStore(file,initial,options={}){
        if(typeof a.text!=='string'||a.text.length>100000)throw Error('消息长度超过限制')
        if(a.op==='draft'){run('UPDATE chats SET draft=? WHERE id=?',a.text,c);break}
        const body=required(a.text,100000)
-       const title=t.kind!=='bot'&&t.title==='新对话'?Array.from(body.split('\n')[0]).slice(0,32).join(''):t.title
+       const title=t.kind!=='bot'&&t.title==='新对话'?Array.from(titleLine(body)).slice(0,32).join(''):t.title
        const id=Number(run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,'user',body,now).lastInsertRowid)
        run("UPDATE chats SET title=?,draft='',updated=? WHERE id=?",title,now,c)
        return id

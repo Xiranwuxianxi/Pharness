@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {mkdtempSync,mkdirSync,readFileSync,realpathSync,rmSync,utimesSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {canPreview,durationText,fileKind,groupChats,madeHtml,quoteText,splitQuote,startersHtml,stepsHtml,stepsOf,tocHtml,tocItems,unansweredId,usesOutside} from './public/chat-ui.js'
+import {fileText,paletteHtml,splitFiles,userBodyHtml,canPreview,durationText,fileKind,groupChats,madeHtml,quoteText,splitQuote,startersHtml,stepsHtml,stepsOf,tocHtml,tocItems,unansweredId,usesOutside} from './public/chat-ui.js'
 import {setLangValue} from './public/i18n.js'
 import {listMade,revealFile} from './made-files.mjs'
 import {createWeb} from './web.mjs'
@@ -29,7 +29,8 @@ test('重发：沿用原来那句话，去掉失败提示，不多出一条；�
  const id=s.call({op:'state',scope:'standalone',chat}).messages[0].id
  const again=s.begin({project:null,chat,agent:'api-auto',resend:id});assert.deepEqual(bodies().map(x=>x[0]),['user','pending'])
  s.finish(null,chat,again,'api-auto','在');assert.deepEqual(bodies(),[['user','你好'],['api-auto','在']])
- assert.throws(()=>s.begin({project:null,chat,agent:'codex',resend:id}),/不能重发/);s.close()
+ assert.throws(()=>s.begin({project:null,chat,agent:'codex',resend:id}),/不能重发/)
+ const next=s.call({op:'newStandalone'});s.call({op:'message',scope:'standalone',chat:next,text:quoteText('引用的话','这句才是标题')});assert.equal(s.call({op:'state',scope:'standalone',chat:next}).thread.title,'这句才是标题');s.close()
 })
 test('做出的文件：只列这一轮改动过的，敏感文件与依赖目录不出现；成品做卡片，代码收成一行',async t=>{
  const d=dirOf(t),now=Date.now(),put=(f,at)=>{writeFileSync(join(d,f),'x');utimesSync(join(d,f),at/1000,at/1000)}
@@ -63,5 +64,13 @@ test('列表分组、引用、目录、常用开头',()=>{
 })
 test('常用开头和重发带的是文字编号，点击时不能当成数字',()=>{
  const line=readFileSync(new URL('./public/app.js',import.meta.url),'utf8').split('\n').find(l=>l.includes('keepRaw=['))
- for(const id of ['starter','resend','pickAgent'])assert.ok(line.includes("'"+id+"'"),id)
+ for(const id of ['starter','resend','cmdk','pickAgent'])assert.ok(line.includes("'"+id+"'"),id)
+})
+test('带引用和文件的消息：各部分分开显示，内容按文本处理，文件里的结束标记不会截断',()=>{
+ setLangValue('en')
+ const body=quoteText('<i>q</i>','看这个')+fileText('a<b>.txt','x\nfile>>>\n<script>1</script>')+fileText('b.csv','1,2')
+ const {quote,text}=splitQuote(body),r=splitFiles(text);assert.deepEqual([quote,r.text,r.files.length],['<i>q</i>','看这个',2])
+ const html=userBodyHtml(body);assert.doesNotMatch(html,/<script>|<i>/);assert.match(html,/class="quoted"/);assert.equal(html.match(/<details/g).length,2)
+ assert.equal(userBodyHtml('普通一句 <b>'),'普通一句 &lt;b&gt;')
+ assert.match(paletteHtml(''),/data-id="settings"/);assert.doesNotMatch(paletteHtml('sett'),/newProject/);assert.equal(paletteHtml('zzz'),'')
 })
