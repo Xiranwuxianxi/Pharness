@@ -263,7 +263,7 @@ Since v0.9, folder permissions control whether Pharness passes a local directory
 
 ### Prompt Optimization
 
-Connect a provider under **Model Routing** to use **Optimize Prompt** (v0.10) next to the composer. It edits your draft without running the task, saving a chat message or dispatching a local assistant.
+Connect a provider under **Settings → Models & Assistants** to use **Optimize Prompt** (v0.10) next to the composer. It edits your draft without running the task, saving a chat message or dispatching a local assistant.
 
 - **Two modes**: Defaults to **One-click optimize** (`one_click`), which never returns `clarify` or `questions`. Switch to **Ask clarifying questions first** (`clarify`) when you want iterative alignment before rewriting.
 - **Four outcomes**: Depending on your draft, the optimizer returns `keep` (already ready as-is), `rewrite` (minimal rewrite), `conditional` (usable prompt along with assumptions or `missing` gaps), or `clarify` (only in `clarify` mode, asking questions that change the outcome).
@@ -564,9 +564,9 @@ See the [command reference](docs/commands.md), and the [v0.59 design record](doc
 
 ## Connectors
 
-The icon at the bottom of the sidebar opens a small, separate connectors panel that lists common software from China and abroad with its real connection status.
+The plug icon at the bottom of the sidebar opens one place for connectors, Skills and MCP servers, with a search box that covers all three.
 
-- Built-in capabilities (search, open page, files, command, memory, Skills, group chat) are verified.
-- Local MCP programs can be configured and enabled in one click; Pharness never downloads or installs packages on its own.
-- Software that needs a remote connector (HTTP/SSE or OAuth) honestly shows "needs a remote connector"; that base does not exist yet.
-- Software with no official interface (personal WeChat, Meituan, 12306, Taobao, ...) is listed as something Pharness will not connect to.
+- Services that offer sign-in open your browser; ones that need nothing are under **No key**. The rest ask only for the key they require. No addresses to fill in.
+- GitHub uses the `gh` account already signed in on this computer. Without `gh`, paste a token; device sign-in needs a GitHub OAuth App ID that this build does not ship.
+- MCP servers can be described in chat and configured by the assistant; secrets go through a private form and never enter the conversation. Pharness never installs packages on its own.
+- Software without an official interface (personal WeChat, Meituan, 12306, Taobao, ...) is not connected.
