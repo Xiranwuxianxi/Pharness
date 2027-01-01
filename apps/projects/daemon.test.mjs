@@ -13,7 +13,7 @@ import {hostControl,loadSession,projectAt,saveSession} from './client.mjs'
 import {memoryBox} from './store.mjs'
 
 const quiet={secrets:memoryBox(),members:()=>({}),discover:async()=>({agents:[]}),noFetch:true,searchProvider:null,botAuto:false,permanentAuto:false}
-function folder(t){const dir=mkdtempSync(join(realpathSync.native(tmpdir()),'pharness-daemon-'));const stops=[];t.after(async()=>{for(const f of stops)await f();rmSync(dir,{recursive:true,force:true,maxRetries:20,retryDelay:100})});return {dir,db:join(dir,'p.sqlite'),stops}}
+function folder(t){const dir=mkdtempSync(join(realpathSync.native(tmpdir()),'pharness-daemon-'));const stops=[];t.after(async()=>{for(const f of stops)await f();rmSync(dir,{recursive:true,force:true,maxRetries:50,retryDelay:100})});return {dir,db:join(dir,'p.sqlite'),stops}}
 const post=(port,{headers={},body='{"op":"daemonStatus"}',method='POST',path='/rpc'}={})=>new Promise((ok,no)=>{const q=request({host:'127.0.0.1',port,path,method,headers},r=>{let s='';r.on('data',x=>s+=x);r.on('end',()=>ok({status:r.statusCode,body:s}))});q.on('error',no);q.end(body)})
 
 test('鉴权：没有令牌、令牌不对、带 Origin、Host 不是本机、路径或方法不对都拒绝',async t=>{
