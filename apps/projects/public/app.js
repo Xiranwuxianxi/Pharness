@@ -30,10 +30,11 @@ let state={},view='',mode='chat',q='',list=false,agents=[],selected='',notices=[
 let desktopState=null,desktopAvailable=true,desktopError='',desktopChat,desktopQueue=[],desktopShownId=null,desktopHandled=new Set(),desktopPollTimer,desktopTicket=0,desktopNames=[],onboardStep=0,onboardAuto=false
 let activeKb=null,section='projects',lastProject,scopeChange=Promise.resolve(),ctxOpen=false
 // 自动更新前端状态（仅桌面模式使用；浏览器版不轮询也不显示）。
-const UPDATE_POLL_MS=5000
+// 后台启动约 15 秒后才做第一次检查：先在 20 秒时读一次，之后每分钟读一次；正在检查或下载时沿用较快的间隔。
+const UPDATE_POLL_MS=5000,UPDATE_FIRST_POLL_MS=20_000,UPDATE_IDLE_POLL_MS=60_000
 const UPDATE_RELEASE_URL='https://github.com/Xiranwuxianxi/Pharness/releases'
 const UPDATE_ERROR_CODES=new Set(['network','http','manifest','unsupported_platform','checksum','size','write','aborted'])
-let updateState=null,updatePollTimer=null,updateChecking=false,updateQuitting=false,updateBannerError='',updateStopped=false,updateInitStarted=false
+let updateState=null,updatePollTimer=null,updateChecking=false,updateQuitting=false,updateBannerError='',updateStopped=false,updateInitStarted=false,updatePolled=false
 const statusLabels=()=>[t('task.status.0'),t('task.status.1'),t('task.status.2')]
 const rankLabels=()=>[t('task.priority.0'),t('task.priority.1'),t('task.priority.2')]
 // 网页版：打开链接自带一次性口令，换成登录后记在这个页面里；没登录时只说明从哪里打开。
@@ -6137,7 +6138,7 @@ function updateSectionHtml(){
  const offer=!!ver&&!skipped&&u.phase!=='error'&&u.phase!=='checking'
  let actions=''
  if(offer&&!manual){
-  if(ready&&approved)actions+='<button type="button" data-go="updateQuit" class="primary"'+(updateQuitting?' disabled':'')+'>'+escape(updateQuitting?t('update.quittingBtn'):t('update.quitBtn'))+'</button>'
+  if(ready&&approved)actions+='<button type="button" data-go="updateQuit" class="primary"'+(updateQuitting?' disabled':'')+'>'+escape(t('update.quitBtn'))+'</button>'
   else if(!ready&&u.phase!=='downloading')actions+='<button type="button" data-go="updateNow" class="primary"'+(updateChecking?' disabled':'')+'>'+escape(updateChecking?t('update.status.downloading'):t('update.updateNow'))+'</button>'
  }
  if(offer&&u.phase!=='downloading')actions+='<button type="button" data-go="updateDismiss"'+(updateQuitting?' disabled':'')+' title="'+escape(t('update.laterHint'))+'">'+escape(t('update.laterBtn'))+'</button>'
@@ -6145,11 +6146,15 @@ function updateSectionHtml(){
   (u.lastInstalled?'<div class="update-installed">'+escape(t('update.lastInstalled',{version:u.lastInstalled}))+'</div>':'')+
   '<div class="update-meta"><span>'+escape(t('update.currentVersion',{version:u.current||''}))+'</span>'+
   (u.lastChecked>0?'<span>'+escape(t('update.lastChecked',{time:fmt(u.lastChecked)}))+'</span>':'')+'</div>'+
-  '<div class="update-status'+statusCls+'">'+escape(updateStatusText(u))+'</div>'+
+  '<div class="update-status'+statusCls+'">'+escape(updateQuitting?t('update.quittingBtn'):updateStatusText(u))+'</div>'+
   (pct!==null?'<svg class="update-progress" viewBox="0 0 100 5" preserveAspectRatio="none" aria-hidden="true"><rect x="0" y="0" width="'+pct+'" height="5"/></svg>':'')+
   extra+
+  (u.notInstalled===true?'<div class="update-manual"><small>'+escape(t('update.notInstalled'))+'</small>'+
+   '<a href="'+escape(updateReleaseLink(u))+'" target="_blank" rel="noreferrer">'+escape(t('update.downloadBtn'))+'</a></div>':'')+
   '<div class="update-controls">'+
   '<label class="update-toggle"><input type="checkbox" id="update-enabled"'+(u.enabled?' checked':'')+'><span>'+escape(t('update.autoToggle'))+'</span></label>'+
+  // 关闭自动更新只是不自动下载，检查照常每小时一次。
+  '<small class="update-auto-note">'+escape(t('update.autoCheckNote')+(u.enabled===false?' '+t('update.autoOffNote'):''))+'</small>'+
   '<div class="update-actions">'+actions+
   '<button type="button" data-go="updateCheck"'+(busyCheck?' disabled':'')+'>'+escape(busyCheck?t('update.checkingBtn'):t('update.checkBtn'))+'</button></div>'+
   '</div></div>'
@@ -6162,21 +6167,24 @@ function renderUpdateSection(){
  if(slot._html!==html){slot._html=html;slot.innerHTML=html}
 }
 // 发现新版本时顶部提示条的数据：下载中、已下载可安装、仅可手动下载（manual）以及已跳过/出错时不显示。
+// notInstalled：上次退出后新版没装上，这时照常提示，并给出发布页链接。
 function updateBannerInfo(u){
  if(!desktop||!u||!u.supported)return null
  const ver=u.latest?.version
- if(!ver||u.phase==='error'||u.phase==='checking')return null
- if(u.skipped&&u.skipped===ver)return null
  const manual=u.installMode==='manual'
  const canInstall=u.installMode==='exit'
- if(!manual&&!canInstall)return null
- if(u.phase==='downloading'){
-  const p=u.progress
-  const pct=p&&p.total>0?Math.max(0,Math.min(100,Math.round((p.received/p.total)*100))):null
-  return {phase:'downloading',version:ver,text:pct===null?t('update.bannerDownloading',{version:ver}):t('update.bannerDownloadingPct',{version:ver,percent:pct})}
+ const notInstalled=u.notInstalled===true
+ let info=null
+ if(ver&&u.phase!=='error'&&u.phase!=='checking'&&!(u.skipped&&u.skipped===ver)&&(manual||canInstall)){
+  if(u.phase==='downloading'){
+   const p=u.progress
+   const pct=p&&p.total>0?Math.max(0,Math.min(100,Math.round((p.received/p.total)*100))):null
+   info={phase:'downloading',version:ver,text:pct===null?t('update.bannerDownloading',{version:ver}):t('update.bannerDownloadingPct',{version:ver,percent:pct})}
+  }else if(u.phase==='ready'&&canInstall&&(u.enabled!==false||u.approved===ver))info={phase:'ready',version:ver,text:t('update.bannerReady',{version:ver})}
+  else info={phase:'available',version:ver,text:t('update.bannerAvailable',{version:ver})}
  }
- if(u.phase==='ready'&&canInstall&&(u.enabled!==false||u.approved===ver))return {phase:'ready',version:ver,text:t('update.bannerReady',{version:ver})}
- return {phase:'available',version:ver,text:t('update.bannerAvailable',{version:ver})}
+ if(!notInstalled)return info
+ return {...(info||{phase:'notInstalled',version:ver||''}),notInstalled:true,text:t('update.notInstalled')}
 }
 function renderUpdateBanner(){
  const el=$('update-banner')
@@ -6190,13 +6198,19 @@ function renderUpdateBanner(){
  }
  el.hidden=false
  const manual=u.installMode==='manual',later='<button type="button" data-go="updateDismiss"'+(updateQuitting?' disabled':'')+' title="'+escape(t('update.laterHint'))+'">'+escape(t('update.laterBtn'))+'</button>'
+ const now='<button type="button" data-go="updateNow" class="primary"'+(updateChecking?' disabled':'')+'>'+escape(updateChecking?t('update.status.downloading'):t('update.updateNow'))+'</button>'
+ const link='<a href="'+escape(updateReleaseLink(u))+'" target="_blank" rel="noreferrer">'+escape(t('update.downloadBtn'))+'</a>'
  let actions
  if(info.phase==='downloading')actions=later
  else if(manual)actions='<a class="primary" href="'+escape(updateReleaseLink(u))+'" target="_blank" rel="noreferrer">'+escape(t('update.downloadBtn'))+'</a>'+later
  // 装新版要退出应用，只能在应用里点。
- else if(info.phase==='ready')actions=!inApp?later:'<button type="button" data-go="updateQuit" class="primary"'+(updateQuitting?' disabled':'')+'>'+escape(updateQuitting?t('update.quittingBtn'):t('update.quitBtn'))+'</button>'+later
- else actions='<button type="button" data-go="updateNow" class="primary"'+(updateChecking?' disabled':'')+'>'+escape(updateChecking?t('update.status.downloading'):t('update.updateNow'))+'</button>'+later
- const html='<span class="update-banner-text">'+escape(info.text)+'</span>'+
+ else if(info.phase==='ready')actions=!inApp?later:'<button type="button" data-go="updateQuit" class="primary"'+(updateQuitting?' disabled':'')+'>'+escape(t('update.quitBtn'))+'</button>'+later
+ else if(info.phase==='notInstalled')actions=now
+ else actions=now+later
+ // 上次没装上：补一个发布页入口，更新按钮照常可用。
+ if(info.notInstalled&&!manual)actions=link+actions
+ const text=updateQuitting?t('update.quittingBtn'):info.text
+ const html='<span class="update-banner-text">'+escape(text)+'</span>'+
   '<div class="update-banner-actions">'+actions+'</div>'+
   (updateBannerError?'<small class="update-banner-error" role="alert">'+escape(updateBannerError)+'</small>':'')
  if(el._html!==html){el._html=html;el.innerHTML=html}
@@ -6222,11 +6236,12 @@ function syncUpdatePolling(){
  stopUpdatePolling()
  if(!desktop||updateStopped||document.visibilityState!=='visible')return
  const active=updateChecking||['checking','downloading'].includes(updateState?.phase)
- updatePollTimer=setTimeout(pollUpdateStatus,active?UPDATE_POLL_MS:300_000)
+ updatePollTimer=setTimeout(pollUpdateStatus,active?UPDATE_POLL_MS:updatePolled?UPDATE_IDLE_POLL_MS:UPDATE_FIRST_POLL_MS)
 }
 async function pollUpdateStatus(){
  updatePollTimer=null
  if(!desktop||updateStopped||document.visibilityState!=='visible')return
+ updatePolled=true
  await loadUpdateStatus()
  syncUpdatePolling()
 }
@@ -7433,14 +7448,15 @@ async function perform(action,id,source){
    if(!desktop||updateQuitting)break
    updateQuitting=true
    updateBannerError=''
-   renderUpdateBanner()
+   renderUpdateBanner();renderUpdateSection()
    try{
      if(!window.__TAURI__?.core?.invoke)throw Error('quit_app unavailable')
-     await window.__TAURI__.core.invoke('quit_app')
+     // 装好新版后由外壳把应用重新打开。
+     await window.__TAURI__.core.invoke('quit_app',{relaunch:true})
    }catch{
      updateQuitting=false
      updateBannerError=t('update.quitFailed')
-     renderUpdateBanner()
+     renderUpdateBanner();renderUpdateSection()
    }
    break}
  case 'chatPerm':

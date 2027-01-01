@@ -2011,10 +2011,16 @@ test('frontend updater UI: required RPC/Tauri calls, i18n error codes, no native
     assert.ok(app.includes(`'${op}'`), `app.js must call ${op}`)
   }
   assert.equal(app.includes('update.skipBtn'), false, 'removed skip key must not be referenced')
-  for (const key of ['update.bannerAvailable', 'update.bannerDownloading', 'update.bannerDownloadingPct', 'update.updateNow', 'update.laterBtn', 'update.laterHint', 'update.downloadBtn']) {
+  for (const key of ['update.bannerAvailable', 'update.bannerDownloading', 'update.bannerDownloadingPct', 'update.updateNow', 'update.laterBtn', 'update.laterHint', 'update.downloadBtn',
+    'update.autoCheckNote', 'update.autoOffNote', 'update.notInstalled', 'update.quitBtn', 'update.quittingBtn']) {
     assert.ok(Object.hasOwn(DICT.en, key) && Object.hasOwn(DICT.zh, key), `missing update copy ${key}`)
   }
   assert.ok(app.includes("'quit_app'"), 'app.js must invoke quit_app')
+  assert.ok(app.includes("invoke('quit_app',{relaunch:true})"), 'the update button asks the shell to reopen the app')
+  assert.ok(app.includes('u.notInstalled===true'), 'a missed install is reported from notInstalled')
+  // 启动后约 20 秒读一次，之后每分钟一次；正在检查或下载时沿用较快的间隔。
+  assert.ok(app.includes('UPDATE_FIRST_POLL_MS=20_000') && app.includes('UPDATE_IDLE_POLL_MS=60_000'))
+  assert.equal(app.includes('300_000'), false, 'the old five-minute interval is gone')
   assert.equal(app.includes('updateExit'), false, 'app.js must not call updateExit (reserved for Rust exit flow)')
 
   // No browser native blocking dialogs (confirm/alert/prompt)
