@@ -47,7 +47,7 @@ function alive(pid){
  try{process.kill(pid,0);return true}catch(e){if(e.code==='ESRCH')return false;throw e}
 }
 
-test('Windows sandbox', {skip:process.platform!=='win32',timeout:120000},async t=>{
+test('Windows sandbox', {skip:process.platform!=='win32',timeout:300000},async t=>{
  const scratch=await mkdtemp(join(tmpdir(),'pharness-win-test-'))
  t.after(()=>rm(scratch,{recursive:true,force:true}))
  const dir=join(scratch,'监管 & work'), outside=join(scratch,'outside'), box=join(dir,'copy')
@@ -182,7 +182,7 @@ test('Windows sandbox', {skip:process.platform!=='win32',timeout:120000},async t
   const elapsed=performance.now()-start
   const ps=join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe')
   const {stdout}=await exec(ps,['-NoProfile','-NonInteractive','-Command',`(Get-Process -Id ${second.pid}).PeakWorkingSet64`],{
-   ...runOptions,env:{...process.env,TEMP:scratch,TMP:scratch}
+   ...runOptions,timeout:60000,env:{...process.env,TEMP:scratch,TMP:scratch}
   })
   const peak=Number(stdout.trim())
   assert.ok(peak>0,stdout)

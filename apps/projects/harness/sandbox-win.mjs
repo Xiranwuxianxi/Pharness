@@ -38,7 +38,8 @@ async function launcherFor(dir){
   const next=join(stage,'next'), input=join(stage,'box.cs'), output=join(next,name)
   await mkdir(next)
   await writeFile(input,source)
-  const opts={cwd:stage,env:{...process.env,TEMP:stage,TMP:stage},windowsHide:true,timeout:30000}
+  // 每台电脑只编译一次。ARM 上要转译运行，30 秒常常不够。
+  const opts={cwd:stage,env:{...process.env,TEMP:stage,TMP:stage},windowsHide:true,timeout:120000}
   const csc=join(systemRoot,'Microsoft.NET','Framework64','v4.0.30319','csc.exe')
   try{
    await exec(csc,['/nologo','/optimize+','/codepage:65001','/target:exe','/out:'+output,input],opts)
