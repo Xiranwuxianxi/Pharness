@@ -5,7 +5,7 @@ import { homedir } from 'node:os'
 import { spawn,execFileSync } from 'node:child_process'
 import { randomUUID,createHash } from 'node:crypto'
 import { assembleContext,contextLimit,contextView,estimateTokens,normalizeSummary,resolveModelWindow,AUTO_BUDGET,MAX_CONTEXT_MESSAGES } from './context.mjs'
-import { BACKUP_TABLES,remapNotifyDedupe } from './backup.mjs'
+import { BACKUP_TABLES,remapNotifyDedupe,portableEvent } from './backup.mjs'
 import { WRITE_FILTER } from './memory.mjs'
 import {QUOTA_COOLDOWN_MS,QUOTA_REASONS,quotaReason} from './classify.mjs'
 import {validatePackage} from './dispatch.mjs'
@@ -329,7 +329,7 @@ export function openStore(file,initial,options={}){
    // 新表也放在同一事务内，失败时与补列一起回滚；IF NOT EXISTS 保证重复启动安全。
    db.exec(itemTables)
    if(!db.prepare('PRAGMA table_info(prefs)').all().some(x=>x.name==='web_search'))db.exec('ALTER TABLE prefs ADD COLUMN web_search INTEGER')
-   // v0.28 运行记录：只保存步骤与来源，不保存工具原文；不进备份，随对话删除。
+   // v0.28 运行记录：只保存步骤与来源，不保存工具原文；随对话删除，并随备份带走。
    db.exec(`CREATE TABLE IF NOT EXISTS harness_runs(id INTEGER PRIMARY KEY AUTOINCREMENT,chat INTEGER NOT NULL REFERENCES chats ON DELETE CASCADE,message INTEGER,bot_run INTEGER,
      origin TEXT NOT NULL,model TEXT NOT NULL DEFAULT '',status TEXT NOT NULL,reason TEXT NOT NULL DEFAULT '',steps INTEGER NOT NULL DEFAULT 0,sources TEXT NOT NULL DEFAULT '[]',
      usage TEXT,owner_pid INTEGER,owner_start INTEGER,started INTEGER NOT NULL,ended INTEGER);
@@ -627,7 +627,7 @@ export function openStore(file,initial,options={}){
      }
      const rows=table=>data[table]||[]
       const maps={projects:new Map(),chats:new Map(),messages:new Map(),tasks:new Map(),schedules:new Map(),connections:new Map(),
-        items:new Map(),runs:new Map(),channels:new Map()}
+        items:new Map(),runs:new Map(),channels:new Map(),entries:new Map(),groups:new Map(),harness:new Map(),jobs:new Map()}
      const mapped=(map,id)=>id==null?null:map.get(String(id))??null
      const overwrite=(kind,key)=>Object.hasOwn(decisions,kind+':'+key)&&decisions[kind+':'+key]==='overwrite'
      const columns=new Map(BACKUP_TABLES.map(t=>[t,tableColumns(t).map(c=>c.name)]))
@@ -764,12 +764,13 @@ export function openStore(file,initial,options={}){
        const oldConnection=existingConnections.get(base)
        const old=oldConnection&&existingEntries.get(String(oldConnection.id)+' / '+row.name)
        if(old){
+         maps.entries.set(String(row.id),old.id)
          if(!overwrite('entry',base+' / '+row.name)){count('skipped','model_entries');continue}
          const keys=['quality','cost','reasoning','vision','tools','source','enabled','edited','updated',
            ...['context_window','learned_window'].filter(k=>Object.hasOwn(row,k))]
          run('UPDATE model_entries SET '+keys.map(k=>k+'=?').join(',')+' WHERE id=?',...keys.map(k=>row[k]),old.id)
          count('updated','model_entries')
-       }else insert('model_entries',{...row,connection})
+       }else maps.entries.set(String(row.id),insert('model_entries',{...row,connection}))
      }
      if(empty){
        run('DELETE FROM prefs');run('DELETE FROM desktop_profile')
@@ -803,7 +804,86 @@ export function openStore(file,initial,options={}){
        if(chatId==null){count('skipped','permanent_jobs');continue}
        // 旧备份里统一填的 20 步、2 万 token 不是用户定的，按不限导入。
        const open=row.fail_streak===undefined&&Number(row.budget)===20000&&Number(row.max_steps)===20?{budget:0,max_steps:0}:{}
-       insert('permanent_jobs',{...row,...open,chat:chatId,project:mapped(maps.projects,row.project),running:0,owner_pid:0,owner_start:null,lease_until:0,next_at:Math.max(Number(row.next_at)||0,importedAt)},'INSERT OR IGNORE')
+       const id=insert('permanent_jobs',{...row,...open,chat:chatId,project:mapped(maps.projects,row.project),last_message:mapped(maps.messages,row.last_message),running:0,owner_pid:0,owner_start:null,lease_until:0,next_at:Math.max(Number(row.next_at)||0,importedAt)},'INSERT OR IGNORE')
+       maps.jobs.set(String(row.id),empty?Number(row.id):id)
+     }
+     const mapModelRef=ref=>{
+       const text=String(ref??'')
+       if(!/^[1-9]\d*$/.test(text))return text
+       const id=mapped(maps.entries,text)
+       return id==null?null:String(id)
+     }
+     const mapSpeaker=speaker=>{
+       const match=/^model:([1-9]\d*)$/.exec(String(speaker??''))
+       if(!match)return speaker
+       const id=mapped(maps.entries,match[1])
+       return id==null?speaker:'model:'+id
+     }
+     const mapModerator=value=>{
+       const key=String(value??'').trim()
+       if(!key||key==='host')return 'host'
+       const match=/^model:([1-9]\d*)$/.exec(key)
+       if(!match)return key
+       const id=mapped(maps.entries,match[1])
+       return id==null?'host':'model:'+id
+     }
+     // 群聊导入后一律结束，避免在另一台机器上自动接着发言。
+     for(const row of rows('group_chats')){
+       const chat=mapped(maps.chats,row.chat)
+       if(chat==null){count('skipped','group_chats');continue}
+       maps.groups.set(String(row.id),insert('group_chats',{...row,chat,project:mapped(maps.projects,row.project),moderator:mapModerator(row.moderator),status:'closed'}))
+     }
+     for(const row of rows('group_members')){
+       const grp=mapped(maps.groups,row.grp)
+       if(grp==null){count('skipped','group_members');continue}
+       const ref=row.kind==='model'?mapModelRef(row.ref):row.ref
+       if(ref==null||ref===''){count('skipped','group_members');continue}
+       insert('group_members',{...row,grp,ref})
+     }
+     for(const row of rows('group_messages')){
+       const grp=mapped(maps.groups,row.grp)
+       if(grp==null){count('skipped','group_messages');continue}
+       insert('group_messages',{...row,grp,speaker:mapSpeaker(row.speaker)})
+     }
+     for(const row of rows('harness_runs')){
+       const chat=mapped(maps.chats,row.chat)
+       if(chat==null){count('skipped','harness_runs');continue}
+       const running=row.status==='running'
+       maps.harness.set(String(row.id),insert('harness_runs',{...row,chat,message:mapped(maps.messages,row.message),bot_run:mapped(maps.runs,row.bot_run),
+         item:mapped(maps.items,row.item),...(running?{status:'interrupted',reason:row.reason||'interrupted',ended:row.ended||importedAt}:{}),
+         owner_pid:null,owner_start:null,deadline:null,edits:null}))
+     }
+     for(const row of rows('harness_events')){
+       const runId=mapped(maps.harness,row.run)
+       if(runId==null){count('skipped','harness_events');continue}
+       let parsed={}
+       try{parsed=typeof row.data==='string'?JSON.parse(row.data):row.data&&typeof row.data==='object'?row.data:{}}catch{}
+       if(row.type==='context_refs'&&Array.isArray(parsed.recall)){
+         parsed={...parsed,recall:parsed.recall.map(item=>{
+           if(!item||typeof item!=='object')return null
+           const id=Number(item.id)
+           if(!Number.isSafeInteger(id)||id>=0)return item
+           const next=mapped(maps.messages,-id)
+           return next==null?null:{...item,id:-next}
+         }).filter(Boolean)}
+       }
+       insert('harness_events',{...row,run:runId,data:portableEvent(row.type,parsed)})
+     }
+     for(const row of rows('run_todos')){
+       const runId=mapped(maps.harness,row.run),chat=mapped(maps.chats,row.chat)
+       if(runId==null||chat==null){count('skipped','run_todos');continue}
+       insert('run_todos',{...row,run:runId,chat})
+     }
+     for(const row of rows('permanent_events')){
+       const job=mapped(maps.jobs,row.job)
+       if(job==null){count('skipped','permanent_events');continue}
+       insert('permanent_events',{...row,job})
+     }
+     const importedChats=new Set(maps.chats.values())
+     for(const row of all("SELECT id,ref,chat FROM companion_index WHERE kind='run'")){
+       if(!importedChats.has(row.chat))continue
+       const next=mapped(maps.harness,row.ref)
+       if(next!=null)run('UPDATE companion_index SET ref=? WHERE id=?',String(next),row.id)
      }
      return result
    })

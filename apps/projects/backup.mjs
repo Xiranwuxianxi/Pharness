@@ -1,9 +1,15 @@
 // 导出包的构建、校验和导入预览。调用方负责读取数据、按选项准备密钥和检查落盘位置。
+import {eventJson} from './harness/events.mjs'
+
 export const BACKUP_FORMAT = 'pharness-backup'
 export const BACKUP_VERSION = 1
 export const BACKUP_MAX_BYTES = 200 * 1024 * 1024
 export const BACKUP_FILE_MAX_BYTES = 5 * 1024 * 1024
 export const BACKUP_MAX_FILES = 5000
+export const BACKUP_RUN_LIMIT = 1000
+export const BACKUP_EVENT_LIMIT = 10000
+export const BACKUP_HISTORY_BYTES = 16 * 1024 * 1024
+export const BACKUP_HISTORY_TABLES = Object.freeze(['harness_runs', 'harness_events', 'run_todos', 'permanent_events'])
 export const BACKUP_TABLES = Object.freeze([
   'projects', 'chats', 'messages', 'message_images', 'tasks', 'prefs', 'chat_grants', 'desktop_grants',
   'desktop_audit', 'desktop_profile', 'chat_summaries', 'bot_config', 'bot_schedules',
@@ -13,8 +19,8 @@ export const BACKUP_TABLES = Object.freeze([
   'skill_state',
   // 长期伙伴：入口、索引、报告。放在末尾，导入时对话映射已经建好。
   'companion_state', 'companion_index', 'companion_reports',
-  // 长期任务本身是用户数据；permanent_events 是本机证据流水，随任务删除，不进备份。
   'permanent_jobs', 'desktop_off',
+  'group_chats', 'group_members', 'group_messages', ...BACKUP_HISTORY_TABLES,
 ])
 export const BACKUP_FILE_ROOTS = Object.freeze(['notes', 'memory'])
 
@@ -99,6 +105,74 @@ export function buildBackup(options = {}) {
     data: structuredClone(normalizeData(data)),
     files: normalizeFiles(files),
   }
+}
+
+export function portableEvent(type, raw) {
+  let parsed = {}
+  try { parsed = typeof raw === 'string' ? JSON.parse(raw) : raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {} } catch {}
+  const clean = JSON.parse(eventJson(type, parsed))
+  // 文件夹备份编号只在原电脑上有效，不随包带走。
+  if (type === 'backup_saved') delete clean.id
+  return JSON.stringify(clean)
+}
+
+export function sanitizeBackupHistory(data) {
+  if (!data || typeof data !== 'object') return data
+  if (Array.isArray(data.harness_runs)) {
+    data.harness_runs = data.harness_runs.map(row => ({...row, owner_pid: null, owner_start: null, deadline: null, edits: null}))
+  }
+  if (Array.isArray(data.harness_events)) {
+    data.harness_events = data.harness_events.map(row => ({...row, data: portableEvent(row.type, row.data)}))
+  }
+  return data
+}
+
+export function serializeBackup(backup, maxBytes = BACKUP_MAX_BYTES) {
+  const data = sanitizeBackupHistory({...backup.data})
+  const harness_runs = data.harness_runs || [], harness_events = data.harness_events || []
+  const run_todos = data.run_todos || [], permanent_events = data.permanent_events || []
+  const selected = Object.fromEntries(BACKUP_HISTORY_TABLES.map(table => [table, []]))
+  const output = {...backup, data: {...data, ...selected}}
+  let room = maxBytes - Buffer.byteLength(JSON.stringify(output, null, 2))
+  if (room < 0) throw new Error('导出包过大')
+  let budget = Math.min(BACKUP_HISTORY_BYTES, room)
+  function keep(table, row) {
+    const list = selected[table]
+    const bytes = Buffer.byteLength(JSON.stringify(row)) + (list.length ? 1 : 0)
+    if (bytes > budget) return false
+    budget -= bytes
+    room -= bytes
+    list.push(row)
+    return true
+  }
+  const todos = new Map(run_todos.map(row => [row.run, row]))
+  const events = new Map()
+  for (const row of harness_events) {
+    if (!events.has(row.run)) events.set(row.run, [])
+    events.get(row.run).push(row)
+  }
+  // 最多 1000 次运行、10000 条事件、历史合计 16MB；先留最新运行，单次运行里留最近的步骤。
+  let stopEvents = false
+  for (const row of [...harness_runs].sort((a, b) => b.started - a.started || b.id - a.id)) {
+    if (selected.harness_runs.length >= BACKUP_RUN_LIMIT) break
+    if (!keep('harness_runs', row)) break
+    if (todos.has(row.id)) keep('run_todos', todos.get(row.id))
+    if (stopEvents) continue
+    for (const event of [...(events.get(row.id) ?? [])].sort((a, b) => b.seq - a.seq)) {
+      if (selected.harness_events.length >= BACKUP_EVENT_LIMIT || !keep('harness_events', event)) { stopEvents = true; break }
+    }
+  }
+  selected.harness_runs.sort((a, b) => a.id - b.id)
+  selected.harness_events.sort((a, b) => a.run - b.run || a.seq - b.seq)
+  selected.run_todos.sort((a, b) => a.run - b.run)
+  budget = Math.min(BACKUP_HISTORY_BYTES, room)
+  for (const row of [...permanent_events].sort((a, b) => b.at - a.at || b.seq - a.seq || b.job - a.job)) {
+    if (selected.permanent_events.length >= BACKUP_EVENT_LIMIT || !keep('permanent_events', row)) break
+  }
+  selected.permanent_events.sort((a, b) => a.job - b.job || a.seq - b.seq)
+  const text = JSON.stringify(output, null, 2)
+  if (Buffer.byteLength(text, 'utf8') > maxBytes) throw new Error('导出包过大')
+  return text
 }
 
 export function parseBackup(text, {

@@ -89,6 +89,148 @@ test('export and empty import preserve IDs, content, bindings, files and a redac
  assert.equal(readFileSync(result.preImportBackup,'utf8').includes(KEY),false)
 })
 
+for(const nonempty of [false,true])test(`backup restores group and run history into a ${nonempty?'nonempty':'fresh'} database`,async t=>{
+ const source=fixture(t,{permanentAuto:false}),target=fixture(t,{permanentAuto:false})
+ const seedHistory=async f=>{
+  const {project,chat,solo}=await seed(f)
+  await f.call('modelConnect',{endpoint:'https://'+(f===source?'source':'target')+'.example.org/v1',key:KEY})
+  const model=f.rows('model_entries')[0].id,message=f.rows('messages')[0].id
+  const db=openStore(f.file)
+  try{
+   const group=db.call({op:'groupCreate',project,chat,title:'Review',moderator:'model:'+model,
+    members:[{kind:'model',ref:model,name:'Reviewer'},{kind:'seat',ref:'codex',name:'Local'}]})
+   db.call({op:'groupSay',project,chat,group,speaker:'model:'+model,name:'Reviewer',body:'Review finished'})
+   const job=db.call({op:'permanentCreate',project,chat,title:'Follow-up',goal:'Check references'}).id
+   db.call({op:'permanentNote',job,note:'Two sources checked'})
+   f.sql(sql=>{
+    sql.prepare("INSERT INTO bot_runs(id,bot,kind,status,started) VALUES(1,?,'manual','done',1)").run(solo)
+    sql.prepare("INSERT INTO bot_items(id,bot,title,created,updated) VALUES(1,?,'Follow-up',1,1)").run(solo)
+    sql.prepare('UPDATE permanent_jobs SET last_message=?,running=1,owner_pid=123,owner_start=456,lease_until=789 WHERE id=?').run(message,job)
+   })
+   const run=db.runs.start({chat,message,botRun:1,item:1,origin:'project',budget:{maxMs:5000}})
+   db.runs.event(run,'tool_started',{name:'open_url',args:{url:'https://example.org/page?api_key='+KEY,content:KEY}})
+   db.runs.event(run,'tool_result',{name:'open_url',ok:true,source:['https://example.org/page']})
+   db.runs.event(run,'context_refs',{recall:[{id:-f.rows('messages')[1].id,kind:'said',title:'Earlier statement'}]})
+   db.runs.event(run,'backup_saved',{id:'old-folder-snapshot',files:3})
+   db.runs.todo(run,chat,[{text:'Check source',status:'done'}])
+   db.runs.finish(run,{status:'completed',steps:2,sources:['https://example.org/page']})
+   const active=db.runs.start({chat,message,origin:'project',budget:{maxMs:5000}})
+   db.runs.edits(active,{state:'pending',copy:'old-machine-copy'})
+   f.sql(sql=>sql.prepare('UPDATE harness_runs SET owner_pid=123,owner_start=456 WHERE id=?').run(active))
+   return {project,chat,solo,model,message,group,job,run}
+  }finally{db.close()}
+ }
+ const old=await seedHistory(source)
+ if(nonempty)await seedHistory(target)
+ const {text}=await source.call('backupExport')
+ const preview=await target.call('backupPreview',{text})
+ assert.equal(preview.summary.tables.group_members,2)
+ assert.equal(preview.summary.tables.harness_events,4)
+ assert.equal(preview.summary.tables.permanent_events,2)
+ assert.equal(text.includes(KEY),false)
+ assert.equal(text.includes('old-machine-copy'),false)
+ const result=await target.call('backupApply',{text})
+ assert.equal(result.remapped,nonempty)
+ assert.equal(result.imported.harness_runs,2)
+ const project=target.rows('projects').find(p=>p.path===source.projectPath).id
+ const chat=target.rows('chats').find(c=>c.project===project).id
+ const message=target.rows('messages').find(m=>m.chat===chat).id
+ const model=target.rows('model_entries').at(-1).id
+ const group=target.rows('group_chats').find(g=>g.chat===chat)
+ const view=await target.call('groupGet',{project,chat,group:group.id})
+ assert.equal(group.project,project)
+ assert.equal(group.status,'closed')
+ assert.equal(group.moderator,'model:'+model)
+ assert.deepEqual(view.members.map(m=>[m.kind,m.ref,m.name]),[['model',String(model),'Reviewer'],['seat','codex','Local']])
+ assert.deepEqual(view.messages.map(m=>[m.speaker,m.body]),[['model:'+model,'Review finished']])
+ await assert.rejects(target.call('groupTurn',{project,chat,group:group.id}),/群聊已结束/)
+ const [run,active]=target.rows('harness_runs').filter(r=>r.chat===chat)
+ for(const [id,original] of [[project,old.project],[chat,old.chat],[message,old.message],[model,old.model],[group.id,old.group],[run.id,old.run]])
+  assert.equal(id!==original,nonempty)
+ assert.equal(run.message,message)
+ assert.equal(run.steps,2)
+ assert.deepEqual(JSON.parse(run.sources),['https://example.org/page'])
+ assert.equal(run.bot_run,target.rows('bot_runs').at(-1).id)
+ assert.equal(run.item,target.rows('bot_items').at(-1).id)
+ const events=target.rows('harness_events').filter(e=>e.run===run.id).sort((a,b)=>a.seq-b.seq)
+ assert.equal(JSON.parse(events[0].data).args.url,'[redacted]')
+ assert.equal(JSON.stringify(events).includes(KEY),false)
+ assert.deepEqual(JSON.parse(events[1].data).source,JSON.parse(run.sources))
+ const soloMessage=target.rows('messages').at(-1).id
+ assert.equal(JSON.parse(events[2].data).recall[0].id,-soloMessage)
+ assert.deepEqual(JSON.parse(events[3].data),{files:3})
+ const todo=target.rows('run_todos').find(r=>r.run===run.id)
+ assert.equal(todo.chat,chat)
+ assert.deepEqual(JSON.parse(todo.items),[{text:'Check source',status:'done'}])
+ assert.equal(active.status,'interrupted')
+ assert.ok(active.ended>0)
+ assert.deepEqual([active.owner_pid,active.owner_start,active.deadline,active.edits],[null,null,null,null])
+ const job=target.rows('permanent_jobs').find(j=>j.chat===chat)
+ assert.deepEqual([job.project,job.last_message,job.running,job.owner_pid,job.owner_start,job.lease_until],[project,message,0,0,null,0])
+ assert.equal(job.id!==old.job,nonempty)
+ assert.deepEqual(target.rows('permanent_events').filter(e=>e.job===job.id).map(e=>e.type),['created','note'])
+ assert.equal(JSON.parse(target.rows('permanent_events').find(e=>e.job===job.id&&e.type==='note').data).note,'Two sources checked')
+ assert.deepEqual(target.sql(db=>db.prepare('PRAGMA foreign_key_check').all()),[])
+})
+
+test('old packages without the history tables still import',async t=>{
+ const f=fixture(t)
+ const raw={format:'pharness-backup',version:1,schemaVersion:4,data:{chats:[{id:17,title:'Old chat',updated:1}]}}
+ const result=await f.call('backupApply',{text:JSON.stringify(raw)})
+ assert.equal(result.imported.chats,1)
+ assert.equal(result.imported.harness_runs,0)
+ assert.equal(f.rows('chats')[0].id,17)
+})
+
+test('history import skips missing required links and clears missing optional links',async t=>{
+ const f=fixture(t)
+ await f.call('newStandalone')
+ const raw={format:'pharness-backup',version:1,schemaVersion:4,data:{
+  chats:[{id:1,title:'Incoming',updated:1}],
+  group_chats:[{id:1,chat:1,project:99,title:'Imported',moderator:'model:99',created:1,updated:1},{id:2,chat:99}],
+  group_members:[{grp:1,seat:0,kind:'model',ref:'99'},{grp:2,seat:0}],
+  group_messages:[{id:1,grp:1,speaker:'model:99',name:'Old model',body:'Keep the transcript',created:1},{id:2,grp:2}],
+  harness_runs:[{id:1,chat:1,message:99,bot_run:99,item:99,origin:'chat',status:'completed',started:1},{id:2,chat:99}],
+  harness_events:[{run:1,seq:1,type:'tool_started',data:JSON.stringify({name:'read_file',args:{content:KEY}}),created:1},{run:2,seq:1}],
+  run_todos:[{run:1,chat:99},{run:2,chat:1}],
+  permanent_jobs:[{id:1,chat:1,project:99,last_message:99,title:'Job',goal:'Continue',created:1,updated:1,next_at:1}],
+  permanent_events:[{job:99,seq:1}],
+ }}
+ const result=await f.call('backupApply',{text:JSON.stringify(raw)})
+ for(const table of ['group_chats','group_messages','harness_runs','harness_events','permanent_events'])
+  assert.equal(result.skipped[table],1,table)
+ assert.equal(result.skipped.group_members,2)
+ assert.equal(result.skipped.run_todos,2)
+ assert.equal(f.rows('group_members').length,0)
+ assert.deepEqual(f.rows('group_chats').map(r=>[r.project,r.moderator]),[[null,'host']])
+ assert.equal(f.rows('group_messages')[0].body,'Keep the transcript')
+ assert.deepEqual(f.rows('harness_runs').map(r=>[r.message,r.bot_run,r.item]),[[null,null,null]])
+ assert.deepEqual(f.rows('permanent_jobs').map(r=>[r.project,r.last_message]),[[null,null]])
+ assert.equal((await f.call('backupExport')).text.includes(KEY),false)
+})
+
+test('large event histories favor newer runs and keep the latest permanent progress',async t=>{
+ const f=fixture(t,{permanentAuto:false})
+ const chat=await f.call('newStandalone')
+ f.sql(db=>{
+  const run=db.prepare("INSERT INTO harness_runs(chat,origin,status,started) VALUES(?,'chat','completed',?)")
+  run.run(chat,1);run.run(chat,3);run.run(chat,2)
+  db.exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10001)
+   INSERT INTO harness_events SELECT 1,i,'model_waiting','{"turn":1}',1 FROM n;
+   INSERT INTO harness_events VALUES(2,1,'model_waiting','{"turn":2}',1),(3,1,'model_waiting','{"turn":3}',1);`)
+  db.prepare("INSERT INTO permanent_jobs(chat,title,goal,next_at,created,updated) VALUES(?,'Job','Continue',1,1,1)").run(chat)
+  db.exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10001)
+   INSERT INTO permanent_events SELECT 1,i,'note','{"note":"progress"}',i FROM n;`)
+ })
+ const {data}=await exported(f)
+ assert.equal(data.harness_events.length,10000)
+ assert.ok(data.harness_events.some(e=>e.run===2))
+ assert.ok(data.harness_events.some(e=>e.run===3))
+ assert.ok(data.harness_events.some(e=>e.run===1&&e.seq===10001))
+ assert.equal(data.permanent_events.length,10000)
+ assert.ok(data.permanent_events.some(e=>e.seq===10001))
+})
+
 test('includeKeys decrypts only on request and imports model secrets as new references',async t=>{
  const secrets=memoryBox(),source=fixture(t,{secrets}),target=fixture(t,{secrets})
  await source.call('modelConnect',{endpoint:'https://example.org/v1',key:KEY})

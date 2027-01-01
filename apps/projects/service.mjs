@@ -97,7 +97,7 @@ import {buildReviewRequest,parseReview as parseDiffReview} from './harness/revie
 import {formatMicroRules,selectMicroRules} from './harness/micro-rules.mjs'
 import {runSecurityCheck} from './harness/shield.mjs'
 import {CREW_ATTEMPTS,CREW_PARALLEL,changeSummary,copyBusy,copyClosed,copyPending,usesCopy,crewActive,crewView,fallbackSummary,haltCrew,newTask,parsePlan,parseReport,parseWorker,autoGuide,planGuide,planHash,readyTasks,reportGuide,reportReference,reviewBlocks,skipBlocked,unskip,workerPrompt} from './crew.mjs'
-import {BACKUP_TABLES,BACKUP_MAX_FILES,BACKUP_FILE_MAX_BYTES,BACKUP_MAX_BYTES,buildBackup,parseBackup,analyzeConflicts,backupFileName,normalizeBackupPath} from './backup.mjs'
+import {BACKUP_TABLES,BACKUP_MAX_FILES,BACKUP_FILE_MAX_BYTES,BACKUP_MAX_BYTES,buildBackup,parseBackup,analyzeConflicts,backupFileName,normalizeBackupPath,serializeBackup,sanitizeBackupHistory} from './backup.mjs'
 import {existsSync,lstatSync,readdirSync,readFileSync,statSync,mkdirSync,writeFileSync,renameSync,rmSync} from 'node:fs'
 import {randomUUID,randomBytes} from 'node:crypto'
 import {cpus,tmpdir} from 'node:os'
@@ -474,10 +474,10 @@ export function service(initial,file=storagePath(),options={}){
    for(const [table,column] of [['bot_channels','secret'],['bot_config','notify_secret']])for(const row of data[table]){
      try{row[column]=includeKeys&&row[column]?await secrets.open(row[column]):''}catch{row[column]=''}
    }
+   sanitizeBackupHistory(data)
    const files=backupFiles(true)
    const pkg=buildBackup({data,files,includeKeys,appVersion:options.appVersion??'',schemaVersion:4,now})
-   const text=JSON.stringify(pkg,null,2)
-   if(Buffer.byteLength(text,'utf8')>BACKUP_MAX_BYTES)throw Error('导出包过大')
+   const text=serializeBackup(pkg)
    return {filename:backupFileName(now),text}
  }
  function backupAnalysis(backup){

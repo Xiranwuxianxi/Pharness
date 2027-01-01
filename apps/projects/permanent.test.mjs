@@ -250,7 +250,7 @@ test('a permanent job travels with a backup, without the running flag of the oth
     source.call({op:'permanentMark',job:id,running:1})
     const data=source.exportTables()
     assert.equal(data.permanent_jobs.length,1)
-    assert.equal(data.permanent_events,undefined,'the event trail stays on the machine that produced it')
+    assert.ok(data.permanent_events.length>=1,'the event trail travels with the job')
     target.importTables({data})
     const jobs=target.call({op:'permanentList'}).jobs
     assert.equal(jobs.length,1)
