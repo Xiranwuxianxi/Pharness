@@ -220,3 +220,9 @@ describe('followsUp', () => {
     });
   }
 });
+it('one plain sentence switches the next-step suggestions even inside a working folder', () => {
+  for (const s of ['关掉下一步建议', '请把下一步建议关了吧。', '以后不要给我下一步建议了', '下一步建议都关掉', '打开下一步建议', '别再给接下来的建议了', 'Please turn off next-step suggestions', 'hide the suggestions under your answers'])
+    assert.equal(looksLikeApp(s, 'Aevra', {loose: false}), true, s);
+  for (const s of ['接下来的建议不要太长', '下一步建议写什么', '给页面加一个关闭建议按钮的图标', '关掉建议按钮的动画', 'Show suggested next steps in the sidebar component'])
+    assert.equal(looksLikeApp(s, 'Aevra', {loose: false}), false, s);
+});

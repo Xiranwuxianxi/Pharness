@@ -208,13 +208,22 @@ function glowHit(s, loose) {
     || /^(?:please |can you |could you )*(?:make|turn|set|speed up|slow down) (?:the |your )?glow(?: (?:a bit |a little )?(?:faster|slower|on|off))?(?: please)?$/i.test(t);
 }
 
+// 在写代码的文件夹里，要整句就是在开关它才算；“接下来的建议不要太长”不是。
+function hintSwitch(s) {
+  const t = s.trim().replace(/[。.!！?？~～]+$/, '').replace(/^(?:请|麻烦|帮我|你|能不能|可以|以后|把|将|\s)+/, '').replace(/(?:吧|啊|了|吗|谢谢|，|,|\s)+$/, '');
+  const what = '(?:(?:回答|答完)(?:下面|后面|后)?的?)?(?:下一步(?:的)?建议|接下来的建议)';
+  const act = '(?:给我)?(?:关掉|关闭|关上|关|打开|开启|开|去掉|(?:不要|别)(?:再)?(?:给我|给|显示|出)?|不想(?:要|看)(?:到)?|不用(?:给|显示)?)(?:一下)?';
+  return new RegExp(`^(?:${act}(?:这个|那个|\\s)*${what}|${what}(?:都|也|\\s)*${act})$`).test(t)
+    || /^(?:please |can you |could you )*(?:turn (?:on|off)|hide|show|stop|enable|disable) (?:the |showing (?:the )?)?(?:next[- ]step suggestions?|suggested next steps?|suggestions under (?:the |your )?(?:answers?|replies|reply))(?: (?:on|off))?(?: please)?$/i.test(t);
+}
+
 export function looksLikeApp(text, name = 'Aevra', opts = {}) {
   try {
     const s = asText(text);
     if (!s.trim()) return false;
     const loose = !!(opts && typeof opts === 'object' && opts.loose);
     if (mentionsPharness(s) || glowHit(s, loose) || hasConfigCmd(s) || nameHit(s, name)) return true;
-    if (loose && looseHit(s)) return true;
+    if (hintSwitch(s) || loose && looseHit(s)) return true;
     return false;
   } catch {
     return false;

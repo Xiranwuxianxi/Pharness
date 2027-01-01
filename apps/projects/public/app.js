@@ -1524,7 +1524,7 @@ function nextIdeasAllowed(st=state){
  if(!th||th.archived||th.readonly||th.kind==='bot')return false
  if(st.settings?.tools?.nextIdeas===false)return false
  if(mode!=='chat')return false
- if(groupUi.chat!==th.id||!groupUi.ready||groupUi.list.length)return false
+ if(groupUi.chat!==th.id||!groupUi.ready||groupUi.list.some(g=>g?.status==='open'))return false
  const list=st.messages||[]
  if(list.some(m=>m?.role==='pending'))return false
  const last=list.at(-1)

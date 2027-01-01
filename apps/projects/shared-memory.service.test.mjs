@@ -117,4 +117,8 @@ test('next-step suggestions follow a finished answer in chats, projects and Aevr
  await f.say(chat,'再说说菜单');assert.deepEqual(await next(chat),{message:null,items:[]});assert.equal(count(),3)
  await f.c('setTools',{nextIdeas:true});assert.equal((await next(chat)).items.length,2)
  await assert.rejects(()=>f.c('setTools',{nextIdeas:'yes'}),/工具设置无效/)
+ await f.c('modelConnect',{endpoint:'https://y.test/v1',key:'k'});const members=(await f.c('groupRoster')).models.slice(0,2)
+ const {group}=await f.c('groupStart',{project:null,chat:aevra.chat,title:'选色',topic:'首页用什么颜色',members})
+ assert.deepEqual(await next(aevra),{message:null,items:[]},'quiet while a group talk is open')
+ await f.c('groupClose',{project:null,chat:aevra.chat,group:group.id});assert.equal((await next(aevra)).items.length,2,'back once it is closed')
 })

@@ -299,3 +299,11 @@ test('tool results shrink before they overflow the model, keeping only the newes
  const t=seen.at(-1).filter(m=>m.role==='tool').map(m=>m.content.length)
  assert.equal(t.length,4);assert.ok(t.at(-1)>3000&&t[0]<1000&&t.reduce((a,b)=>a+b)<=7000,t.join())
 })
+test('tools added halfway count against the model window, so results shrink in time',async()=>{
+ const seen=[];let n=0,specs=[{name:'read_file',description:'d',parameters:{type:'object'}}]
+ const size=(m,t)=>m.reduce((k,x)=>k+(x.content?.length??0),0)+t.length*1000
+ await runLoop({turn:async(m,t)=>{seen.push(size(m,t));return ++n<5?{message:{tool_calls:[{id:'c'+n,type:'function',function:{name:'read_file',arguments:JSON.stringify({path:'p'+n})}}]}}:{message:{content:'ok'}}},
+  tools:{get specs(){return specs},available:()=>specs,run:async(x,a)=>{if(specs.length<4)specs=[...specs,{name:'extra'+specs.length,description:'d',parameters:{type:'object'}}];return {ok:true,text:a.path+'x'.repeat(2000)}}},
+  messages:[{role:'user',content:'q'}],limits:{maxContext:9000,maxSteps:20},cost:(m,t)=>({input:size(m,t),output:10})})
+ assert.equal(seen.length,5);assert.ok(seen.every(x=>x<=9000),seen.join())
+})

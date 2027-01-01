@@ -939,8 +939,7 @@ export function service(initial,file=storagePath(),options={}){
     if(await compactSession(signal))fitTools()
     emitSummaryRefs()
     // 4.5 万只管这一轮查来的资料，历史再长也不算在里面。
-    const {room,costs,tokenFactor}=session.contextPlan
-    limits.maxContext=Math.max(1,room-Math.ceil(costs.tools*tokenFactor))
+    limits.maxContext=Math.max(1,session.contextPlan.room)
     if(limits.maxThread)limits.maxThread+=session.cost(session.messages,[]).input
     out=await runLoop({turn:streamTurn,tools,messages:session.messages,plain:()=>{session.noTools();return session.plain()},
       signal,emit,limits,cost:session.cost,onTool:onToolWrap})
@@ -1074,6 +1073,8 @@ export function service(initial,file=storagePath(),options={}){
      let snap
      try{snap=snapshotChat(project??null,chat)}catch{return null}
      const last=snap.messages?.at(-1)
+     // 群聊还开着时话在群里说，不在这里插嘴。
+     if(store.call({op:'groupList',project:project??null,chat}).some(g=>g.status==='open'))return null
      if(snap.thread?.id!==chat||snap.thread.archived||snap.thread.kind==='bot'||!last||['user','pending','error'].includes(last.role))return null
      return {id:last.id,messages:rawHistory(snap.messages).slice(-4).map(m=>({role:m.role,body:shortPaths(m.body)}))}
    }})
