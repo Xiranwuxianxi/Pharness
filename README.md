@@ -244,7 +244,19 @@ Step limits and switching between models are already fixed in 0.6.0. These parts
 
 [Design history](docs/design/README.md)
 
-## Acknowledgements and Licensing
+<a name="acknowledgements-and-licensing"></a>
+
+## License
+
+Pharness is open source under the [GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0-only`).
+
+- **You may** use, study, change, share and sell it, including at work.
+- **In return**, if you distribute a modified version, or let people use one over a network, you must offer those users its source code under the same license.
+- **The name and icon are not included.** "Pharness" and the "P" icon are not licensed under the AGPL. Give a modified version you distribute its own name and icon. See [Name and Icon](TRADEMARKS.md).
+
+Copyright (C) 2026-2027 Xiranya. This is a summary; the [license text](LICENSE) is what applies. Third-party parts keep their own licenses.
+
+## Acknowledgements
 
 - Pharness's Node.js dispatcher was adapted from [agent-cast](https://github.com/KKKKhazix/khazix-skills/tree/main/agent-cast). [`vendor/agent-cast`](vendor/agent-cast) retains the upstream [MIT License](vendor/agent-cast/LICENSE) and [NOTICE](vendor/agent-cast/NOTICE). The original Python script is no longer bundled.
 - Desktop builds stage the matching Node.js runtime license at `src-tauri/runtime/NODE-LICENSE.txt`.

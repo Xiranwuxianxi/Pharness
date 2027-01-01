@@ -94,6 +94,18 @@ test('网页版要用的页面全部随安装包分发', () => {
   for (const name of PAGES) assert.ok(covered(join(here, 'public', name)), 'bundle.resources 缺少页面: ' + name)
 })
 
+test('项目许可证和名称图标说明随包分发，各处写的许可证一致', () => {
+  for (const name of ['LICENSE', 'TRADEMARKS.md']) assert.ok(covered(join(root, name)), 'bundle.resources 未覆盖 ' + name)
+  assert.match(readFileSync(join(root, 'LICENSE'), 'utf8'), /^\s*GNU AFFERO GENERAL PUBLIC LICENSE\s+Version 3, 19 November 2007/)
+  assert.equal(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).license, 'AGPL-3.0-only')
+  assert.match(readFileSync(join(tauriDir, 'Cargo.toml'), 'utf8'), /^license = "AGPL-3\.0-only"\r?$/m)
+  for (const name of ['README.md', 'README.zh-CN.md']) {
+    const text = readFileSync(join(root, name), 'utf8')
+    assert.match(text, /AGPL-3\.0-only/)
+    assert.ok(text.includes('](LICENSE)') && text.includes('](TRADEMARKS.md)'), name + ' 缺少许可证链接')
+  }
+})
+
 test('vendor/agent-cast 仅保留 LICENSE 与 NOTICE 并随包分发', () => {
   for (const name of ['LICENSE', 'NOTICE']) {
     const file = join(root, 'vendor', 'agent-cast', name)

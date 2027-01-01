@@ -244,7 +244,19 @@ npm start
 
 [逐版设计记录](docs/design/README.md)
 
-## 致谢与授权
+<a name="致谢与授权"></a>
+
+## 许可证
+
+Pharness 是开源软件，采用 [GNU Affero 通用公共许可证第 3 版](LICENSE)（`AGPL-3.0-only`）。
+
+- **你可以**使用、研究、修改、分享和出售它，也可以在工作中使用。
+- **相应地**，如果你分发改过的版本，或让别人通过网络使用它，就要按同一许可证向这些用户提供源代码。
+- **名称和图标不在授权内。**“Pharness”这个名称和 P 图标不按 AGPL 授权。分发改过的版本时，请换成自己的名称和图标，详见[名称与图标说明](TRADEMARKS.md)。
+
+版权所有 (C) 2026-2027 Xiranya。以上只是概括，以[许可证原文](LICENSE)为准。第三方部分仍按各自的许可证授权。
+
+## 致谢
 
 - 本机助手调度改编自 [agent-cast](https://github.com/KKKKhazix/khazix-skills/tree/main/agent-cast)，现已由 Node.js 执行。[`vendor/agent-cast`](vendor/agent-cast) 保留原始 [MIT 授权](vendor/agent-cast/LICENSE)和 [NOTICE](vendor/agent-cast/NOTICE)，原 Python 脚本不再随包分发。
 - 桌面打包时会暂存对应版本的 Node.js 运行时授权文件，位于 `src-tauri/runtime/NODE-LICENSE.txt`。

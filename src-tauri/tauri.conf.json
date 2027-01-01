@@ -189,6 +189,8 @@
       "../apps/projects/search-open.mjs": "apps/projects/search-open.mjs",
       "../apps/projects/workbench.mjs": "apps/projects/workbench.mjs",
       "../apps/projects/workcopy.mjs": "apps/projects/workcopy.mjs",
+      "../LICENSE": "LICENSE",
+      "../TRADEMARKS.md": "TRADEMARKS.md",
       "../vendor/agent-cast/LICENSE": "vendor/agent-cast/LICENSE",
       "../vendor/agent-cast/NOTICE": "vendor/agent-cast/NOTICE",
       "runtime/": "runtime/",
