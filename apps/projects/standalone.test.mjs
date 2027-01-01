@@ -733,6 +733,15 @@ function svcFixture(t,askStub,fetchStub){
  return {a,b,handle,settled}
 }
 
+test('service：没有任务在跑时，关闭后数据库文件立刻放开',()=>{
+ const root=mkdtempSync(join(TMP_BASE,'pharness-svc-close-'))
+ const api=service(undefined,join(root,'data','test.sqlite'),{})
+ api.close()
+ // Windows 上文件还被占着时删除会报错。
+ rmSync(root,{recursive:true,force:true})
+ assert.equal(existsSync(root),false)
+})
+
 test('service：项目默认 full 直接传项目目录；独立对话按全局档位与授权传目录',async t=>{
  const calls=[]
  const f=svcFixture(t,async(id,text,image,dir)=>{calls.push({id,text,image,dir});return '助手回复'})

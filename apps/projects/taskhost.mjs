@@ -288,7 +288,7 @@ export function createTaskHost(d){
  }
  const defaultHeavy=()=>Math.max(1,Math.floor(defaultConcurrency()/2))
  return {handle,orchestra,db,create,plan,agents,projects,heavyLimit:()=>db.config('heavy')??defaultHeavy(),lease:role=>db.lease(role),
-  close(){const done=orchestra.close();return {done,end(){db.close()}}}}
+  close(){const busy=orchestra.busy(),done=orchestra.close();return {done,busy,end(){db.close()}}}}
 }
 /** 高占用的本机命令（测试、编译）排队执行；等待期间可取消。 */
 export function createGate(limit){

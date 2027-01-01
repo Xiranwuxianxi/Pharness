@@ -467,6 +467,8 @@ export function createOrchestra({store,host,now=Date.now,everyMs=1000,concurrenc
    else store.update(id,{agent:name,status:'queued',reason:'handoff',control:'',ended:null,recoveries:0})
    note(id,'handoff',{to:name,checkpoint});pump();return {task:store.get(id),checkpoint}
   },
+  /** 还有没有执行者没退出。 */
+  busy:()=>live.size>0,
 /** 同步收尾：先留检查点并标为已中断，再中止；迟到的结果写不进来。 */
   close(){
    closed=true;clearInterval(timer);const jobs=[...live]

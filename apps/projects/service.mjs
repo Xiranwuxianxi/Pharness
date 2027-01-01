@@ -3838,6 +3838,8 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    dispatchRoutes.clear()
    try{imTaskLoop.close()}catch{}
    changes.close();library.close();store.close();try{tokenDb.close()}catch{}
+   // 没有任务在跑就当场关库，文件立刻放开。
+   if(!ending.busy){ending.end();return done}
    // Keep the task database open until workers release their recovery ownership. A stuck worker
    // must not hold up the application shutdown or allow a second runner to reuse its work copy.
    let waitForTasks
