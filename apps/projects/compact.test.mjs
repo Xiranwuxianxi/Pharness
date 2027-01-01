@@ -240,6 +240,16 @@ test('state retains 5000 messages and the large-window turn sends the full histo
  assert.equal(f.summaries.length,0)
 })
 
+test('a long conversation can still take many tool steps before it has to wrap up',async t=>{
+ const step=n=>({id:'t'+n,type:'function',function:{name:'todo_write',arguments:JSON.stringify({items:[{title:'step '+n,status:'pending'}]})}})
+ const f=await app(t,{working:true,window:400000,count:300,length:800,respond:(_body,n)=>Response.json({choices:[{message:n<=6?{tool_calls:[step(n)]}:{content:'finished'}}]})})
+ await f.ask('Implement an example with a task list for this project')
+ const state=await f.idle(30000)
+ assert.equal(state.messages.at(-1).body,'finished')
+ assert.equal(f.bodies.length,7);assert.ok(f.bodies.slice(0,6).every(b=>b.tools?.length),'no step was forced to close early')
+ assert.ok(estimateTokens(JSON.stringify(f.bodies[0].messages))>150000,'the history really is long')
+})
+
 test('canceling an in-progress summary settles the run without advancing coverage',{timeout:10000},async t=>{
  const entered=Promise.withResolvers()
  const f=await app(t,{count:18,window:8000,summaryResponse:(_body,_n,signal)=>new Promise((resolve,reject)=>{

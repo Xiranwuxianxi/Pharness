@@ -776,7 +776,6 @@ export function service(initial,file=storagePath(),options={}){
    const materials=new Set([...(attached.length?['opened_files']:[]),...(privateRef?['bot_context']:[]),...(earlierMaterial({history,summary:summarized?'x':'',runOf:id=>store.runs.ofMessage(chat,id)})?['earlier_material']:[])])
    const limits={...runLimits,
      ...(web&&!options.runLimits?{maxSteps:30,maxMs:600000,maxTokens:600000,maxThread:45000}:{})}
-   if(!options.runLimits)limits.maxTokens=Math.max(limits.maxTokens,2*session.limit)
    if(Number.isSafeInteger(opts?.maxTokens)&&opts.maxTokens>0)limits.maxTokens=Math.min(opts.maxTokens,runLimits.maxTokens||opts.maxTokens)
    const run=store.runs.start({...base,model:session.model,budget:limits,materials:[...materials]})
    const onMaterial=label=>{if(!materials.has(label)){materials.add(label);store.runs.materials(run,[...materials])}}
@@ -940,7 +939,10 @@ export function service(initial,file=storagePath(),options={}){
     emitSummaryRefs()
     // 4.5 万只管这一轮查来的资料，历史再长也不算在里面。
     limits.maxContext=Math.max(1,session.contextPlan.room)
-    if(limits.maxThread)limits.maxThread+=session.cost(session.messages,[]).input
+    const carried=session.cost(session.messages,[]).input
+    if(limits.maxThread)limits.maxThread+=carried
+    // 历史每一步都要重发：不占这一轮的额度，否则长对话查一次资料就得收尾。
+    if(!options.runLimits&&!opts?.maxTokens&&limits.maxTokens)limits.maxTokens+=limits.maxSteps*carried
     out=await runLoop({turn:streamTurn,tools,messages:session.messages,plain:()=>{session.noTools();return session.plain()},
       signal,emit,limits,cost:session.cost,onTool:onToolWrap})
    }catch(e){
