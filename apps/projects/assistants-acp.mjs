@@ -150,7 +150,7 @@ export async function callAcp({cmd, env, cwd, prompt, model = '', effort = '', f
     finished = true
     if (session && !completed) {
       // Give the peer a bounded chance to receive cancellation before forcefully reaping it.
-      try { send({method: 'session/cancel', params: {sessionId: session}}); await new Promise(done => setTimeout(done, 100)) } catch {}
+      try { send({method: 'session/cancel', params: {sessionId: session}}); await new Promise(done => { child.once('close', done); setTimeout(done, 500) }) } catch {}
     }
     fail(failure || cancelledError())
     await killTree(child)

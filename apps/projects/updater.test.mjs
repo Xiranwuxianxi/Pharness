@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync} from 'node:fs'
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {execFileSync, spawnSync} from 'node:child_process'
@@ -866,7 +866,8 @@ test('Windows helper installs then relaunches the app, including paths with spac
     assert.equal(readFileSync(argsFile, 'utf8').trim(), '/P /UPDATE')
     await waitFor(opened)
     const report = readFileSync(opened, 'utf8')
-    assert.equal(report.split(/\r?\n/)[0].replace(/[\\/]+$/, '').toLowerCase(), appDir.replace(/[\\/]+$/, '').toLowerCase())
+    // 临时目录可能是 RUNNER~1 这样的短文件名，两边都换成完整路径再比。
+    assert.equal(realpathSync.native(report.split(/\r?\n/)[0].trim()).toLowerCase(), realpathSync.native(appDir).toLowerCase())
     const pshome = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '$PSHOME'], {windowsHide: true, encoding: 'utf8'}).trim()
     assert.equal(report.toLowerCase().includes((pshome + '\\Modules;' + pshome + '\\Modules').toLowerCase()), false)
 
