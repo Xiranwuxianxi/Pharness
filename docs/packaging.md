@@ -16,7 +16,7 @@
 ## 手动触发和下载
 
 1. 将工作流纳入仓库默认分支后，打开 **Actions → Desktop packages → Run workflow**，选择待验证分支。不要在未审查的代码上运行。
-2. 四个任务独立安装工具，执行测试，生成应用图标与运行时，检查 SQLite、界面和第三方组件，随后调用 Tauri CLI 构建。某个平台失败时，其余任务继续。
+2. 四个任务独立安装工具，执行测试，准备运行时，检查 SQLite、界面和第三方组件，随后调用 Tauri CLI 构建。某个平台失败时，其余任务继续。
 3. 在该次运行的 **Artifacts** 下载对应平台的压缩包。产物名格式为 `Pharness-<目标>-<运行编号>-<尝试次数>`（目标对应 `windows-x64`、`macos-arm64`、`macos-x64`、`linux-x64`），压缩包中含安装文件及 `SHA256SUMS`。Windows 使用 `Get-FileHash -Algorithm SHA256` 核对安装程序。macOS 使用 `shasum -a 256 -c SHA256SUMS`，Linux 使用 `sha256sum -c SHA256SUMS`。校验和用于核对传输完整性。
 4. 当前没有配置正式的代码签名证书和公证凭据。向用户正式分发前，需要完成 Windows 签名、macOS 嵌套可执行文件和应用的签名、公证及安装验证。保留 Node 的授权文本和 agent-cast 的 LICENSE 与 NOTICE。
 
@@ -31,6 +31,8 @@ npm exec --yes --package=@tauri-apps/cli@2.13.1 -- tauri build --ci --bundles ns
 ```
 
 在 macOS 将 `nsis` 换成 `dmg`，在 Linux 换成 `deb,appimage`。产物位于 `src-tauri/target/release/bundle/`。工作流使用 Cargo.lock 锁定 Rust 依赖，Tauri CLI 固定为 `@tauri-apps/cli@2.13.1`，Node 跟踪 24 的兼容版本。严格复现需要同时记录运行器镜像、具体 Node、Rust 和 Tauri CLI 版本。手工构建时请在打包前将对应 Node 版本的完整 LICENSE 放进 `src-tauri/runtime/NODE-LICENSE.txt`。CI 会按实际运行时版本自动补齐该文件。
+
+图标和安装界面配图由 `node scripts/brand-art.mjs` 画出，成品已提交；改了样子才需要重跑。
 
 ## 安装验收
 

@@ -9,6 +9,7 @@ rust-toolchain.toml text eol=lf
 # 二进制文件不做任何换行符转换。
 *.png binary
 *.ico binary
+*.bmp binary
 *.jpg binary
 *.jpeg binary
 *.webp binary

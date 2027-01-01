@@ -167,6 +167,7 @@ Payments, publishing, pushes, privilege escalation, actions involving passwords,
 | **Local assistants** | When a model is out of quota, the same assistant switches to one that works; some also do this when a model needs a sign-in. Ask every ready assistant at once, and hold group chats with up to 20 members. |
 | **Reliability** | Instructions and tools stay the same on every turn, so the model is far less likely to forget what it can do halfway through. |
 | **Chat** | Resend unanswered messages, see each step and the total time, quote a passage, ask on the side and press Ctrl+K to find chats and actions. One attach button, and no extra confirmation when sending. |
+| **Installer** | Sharper icons, our own artwork, and setup in English or Chinese. |
 
 **Before you update:** your projects, chats and settings are kept, though backing up first is still a good idea. On Windows the sandbox cannot block network access, reading files, or deletion in the few folders another tool has already opened up. Anthropic, Gemini, Ollama and OpenAI Responses were tested with simulated services only. The interface has been checked by hand on Windows only; on macOS and Linux only automated tests without the interface were run. See the full [0.6.0 release notes](docs/releases/v0.6.0.md).
 
