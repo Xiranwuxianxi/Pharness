@@ -627,7 +627,9 @@ export function openStore(file,initial,options={}){
      }
      const rows=table=>data[table]||[]
       const maps={projects:new Map(),chats:new Map(),messages:new Map(),tasks:new Map(),schedules:new Map(),connections:new Map(),
-        items:new Map(),runs:new Map(),channels:new Map(),entries:new Map(),groups:new Map(),harness:new Map(),jobs:new Map()}
+        items:new Map(),runs:new Map(),channels:new Map(),entries:new Map(),groups:new Map(),harness:new Map(),jobs:new Map(),index:new Map()}
+      // 用户选了保留本机的连接：只用来对上原有模型的编号，不往里加东西。
+      const keptConnections=new Set()
      const mapped=(map,id)=>id==null?null:map.get(String(id))??null
      const overwrite=(kind,key)=>Object.hasOwn(decisions,kind+':'+key)&&decisions[kind+':'+key]==='overwrite'
      const columns=new Map(BACKUP_TABLES.map(t=>[t,tableColumns(t).map(c=>c.name)]))
@@ -635,7 +637,8 @@ export function openStore(file,initial,options={}){
        const keys=columns.get(table).filter(k=>Object.hasOwn(row,k)&&(preserveId||k!=='id'))
        const info=run(mode+' INTO '+table+' ('+keys.join(',')+') VALUES ('+keys.map(()=>'?').join(',')+')',...keys.map(k=>row[k]))
        count(info.changes?'imported':'skipped',table)
-       return Number(info.lastInsertRowid)
+       // 没写进去时 lastInsertRowid 是上一次别的写入留下的，不能当成这一行的编号。
+       return info.changes?Number(info.lastInsertRowid):null
      }
      const existingProjects=new Map(tables.projects.map(r=>[r.path,r]))
      for(const row of rows('projects')){
@@ -752,7 +755,7 @@ export function openStore(file,initial,options={}){
      for(const row of rows('model_connections')){
        const old=existingConnections.get(row.base)
        if(old){
-         if(!overwrite('connection',row.base)){count('skipped','model_connections');continue}
+         if(!overwrite('connection',row.base)){maps.connections.set(String(row.id),old.id);keptConnections.add(String(row.id));count('skipped','model_connections');continue}
          run("UPDATE model_connections SET label=?,updated=?,status='active',secret=?,protocol=? WHERE id=?",row.label,row.updated,row.secret||old.secret,row.protocol||(row.secret?'openai':old.protocol),old.id)
          maps.connections.set(String(row.id),old.id);count('updated','model_connections')
        }else maps.connections.set(String(row.id),insert('model_connections',row))
@@ -760,17 +763,18 @@ export function openStore(file,initial,options={}){
      for(const row of rows('model_entries')){
        const connection=mapped(maps.connections,row.connection)
        if(connection==null){count('skipped','model_entries');continue}
-       const base=incomingConnections.get(String(row.connection))?.base
+       const base=incomingConnections.get(String(row.connection))?.base,kept=keptConnections.has(String(row.connection))
        const oldConnection=existingConnections.get(base)
        const old=oldConnection&&existingEntries.get(String(oldConnection.id)+' / '+row.name)
        if(old){
          maps.entries.set(String(row.id),old.id)
-         if(!overwrite('entry',base+' / '+row.name)){count('skipped','model_entries');continue}
+         if(kept||!overwrite('entry',base+' / '+row.name)){count('skipped','model_entries');continue}
          const keys=['quality','cost','reasoning','vision','tools','source','enabled','edited','updated',
            ...['context_window','learned_window'].filter(k=>Object.hasOwn(row,k))]
          run('UPDATE model_entries SET '+keys.map(k=>k+'=?').join(',')+' WHERE id=?',...keys.map(k=>row[k]),old.id)
          count('updated','model_entries')
-       }else maps.entries.set(String(row.id),insert('model_entries',{...row,connection}))
+       }else if(kept)count('skipped','model_entries')
+       else maps.entries.set(String(row.id),insert('model_entries',{...row,connection}))
      }
      if(empty){
        run('DELETE FROM prefs');run('DELETE FROM desktop_profile')
@@ -796,16 +800,15 @@ export function openStore(file,initial,options={}){
      // 长期伙伴：入口是本机单例，非空库不覆盖；索引按引用合并；报告不带原编号，也不当作新提醒。
      if(empty){for(const row of rows('companion_state'))insert('companion_state',{...row,chat:mapped(maps.chats,row.chat)},'INSERT OR REPLACE')}
      else count('skipped','companion_state',rows('companion_state').length)
-     for(const row of rows('companion_index'))insert('companion_index',{...row,chat:mapped(maps.chats,row.chat)},'INSERT OR IGNORE')
      for(const row of rows('companion_reports')){const {id:_drop,...rest}=row;insert('companion_reports',{...rest,seen:1})}
-     // 长期任务：对话映射不到就跳过；运行标记清零，最早推进时间不早于导入时刻。
+     // 长期任务：对话映射不到就跳过；运行标记清零。正在进行的先暂停，由用户点继续，不在另一台电脑上自己跑起来。
      for(const row of rows('permanent_jobs')){
        const chatId=mapped(maps.chats,row.chat)
        if(chatId==null){count('skipped','permanent_jobs');continue}
        // 旧备份里统一填的 20 步、2 万 token 不是用户定的，按不限导入。
        const open=row.fail_streak===undefined&&Number(row.budget)===20000&&Number(row.max_steps)===20?{budget:0,max_steps:0}:{}
-       const id=insert('permanent_jobs',{...row,...open,chat:chatId,project:mapped(maps.projects,row.project),last_message:mapped(maps.messages,row.last_message),running:0,owner_pid:0,owner_start:null,lease_until:0,next_at:Math.max(Number(row.next_at)||0,importedAt)},'INSERT OR IGNORE')
-       maps.jobs.set(String(row.id),empty?Number(row.id):id)
+       const id=insert('permanent_jobs',{...row,...open,chat:chatId,project:mapped(maps.projects,row.project),last_message:mapped(maps.messages,row.last_message),running:0,owner_pid:0,owner_start:null,lease_until:0,next_at:Math.max(Number(row.next_at)||0,importedAt),...(!row.status||row.status==='active'?{status:'paused',last_error:'从备份导入，先暂停。确认后点继续。'}:{})},'INSERT OR IGNORE')
+       if(id!=null)maps.jobs.set(String(row.id),id)
      }
      const mapModelRef=ref=>{
        const text=String(ref??'')
@@ -817,7 +820,7 @@ export function openStore(file,initial,options={}){
        const match=/^model:([1-9]\d*)$/.exec(String(speaker??''))
        if(!match)return speaker
        const id=mapped(maps.entries,match[1])
-       return id==null?speaker:'model:'+id
+       return id==null?'model:imported':'model:'+id
      }
      const mapModerator=value=>{
        const key=String(value??'').trim()
@@ -853,6 +856,12 @@ export function openStore(file,initial,options={}){
          item:mapped(maps.items,row.item),...(running?{status:'interrupted',reason:row.reason||'interrupted',ended:row.ended||importedAt}:{}),
          owner_pid:null,owner_start:null,deadline:null,edits:null}))
      }
+     // 往事索引在运行记录之后导入：编号直接换成新的。记录没带过来的保留文字，编号换成不会撞上本机记录的。
+     for(const row of rows('companion_index')){
+       const ref=row.kind==='run'?String(mapped(maps.harness,row.ref)??'imported:'+importedAt+':'+row.ref):row.ref
+       const id=insert('companion_index',{...row,ref,chat:mapped(maps.chats,row.chat)},'INSERT OR IGNORE')
+       if(id!=null)maps.index.set(String(row.id),id)
+     }
      for(const row of rows('harness_events')){
        const runId=mapped(maps.harness,row.run)
        if(runId==null){count('skipped','harness_events');continue}
@@ -862,7 +871,8 @@ export function openStore(file,initial,options={}){
          parsed={...parsed,recall:parsed.recall.map(item=>{
            if(!item||typeof item!=='object')return null
            const id=Number(item.id)
-           if(!Number.isSafeInteger(id)||id>=0)return item
+           if(!Number.isSafeInteger(id))return null
+           if(id>=0){const next=mapped(maps.index,id);return next==null?null:{...item,id:next}}
            const next=mapped(maps.messages,-id)
            return next==null?null:{...item,id:-next}
          }).filter(Boolean)}
@@ -878,12 +888,6 @@ export function openStore(file,initial,options={}){
        const job=mapped(maps.jobs,row.job)
        if(job==null){count('skipped','permanent_events');continue}
        insert('permanent_events',{...row,job})
-     }
-     const importedChats=new Set(maps.chats.values())
-     for(const row of all("SELECT id,ref,chat FROM companion_index WHERE kind='run'")){
-       if(!importedChats.has(row.chat))continue
-       const next=mapped(maps.harness,row.ref)
-       if(next!=null)run('UPDATE companion_index SET ref=? WHERE id=?',String(next),row.id)
      }
      return result
    })

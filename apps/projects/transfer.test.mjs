@@ -110,7 +110,11 @@ for(const nonempty of [false,true])test(`backup restores group and run history i
    const run=db.runs.start({chat,message,botRun:1,item:1,origin:'project',budget:{maxMs:5000}})
    db.runs.event(run,'tool_started',{name:'open_url',args:{url:'https://example.org/page?api_key='+KEY,content:KEY}})
    db.runs.event(run,'tool_result',{name:'open_url',ok:true,source:['https://example.org/page']})
-   db.runs.event(run,'context_refs',{recall:[{id:-f.rows('messages')[1].id,kind:'said',title:'Earlier statement'}]})
+   // 本机先有几条别的记录，两边编号必然错开。
+   if(f===target)for(let i=0;i<3;i++)db.call({op:'companionIndexAdd',kind:'note',ref:'n'+i,title:'Local '+i})
+   db.call({op:'companionIndexAdd',kind:'run',ref:String(run),chat,title:'Finished run'})
+   const entry=f.rows('companion_index').find(x=>x.kind==='run').id
+   db.runs.event(run,'context_refs',{recall:[{id:-f.rows('messages')[1].id,kind:'said',title:'Earlier statement'},{id:entry,kind:'run',title:'Finished run'}]})
    db.runs.event(run,'backup_saved',{id:'old-folder-snapshot',files:3})
    db.runs.todo(run,chat,[{text:'Check source',status:'done'}])
    db.runs.finish(run,{status:'completed',steps:2,sources:['https://example.org/page']})
@@ -168,9 +172,42 @@ for(const nonempty of [false,true])test(`backup restores group and run history i
  const job=target.rows('permanent_jobs').find(j=>j.chat===chat)
  assert.deepEqual([job.project,job.last_message,job.running,job.owner_pid,job.owner_start,job.lease_until],[project,message,0,0,null,0])
  assert.equal(job.id!==old.job,nonempty)
+ assert.equal(job.status,'paused','正在进行的长期任务导入后要等用户点继续')
+ const index=target.rows('companion_index').find(x=>x.kind==='run'&&x.chat===chat)
+ assert.equal(index.ref,String(run.id));assert.equal(index.title,'Finished run')
+ assert.deepEqual(JSON.parse(events[2].data).recall[1],{id:index.id,kind:'run',title:'Finished run'})
  assert.deepEqual(target.rows('permanent_events').filter(e=>e.job===job.id).map(e=>e.type),['created','note'])
  assert.equal(JSON.parse(target.rows('permanent_events').find(e=>e.job===job.id&&e.type==='note').data).note,'Two sources checked')
  assert.deepEqual(target.sql(db=>db.prepare('PRAGMA foreign_key_check').all()),[])
+})
+
+test('importing into a used database keeps neighbours apart and maps models of a connection the user kept',async t=>{
+ const f=fixture(t,{permanentAuto:false})
+ const mine=await f.call('newStandalone')
+ await f.call('modelConnect',{endpoint:'https://same.example.org/v1',key:KEY})
+ const local=f.rows('model_entries')[0]
+ f.sql(db=>{for(let i=1;i<=2;i++){db.prepare("INSERT INTO harness_runs(id,chat,origin,status,started) VALUES(?,?,'chat','completed',1)").run(i,mine);db.prepare("INSERT INTO companion_index(kind,ref,title,summary,at,chat) VALUES('run',?,?,'',1,?)").run(String(i),'Mine '+i,mine)}})
+ const raw={format:'pharness-backup',version:1,schemaVersion:4,data:{
+  chats:[{id:1,title:'Incoming',updated:1}],
+  model_connections:[{id:7,label:'Same',base:f.rows('model_connections')[0].base,status:'active',created:1,updated:1}],
+  model_entries:[{id:40,connection:7,name:local.name,source:'manual',enabled:1,updated:1},{id:41,connection:7,name:'not-here',source:'manual',enabled:1,updated:1}],
+  group_chats:[{id:1,chat:1,title:'Imported',moderator:'model:40',created:1,updated:1}],
+  group_members:[{grp:1,seat:0,kind:'model',ref:'40',name:'A',avatar:'',created:1}],
+  group_messages:[{id:1,grp:1,speaker:'model:40',name:'A',avatar:'',body:'one',created:1},{id:2,grp:1,speaker:'model:'+local.id+'9',name:'Gone',avatar:'',body:'two',created:1}],
+  harness_runs:[1,2,3].map(id=>({id,chat:1,origin:'chat',status:'completed',started:1})),
+  companion_index:[1,2,3,9].map(id=>({id,kind:'run',ref:String(id),title:'Theirs '+id,summary:'',at:1,chat:1})),
+  permanent_jobs:[{id:1,chat:1,title:'Job',goal:'Continue',status:'active',running:1,created:1,updated:1,next_at:1}],
+ }}
+ await f.call('backupApply',{text:JSON.stringify(raw)})
+ const chat=f.rows('chats').find(c=>c.title==='Incoming').id
+ const runs=f.rows('harness_runs').filter(r=>r.chat===chat).map(r=>String(r.id)),index=f.rows('companion_index')
+ assert.deepEqual(index.filter(x=>x.chat===mine).map(x=>[x.ref,x.title]),[['1','Mine 1'],['2','Mine 2']])
+ const theirs=index.filter(x=>x.chat===chat)
+ assert.deepEqual(theirs.slice(0,3).map(x=>x.ref),runs);assert.match(theirs[3].ref,/^imported:/)
+ assert.equal(f.rows('model_entries').length,1,'保留本机连接时不往里加模型')
+ assert.deepEqual(f.rows('group_members').map(x=>x.ref),[String(local.id)])
+ assert.deepEqual(f.rows('group_messages').map(x=>x.speaker),['model:'+local.id,'model:imported'])
+ assert.deepEqual(f.rows('permanent_jobs').map(x=>[x.status,x.running]),[['paused',0]])
 })
 
 test('old packages without the history tables still import',async t=>{

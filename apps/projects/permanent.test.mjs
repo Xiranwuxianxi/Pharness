@@ -242,7 +242,7 @@ test('an enabled scheduler steps due jobs on its own and stops when the service 
   assert.equal(f.bodies.length,after,'a closed service makes no further model call')
 })
 
-test('a permanent job travels with a backup, without the running flag of the other machine',()=>{
+test('a permanent job travels with a backup, paused until the user continues it',()=>{
   const source=openStore(':memory:'),target=openStore(':memory:')
   try{
     const chat=source.call({op:'newStandalone'})
@@ -255,8 +255,10 @@ test('a permanent job travels with a backup, without the running flag of the oth
     const jobs=target.call({op:'permanentList'}).jobs
     assert.equal(jobs.length,1)
     assert.equal(jobs[0].running,0)
-    assert.equal(jobs[0].status,'active')
+    assert.equal(jobs[0].status,'paused','it waits for the user instead of starting by itself on this computer')
     assert.equal(jobs[0].title,'一致性')
+    target.call({op:'permanentResume',job:jobs[0].id})
+    assert.equal(target.call({op:'permanentList'}).jobs[0].status,'active')
   }finally{source.close();target.close()}
 })
 
