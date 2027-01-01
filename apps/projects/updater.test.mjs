@@ -1,9 +1,10 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
-import {existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync} from 'node:fs'
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {execFileSync, spawnSync} from 'node:child_process'
 import {VERSION, RELEASE_URL, allowedUrl, appBundleOf, compareVersions, createUpdater, platformKey, psQuote, shQuote, validateManifest} from './updater.mjs'
 import {service} from './service.mjs'
 
@@ -313,9 +314,13 @@ test('exitPlan on Windows waits for the app and runs the installer silently', as
       args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', helper, '-AppPid', '4242']})
     const script = readFileSync(helper, 'utf8')
     assert.match(script, /Wait-Process -Id \$AppPid -Timeout 60/)
-    assert.match(script, /Start-Process -FilePath \$asset -ArgumentList '\/S' -Wait/)
+    assert.match(script, /param\(\[Parameter\(Mandatory = \$true\)\]\[int\]\$AppPid, \[string\]\$App\)/)
+    assert.match(script, /\$mode = '\/S'/)
+    assert.match(script, /if \(\$App\) \{ \$mode = '\/P' \}/)
     assert.match(script, /Join-Path \$PSScriptRoot 'Pharness_0\.2\.0_x64-setup\.exe'/)
     assert.match(script, /install\.log/)
+    assert.match(script, /savedModulePath/)
+    assert.match(script, /Reopen-App/)
     assert.doesNotMatch(script, /RunAs|Stop-Process/)
     u.setEnabled(false)
     assert.equal(u.exitPlan(), null, 'disabled: keep the files but do not install')
@@ -324,6 +329,13 @@ test('exitPlan on Windows waits for the app and runs the installer silently', as
     writeFileSync(join(dir, 'updates', '0.2.0', 'Pharness_0.2.0_x64-setup.exe'), 'short')
     assert.equal(u.exitPlan(), null, 'size changed on disk')
     u.close()
+    const again = make(dir, github())
+    await again.check(); await again.idle()
+    const exe = "C:\\Program Files\\It's Pharness\\Pharness.exe"
+    assert.deepEqual(again.exitPlan({relaunch: true, exe}).args.slice(-2), ['-App', exe])
+    assert.equal(again.exitPlan({relaunch: true, exe: 'relative.exe'}).args.includes('-App'), false)
+    assert.equal(again.exitPlan({relaunch: true, exe: 'C:\\a\nb.exe'}).args.includes('-App'), false)
+    again.close()
   } finally { rmSync(dir, {recursive: true, force: true}) }
 })
 
@@ -347,7 +359,11 @@ test('exitPlan on macOS needs the .app path and uses hdiutil and ditto', async (
       assert.match(script, /ditto "\$mnt\/Pharness\.app" "\$tmp"/)
       assert.match(script, /hdiutil detach/)
       assert.match(script, /kill -0 "\$pid"/)
+      assert.match(script, /relaunch=\$\{3:-\}/)
+      assert.match(script, /open "\$target"/)
+      assert.match(script, /args\|timeout/)
       assert.match(script, new RegExp("asset=\"\\$dir/\"'" + NAMES[key].replaceAll('.', '\\.') + "'"))
+      assert.deepEqual(u.exitPlan({appBundle: "/Applications/It's Pharness.app", relaunch: true}).args.slice(-1), ['relaunch'])
       u.close()
       // The bundle can also come from the runtime path recorded when the update was staged.
       const inferred = make(dir, github(), {key, execPath: '/Applications/Pharness.app/Contents/Resources/runtime/node'})
@@ -380,6 +396,11 @@ test('exitPlan on Linux only for an AppImage that matches the staged path', asyn
     const script = readFileSync(helper, 'utf8')
     assert.match(script, /cp "\$asset" "\$tmp" && chmod \+x "\$tmp" && mv -f "\$tmp" "\$target"/)
     assert.match(script, /install\.log/)
+    assert.match(script, /relaunch=\$\{3:-\}/)
+    assert.match(script, /unset APPDIR APPIMAGE ARGV0 OWD LD_LIBRARY_PATH/)
+    assert.match(script, /setsid|nohup/)
+    assert.match(script, /args\|timeout/)
+    assert.deepEqual(u.exitPlan({relaunch: true}).args.slice(-1), ['relaunch'])
     env.APPIMAGE = '/home/u/Other.AppImage'
     assert.equal(u.exitPlan(), null, 'different AppImage than the one staged for')
     env.APPIMAGE = ''
@@ -565,9 +586,13 @@ test('service: browser build reports unsupported without network; commands reach
   assert.deepEqual(await api.handle({op: 'updateExit', appBundle: '/Applications/Pharness.app'}),
     {install: {version: '0.2.0', program: 'p', args: ['a']}})
   await api.handle({op: 'updateExit', appBundle: 7})
+  await api.handle({op: 'updateExit', relaunch: true, exe: 'C:\\Program Files\\Pharness\\Pharness.exe'})
+  await api.handle({op: 'updateExit', relaunch: 'yes', exe: 7})
   await api.close()
   assert.deepEqual(seen, [['check', {manual: true}], ['check', {manual: true, install: true}], ['dismiss'], ['enabled', false], ['enabled', false],
-    ['exit', {appBundle: '/Applications/Pharness.app'}], ['exit', {appBundle: null}], ['close']])
+    ['exit', {appBundle: '/Applications/Pharness.app', relaunch: false, exe: null}], ['exit', {appBundle: null, relaunch: false, exe: null}],
+    ['exit', {appBundle: null, relaunch: true, exe: 'C:\\Program Files\\Pharness\\Pharness.exe'}],
+    ['exit', {appBundle: null, relaunch: false, exe: null}], ['close']])
 
   // With --desktop the real updater is created and busy reflects the store and desktop module.
   const dir = temp()
@@ -580,4 +605,286 @@ test('service: browser build reports unsupported without network; commands reach
     assert.deepEqual((await desk.handle({op: 'updateCheck'})).error, {code: 'network'})
     await desk.close()
   } finally { rmSync(dir, {recursive: true, force: true}) }
+})
+
+test('default automatic interval is one hour and the source no longer uses a lone hourly setInterval', () => {
+  const src = readFileSync(new URL('./updater.mjs', import.meta.url), 'utf8')
+  assert.match(src, /checkIntervalMs=options\.checkIntervalMs\?\?60\*60\*1000/)
+  assert.match(src, /tickMs=options\.tickMs\?\?5\*60\*1000/)
+  assert.match(src, /retryMs=options\.retryMs\?\?10\*60\*1000/)
+  assert.match(src, /setInterval\(tick,tickMs\)/)
+  assert.doesNotMatch(src, /setInterval\(tick,checkIntervalMs\)/)
+})
+
+test('automatic checks follow wall clock, retry after network failure, and recover when the clock goes back', async () => {
+  const dir = temp()
+  try {
+    let t = 1_000_000
+    let offline = false
+    let attempts = 0
+    const gh = github({version: '0.1.0'})
+    const fetch = async (url, init) => {
+      if (url === RELEASE) attempts++
+      if (offline) throw TypeError('offline')
+      return gh.fetch(url, init)
+    }
+    const u = make(dir, {fetch}, {autoCheck: true, firstCheckDelayMs: 15, tickMs: 20, checkIntervalMs: 200, retryMs: 50, now: () => t})
+    await new Promise(r => setTimeout(r, 50))
+    await u.idle()
+    assert.equal(attempts, 1)
+    t += 40
+    await new Promise(r => setTimeout(r, 50))
+    await u.idle()
+    assert.equal(attempts, 1, 'hourly interval not reached')
+    t += 200
+    await new Promise(r => setTimeout(r, 50))
+    await u.idle()
+    assert.equal(attempts, 2)
+    t -= 400
+    await new Promise(r => setTimeout(r, 50))
+    await u.idle()
+    assert.equal(attempts, 3, 'clock rollback resumes checks')
+    offline = true
+    t += 200
+    await new Promise(r => setTimeout(r, 50))
+    await u.idle()
+    const afterFail = attempts
+    assert.ok(afterFail > 3)
+    t += 20
+    await new Promise(r => setTimeout(r, 50))
+    await u.idle()
+    assert.equal(attempts, afterFail, 'retry wait not reached')
+    t += 50
+    await new Promise(r => setTimeout(r, 50))
+    await u.idle()
+    assert.ok(attempts > afterFail, 'network failure retries before the hourly interval')
+    u.close()
+  } finally { rmSync(dir, {recursive: true, force: true}) }
+})
+
+test('a staged update stays ready across automatic checks and failures; manual failure still shows the error', async () => {
+  const dir = temp()
+  try {
+    const gh = github()
+    const first = make(dir, gh)
+    await first.check(); await first.idle()
+    assert.equal(first.status().phase, 'ready')
+    first.close()
+
+    let release
+    const hang = init => new Promise((_, reject) => {
+      release = () => reject(TypeError('offline'))
+      init.signal.addEventListener('abort', () => reject(init.signal.reason), {once: true})
+    })
+    const hanging = make(dir, github({routes: {[RELEASE]: hang}}))
+    const pending = hanging.check({manual: false})
+    await new Promise(r => setTimeout(r, 20))
+    assert.equal(hanging.status().phase, 'ready', 'phase stays ready while an automatic check is in flight')
+    assert.ok(hanging.exitPlan(), 'exitPlan works during an automatic check')
+    hanging.close()
+    await pending
+
+    const autoFail = make(dir, {fetch: async () => { throw TypeError('offline') }})
+    const s = await autoFail.check({manual: false})
+    assert.equal(s.phase, 'ready')
+    assert.equal(s.error, null)
+    assert.equal(s.latest.version, '0.2.0')
+    assert.ok(existsSync(join(dir, 'updates', 'staged.json')))
+    assert.ok(autoFail.exitPlan())
+    autoFail.close()
+
+    const httpFail = make(dir, github({routes: {[RELEASE]: () => new Response('rate limited', {status: 403})}}))
+    const h = await httpFail.check({manual: false})
+    assert.equal(h.phase, 'ready')
+    assert.equal(h.error, null)
+    httpFail.close()
+
+    const manual = make(dir, {fetch: async () => { throw TypeError('offline') }})
+    const m = await manual.check({manual: true})
+    assert.equal(m.phase, 'error')
+    assert.deepEqual(m.error, {code: 'network'})
+    assert.ok(existsSync(join(dir, 'updates', 'staged.json')))
+    assert.ok(manual.exitPlan(), 'manual failure still installs the staged update on quit')
+    manual.close()
+
+    const none = temp()
+    try {
+      const bare = make(none, {fetch: async () => { throw TypeError('offline') }})
+      const b = await bare.check({manual: false})
+      assert.equal(b.phase, 'error')
+      assert.deepEqual(b.error, {code: 'network'})
+      bare.close()
+    } finally { rmSync(none, {recursive: true, force: true}) }
+  } finally { rmSync(dir, {recursive: true, force: true}) }
+})
+
+test('exitPlan ignores checking, error and downloading as long as staged is intact', async () => {
+  const dir = temp()
+  try {
+    const gh = github()
+    const u = make(dir, gh)
+    await u.check(); await u.idle()
+    u.close()
+
+    let resume
+    const hang = () => new Promise(resolve => { resume = resolve })
+    const newer = github({version: '0.3.0', routes: {[DL + 'Pharness_0.3.0_x64-setup.exe']: hang}})
+    const next = make(dir, newer)
+    const pending = next.check({manual: false})
+    await new Promise(r => setTimeout(r, 30))
+    const mid = next.status()
+    assert.ok(mid.phase === 'checking' || mid.phase === 'downloading' || mid.phase === 'ready')
+    const plan = next.exitPlan()
+    assert.equal(plan.version, '0.2.0')
+    resume(new Response('nope', {status: 500}))
+    await pending
+    await next.idle()
+    assert.equal(next.status().phase, 'ready')
+    assert.equal(next.exitPlan().version, '0.2.0')
+    next.close()
+  } finally { rmSync(dir, {recursive: true, force: true}) }
+})
+
+test('notInstalled is set when the helper never ran, and cleared after success, a new version, or dismiss', async () => {
+  const dir = temp()
+  try {
+    const gh = github()
+    const first = make(dir, gh)
+    await first.check(); await first.idle()
+    assert.equal(first.status().notInstalled, false)
+    assert.ok(first.exitPlan())
+    const saved = JSON.parse(readFileSync(join(dir, 'updates', 'state.json'), 'utf8'))
+    assert.equal(saved.attemptedVersion, '0.2.0')
+    first.close()
+
+    const missed = make(dir, gh)
+    assert.equal(missed.status().phase, 'ready')
+    assert.equal(missed.status().notInstalled, true)
+    assert.equal(missed.status().latest.releaseUrl, 'https://github.com/Xiranwuxianxi/Pharness/releases/tag/v0.2.0')
+    missed.close()
+
+    const dismissed = make(dir, gh)
+    assert.equal(dismissed.status().notInstalled, true)
+    dismissed.dismiss()
+    dismissed.close()
+    const afterDismiss = make(dir, gh)
+    assert.equal(afterDismiss.status().notInstalled, false)
+    afterDismiss.close()
+
+    const again = make(dir, gh)
+    await again.check({manual: true}); await again.idle()
+    again.exitPlan()
+    again.close()
+    writeFileSync(join(dir, 'updates', '0.2.0', 'install.log'), 'fail 2\n')
+    const failed = make(dir, gh)
+    assert.equal(failed.status().phase, 'error')
+    assert.equal(failed.status().notInstalled, false)
+    failed.close()
+
+    const restage = make(dir, gh)
+    await restage.check({manual: true}); await restage.idle()
+    restage.exitPlan()
+    restage.close()
+    const upgraded = make(dir, gh, {version: '0.2.0'})
+    assert.equal(upgraded.status().lastInstalled, '0.2.0')
+    assert.equal(upgraded.status().notInstalled, false)
+    upgraded.close()
+
+    const compat = temp()
+    try {
+      mkdirSync(join(compat, 'updates'), {recursive: true})
+      writeFileSync(join(compat, 'updates', 'state.json'), JSON.stringify({enabled: true, lastChecked: 1}) + '\n')
+      const old = make(compat, gh)
+      assert.equal(old.status().notInstalled, false)
+      old.close()
+    } finally { rmSync(compat, {recursive: true, force: true}) }
+
+    const swapped = make(dir, gh)
+    await swapped.check({manual: true}); await swapped.idle()
+    swapped.exitPlan()
+    swapped.close()
+    const newer = make(dir, github({version: '0.3.0'}))
+    await newer.check({manual: true}); await newer.idle()
+    assert.equal(newer.status().latest.version, '0.3.0')
+    assert.equal(newer.status().notInstalled, false)
+    const state = JSON.parse(readFileSync(join(dir, 'updates', 'state.json'), 'utf8'))
+    assert.equal(state.attemptedVersion, null)
+    newer.close()
+  } finally { rmSync(dir, {recursive: true, force: true}) }
+})
+
+function cscPath() {
+  const windir = process.env.WINDIR || 'C:\\Windows'
+  for (const p of [join(windir, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
+    join(windir, 'Microsoft.NET', 'Framework', 'v4.0.30319', 'csc.exe')]) if (existsSync(p)) return p
+  return null
+}
+function compileExe(source, out) {
+  const src = out + '.cs'
+  writeFileSync(src, source)
+  const csc = cscPath()
+  if (csc) execFileSync(csc, ['/nologo', '/target:winexe', '/out:' + out, src], {windowsHide: true})
+  else execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    "Add-Type -TypeDefinition (Get-Content -LiteralPath '" + src.replaceAll("'", "''") + "' -Raw) -OutputAssembly '" +
+    out.replaceAll("'", "''") + "' -OutputType WindowsApplication"], {windowsHide: true})
+}
+async function waitFor(path, ms = 8000) {
+  const start = Date.now()
+  while (Date.now() - start < ms) {
+    if (existsSync(path)) return
+    await new Promise(r => setTimeout(r, 40))
+  }
+  throw new Error('timeout waiting for ' + path)
+}
+
+test('Windows helper installs then relaunches the app, including paths with spaces and quotes', {skip: process.platform !== 'win32'}, async () => {
+  const base = temp()
+  const dir = join(base, "it's 测试 dir")
+  mkdirSync(dir)
+  try {
+    const gh = github()
+    const u = make(dir, gh)
+    await u.check(); await u.idle()
+    const helper = join(dir, 'updates', '0.2.0', 'apply-update.ps1')
+    const asset = join(dir, 'updates', '0.2.0', 'Pharness_0.2.0_x64-setup.exe')
+    const appDir = join(dir, "app's folder")
+    mkdirSync(appDir)
+    const app = join(appDir, 'Fake App.exe')
+    const plan = u.exitPlan({relaunch: true, exe: app})
+    assert.deepEqual(plan.args.slice(-2), ['-App', app])
+    compileExe('using System; using System.IO; public class Program { public static int Main() { string dir = AppDomain.CurrentDomain.BaseDirectory; File.WriteAllText(Path.Combine(dir, "opened.txt"), Environment.CurrentDirectory + "\\n" + (Environment.GetEnvironmentVariable("PSModulePath") ?? "")); return 0; } }', app)
+    compileExe('using System; using System.IO; public class Program { public static int Main(string[] args) { string dir = AppDomain.CurrentDomain.BaseDirectory; File.WriteAllText(Path.Combine(dir, "installer-args.txt"), string.Join(" ", args ?? new string[0])); if (File.Exists(Path.Combine(dir, "fail.flag"))) return 7; return 0; } }', asset)
+    const run = extra => spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', helper, '-AppPid', '999991', ...extra],
+      {windowsHide: true, encoding: 'utf8', timeout: 30000})
+    const logPath = join(dir, 'updates', '0.2.0', 'install.log')
+    const opened = join(appDir, 'opened.txt')
+    const argsFile = join(dir, 'updates', '0.2.0', 'installer-args.txt')
+
+    let r = run(['-App', app])
+    assert.equal(r.status, 0, r.stderr || r.stdout)
+    assert.equal(readFileSync(logPath, 'utf8').trim().split(/\r?\n/)[0], 'ok 0')
+    assert.equal(readFileSync(argsFile, 'utf8').trim(), '/P')
+    await waitFor(opened)
+    const report = readFileSync(opened, 'utf8')
+    assert.equal(report.split(/\r?\n/)[0].replace(/[\\/]+$/, '').toLowerCase(), appDir.replace(/[\\/]+$/, '').toLowerCase())
+    const pshome = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '$PSHOME'], {windowsHide: true, encoding: 'utf8'}).trim()
+    assert.equal(report.toLowerCase().includes((pshome + '\\Modules;' + pshome + '\\Modules').toLowerCase()), false)
+
+    rmSync(opened, {force: true})
+    writeFileSync(join(dir, 'updates', '0.2.0', 'fail.flag'), '1')
+    r = run(['-App', app])
+    assert.equal(r.status, 1)
+    assert.equal(readFileSync(logPath, 'utf8').trim().split(/\r?\n/)[0], 'fail 7')
+    await waitFor(opened)
+
+    rmSync(opened, {force: true})
+    rmSync(join(dir, 'updates', '0.2.0', 'fail.flag'), {force: true})
+    r = run([])
+    assert.equal(r.status, 0, r.stderr || r.stdout)
+    assert.equal(readFileSync(logPath, 'utf8').trim().split(/\r?\n/)[0], 'ok 0')
+    assert.equal(readFileSync(argsFile, 'utf8').trim(), '/S')
+    await new Promise(res => setTimeout(res, 400))
+    assert.equal(existsSync(opened), false, 'without -App the helper does not relaunch')
+    u.close()
+  } finally { rmSync(base, {recursive: true, force: true}) }
 })

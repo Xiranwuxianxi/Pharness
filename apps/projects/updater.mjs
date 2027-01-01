@@ -66,6 +66,9 @@ export function appBundleOf(path){
 }
 const safeAbsolute=p=>typeof p==='string'&&p.startsWith('/')&&!UNSAFE.test(p)&&!p.split('/').includes('..')
 const validBundle=p=>safeAbsolute(p)&&/[^/]\.app$/.test(p)?p:null
+// Absolute Windows .exe path; relaunch is skipped when this rejects the value.
+const validWinExe=p=>typeof p==='string'&&/\.exe$/i.test(p)&&!UNSAFE.test(p)&&!p.split(/[\\/]/).includes('..')&&
+ (/^[A-Za-z]:[\\/]/.test(p)||p.startsWith('\\\\'))?p:null
 
 /** Checks a parsed latest.json. Returns a normalised copy or throws manifest. */
 export function validateManifest(m){
@@ -84,24 +87,42 @@ export function validateManifest(m){
 
 function helperScript(os,dir,assetName){
  if(os==='windows')return {name:'apply-update.ps1',text:[
-   '# Pharness update helper: waits for the app to exit, then runs the installer silently.',
-   'param([Parameter(Mandatory = $true)][int]$AppPid)',
+   '# Pharness update helper: waits for the app to exit, then runs the installer.',
+   'param([Parameter(Mandatory = $true)][int]$AppPid, [string]$App)',
+   '$savedModulePath = $env:PSModulePath',
    '$env:PSModulePath = "$PSHOME\\Modules;$env:PSModulePath"',
    "$ErrorActionPreference = 'Stop'",
    "$log = Join-Path $PSScriptRoot 'install.log'",
    '$asset = Join-Path $PSScriptRoot '+psQuote(assetName),
    'function Write-Result([string]$text) { Set-Content -LiteralPath $log -Value $text -Encoding ASCII }',
+   'function Restore-ModulePath { $env:PSModulePath = $savedModulePath }',
+   'function Reopen-App {',
+   '  Restore-ModulePath',
+   '  if (-not $App) { return }',
+   '  try {',
+   '    if (Test-Path -LiteralPath $App) {',
+   '      Start-Process -FilePath $App -WorkingDirectory ([IO.Path]::GetDirectoryName($App))',
+   '    }',
+   '  } catch {}',
+   '}',
    'try {',
    '  Wait-Process -Id $AppPid -Timeout 60 -ErrorAction SilentlyContinue',
    "  if (Get-Process -Id $AppPid -ErrorAction SilentlyContinue) { Write-Result 'fail timeout'; exit 1 }",
-   "  $process = Start-Process -FilePath $asset -ArgumentList '/S' -Wait -PassThru",
-   "  if ($process.ExitCode -eq 0) { Write-Result 'ok 0'; exit 0 }",
+   "  $mode = '/S'",
+   "  if ($App) { $mode = '/P' }",
+   '  $process = Start-Process -FilePath $asset -ArgumentList $mode -Wait -PassThru',
+   "  if ($process.ExitCode -eq 0) { Write-Result 'ok 0'; Reopen-App; exit 0 }",
    "  Write-Result ('fail ' + $process.ExitCode)",
+   '  Reopen-App',
    '  exit 1',
    '} catch {',
    "  Write-Result 'fail error'",
+   '  Reopen-App',
    '  exit 1',
    '}',''].join('\r\n')}
+ const reopen=os==='macos'
+   ?'reopen() { [ "$relaunch" = relaunch ] || return 0; open "$target" >/dev/null 2>&1 || true; }'
+   :'reopen() { [ "$relaunch" = relaunch ] || return 0; [ -e "$target" ] || return 0; unset APPDIR APPIMAGE ARGV0 OWD LD_LIBRARY_PATH; if command -v setsid >/dev/null 2>&1; then setsid "$target" </dev/null >/dev/null 2>&1 & else nohup "$target" </dev/null >/dev/null 2>&1 & fi; }'
  const head=[
    '#!/bin/sh',
    os==='macos'?'# Pharness update helper: waits for the app to exit, then replaces the .app bundle from the dmg.'
@@ -109,10 +130,13 @@ function helperScript(os,dir,assetName){
    'set -u',
    'pid=${1:-}',
    'target=${2:-}',
+   'relaunch=${3:-}',
    'dir='+shQuote(dir),
    'asset="$dir/"'+shQuote(assetName),
    'log="$dir/install.log"',
-   'fail() { printf \'fail %s\\n\' "$1" > "$log"; exit 1; }',
+   reopen,
+   // args/timeout leave the old app running, so those exits skip reopen.
+   'fail() { printf \'fail %s\\n\' "$1" > "$log"; case "$1" in args|timeout) ;; *) reopen ;; esac; exit 1; }',
    'case "$pid" in \'\'|*[!0-9]*) fail args ;; esac',
    os==='macos'?'case "$target" in /*.app) ;; *) fail args ;; esac':'case "$target" in /*) ;; *) fail args ;; esac',
    'i=0',
@@ -136,10 +160,12 @@ function helperScript(os,dir,assetName){
    'hdiutil detach "$mnt" -quiet >/dev/null 2>&1 || hdiutil detach "$mnt" -force >/dev/null 2>&1',
    'rmdir "$mnt" 2>/dev/null',
    '[ "$status" = ok ] || fail copy',
-   'printf \'ok 0\\n\' > "$log"']:[
+   'printf \'ok 0\\n\' > "$log"',
+   'reopen']:[
    'tmp="$target.new"',
    'if cp "$asset" "$tmp" && chmod +x "$tmp" && mv -f "$tmp" "$target"; then',
    '  printf \'ok 0\\n\' > "$log"',
+   '  reopen',
    'else',
    '  rm -f "$tmp"',
    '  fail copy',
@@ -155,8 +181,10 @@ export function createUpdater(options={}){
  const fetchImpl=options.fetch??globalThis.fetch
  const now=options.now??Date.now
  const busyFn=typeof options.busy==='function'?options.busy:()=>false
- const checkIntervalMs=options.checkIntervalMs??6*60*60*1000
+ const checkIntervalMs=options.checkIntervalMs??60*60*1000
  const firstCheckDelayMs=options.firstCheckDelayMs??15000
+ const tickMs=options.tickMs??5*60*1000
+ const retryMs=options.retryMs??10*60*1000
  const autoCheck=options.autoCheck??true
  const releaseUrl=options.releaseUrl??RELEASE_URL
  const desktopHost=options.desktopHost??true
@@ -169,10 +197,16 @@ export function createUpdater(options={}){
  const agent='Pharness-Updater/'+version
  const unix=process.platform!=='win32'
 
- let state={enabled:true,skippedVersion:null,lastChecked:0,failedVersion:null,approvedVersion:null}
- let phase='idle',latest=null,progress=null,error=null,staged=null,lastInstalled=null
+ let state={enabled:true,skippedVersion:null,lastChecked:0,failedVersion:null,approvedVersion:null,attemptedVersion:null}
+ let phase='idle',latest=null,progress=null,error=null,staged=null,lastInstalled=null,notInstalled=false
  let checking=null,downloading=null,checkCtl=null,downloadCtl=null,closed=false
+ let lastAttemptAt=null,autoRetry=false
  const timers=[]
+ const holdReady=()=>!!(staged&&intact(staged))
+ const clearAttempt=()=>{
+   notInstalled=false
+   if(state.attemptedVersion){state.attemptedVersion=null;saveState()}
+ }
 
  const appImage=()=>{const p=env?.APPIMAGE;return typeof p==='string'&&p&&safeAbsolute(p)?p:null}
  const installMode=()=>!supported?null:os==='linux'&&!appImage()?'manual':'exit'
@@ -215,7 +249,8 @@ export function createUpdater(options={}){
      skippedVersion:parseVersion(saved.skippedVersion)?saved.skippedVersion:null,
      lastChecked:Number.isFinite(saved.lastChecked)?saved.lastChecked:0,
      failedVersion:parseVersion(saved.failedVersion)?saved.failedVersion:null,
-     approvedVersion:parseVersion(saved.approvedVersion)?saved.approvedVersion:null}
+     approvedVersion:parseVersion(saved.approvedVersion)?saved.approvedVersion:null,
+     attemptedVersion:parseVersion(saved.attemptedVersion)?saved.attemptedVersion:null}
    // An explicit "update now" approval only matters while that version is still staged.
    const s=readJson(stagedPath)
    if(s&&!validStaged(s)){
@@ -227,17 +262,23 @@ export function createUpdater(options={}){
        lastInstalled=version
        removeVersion(s.version)
        if(state.approvedVersion===s.version){state.approvedVersion=null;saveState()}
+       clearAttempt()
      }else if(installFailed(s.version)){
        // Do not retry an install that already failed; a manual check may try again.
        removeVersion(s.version)
        state.failedVersion=s.version
        saveState()
        phase='error';error={code:'write'}
+       clearAttempt()
      }else if(intact(s)){
        staged=s;phase='ready'
        latest={version:s.version,notes:s.notes??'',pubDate:s.pubDate??'',releaseUrl:s.releaseUrl??RELEASE_PAGE}
+       // Helper never wrote install.log: the previous exit plan did not run.
+       if(state.attemptedVersion===s.version&&!existsSync(join(root,s.version,'install.log')))notInstalled=true
+       else if(state.attemptedVersion&&state.attemptedVersion!==s.version)clearAttempt()
      }else removeVersion(s.version)
    }
+   if(state.attemptedVersion&&(!staged||state.attemptedVersion!==staged.version))clearAttempt()
    if(state.approvedVersion&&(compareVersions(version,state.approvedVersion)>=0||(staged&&state.approvedVersion!==staged.version))){
      state.approvedVersion=null
      saveState()
@@ -327,7 +368,9 @@ export function createUpdater(options={}){
      const previous=staged
      staged=next
      if(previous&&previous.version!==next.version)try{rmSync(join(root,previous.version),{recursive:true,force:true})}catch{}
-     phase='ready';error=null
+     if(state.attemptedVersion&&state.attemptedVersion!==next.version)clearAttempt()
+     else notInstalled=false
+     phase='ready';error=null;autoRetry=false
    }catch(e){
      if(fh)await fh.close().catch(()=>{})
      try{rmSync(part,{force:true})}catch{}
@@ -335,17 +378,22 @@ export function createUpdater(options={}){
    }
  }
 
- function record(e,ctl){
+ function record(e,ctl,manual=true){
    // A dismiss or disable cancels on purpose; it is not an error.
    if(ctl?.signal.aborted&&(ctl.signal.reason==='dismiss'||ctl.signal.reason==='disable')&&!closed)return
+   const code=closed?'aborted':e instanceof UpdateError?e.updateCode:'network'
+   if(!manual&&(code==='network'||code==='http'))autoRetry=true
+   // A finished download must stay installable: auto failures keep ready and hide the error.
+   if(!manual&&holdReady()){phase='ready';error=null;return}
    phase='error'
-   error={code:closed?'aborted':e instanceof UpdateError?e.updateCode:'network'}
+   error={code}
  }
 
  async function run(manual,install){
    const ctl=new AbortController()
    checkCtl=ctl
-   phase='checking';error=null
+   const hold=!manual&&holdReady()
+   if(!hold){phase='checking';error=null}
    let release,entry,url
    try{
      let info
@@ -354,6 +402,7 @@ export function createUpdater(options={}){
      }catch(e){
        // 已经发布过版本之前，GitHub 的 releases/latest 返回 404；这不是故障，按“暂无更新”处理。
        if(e instanceof UpdateError&&e.updateCode==='http'&&e.status===404){
+         if(holdReady()){phase='ready';return}
          latest=null;phase='idle'
          return
        }
@@ -377,6 +426,7 @@ export function createUpdater(options={}){
    }
    if(closed)fail('aborted')
    if(compareVersions(release.version,version)<=0){
+     if(holdReady()){phase='ready';return}
      latest=null;phase='idle'
      return
    }
@@ -402,7 +452,7 @@ export function createUpdater(options={}){
    phase='downloading';progress={received:0,total:entry.size}
    const dl=new AbortController()
    downloadCtl=dl
-   const job=download(release,entry,url,dl).catch(e=>record(e,dl)).finally(()=>{
+   const job=download(release,entry,url,dl).catch(e=>record(e,dl,manual)).finally(()=>{
      if(downloadCtl===dl)downloadCtl=null
      if(downloading===job)downloading=null
      progress=null
@@ -424,8 +474,10 @@ export function createUpdater(options={}){
      return Promise.resolve(status())
    }
    const job=(async()=>{
-     try{await run(manual===true,install===true)}
-     catch(e){record(e)}
+     try{
+       await run(manual===true,install===true)
+       if(!manual&&!downloading)autoRetry=false
+     }catch(e){record(e,null,manual===true)}
      finally{if(checking===job)checking=null}
      return status()
    })()
@@ -436,7 +488,7 @@ export function createUpdater(options={}){
  function status(){
    return {supported,enabled:state.enabled,current:version,phase,latest:latest&&{...latest},progress:progress&&{...progress},
      error:error&&{...error},installMode:installMode(),busy:busy(),lastChecked:state.lastChecked,skipped:state.skippedVersion,
-     approved:state.approvedVersion,lastInstalled}
+     approved:state.approvedVersion,lastInstalled,notInstalled}
  }
 
  function dismiss(){
@@ -445,6 +497,8 @@ export function createUpdater(options={}){
    if(!v)return status()
    state.skippedVersion=v
    if(state.approvedVersion===v)state.approvedVersion=null
+   if(state.attemptedVersion===v)state.attemptedVersion=null
+   notInstalled=false
    saveState()
    if(downloadCtl)downloadCtl.abort('dismiss')
    removeVersion(v)
@@ -465,22 +519,37 @@ export function createUpdater(options={}){
  }
 
  // The command the Rust host starts, detached, after the window has closed. null means "nothing to do".
- function exitPlan({appBundle=null,appPid=null}={}){
+ function exitPlan({appBundle=null,appPid=null,relaunch=false,exe=null}={}){
    try{
-     if(!supported||phase!=='ready'||!staged||staged.installMode!=='exit')return null
+     if(!supported||!staged||staged.installMode!=='exit')return null
      if(!state.enabled&&state.approvedVersion!==staged.version)return null
      const onDisk=readJson(stagedPath)
      if(!onDisk||onDisk.version!==staged.version||onDisk.sha256!==staged.sha256||!intact(staged))return null
      const pid=String(appPid??options.appPid??process.ppid)
      if(!/^[1-9]\d{0,9}$/.test(pid)||UNSAFE.test(staged.helper))return null
-     if(os==='windows')return {version:staged.version,program:'powershell.exe',
-       args:['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',staged.helper,'-AppPid',pid]}
-     if(os==='macos'){
+     let plan=null
+     if(os==='windows'){
+       const args=['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',staged.helper,'-AppPid',pid]
+       const app=relaunch===true?validWinExe(exe):null
+       if(app)args.push('-App',app)
+       plan={version:staged.version,program:'powershell.exe',args}
+     }else if(os==='macos'){
        const bundle=validBundle(appBundle)??defaultBundle()??validBundle(staged.target)
-       return bundle?{version:staged.version,program:'/bin/sh',args:[staged.helper,pid,bundle]}:null
+       if(!bundle)return null
+       const args=[staged.helper,pid,bundle]
+       if(relaunch===true)args.push('relaunch')
+       plan={version:staged.version,program:'/bin/sh',args}
+     }else{
+       const image=appImage()
+       if(!(image&&image===staged.target))return null
+       const args=[staged.helper,pid,image]
+       if(relaunch===true)args.push('relaunch')
+       plan={version:staged.version,program:'/bin/sh',args}
      }
-     const image=appImage()
-     return image&&image===staged.target?{version:staged.version,program:'/bin/sh',args:[staged.helper,pid,image]}:null
+     state.attemptedVersion=staged.version
+     notInstalled=false
+     saveState()
+     return plan
    }catch{return null}
  }
 
@@ -502,8 +571,19 @@ export function createUpdater(options={}){
    try{init()}catch{}
    if(autoCheck){
      // Checks run even when automatic download/install is off, so the user is told about new versions.
-     const tick=()=>{if(!closed)check({manual:false})}
-     const first=setTimeout(tick,firstCheckDelayMs),repeat=setInterval(tick,checkIntervalMs)
+     // A short tick plus wall-clock comparison survives sleep; setInterval(1h) would drift after wake.
+     const due=()=>{
+       if(lastAttemptAt==null)return true
+       const t=now()
+       if(t<lastAttemptAt)return true
+       return t-lastAttemptAt>=(autoRetry?retryMs:checkIntervalMs)
+     }
+     const tick=()=>{
+       if(closed||!due())return
+       lastAttemptAt=now()
+       check({manual:false})
+     }
+     const first=setTimeout(tick,firstCheckDelayMs),repeat=setInterval(tick,tickMs)
      first.unref?.();repeat.unref?.()
      timers.push(first,repeat)
    }

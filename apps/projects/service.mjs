@@ -3884,7 +3884,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    if(a.op==='updateDismiss')return updater.dismiss()
    if(a.op==='updateSetEnabled')return updater.setEnabled(a.enabled===true)
    // Rust 在退出时请求；appBundle 只在 macOS 有值，用于定位要替换的 .app。
-   if(a.op==='updateExit')return {install:updater.exitPlan({appBundle:typeof a.appBundle==='string'?a.appBundle:null})}
+   if(a.op==='updateExit')return {install:updater.exitPlan({appBundle:typeof a.appBundle==='string'?a.appBundle:null,relaunch:a.relaunch===true,exe:typeof a.exe==='string'?a.exe:null})}
    if(a.op==='modelInfo'){probeRetired();return models.info()}
    if(a.op==='modelConnect')return models.connect(a)
    if(a.op==='modelTest')return models.test(a)
