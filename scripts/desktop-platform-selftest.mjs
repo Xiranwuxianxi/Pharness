@@ -7,6 +7,7 @@ import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync}
 import {tmpdir} from 'node:os'
 import {dirname, join, resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
+import vm from 'node:vm'
 
 import {
   createAdapter as createDarwinAdapter,
@@ -877,4 +878,273 @@ test('AT-SPI 脚本：密码框焦点检测覆盖同一进程的全部窗口', a
     // 无法唯一定位窗口时，文字输入回退前同样补查密码框。
     await assert.rejects(() => adapter.type({windowId: '2', text: 'secret'}), {code: 'password_field'})
   })
+})
+
+// ---- macOS expect 核对：darwin 假执行器透传 + Node 直接跑 mac.js ----
+function darwinExpectStub() {
+  const jxaReqs = []
+  const adapter = createDarwinAdapter({
+    which: async () => '/usr/bin/mock',
+    exec: async (cmd, args) => {
+      if (cmd !== 'osascript') throw new Error('unexpected cmd: ' + cmd)
+      const req = JSON.parse(args[3])
+      jxaReqs.push(req)
+      return {stdout: JSON.stringify({ok: true, result: {ok: true, via: req.ref ? 'ax' : 'pid'}}), stderr: ''}
+    },
+  })
+  return {adapter, jxaReqs}
+}
+
+test('darwin.mjs：click/type 把 expect 传给 mac.js，key/scroll 不传，缺字段与 null 区分开', async () => {
+  const s = darwinExpectStub()
+  await s.adapter.click({windowId: 101, ref: '1', expect: {role: 'AXButton', name: '确定'}})
+  await s.adapter.click({windowId: 101, x: 120, y: 110, expect: {role: 'AXButton', name: '确定'}})
+  await s.adapter.click({windowId: 101, x: 10, y: 10, expect: null})
+  await s.adapter.click({windowId: 101, x: 10, y: 10})
+  await s.adapter.type({windowId: 101, ref: '2', text: 'hi', expect: {role: 'AXTextField', name: '输入'}})
+  await s.adapter.type({windowId: 101, text: 'hi'})
+  await s.adapter.key({windowId: 101, key: 'enter', expect: {role: 'AXButton', name: '确定'}})
+  await s.adapter.scroll({windowId: 101, direction: 'down', amount: 2, expect: {role: 'AXButton', name: '确定'}})
+
+  const clicks = s.jxaReqs.filter(r => r.op === 'click')
+  assert.deepEqual(clicks[0].expect, {role: 'AXButton', name: '确定'})
+  assert.deepEqual(clicks[1].expect, {role: 'AXButton', name: '确定'})
+  assert.equal(clicks[2].expect, null)
+  assert.equal(Object.hasOwn(clicks[2], 'expect'), true)
+  assert.equal(Object.hasOwn(clicks[3], 'expect'), false)
+  const types = s.jxaReqs.filter(r => r.op === 'type')
+  assert.deepEqual(types[0].expect, {role: 'AXTextField', name: '输入'})
+  assert.equal(Object.hasOwn(types[1], 'expect'), false)
+  assert.equal(Object.hasOwn(s.jxaReqs.find(r => r.op === 'key'), 'expect'), false)
+  assert.equal(Object.hasOwn(s.jxaReqs.find(r => r.op === 'scroll'), 'expect'), false)
+})
+
+function macEl(spec, log) {
+  const children = (spec.children || []).map(c => macEl(c, log))
+  const el = {
+    role: () => spec.role || '',
+    subrole: () => spec.subrole || '',
+    title: () => spec.title || spec.name || '',
+    name: () => spec.name || '',
+    description: () => spec.description || '',
+    enabled: () => spec.enabled !== false,
+    position: () => [spec.x || 0, spec.y || 0],
+    size: () => [spec.w || 0, spec.h || 0],
+    uiElements: () => children,
+    value: spec.value,
+    actions: {
+      byName: name => ({
+        perform: () => {
+          if (spec.ax && spec.ax.includes(name)) {
+            log.push({act: name, name: spec.name || spec.title || ''})
+            return
+          }
+          throw new Error('no action ' + name)
+        },
+      }),
+    },
+    attributes: {
+      byName: attr => {
+        if (attr === 'AXParent') return {value: () => spec.parent || null}
+        if (attr === 'AXValue') return {
+          get value() { return spec.value },
+          set value(v) { spec.value = v; log.push({act: 'set', name: spec.name || '', text: v}) },
+        }
+        if (attr === 'AXFocusedUIElement') return {value: () => spec.focused || el}
+        return null
+      },
+    },
+  }
+  Object.defineProperty(el, 'value', {
+    get: () => spec.value,
+    set: v => { spec.value = v; log.push({act: 'set', name: spec.name || '', text: v}) },
+  })
+  for (const child of children) child._parent = el
+  return el
+}
+
+function loadMac(tree, opts = {}) {
+  const log = []
+  const winSpec = tree
+  const winEl = macEl(winSpec, log)
+  const proc = {
+    unixId: () => 55,
+    windows: () => [winEl],
+    attributes: {byName: attr => attr === 'AXFocusedUIElement' ? {value: () => winEl} : null},
+  }
+  const se = {
+    applicationProcesses: Object.assign(() => [proc], {
+      whose: q => (q.unixId === 55 || q.frontmost) ? [proc] : [],
+    }),
+  }
+  const cgWin = {
+    kCGWindowNumber: 101,
+    kCGWindowOwnerPID: 55,
+    kCGWindowOwnerName: 'App',
+    kCGWindowName: winSpec.title || winSpec.name || 'Doc',
+    kCGWindowLayer: 0,
+    kCGWindowIsOnscreen: true,
+    kCGWindowBounds: {X: winSpec.x || 0, Y: winSpec.y || 0, Width: winSpec.w || 500, Height: winSpec.h || 400},
+  }
+  const $ = function () { return {dataUsingEncoding: () => ({bytes: []})} }
+  $.AXIsProcessTrusted = () => true
+  $.CGPreflightScreenCaptureAccess = () => true
+  $.CGSessionCopyCurrentDictionary = () => null
+  $.CGWindowListCopyWindowInfo = () => [cgWin]
+  $.CGEventPostToPid = (pid, ev) => { log.push({act: 'pid', pid, kind: ev && ev.kind}) }
+  $.CGEventCreateMouseEvent = (src, type) => ({kind: 'mouse', type})
+  $.CGEventCreateKeyboardEvent = () => ({kind: 'key'})
+  $.CGEventCreateScrollWheelEvent2 = () => ({kind: 'scroll'})
+  $.CGEventSetFlags = () => {}
+  $.CGEventKeyboardSetUnicodeString = () => {}
+  $.CGEventSetLocation = () => {}
+  $.CGPointMake = (x, y) => ({x, y})
+  $.NSUTF16LittleEndianStringEncoding = 0x94000100
+  const sandbox = {
+    Application: () => se,
+    ObjC: {import: () => {}, deepUnwrap: x => x},
+    $,
+    delay: () => {},
+    Date, Math, Number, String, Boolean, Array, Object, Error, RegExp, JSON,
+    Infinity, NaN, isFinite, parseInt, parseFloat,
+  }
+  if (opts.noTree) proc.windows = () => []
+  vm.createContext(sandbox)
+  vm.runInContext(readFileSync(join(root, 'apps/projects/desktop/mac.js'), 'utf8'), sandbox)
+  const call = req => JSON.parse(sandbox.run([JSON.stringify(req)]))
+  return {call, log, sandbox, winSpec}
+}
+
+const MAC_TREE = {
+  role: 'AXWindow', title: 'Doc', name: 'Doc', x: 0, y: 0, w: 500, h: 400,
+  children: [
+    {role: 'AXButton', name: '确定', title: '确定', x: 100, y: 100, w: 80, h: 30, ax: ['AXPress']},
+    {role: 'AXButton', name: '取消', title: '取消', x: 200, y: 100, w: 80, h: 30, ax: ['AXPress']},
+    {role: 'AXTextField', name: '输入', title: '输入', x: 100, y: 200, w: 200, h: 30, value: ''},
+  ],
+}
+
+test('mac.js 纯函数：expect 协议与界面树 role/name 格式一致', () => {
+  const {sandbox} = loadMac(MAC_TREE)
+  assert.equal(typeof sandbox.matchesExpect, 'function')
+  assert.equal(typeof sandbox.hitAtNodes, 'function')
+  assert.equal(sandbox.matchesExpect({role: 'AXButton', name: '确定'}, undefined), true)
+  assert.equal(sandbox.matchesExpect({role: 'AXButton', name: '确定'}, {role: 'AXButton', name: '确定'}), true)
+  assert.equal(sandbox.matchesExpect({role: 'AXButton', name: '取消'}, {role: 'AXButton', name: '确定'}), false)
+  assert.equal(sandbox.matchesExpect({role: 'AXTextField', name: '确定'}, {role: 'AXButton', name: '确定'}), false)
+  assert.equal(sandbox.matchesExpect({role: 'AXButton', name: '取消'}, {role: null, name: '取消'}), true)
+  assert.equal(sandbox.matchesExpect({role: 'AXTextField', name: '确定'}, {role: 'AXTextField', name: null}), true)
+  assert.equal(sandbox.matchesExpect({role: 'AXButton', name: '确定'}, null), false)
+  const nodes = [
+    {ref: '0', parent: null, role: 'AXWindow', name: 'Doc', enabled: true, x: 0, y: 0, w: 500, h: 400},
+    {ref: '1', parent: '0', role: 'AXButton', name: '确定', enabled: true, x: 100, y: 100, w: 80, h: 30},
+  ]
+  assert.equal(sandbox.hitAtNodes(nodes, 120, 110).name, '确定')
+  assert.equal(sandbox.hitAtNodes(nodes, 10, 10).name, 'Doc')
+  const info = sandbox.readElementInfo({
+    role: () => 'AXButton', subrole: () => '', title: () => '确定', name: () => 'other',
+    description: () => '', enabled: () => true, position: () => [1, 2], size: () => [3, 4], value: () => '',
+  }, '1', '0', '')
+  assert.equal(info.role, 'AXButton')
+  assert.equal(info.name, '确定')
+})
+
+test('mac.js：匹配则执行，名称或 role 变了则拒绝且没有执行动作', () => {
+  let m = loadMac(MAC_TREE)
+  let res = m.call({op: 'click', windowId: 101, ref: '1', expect: {role: 'AXButton', name: '确定'}})
+  assert.equal(res.ok, true)
+  assert.deepEqual(m.log, [{act: 'AXPress', name: '确定'}])
+
+  m = loadMac(MAC_TREE)
+  res = m.call({op: 'click', windowId: 101, ref: '1', expect: {role: 'AXButton', name: '删除全部'}})
+  assert.equal(res.ok, false)
+  assert.equal(res.error.code, 'stale_ref')
+  assert.match(res.error.message, /重新读取界面树/)
+  assert.deepEqual(m.log, [])
+
+  m = loadMac(MAC_TREE)
+  res = m.call({op: 'click', windowId: 101, ref: '1', expect: {role: 'AXTextField', name: '确定'}})
+  assert.equal(res.ok, false)
+  assert.equal(res.error.code, 'stale_ref')
+  assert.deepEqual(m.log, [])
+
+  m = loadMac(MAC_TREE)
+  res = m.call({op: 'type', windowId: 101, ref: '3', text: 'hi', expect: {role: 'AXTextField', name: '别的框'}})
+  assert.equal(res.ok, false)
+  assert.equal(res.error.code, 'stale_ref')
+  assert.deepEqual(m.log, [])
+
+  m = loadMac(MAC_TREE)
+  res = m.call({op: 'type', windowId: 101, ref: '3', text: 'hi', expect: {role: 'AXTextField', name: '输入'}})
+  assert.equal(res.ok, true)
+  assert.deepEqual(m.log, [{act: 'set', name: '输入', text: 'hi'}])
+})
+
+test('mac.js：某项为 null 不核对；expect 为 null 不得对具体控件动作；没有 expect 字段行为不变', () => {
+  let m = loadMac(MAC_TREE)
+  let res = m.call({op: 'click', windowId: 101, ref: '1', expect: {role: null, name: '确定'}})
+  assert.equal(res.ok, true)
+  assert.deepEqual(m.log, [{act: 'AXPress', name: '确定'}])
+
+  m = loadMac(MAC_TREE)
+  res = m.call({op: 'click', windowId: 101, ref: '1', expect: {role: 'AXButton', name: null}})
+  assert.equal(res.ok, true)
+
+  m = loadMac(MAC_TREE)
+  res = m.call({op: 'click', windowId: 101, x: 120, y: 110, expect: {role: 'AXButton', name: '确定'}})
+  assert.equal(res.ok, true)
+  assert.equal(m.log.some(x => x.act === 'pid'), true)
+
+  m = loadMac(MAC_TREE)
+  res = m.call({op: 'click', windowId: 101, x: 220, y: 110, expect: {role: 'AXButton', name: '确定'}})
+  assert.equal(res.ok, false)
+  assert.equal(res.error.code, 'stale_ref')
+  assert.deepEqual(m.log, [])
+
+  m = loadMac(MAC_TREE)
+  res = m.call({op: 'click', windowId: 101, x: 120, y: 110, expect: null})
+  assert.equal(res.ok, false)
+  assert.equal(res.error.code, 'stale_ref')
+  assert.deepEqual(m.log, [])
+
+  m = loadMac(MAC_TREE)
+  res = m.call({op: 'click', windowId: 101, ref: '1', expect: null})
+  assert.equal(res.ok, false)
+  assert.equal(res.error.code, 'stale_ref')
+  assert.deepEqual(m.log, [])
+
+  m = loadMac(MAC_TREE)
+  res = m.call({op: 'click', windowId: 101, ref: '1'})
+  assert.equal(res.ok, true)
+  assert.deepEqual(m.log, [{act: 'AXPress', name: '确定'}])
+
+  m = loadMac(MAC_TREE)
+  res = m.call({op: 'click', windowId: 101, x: 120, y: 110})
+  assert.equal(res.ok, true)
+  assert.equal(m.log.some(x => x.act === 'pid'), true)
+
+  m = loadMac(MAC_TREE)
+  res = m.call({op: 'key', windowId: 101, key: 'enter', modifiers: []})
+  assert.equal(res.ok, true)
+  m = loadMac(MAC_TREE)
+  res = m.call({op: 'scroll', windowId: 101, direction: 'down', amount: 2})
+  assert.equal(res.ok, true)
+})
+
+test('mac.js：expect 为 null 时坐标点在窗口本身可点；读不到树时只有窗口级 expect 才允许坐标退路', () => {
+  let m = loadMac(MAC_TREE)
+  let res = m.call({op: 'click', windowId: 101, x: 10, y: 10, expect: null})
+  assert.equal(res.ok, true)
+  assert.equal(m.log.some(x => x.act === 'pid'), true)
+
+  m = loadMac(MAC_TREE, {noTree: true})
+  res = m.call({op: 'click', windowId: 101, x: 120, y: 110, expect: {role: 'AXButton', name: '确定'}})
+  assert.equal(res.ok, false)
+  assert.equal(res.error.code, 'stale_ref')
+  assert.deepEqual(m.log, [])
+
+  m = loadMac(MAC_TREE, {noTree: true})
+  res = m.call({op: 'click', windowId: 101, x: 120, y: 110, expect: null})
+  assert.equal(res.ok, true)
+  assert.equal(m.log.some(x => x.act === 'pid'), true)
 })

@@ -432,6 +432,95 @@ function readElementInfo(el, ref, parentRef, fallbackName) {
   };
 }
 
+// expect 协议（与 desktop.mjs / Linux 一致）：
+// - 请求里没有 expect 字段：不核对。
+// - expect 为 null：没有确认过任何控件，不得对具体控件执行动作。
+// - expect 为 {role, name}：必须与界面树同一套 role/name 格式一致；某一项为 null 表示该项不核对。
+var STALE_MESSAGE = '界面可能已变化，目标控件与读取界面树时不一致，请重新读取界面树后再操作';
+var UNVERIFIED_POINT = '无法通过辅助功能接口核对坐标处的控件，界面可能已变化，请重新读取界面树后再点击';
+
+function hasExpect(req) {
+  return Boolean(req) && Object.prototype.hasOwnProperty.call(req, 'expect');
+}
+
+function matchesExpect(info, expect) {
+  if (expect === undefined) return true;
+  if (expect === null || typeof expect !== 'object') return false;
+  var role = expect.role;
+  var name = expect.name;
+  if (role !== null && role !== undefined && String((info && info.role) || '') !== String(role)) return false;
+  if (name !== null && name !== undefined && String((info && info.name) || '') !== String(name)) return false;
+  return true;
+}
+
+function identityOf(el, fallbackName) {
+  var info = readElementInfo(el, '', null, fallbackName || '');
+  return {
+    role: safeStr(info.role, 120) || 'AXUnknown',
+    name: safeStr(info.name, 200)
+  };
+}
+
+function stale() {
+  throw makeErr('stale_ref', STALE_MESSAGE);
+}
+
+function checkTargetExpect(req, el, fallbackName) {
+  if (!hasExpect(req)) return;
+  if (!matchesExpect(identityOf(el, fallbackName), req.expect)) stale();
+}
+
+// 与 desktop.mjs 的 hitAt 相同：可用、未隐藏、包含该点的最小控件；面积相同取树中靠后的。
+function hitAtNodes(nodes, x, y) {
+  var best = null;
+  var area = Infinity;
+  if (!nodes) return null;
+  for (var i = 0; i < nodes.length; i++) {
+    var e = nodes[i];
+    if (!e || e.enabled === false || e.visible === false) continue;
+    if (!(e.w > 0 && e.h > 0)) continue;
+    if (!(x >= e.x && y >= e.y && x < e.x + e.w && y < e.y + e.h)) continue;
+    var a = e.w * e.h;
+    if (a <= area) {
+      area = a;
+      best = e;
+    }
+  }
+  return best;
+}
+
+function fallbackAllowed(req, info) {
+  if (!hasExpect(req) || req.expect === null || typeof req.expect !== 'object') return true;
+  var role = req.expect.role;
+  var name = req.expect.name;
+  var title = String((info && (info.title || info.app)) || '');
+  var roleOk = role === null || role === undefined || role === 'AXWindow' || role === 'window';
+  var nameOk = name === null || name === undefined || String(name) === title;
+  return roleOk && nameOk;
+}
+
+function checkPointExpect(req, se, info) {
+  if (!hasExpect(req)) return;
+  var tree = null;
+  try {
+    var resolved = resolveProcessAndWindow(se, req.windowId);
+    var maxDepth = Math.max(1, Math.min(20, Math.round(safeNum(req.maxDepth, 6))));
+    var maxNodes = Math.max(1, Math.min(500, Math.round(safeNum(req.maxNodes, 200))));
+    tree = walkTree(resolved.win, resolved.info, maxDepth, maxNodes, null);
+  } catch (e) {
+    if (e && (e.pharnessCode === 'secure_desktop' || e.pharnessCode === 'permission')) throw e;
+    if (!fallbackAllowed(req, info)) throw makeErr('stale_ref', UNVERIFIED_POINT);
+    return;
+  }
+  var hit = hitAtNodes(tree.nodes, req.x, req.y);
+  if (req.expect === null || typeof req.expect !== 'object') {
+    // 没有确认过控件时，只允许点在窗口本身，不能落到具体控件上。
+    if (hit && hit.parent !== null && hit.parent !== undefined) stale();
+    return;
+  }
+  if (!hit || !matchesExpect(hit, req.expect)) stale();
+}
+
 function walkTree(win, info, maxDepth, maxNodes, targetIndex) {
   var nodes = [];
   var foundEl = null;
@@ -547,6 +636,7 @@ function opClick(req) {
       throw makeErr('stale_ref', '找不到指定的界面元素，界面可能已变化，请重新获取界面树');
     }
     var el = found.element;
+    checkTargetExpect(req, el, targetIdx === 0 ? (resolved.info.title || resolved.info.app) : '');
     try {
       el.actions.byName('AXPress').perform();
       return { ok: true, via: 'ax' };
@@ -569,6 +659,7 @@ function opClick(req) {
     throw makeErr('background_unsupported', '目标元素不支持辅助功能点击且缺少有效坐标');
   }
 
+  checkPointExpect(req, se, info);
   postMouseClickToPid(info.pid, req.x, req.y);
   return { ok: true, via: 'pid' };
 }
@@ -733,6 +824,7 @@ function opType(req) {
       throw makeErr('stale_ref', '找不到指定的界面元素，界面可能已变化，请重新获取界面树');
     }
     var el = found.element;
+    checkTargetExpect(req, el, targetIdx === 0 ? (resolved.info.title || resolved.info.app) : '');
     if (isElementOrAncestorPassword(el)) {
       throw makeErr('password_field', '禁止向密码框输入内容');
     }
@@ -745,6 +837,19 @@ function opType(req) {
       return { ok: true, via: 'ax' };
     } catch (e) {}
     throw makeErr('background_unsupported', '目标元素不支持通过辅助功能直接写入文本');
+  }
+
+  if (hasExpect(req)) {
+    if (req.expect === null || typeof req.expect !== 'object') stale();
+    var focused = null;
+    try {
+      var focusedAttr = resolved.proc.attributes.byName('AXFocusedUIElement');
+      focused = focusedAttr ? focusedAttr.value() : null;
+    } catch (e) {
+      focused = null;
+    }
+    if (!focused) throw makeErr('stale_ref', UNVERIFIED_POINT);
+    checkTargetExpect(req, focused, '');
   }
 
   if (isProcessFocusedPassword(resolved.proc)) {

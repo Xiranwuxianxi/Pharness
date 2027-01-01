@@ -204,6 +204,15 @@ function parseRef(rawRef) {
   throw makeError('invalid_args', '元素 ref 类型无效')
 }
 
+// 与 Linux 适配器相同：字段不存在＝不核对；null＝没有确认过控件；{role,name}＝必须是这个控件。
+function expectField(args) {
+  if (!args || !Object.prototype.hasOwnProperty.call(args, 'expect')) return {}
+  const e = args.expect
+  if (e === null || typeof e !== 'object') return {expect: null}
+  const pick = v => (v === null || v === undefined ? null : String(v))
+  return {expect: {role: pick(e.role), name: pick(e.name)}}
+}
+
 function parseFiniteCoord(val, label) {
   if (typeof val !== 'number' || !Number.isFinite(val) || Math.abs(val) > 100000) {
     throw makeError('invalid_args', label + ' 坐标必须是有效数字')
@@ -494,13 +503,14 @@ export function createAdapter(options = {}) {
   async function click(args = {}) {
     const windowId = parseWindowId(args?.windowId, true)
     const ref = parseRef(args?.ref)
+    const expected = expectField(args)
     if (ref !== undefined) {
-      const res = await runJxa({op: 'click', windowId, ref})
+      const res = await runJxa({op: 'click', windowId, ref, ...expected})
       return res?.via ? {ok: true, via: String(res.via)} : {ok: true}
     }
     const x = parseFiniteCoord(args?.x, 'x')
     const y = parseFiniteCoord(args?.y, 'y')
-    const res = await runJxa({op: 'click', windowId, x, y})
+    const res = await runJxa({op: 'click', windowId, x, y, ...expected})
     return res?.via ? {ok: true, via: String(res.via)} : {ok: true}
   }
 
@@ -511,7 +521,7 @@ export function createAdapter(options = {}) {
       throw makeError('invalid_args', '输入文本必须为 1..10000 字的非空字符串')
     }
     const ref = parseRef(args?.ref)
-    const res = await runJxa({op: 'type', windowId, ref, text})
+    const res = await runJxa({op: 'type', windowId, ref, text, ...expectField(args)})
     return res?.via ? {ok: true, via: String(res.via)} : {ok: true}
   }
 
