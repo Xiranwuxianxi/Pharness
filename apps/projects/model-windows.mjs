@@ -99,6 +99,10 @@ put(262144,['doubao-seed-2-1-turbo-260628','doubao-seed-2-1-pro-260628','doubao-
 put(131072,['doubao-seed-character-260628','doubao-seed-character-251128'])
 put(4096,['doubao-seed-translation-250915'])
 
+// Agnes。核对日期 2027-01-01。官方接口文档写 512K；开源权重页的 1M 与接口不一致，以接口文档为准。
+// https://wiki.agnes-ai.com/en/docs/agnes-30-flash
+put(524288,['agnes-3.0-flash'])
+
 // 混元。核对日期 2026-12-31。列表只写 1M/256k/32k/8k，按十进制整数收录。
 // https://cloud.tencent.com/document/product/1823/130051
 put(1000000,['hy4','hy4-flash'])

@@ -9,6 +9,7 @@ test('non-string and empty names return null',()=>{
 test('known official windows',()=>{
  assert.equal(knownWindow('gpt-6.3-astra'),1050000)
  assert.equal(knownWindow('gpt-5.4-mini'),400000)
+ assert.equal(knownWindow('agnes-3.0-flash'),524288)
  assert.equal(knownWindow('gpt-4.1'),1047576)
  assert.equal(knownWindow('claude-sonnet-5-6'),1000000)
  assert.equal(knownWindow('claude-haiku-4-5'),200000)

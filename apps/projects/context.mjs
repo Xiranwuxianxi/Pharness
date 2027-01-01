@@ -348,11 +348,12 @@ const formatRole = role => {
 }
 
 function buildSystem(lang, targetTokens) {
-  const language = lang === 'en' ? 'English' : 'Simplified Chinese'
+  const fallback = lang === 'en' ? 'English' : 'Simplified Chinese'
   return [
     'You compress a chat between a user and an assistant into a structured working summary, so the conversation can continue later without the original messages.',
     'Output only Markdown: no preamble, no closing remarks, no code fences around the whole answer.',
-    `Write the summary in ${language}. Use exactly these level-2 headings, in this order, and no others:`,
+    // 翻一道就会走样（墨绿变深绿），所以跟着对话的语言写。
+    `Write the bullet points in the language the user writes in (${fallback} if unclear). Copy names, colors, places, numbers, dates, file paths and code exactly as written; never translate them. Use exactly these level-2 headings, in this order, and no others:`,
     summaryTemplate(lang).trimEnd(),
     'Under each heading write short bullet points. If a section has nothing to record, write a single "-".',
     'Under the preferences heading, also record the user\'s communication tone, recurring activities, and how they prefer feedback or suggestions when the conversation shows them.',
