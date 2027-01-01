@@ -378,8 +378,9 @@ fn launch_detached(program: &str, args: &[String]) -> io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-        cmd.creation_flags(0x08000000 | 0x00000008 | 0x00000200);
+        // CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP. Not DETACHED_PROCESS: Windows PowerShell
+        // started without any console exits at once with code 0 and never runs the script.
+        cmd.creation_flags(0x08000000 | 0x00000200);
     }
     #[cfg(unix)]
     {
@@ -391,10 +392,16 @@ fn launch_detached(program: &str, args: &[String]) -> io::Result<()> {
 
 /// Asks the service for a staged update and starts its installer helper. Bounded in
 /// time and silent on every failure: quitting must never depend on the updater.
-fn start_pending_update(service: &Shared) {
+fn start_pending_update(service: &Shared, relaunch: bool) {
     let (done, wait) = mpsc::channel();
     let link = service.clone();
-    let msg = json!({"op": "updateExit", "appBundle": app_bundle()});
+    let exe = std::env::current_exe().ok();
+    let msg = json!({
+        "op": "updateExit",
+        "appBundle": app_bundle(),
+        "exe": exe.as_deref().and_then(Path::to_str),
+        "relaunch": relaunch
+    });
     if thread::Builder::new()
         .name("update-exit".into())
         .spawn(move || {
@@ -497,8 +504,16 @@ async fn pick_folder(
     }
 }
 
+/// Set when the user chose "update and reopen": the helper opens the app again afterwards.
+/// An ordinary quit still installs a waiting update, but leaves the app closed.
+#[derive(Default)]
+struct Relaunch(AtomicBool);
+
 #[tauri::command]
-fn quit_app(app: tauri::AppHandle) {
+fn quit_app(app: tauri::AppHandle, relaunch: Option<bool>) {
+    if let Some(state) = app.try_state::<Relaunch>() {
+        state.0.store(relaunch.unwrap_or(false), Ordering::Relaxed);
+    }
     app.exit(0);
 }
 
@@ -616,6 +631,7 @@ fn main() {
     let context = tauri::generate_context!();
     let mut builder = tauri::Builder::default()
         .manage(CloseBehavior(AtomicBool::new(true)))
+        .manage(Relaunch::default())
         .manage(resource_usage::Sampler::default());
     {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -708,7 +724,10 @@ fn main() {
             // Close Node's input first so it can finish what it is doing and close
             // the database, then stop the process tree if it is still running.
             if let Some(service) = app.try_state::<Shared>() {
-                start_pending_update(service.inner());
+                let relaunch = app
+                    .try_state::<Relaunch>()
+                    .is_some_and(|state| state.0.load(Ordering::Relaxed));
+                start_pending_update(service.inner(), relaunch);
                 service.close();
             }
             if let Some(worker) = app.try_state::<Worker>() {
@@ -887,6 +906,40 @@ mod tests {
         ] {
             assert_eq!(install_command(&bad), None, "{bad}");
         }
+    }
+
+    /// The update helper is a PowerShell script; it must really run with the flags used here.
+    #[cfg(windows)]
+    #[test]
+    fn detached_powershell_script_runs() {
+        let dir = std::env::temp_dir().join(format!("pharness-detached {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (script, mark) = (dir.join("helper.ps1"), dir.join("ran.txt"));
+        std::fs::write(
+            &script,
+            "param([int]$AppPid)\r\n[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'ran.txt'), \"$AppPid\")\r\n",
+        )
+        .unwrap();
+        let args = [
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            script.to_str().unwrap(),
+            "-AppPid",
+            "4321",
+        ]
+        .map(str::to_owned);
+        launch_detached("powershell.exe", &args).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let mut text = String::new();
+        while text != "4321" && std::time::Instant::now() < deadline {
+            thread::sleep(std::time::Duration::from_millis(100));
+            text = std::fs::read_to_string(&mark).unwrap_or_default();
+        }
+        assert_eq!(text, "4321");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
