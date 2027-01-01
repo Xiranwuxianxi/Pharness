@@ -149,7 +149,19 @@ Payments, publishing, pushes, privilege escalation, actions involving passwords,
 
 ## Version History
 
-### 0.6.0 (current)
+### 0.6.1 (current)
+
+| Area | What changed |
+| --- | --- |
+| **Picking up again** | A cut-off answer continues from where it stopped instead of starting over. After Pharness closes or crashes, background tasks continue the next time it starts; those that had already run commands or used outside services wait for you. |
+| **Privacy** | When improving a prompt, a search that might carry something private is no longer sent, and you are told. With web search off, nothing is sent. |
+| **Backups** | Now include group chats, the steps and sources behind each answer, checklists and the progress log of long-running goals. |
+| **Computer control** | It stops and hands over to you at sign-ins, passwords and codes. On Windows and macOS, press Esc at any time to take back control. macOS now checks the target before clicking or typing. |
+| **License** | Open source under AGPL-3.0. The name and icon are not included. |
+
+See the [0.6.1 release notes](docs/releases/v0.6.1.md) for the full list.
+
+### 0.6.0 (2027-01-01)
 
 | Area | What changed |
 | --- | --- |
