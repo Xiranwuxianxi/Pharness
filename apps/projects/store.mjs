@@ -412,7 +412,7 @@ export function openStore(file,initial,options={}){
    }
    for(const [name,type] of [['shell_mode',"TEXT CHECK(shell_mode IS NULL OR shell_mode IN ('off','ask','auto'))"],
     ['browser_profile',"TEXT CHECK(browser_profile IS NULL OR browser_profile IN ('isolated','shared'))"],
-    ['auto_compact','INTEGER'],['skills_on','INTEGER'],['memory_on','INTEGER'],['team_on','INTEGER'],['web_open','TEXT'],['sandbox','INTEGER'],['glow','TEXT'],['ideas','TEXT']])
+    ['auto_compact','INTEGER'],['skills_on','INTEGER'],['memory_on','INTEGER'],['team_on','INTEGER'],['web_open','TEXT'],['sandbox','INTEGER'],['glow','TEXT'],['ideas','TEXT'],['next_ideas','INTEGER']])
     if(!db.prepare('PRAGMA table_info(prefs)').all().some(x=>x.name===name))db.exec('ALTER TABLE prefs ADD COLUMN '+name+' '+type)
    db.exec('COMMIT')
  }catch(e){db.exec('ROLLBACK');db.close();throw e}
@@ -873,8 +873,8 @@ export function openStore(file,initial,options={}){
  const browserProfile=()=>one('SELECT browser_profile FROM prefs WHERE id=1')?.browser_profile??'isolated'
  // 伙伴卡片边上那圈流光：关、极慢、慢、标准、快、极快。
  const GLOWS=['off','min','slow','normal','fast','max']
- const toolsSettings=()=>{const row=one('SELECT shell_mode,browser_profile,auto_compact,skills_on,memory_on,team_on,web_open,glow FROM prefs WHERE id=1')??{}
-  return {shell:row.shell_mode??'off',browserProfile:row.browser_profile??'isolated',autoCompact:(row.auto_compact??1)===1,skills:(row.skills_on??1)===1,memory:(row.memory_on??1)===1,team:(row.team_on??1)===1,webOpen:row.web_open==='system'?'system':'builtin',glow:GLOWS.includes(row.glow)?row.glow:'normal'}}
+ const toolsSettings=()=>{const row=one('SELECT shell_mode,browser_profile,auto_compact,skills_on,memory_on,team_on,web_open,glow,next_ideas FROM prefs WHERE id=1')??{}
+  return {shell:row.shell_mode??'off',browserProfile:row.browser_profile??'isolated',autoCompact:(row.auto_compact??1)===1,skills:(row.skills_on??1)===1,memory:(row.memory_on??1)===1,team:(row.team_on??1)===1,nextIdeas:(row.next_ideas??1)===1,webOpen:row.web_open==='system'?'system':'builtin',glow:GLOWS.includes(row.glow)?row.glow:'normal'}}
  // 主 Agent 执行命令默认是“每次先问”；只有用户亲手关掉过才算关。
  const shellChosen=()=>one('SELECT shell_mode FROM prefs WHERE id=1')?.shell_mode??null
  /** 标题取用户自己写的第一行，开头引用的那段话不算。 */
@@ -1612,7 +1612,7 @@ export function openStore(file,initial,options={}){
    const bad='工具设置无效',patch={}
    if(a.shell!==undefined)patch.shell_mode=oneOf(a.shell,['off','ask','auto'],bad)
    if(a.browserProfile!==undefined)patch.browser_profile=oneOf(a.browserProfile,['isolated','shared'],bad)
-   for(const [key,column] of [['autoCompact','auto_compact'],['skills','skills_on'],['memory','memory_on'],['team','team_on']])
+   for(const [key,column] of [['autoCompact','auto_compact'],['skills','skills_on'],['memory','memory_on'],['team','team_on'],['nextIdeas','next_ideas']])
     if(a[key]!==undefined)patch[column]=+oneOf(a[key],[true,false],bad)
    if(a.webOpen!==undefined)patch.web_open=oneOf(a.webOpen,['builtin','system'],bad)
    if(a.glow!==undefined)patch.glow=oneOf(a.glow,GLOWS,bad)

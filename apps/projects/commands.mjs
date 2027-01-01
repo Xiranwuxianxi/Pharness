@@ -168,6 +168,7 @@ const CONFIG={
  skills:{get:s=>s.tools.skills,set:(c,v)=>c.call('setTools',{skills:v==='on'}),values:['on','off']},
  memory:{get:s=>s.tools.memory,set:(c,v)=>c.call('setTools',{memory:v==='on'}),values:['on','off']},
  autocompact:{get:s=>s.tools.autoCompact,set:(c,v)=>c.call('setTools',{autoCompact:v==='on'}),values:['on','off']},
+ suggestions:{get:s=>s.tools.nextIdeas,set:(c,v)=>c.call('setTools',{nextIdeas:v==='on'}),values:['on','off']},
  // 上限：auto 交给程序按模型窗口决定；数字支持 128k、1m、20万 这类写法，条数一律回到自动。
  context:{get:s=>s.context?.auto?'auto':String(s.context?.budget??''),hint:'auto | 8000-2000000 (128k, 1m)',parse:(c,v)=>parseBudget(c,v),set:(c,budget)=>c.call('setContextLimits',{budget,maxMessages:null})},
  glow:{get:s=>s.tools.glow,set:(c,v)=>c.call('setTools',{glow:v}),values:['off','min','slow','normal','fast','max']},

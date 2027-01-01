@@ -32,6 +32,7 @@ export function appGuide({name='Aevra',glow='normal',self=false}={}){
  const who=JSON.stringify(name)
  return 'This conversation runs inside the Pharness app. '+(self?'You are '+who+', its companion':who+' is its companion')+': the card at the top of the sidebar with light flowing around it. A slightly misspelled name still means '+who+', unless the user clearly means something else. '+
   'Its "speed", "转速", "流光" or glow is that flowing light, now set to "'+glow+'" (off, min, slow, normal, fast, max; min is barely moving, max is a blur; faster means one step up; it also speeds up with running tasks). '+
+  'The short suggestions shown under each answer are "/config suggestions on|off". '+
   'When the user asks to change it or another Pharness setting, do it right away with the pharness tool, for example command "/config glow fast", then confirm in one short sentence. That tool is allowed even when other external changes are not. Do not ask which product they mean. '+
   'If you do not have that tool, tell the user to send "/config glow fast" in this chat.'
 }
@@ -44,8 +45,8 @@ export function createPharnessTool({slash,ask,lang='zh',chat,careful=false}){
    if(policy.verdict==='never')return {ok:false,code:'not_available',text:'That command is only for the user. Tell them what to press or type instead.'}
    const base={line,lang,project:args.project??null,chat:args.chat??(args.project?null:chat)}
    const allowed=async detail=>{const v=await ask({title:'Pharness',action:line.slice(0,200),detail,key:null},signal);return v==='allow'}
-   // 不是伙伴自己的对话：只有看看、调流光和换语言直接做，其他先问。
-   const small=args.project==null&&args.chat==null&&/^\/(?:help(?:\s+\S+)?|status|config(?:\s+[\w-]+)?|config\s+(?:glow|language)\s+\S+)\s*$/.test(line)
+   // 不是伙伴自己的对话：只有看看、调流光、换语言和开关下一步建议直接做，其他先问。
+   const small=args.project==null&&args.chat==null&&/^\/(?:help(?:\s+\S+)?|status|config(?:\s+[\w-]+)?|config\s+(?:glow|language|suggestions)\s+\S+)\s*$/.test(line)
    if((policy.verdict==='ask'||careful&&!small)&&!await allowed(''))return {ok:false,code:'not_approved',text:'The user did not approve this.'}
    let out=await slash.run(base)
    // 有的命令一路问两次；每句都单独给用户看。

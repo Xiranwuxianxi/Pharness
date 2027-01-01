@@ -12,9 +12,9 @@ const BLOCKED='[Loop guard: this exact tool call already repeated without progre
 const canceled=()=>Object.assign(Error('Canceled'),{name:'AbortError'})
 const late=()=>Object.assign(Error('Deadline'),{deadline:true})
 // 查得越多，前面的长结果越占位置：超过额度就把较早的缩短，最近几条保持完整。
-function shorten(thread,cost,max){
+function shorten(thread,cost,max,keep=4){
  if(!max||cost(thread,[]).input<=max)return
- const tools=thread.filter(m=>m.role==='tool');for(const m of tools.slice(0,-4)){
+ const tools=thread.filter(m=>m.role==='tool');for(const m of tools.slice(0,-keep)){
   if(m.content.length>900)m.content=m.content.slice(0,700)+'\n[earlier result shortened; open it again if you need the rest]'
   if(cost(thread,[]).input<=max)return
  }
@@ -71,6 +71,8 @@ export async function runLoop({turn,tools,messages,plain,signal,emit=()=>{},limi
    }
    if(closing)thread.push({role:'user',content:closing==='no_progress'?STUCK:CLOSING})
    shorten(thread,cost,L.maxThread)
+   // 再不缩短模型就装不下了：只留最近一条完整。
+   shorten(thread,cost,L.maxContext,1)
    const specs=closing||textOnly?[]:offered(),need=cost(thread,specs)
    if(L.maxTokens&&input+output+need.input+need.output>L.maxTokens)return done('failed','','tokens')
    emit('model_waiting',{turn:thread.filter(m=>m.role==='assistant').length+1,...(closing?{closing}:{})})

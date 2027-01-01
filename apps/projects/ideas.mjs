@@ -16,7 +16,7 @@ const fold=s=>clean(s).toLowerCase().replace(/[\p{P}\p{S}\s]+/gu,'')
 const langOf=l=>l==='en'?'en':'zh'
 const int=(n,d,lo,hi)=>{n=Number(n);if(!Number.isFinite(n))n=d;n=Math.trunc(n);return n<lo?lo:n>hi?hi:n}
 
-function secretish(s){return SECRET.test(String(s??''))}
+export function secretish(s){return SECRET.test(String(s??''))}
 
 function skipSaid(text){
  const t=clean(text)

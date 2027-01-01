@@ -153,6 +153,7 @@
       "../apps/projects/recall.mjs": "apps/projects/recall.mjs",
       "../apps/projects/weather.mjs": "apps/projects/weather.mjs",
       "../apps/projects/ideas.mjs": "apps/projects/ideas.mjs",
+      "../apps/projects/next-ideas.mjs": "apps/projects/next-ideas.mjs",
       "../apps/projects/protocols.mjs": "apps/projects/protocols.mjs",
       "../apps/projects/store.mjs": "apps/projects/store.mjs",
       "../apps/projects/updater.mjs": "apps/projects/updater.mjs",

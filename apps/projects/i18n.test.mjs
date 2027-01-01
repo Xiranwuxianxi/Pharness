@@ -29,7 +29,7 @@ import {replyHtml} from './public/reply.js'
 // 这几个文件的中文都写成 t('中文','English') 成对出现，由 commands.test.mjs 逐处核对，不再重复收进译文表。
 // 只有识别用的词表，没有给用户看的话。
 const VOCABULARY=new Set(['app-talk.mjs','recall.mjs'])
-const BILINGUAL=new Set(['commands.mjs','client.mjs','tui.mjs','tui-view.mjs','cli-text.mjs', 'connector-catalog.mjs','weather.mjs','ideas.mjs'])
+const BILINGUAL=new Set(['commands.mjs','client.mjs','tui.mjs','tui-view.mjs','cli-text.mjs', 'connector-catalog.mjs','weather.mjs','ideas.mjs','next-ideas.mjs'])
 
 const crewFixture = (state = 'proposed', patch = {}) => ({state, reason: null, hash: 'plan-<hash>"', summary: 'Crew <summary>', budget: {used: 2, limit: 12}, tasks: [
   {key: 'a', title: 'Inspect <files>', brief: 'Read <only>\nall files', seat: 'codex', scene: 'check', after: [], state: 'waiting', attempt: 0},

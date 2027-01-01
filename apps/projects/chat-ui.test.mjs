@@ -4,7 +4,8 @@ import {mkdtempSync,mkdirSync,readFileSync,realpathSync,rmSync,utimesSync,writeF
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {pathText,paletteHtml,splitFiles,userBodyHtml,canPreview,durationText,fileKind,groupChats,madeHtml,quoteText,splitQuote,startersHtml,stepsHtml,stepsOf,tocHtml,tocItems,unansweredId,usesOutside} from './public/chat-ui.js'
-import {setLangValue} from './public/i18n.js'
+import {nextIdeasHtml,nextIdeasSettingsHtml,settingsHtml,messages} from './public/app.js'
+import {setLangValue,t} from './public/i18n.js'
 import {listMade,revealFile} from './made-files.mjs'
 import {createWeb} from './web.mjs'
 import {openStore} from './store.mjs'
@@ -75,4 +76,26 @@ test('带引用和附件的消息：各部分分开显示，路径按文本处�
  assert.match(userBodyHtml('看\n\n<<<file a.txt\nx\nfile>>>'),/<details class="sent-file">/)
  assert.equal(userBodyHtml('普通一句 <b>'),'普通一句 &lt;b&gt;')
  assert.match(paletteHtml(''),/data-id="settings"/);assert.doesNotMatch(paletteHtml('sett'),/newProject/);assert.equal(paletteHtml('zzz'),'')
+})
+test('答完建议：空列表不占位，文字转义，最多三条，设置开关默认打开',()=>{
+ setLangValue('en')
+ assert.equal(nextIdeasHtml([]),'');assert.equal(nextIdeasHtml(null),'');assert.equal(nextIdeasHtml(['','  ']),'')
+ const html=nextIdeasHtml(['<b>go</b>','a"b','third','fourth'])
+ assert.equal(html.match(/data-go="nextIdea"/g).length,3)
+ assert.ok(!html.includes('<b>'));assert.match(html,/&lt;b&gt;go&lt;\/b&gt;/)
+ assert.match(html,/title="a&quot;b"/);assert.match(html,/aria-label="/)
+ assert.doesNotMatch(html,/style="/)
+ assert.doesNotMatch(messages({messages:[{id:1,role:'codex',body:'hi',created:1}]}),/next-ideas/)
+ const on=nextIdeasSettingsHtml({});assert.match(on,/id="next-ideas-on"[^>]*checked/);assert.ok(on.includes(t('nextIdeas.label')));assert.ok(on.includes('title="'+t('nextIdeas.hint')+'"'))
+ assert.doesNotMatch(nextIdeasSettingsHtml({nextIdeas:false}),/checked/)
+ assert.match(settingsHtml('general',false,{settings:{tools:{}}}),/id="next-ideas-on"/)
+ setLangValue('zh')
+ assert.equal(t('nextIdeas.label'),'答完给下一步建议');assert.equal(t('nextIdeas.hint'),'每次答完多用一次模型，用量很小。')
+ setLangValue('en')
+ assert.equal(t('nextIdeas.label'),'Suggest next steps')
+ const src=readFileSync(new URL('./public/app.js',import.meta.url),'utf8')
+ assert.match(src,/op:'nextIdeas'/);assert.match(src,/op:'setTools',nextIdeas:/)
+ assert.match(src,/fillDraftFromIdea/);assert.match(src,/case 'starter':[\s\S]*fillDraftFromIdea/)
+ assert.match(src,/case 'nextIdea':[\s\S]*fillDraftFromIdea/)
+ assert.doesNotMatch(src,/<[a-z][^<>]* style="/)
 })

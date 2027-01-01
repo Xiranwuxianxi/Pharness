@@ -6,6 +6,7 @@ import {assembleContext,contextLimit,contextView,estimateTokens,normalizeSummary
 import {parseSchedule,nextRun,describeSchedule} from './schedule.mjs'
 import {optimizePrompt} from './prompt-optimizer.mjs'
 import {createIdeas} from './ideas.mjs'
+import {createNextIdeas} from './next-ideas.mjs'
 import {asksWeather,createWeather,createWeatherTool} from './weather.mjs'
 import {webSearch} from './websearch.mjs'
 import {openStore,storagePath,secretBox,memoryBox,dispatchHash,PS_SYSTEM_FIRST} from './store.mjs'
@@ -937,6 +938,10 @@ export function service(initial,file=storagePath(),options={}){
    try{
     if(await compactSession(signal))fitTools()
     emitSummaryRefs()
+    // 4.5 万只管这一轮查来的资料，历史再长也不算在里面。
+    const {room,costs,tokenFactor}=session.contextPlan
+    limits.maxContext=Math.max(1,room-Math.ceil(costs.tools*tokenFactor))
+    if(limits.maxThread)limits.maxThread+=session.cost(session.messages,[]).input
     out=await runLoop({turn:streamTurn,tools,messages:session.messages,plain:()=>{session.noTools();return session.plain()},
       signal,emit,limits,cost:session.cost,onTool:onToolWrap})
    }catch(e){
@@ -1049,16 +1054,28 @@ export function service(initial,file=storagePath(),options={}){
      return request(helper.id,prompt,'','',{signal:AbortSignal.timeout(180000),policy:'read',dispatch:true})
    }
  }
+ const writeShort=(maxTokens,ms)=>async({system,user},stop)=>{
+   const res=await models.complete({system,messages:[{role:'user',content:user}],maxTokens,routeBy:'写几句简短的建议',signal:AbortSignal.any([stop,AbortSignal.timeout(ms)])})
+   try{const l=models.info().last;tokenLedger.record({model:res.model,provider:l?.provider||'',input:l?.input||0,output:l?.output||0,cached:l?.cached||0})}catch{}
+   return res.text
+ }
  // 首页点子：按用户自己说过的话想出来，关了记忆就只用内置的。
  const homeIdeas=createIdeas({
    load:()=>store.call({op:'ideas'}),save:ideas=>store.call({op:'ideasSave',ideas}),lang:()=>store.lang(),
    // 跟软件本身有关的话（调流光、改设置）不是用户手头的事。
    said:chat=>{if(!store.toolsSettings().memory)return null;const {name}=store.call({op:'companionState'});return saidElsewhere(chat).filter(x=>!looksLikeApp(x.text,name))},
    ready:()=>models.info().count>0,
-   write:async({system,user},stop)=>{
-     const res=await models.complete({system,messages:[{role:'user',content:user}],maxTokens:4000,routeBy:'写几句简短的建议',signal:AbortSignal.any([stop,AbortSignal.timeout(120000)])})
-     try{const l=models.info().last;tokenLedger.record({model:res.model,provider:l?.provider||'',input:l?.input||0,output:l?.output||0,cached:l?.cached||0})}catch{}
-     return res.text
+   write:writeShort(4000,120000)})
+ // 答完后的下一步建议：只有人正看着这个对话时由界面来要，后台运行不触发。
+ const nextIdeas=createNextIdeas({
+   lang:()=>store.lang(),ready:()=>models.info().count>0,write:writeShort(1500,30000),
+   read:({project,chat})=>{
+     if(closed||!store.toolsSettings().nextIdeas||!Number.isSafeInteger(chat))return null
+     let snap
+     try{snap=snapshotChat(project??null,chat)}catch{return null}
+     const last=snap.messages?.at(-1)
+     if(snap.thread?.id!==chat||snap.thread.archived||snap.thread.kind==='bot'||!last||['user','pending','error'].includes(last.role))return null
+     return {id:last.id,messages:rawHistory(snap.messages).slice(-4).map(m=>({role:m.role,body:shortPaths(m.body)}))}
    }})
  // 附上最近 4 条消息，“它”“上面那个”才有着落；从新到旧装，总共不超过 2000 字。
  function optimizeContext(a){
@@ -1220,8 +1237,10 @@ export function service(initial,file=storagePath(),options={}){
    return summary
  }
 
+ // 刚失败过就先隔一会儿，免得每轮都白花一次总结的用量。
+ const compactFailed=new Map(),COMPACT_RETRY_MS=600000
  async function maybeCompact({project,chat,history,summary,plan,signal,force=false}){
-   if(closed||compacting.has(chat)||!store.toolsSettings().autoCompact)return null
+   if(closed||compacting.has(chat)||!store.toolsSettings().autoCompact||!force&&now()-(compactFailed.get(chat)??-Infinity)<COMPACT_RETRY_MS)return null
    const fold=planCompaction({messages:history,summary:summary?.summary,covered:summary?.covered,force,...plan})
    if(!fold.length)return null
    compacting.add(chat)
@@ -1235,6 +1254,7 @@ export function service(initial,file=storagePath(),options={}){
        source:summary?.source,sourceTitle:summary?.sourceTitle},{expectedSummary:summary??null})
    }catch(e){
      if(signal?.aborted)throw e
+     compactFailed.set(chat,now())
      return null
    }finally{compacting.delete(chat)}
  }
@@ -3614,6 +3634,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    }finally{groupLive.delete(view.group.id)}
  }
  const self={close(){
+   nextIdeas.close()
    if(probeTimer)clearInterval(probeTimer)
   if(permanentTimer)clearInterval(permanentTimer)
   for(const live of permanentLive.values()){try{live.controller.abort()}catch{}}
@@ -3705,6 +3726,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      return done
    }
    if(a.op==='ask'){
+     nextIdeas.drop(a.chat)
      if(a.resend!=null)a={...a,text:store.unanswered(a.chat,a.resend).body,images:undefined}
      // 长文多半是粘贴来的：里面的路径只给看，不拿来当工作文件夹。
      const pasted=a.text?.length>600?splitPaths(a.text).paths:null
@@ -3766,6 +3788,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    // 只编辑提示词：不写对话历史、不创建 pending；草稿由界面替换。
    if(a.op==='ideas')return homeIdeas.show({chat:a.chat,more:a.more===true,wait:a.wait===true})
    if(a.op==='ideaUsed')return homeIdeas.use(a.title)
+   if(a.op==='nextIdeas')return nextIdeas.show({project:a.project??null,chat:a.chat})
    if(a.op==='optimizePrompt')return optimizePrompt({text:a.text,context:optimizeContext(a),answers:a.answers,final:a.final===true},{complete:optimizeComplete,search:promptSearch})
    if(a.op==='compressSummary'){
      const chat=a.chat,project=a.project??null
@@ -4724,7 +4747,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    if(a.op==='setWebSearch'&&a.on===false)for(const tools of webTools)tools.revokeWeb()
    if(a.op==='state'&&result?.settings){result.settings.managed=store.managed.of(null);result.settings.sandbox=sandboxView();if(result.thread)result.thread.managed=managedOn({chat:result.thread.id})}
    if(a.op==='state'&&result?.messages?.some(m=>m.cards))result.cards=workCards(result.messages)
-   if(a.op==='delete'){contextAgents.delete(a.chat);contextModels.delete(a.chat);sentContexts.delete(a.chat);contextEstimates.delete(a.chat)}
+   if(a.op==='delete'){nextIdeas.drop(a.chat);compactFailed.delete(a.chat);contextAgents.delete(a.chat);contextModels.delete(a.chat);sentContexts.delete(a.chat);contextEstimates.delete(a.chat)}
    if(a.op==='state'&&result?.thread){
      const chat=result.thread.id,bot=botOf(chat,a.project)
      const lastReply=result.messages.findLast(m=>m.role!=='user'&&m.role!=='pending'&&m.role!=='error')

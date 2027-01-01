@@ -292,3 +292,10 @@ test('asking for run_command without being offered it says the command tool is o
  assert.equal(diff?.files?.length??0,0,'nothing may be staged')
  assert.match(s.messages.at(-1).body,/命令执行是关闭的/)
 })
+test('tool results shrink before they overflow the model, keeping only the newest whole',async()=>{
+ const seen=[];let n=0
+ await runLoop({turn:async m=>{seen.push(structuredClone(m));return ++n<5?{message:{tool_calls:[{id:'c'+n,type:'function',function:{name:'read_file',arguments:JSON.stringify({path:'p'+n})}}]}}:{message:{content:'ok'}}},
+  tools:{specs:[{name:'read_file',description:'d',parameters:{type:'object'}}],run:async(x,a)=>({ok:true,text:a.path+'x'.repeat(3000)})},messages:[{role:'user',content:'q'}],limits:{maxContext:7000,maxSteps:20},cost:m=>({input:m.reduce((k,x)=>k+(x.content?.length??0),0),output:10})})
+ const t=seen.at(-1).filter(m=>m.role==='tool').map(m=>m.content.length)
+ assert.equal(t.length,4);assert.ok(t.at(-1)>3000&&t[0]<1000&&t.reduce((a,b)=>a+b)<=7000,t.join())
+})

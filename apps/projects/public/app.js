@@ -136,6 +136,7 @@ function flushQueue(){
 async function sendMessage(item,queued=false){
  const {scope,project,chat,text,agent}=item,ticket=seq
  const draft=queued?$('draft')?.value:null
+ hideNextIdeas()
  busy=true
  $('draft').disabled=true
  updateComposer()
@@ -331,6 +332,7 @@ async function refresh(p=state.current?.id,keep=false,chat){
  loadCompanion()
  renderedMessages(state.messages,typeof document!=='undefined'?document:null,
   (state.messages||[]).length<=CHAT_RENDER_LIMIT?0:renderFrom())
+ syncNextIdeas()
  renderGlobalBars()
  renderUpdateBanner()
  renderUpdateSection()
@@ -970,7 +972,13 @@ export function appendMessages(prev,next){
 // 把仅追加出来的新 <article> 拼到 #log 末尾；失败（无 DOM 方法/异常）返回 false，调用方退回全量。
 function messagesAppendDom(log,html){
  if(!log||typeof log.insertAdjacentHTML!=='function')return false
- try{log.insertAdjacentHTML('beforeend',html);return true}catch{return false}
+ try{
+  // 建议条不是消息：新消息插在它前面，避免被当成下一条。
+  const box=log.querySelector?.('#next-ideas')
+  if(box&&typeof box.insertAdjacentHTML==='function')box.insertAdjacentHTML('beforebegin',html)
+  else log.insertAdjacentHTML('beforeend',html)
+  return true
+ }catch{return false}
 }
 function logHtmlOf(st){return (st?.messages||[]).map(messageArticle).join('')||'<div class="empty">'+escape(t('chat.emptyLog'))+'</div>'}
 // v0.21 仅追加的文件级纯函数（i18n.test 直接 import 断言）：
@@ -1126,7 +1134,7 @@ export function focusMessage(target,{center=false,log=typeof document!=='undefin
  if(loc.index<cur){
   renderStart=loc.start
   const html=logWinHtml(list,loc.start)
-  if(typeof log.innerHTML==='string'){log.innerHTML=html;renderedMessages(list,{querySelector:sel=>sel==='#log'?log:null},loc.start)}
+  if(typeof log.innerHTML==='string'){log.innerHTML=html;renderedMessages(list,{querySelector:sel=>sel==='#log'?log:null},loc.start);if(typeof document!=='undefined'&&log===document.getElementById?.('log'))syncNextIdeas()}
  }
  const el=log.querySelector?.('article.msg[data-msg="'+escape(String(target))+'"]')
  if(!el){log.scrollTop=log.scrollHeight;return false}
@@ -1141,10 +1149,17 @@ export function focusMessage(target,{center=false,log=typeof document!=='undefin
 // st 需带 renderStart（当前窗口起点；未展开旧页时可不传）。
 const logWinHtml=(list,from)=>list.length>CHAT_RENDER_LIMIT?winLogHtml(list,from):logInnerHtml({messages:list})
 function appendLogMessages(log,st){
+ const mode=patchLogMessages(log,st)
+ syncNextIdeas()
+ return mode
+}
+function patchLogMessages(log,st){
  if(!log)return 'full'
  const snap=log._msgSnap
  const prev=Array.isArray(snap?.list)?snap.list:null
  const list=Array.isArray(st?.messages)?st.messages:[]
+ // 快照缺失时先拿掉建议条，避免把容器算进消息 HTML。
+ if(typeof snap?.html!=='string')log.querySelector?.('#next-ideas')?.remove()
  const prevHtml=typeof snap?.html==='string'?snap.html:typeof log.innerHTML==='string'?log.innerHTML:null
  const curStart=renderStart!=null&&list.length>CHAT_RENDER_LIMIT?Math.max(0,Math.min(renderStart,list.length-1)):Math.max(0,list.length-CHAT_RENDER_LIMIT)
  if(prevHtml==null||!prev){
@@ -1237,6 +1252,7 @@ function fullRenderLog(st=state){
  const html=logWinHtml(list,from)
  log.innerHTML=html
  renderedMessages(list,{querySelector:sel=>sel==='#log'?log:null},from)
+ syncNextIdeas()
 }
 // 「加载更早」：把窗口起点向前扩一页，prepend 旧消息并做 scrollTop 补偿（视口不跳）。返回新增条数。
 export function loadEarlierMessages(){
@@ -1252,6 +1268,7 @@ export function loadEarlierMessages(){
  renderStart=nextStart
  syncEarlierBar(log,nextStart)
  log._msgSnap={html:logWinHtml(list,nextStart),list:list.slice(),start:nextStart}
+ syncNextIdeas()
  return added.length
 }
 // 「加载更早」按钮在长对话里：earlier=窗口之前剩余条数（按钮用），start=当前窗口起点（完整列表下标）。
@@ -1484,6 +1501,90 @@ async function loadIdeas(chat,more=false){
  if(ideas.view){ideas.view={...ideas.view,busy:false};paintIdeas()}
  // 第一次就没取到：下次重画再试。
  else ideas.chat=null
+}
+// 答完后的下一步建议：纯函数出 HTML，请求与重画另走，避免进 messages()/appendLog。
+export function nextIdeasHtml(items){
+ const list=(Array.isArray(items)?items:[]).map(x=>String(x??'').trim()).filter(Boolean).slice(0,3)
+ if(!list.length)return ''
+ return '<div class="next-ideas" id="next-ideas" role="group" aria-label="'+escape(t('nextIdeas.label'))+'">'+
+  list.map((text,i)=>'<button type="button" class="next-idea" data-go="nextIdea" data-id="'+i+'" title="'+escape(text)+'">'+escape(text)+'</button>').join('')+
+  '</div>'
+}
+export function nextIdeasSettingsHtml(tools={}){
+ const on=tools?.nextIdeas!==false
+ return '<label class="bot-check" title="'+escape(t('nextIdeas.hint'))+'"><input type="checkbox" id="next-ideas-on"'+(on?' checked':'')+'><span>'+escape(t('nextIdeas.label'))+'</span></label>'
+}
+let nextIdeas={chat:null,message:null,items:[],asked:null,turn:0}
+function hideNextIdeas(){
+ if(typeof document==='undefined')return
+ document.getElementById('next-ideas')?.remove()
+}
+function nextIdeasAllowed(st=state){
+ const th=st?.thread
+ if(!th||th.archived||th.readonly||th.kind==='bot')return false
+ if(st.settings?.tools?.nextIdeas===false)return false
+ if(mode!=='chat')return false
+ if(groupUi.chat!==th.id||!groupUi.ready||groupUi.list.length)return false
+ const list=st.messages||[]
+ if(list.some(m=>m?.role==='pending'))return false
+ const last=list.at(-1)
+ if(!last||last.role==='user'||last.role==='error'||last.role==='pending')return false
+ return true
+}
+function paintNextIdeas(items){
+ const log=$('log');if(!log)return
+ const follow=log.scrollHeight-log.clientHeight-log.scrollTop<40
+ const html=nextIdeasHtml(items)
+ const old=log.querySelector('#next-ideas')
+ const at=old&&old.contains?.(document.activeElement)?[...old.querySelectorAll('button')].indexOf(document.activeElement):-1
+ if(!html){old?.remove();return}
+ if(old&&old.outerHTML===html&&old===log.lastElementChild)return
+ if(old)old.outerHTML=html
+ else log.insertAdjacentHTML('beforeend',html)
+ const box=log.querySelector('#next-ideas')
+ if(box&&box!==log.lastElementChild)log.append(box)
+ if(at>=0)box?.querySelectorAll('button')[at]?.focus()
+ if(follow)log.scrollTop=log.scrollHeight
+}
+function syncNextIdeas(){
+ if(typeof document==='undefined')return
+ const log=$('log');if(!log)return
+ const chat=state.thread?.id??null
+ if(nextIdeas.chat!==chat)nextIdeas={chat,message:null,items:[],asked:null,turn:nextIdeas.turn+1}
+ if(!nextIdeasAllowed()){hideNextIdeas();return}
+ const last=state.messages.at(-1)
+ if(nextIdeas.message===last.id&&nextIdeas.items.length)paintNextIdeas(nextIdeas.items)
+ else hideNextIdeas()
+ if(nextIdeas.asked!==last.id)loadNextIdeas(chat,last.id)
+}
+async function loadNextIdeas(chat,message){
+ const turn=++nextIdeas.turn
+ nextIdeas.asked=message
+ nextIdeas.chat=chat
+ try{
+  const req={op:'nextIdeas',chat}
+  if(!solo()&&state.current?.id!=null)req.project=state.current.id
+  const r=await rpc(req)
+  if(nextIdeas.turn!==turn||state.thread?.id!==chat)return
+  const last=state.messages?.at?.(-1)
+  if(!last||last.id!==message)return
+  if(r?.message!=null&&r.message!==message)return
+  if(!nextIdeasAllowed()){hideNextIdeas();return}
+  nextIdeas.message=message
+  nextIdeas.items=(Array.isArray(r?.items)?r.items:[]).map(x=>String(x??'').trim()).filter(Boolean).slice(0,3)
+  paintNextIdeas(nextIdeas.items)
+ }catch{}
+}
+async function fillDraftFromIdea(text,keepSame){
+ const box=$('draft');if(!box)return false
+ const idea=String(text??'')
+ if(!idea)return false
+ // 已经写了字就先问一声；用插入代替赋值，还能按 Ctrl+Z 找回来。
+ if(box.value.trim()&&!(typeof keepSame==='function'&&keepSame(box.value.trim()))&&!await askConfirm(t('start.replace'),''))return false
+ box.focus();box.select()
+ if(!document.execCommand('insertText',false,idea))box.value=idea
+ box.dispatchEvent(new Event('input',{bubbles:true}))
+ return true
 }
 // 打开就能聊：沿用上次选的助手，没有就选第一个能用的；不需要用户先去设置。
 async function loadAssistants(){
@@ -1863,14 +1964,16 @@ async function openCaps(){
 }
 
 // ===== 群聊面板：主 agent 建群后直接出现在对话里，桌面定时取新发言 =====
-const groupUi={list:[],views:new Map(),avatars:[],chat:null,timer:null}
+const groupUi={list:[],views:new Map(),avatars:[],chat:null,timer:null,ready:false}
 const GROUP_POLL_MS=4000
 async function groupLoad(){
  const chat=state.thread?.id
- if(chat==null){groupUi.list=[];groupUi.views=new Map();return}
+ if(chat==null){groupUi.list=[];groupUi.views=new Map();groupUi.ready=false;return}
  if(!groupUi.avatars.length){const r=await rpc({op:'groupRoster'}).catch(()=>null);groupUi.avatars=r?.avatars||[]}
  const list=await rpc(payload('groupList')).catch(()=>[])
+ if(state.thread?.id!==chat)return
  groupUi.list=Array.isArray(list)?list:[]
+ groupUi.ready=true
  const views=new Map()
  for(const g of groupUi.list)views.set(g.id,await rpc(payload('groupGet',{group:g.id})).catch(()=>null))
  groupUi.views=views
@@ -1885,9 +1988,11 @@ function syncGroupTimer(){
 function groupPaint(){
  syncGroupTimer()
  const host=document.querySelector('#group-panels')
- if(!host)return
- const html=groupPanelsHtml()
- if(host._html!==html){host._html=html;host.innerHTML=html}
+ if(host){
+  const html=groupPanelsHtml()
+  if(host._html!==html){host._html=html;host.innerHTML=html}
+ }
+ syncNextIdeas()
 }
 function groupAvatarHtml(avatar,name){
  const a=groupUi.avatars.find(x=>x.id===avatar)
@@ -1910,7 +2015,7 @@ function groupPanelHtml(g,view){
 function groupPanelsHtml(){
  const chat=state.thread?.id
  if(chat==null){if(groupUi.timer){clearInterval(groupUi.timer);groupUi.timer=null}return ''}
- if(groupUi.chat!==chat){groupUi.chat=chat;groupUi.list=[];groupUi.views=new Map();syncGroupTimer();groupLoad().then(groupPaint).catch(()=>{})}
+ if(groupUi.chat!==chat){groupUi.chat=chat;groupUi.list=[];groupUi.views=new Map();groupUi.ready=false;syncGroupTimer();groupLoad().then(groupPaint).catch(()=>{})}
  syncGroupTimer()
  return groupUi.list.map(g=>groupPanelHtml(g,groupUi.views.get(g.id))).join('')
 }
@@ -6347,6 +6452,7 @@ function settingsBody(tab,isDesktop,st){
  const langOpts=LANGS.map(l=>'<option value="'+l.id+'"'+(getLang()===l.id?' selected':'')+'>'+escape(l.label)+'</option>').join('')
  return '<label>'+escape(t('settings.language'))+'<select id="lang-select">'+langOpts+'</select></label>'+
   glowSettingsHtml(st?.settings?.tools)+
+  nextIdeasSettingsHtml(st?.settings?.tools)+
   '<section id="project-root"><h3>'+tip('project.rootTitle','project.rootHint')+'</h3><p data-role="root">'+escape(t('common.loading'))+'</p>'+
   '<div class="group">'+btn('rootChange',t('project.rootChange'),'folder')+btn('rootReset',t('project.rootReset'))+'</div></section>'+
   '<div id="update-section"></div>'+archivedSectionHtml()+backupSectionHtml()
@@ -6962,14 +7068,13 @@ async function perform(action,id,source){
   await sendMessage({...context,text:'',agent,resend:from});break}
  case 'crewPick':setDraft(t('crew.pick',{name:id}));break
  case 'starter':{
-  const box=$('draft');if(!box)break
   const idea=ideas.view?.items[Number(id)];if(!idea)break
-  // 已经写了字就先问一声；用插入代替赋值，还能按 Ctrl+Z 找回来。
-  if(box.value.trim()&&!ideas.view.items.some(x=>x.prompt===box.value.trim())&&!await askConfirm(t('start.replace'),''))break
-  box.focus();box.select()
-  if(!document.execCommand('insertText',false,idea.prompt))box.value=idea.prompt
-  box.dispatchEvent(new Event('input',{bubbles:true}))
+  if(!await fillDraftFromIdea(idea.prompt,cur=>ideas.view.items.some(x=>x.prompt===cur)))break
   rpc({op:'ideaUsed',title:idea.title}).catch(()=>{})
+  break}
+ case 'nextIdea':{
+  const text=nextIdeas.items[Number(id)];if(!text)break
+  await fillDraftFromIdea(text,cur=>nextIdeas.items.includes(cur))
   break}
  case 'ideasMore':if(ideas.chat===state.thread?.id&&!ideas.view?.busy)await loadIdeas(ideas.chat,true);break
  case 'aside':if(aside.from!=null){dockView='aside';syncDock();paintAside()}break
@@ -7063,6 +7168,7 @@ async function perform(action,id,source){
    if(!await approveSend(agent,bot))return
    if(busy||ticket!==seq||!sameChat(context,chatContext())){flushQueue();return}
    if(enqueue||pending()||currentQueue().length>0){
+    hideNextIdeas()
     messageQueue.push({...context,id:++queueId,text,agent,...(images?{images}:{}),queuedAt:Date.now()})
     dropExtra()
     $('draft').value='';th.draft=''
@@ -7780,6 +7886,16 @@ document.addEventListener('change',e=>{
    if(state.settings)state.settings.tools=r?.settings?.tools??{...(state.settings.tools||{}),team:on}
    el.disabled=false
    tell(t(on?'team.onDone':'team.offDone'))
+  }).catch(x=>{el.checked=!on;el.disabled=false;fail(x)})
+ }
+ else if(el.id==='next-ideas-on'){
+  const on=el.checked
+  el.disabled=true
+  rpc({op:'setTools',nextIdeas:on}).then(r=>{
+   if(state.settings)state.settings.tools=r?.settings?.tools??{...(state.settings.tools||{}),nextIdeas:on}
+   el.disabled=false
+   if(!on)hideNextIdeas()
+   else syncNextIdeas()
   }).catch(x=>{el.checked=!on;el.disabled=false;fail(x)})
  }
  else if(el.id==='glow-mode'){

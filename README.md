@@ -83,6 +83,7 @@ You may already have several AI assistants installed and a few model providers c
 - Pick a provider template and enter only the key; if the service has no model list, enter a model name too. Custom addresses auto-detect five API formats: OpenAI Chat, OpenAI Responses, Anthropic, Gemini and Ollama. The latter four were tested with mock services, not yet with real accounts one by one.
 - Chooses a model by task difficulty. Connections that run out of quota move to a waiting area until you restore them with one click.
 - Lower token usage: tools load on demand, memory is sent only when relevant, and provider prompt caches still hit.
+- Long conversations look after themselves: the limit follows what the model really supports, up to 400k tokens on automatic, and at 80% the AI summarizes the older part.
 - One click beside the message box improves your prompt, and undo brings the original back.
 
 ### Connectors, Skills and MCP
@@ -102,7 +103,8 @@ You may already have several AI assistants installed and a few model providers c
 - Keep important facts and preferences and reuse them next time.
 - Your companion, chats and projects share one memory: say it once and it is known everywhere. Only relevant items are sent, with no extra copy kept. Deleting a chat stops using what was said there, and you can see which items were included and remove them one by one.
 - Every new chat opens with four starter ideas: three picking up your ongoing work and one new direction you have not tried. Click one to put the full request into the message box, or ask for another batch.
-- Your connected model comes up with them from memory on this computer. With memory off, only built-in ideas appear and no request is sent.
+- After each answer you also get up to three short suggestions for what to say next. Click one to fill the message box, or just ask to turn them off.
+- Your connected model comes up with the starter ideas from memory on this computer. With memory off, only built-in ideas appear and no request is sent.
 - Notes are plain Markdown files that open without Pharness.
 
 ### One set of data, three ways to use it

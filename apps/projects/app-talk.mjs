@@ -180,6 +180,8 @@ function looseHit(text) {
     '界面语言', '侧栏', '沙箱', '全托管', '联网搜索',
     'sidebar', 'sandbox', 'web search', 'ui language', 'interface language',
   ]);
+  const hints = hasAny(s, ['下一步建议', '接下来的建议', '建议按钮', '答完的建议', '回答下面的建议', 'next-step suggestion', 'suggestions under', 'suggested next']);
+  if (hints && hasAny(s, ['开', '关', '去掉', '不要', '别', '不想', 'turn', 'hide', 'show', 'stop', 'enable', 'disable'])) return true;
   const verb = hasAny(s, [
     '打开', '开启', '关闭', '关掉', '关上', '开了', '关了', '开一下', '关一下',
     '换成', '改成', '切换', '调大', '调小', '调成', '调到', '调整', '启用', '禁用',

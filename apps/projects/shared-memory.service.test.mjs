@@ -99,3 +99,22 @@ test('a password said without a colon stays where it was said, and a reply that 
  const gone=(await f.c('companionIndex',{limit:50})).items.length;await f.c('delete',{project:null,chat:other.chat})
  assert.ok((await f.c('companionIndex',{limit:50})).items.length<=gone-2)
 })
+
+test('next-step suggestions follow a finished answer in chats, projects and Aevra, once per answer, and one sentence turns them off',async t=>{
+ const long='首页已经写好，菜单放了三款手冲，还缺店铺地址和营业时间。你想先补地址，还是先把首页的配色换成墨绿色？'
+ const asks=b=>/JSON.*(?:最多|0–3|0-3)/s.test(String(b.messages[0].content))&&/接下来可以说的话|could say next/.test(String(b.messages[0].content))
+ const off=b=>/关掉下一步建议/.test(String(b.messages.at(-1).content))
+ const f=await rig(t,{reply:b=>asks(b)?'["先补上店铺地址","把配色换成墨绿色"]':b.messages.at(-1).role==='tool'?'关掉了':off(b)?[call('1','pharness',{command:'/config suggestions off'})]:long}),count=()=>f.sent.filter(asks).length
+ const {chat,aevra,project}=f.places,next=p=>f.c('nextIdeas',{project:p.project,chat:p.chat})
+ assert.deepEqual(await next(chat),{message:null,items:[]},'nothing before the first answer')
+ for(const [i,place] of [chat,project,aevra].entries()){
+  await f.say(place,'给青山咖啡做一个首页')
+  assert.equal(count(),i,'the host never asks by itself')
+  const got=await next(place);assert.deepEqual(got.items,['先补上店铺地址','把配色换成墨绿色']);assert.ok(Number.isSafeInteger(got.message))
+  assert.deepEqual(await next(place),got);assert.equal(count(),i+1,'asked once per answer')
+ }
+ assert.equal(await f.say(chat,'把下一步建议关掉，关掉下一步建议'),'关掉了')
+ await f.say(chat,'再说说菜单');assert.deepEqual(await next(chat),{message:null,items:[]});assert.equal(count(),3)
+ await f.c('setTools',{nextIdeas:true});assert.equal((await next(chat)).items.length,2)
+ await assert.rejects(()=>f.c('setTools',{nextIdeas:'yes'}),/工具设置无效/)
+})

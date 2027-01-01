@@ -1244,6 +1244,10 @@ details[open]:not(.bot-menu,.ctx-panel,.sent-file,.bot-live-row,.todo-card)>summ
 .idea-more svg{width:14px;height:14px}
 @media(prefers-reduced-motion:reduce){.thread .starters button.idea:hover{transform:none}}
 .thread:has(>.starters)>.compose{margin-bottom:auto}
+.next-ideas{display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px;align-self:stretch;width:100%;max-width:780px;min-width:0;padding:2px 0 6px}
+.next-idea{max-width:100%;min-width:0;padding:5px 12px;border:1px solid var(--line-2);border-radius:999px;background:var(--bg);color:var(--ink);font-size:12.5px;line-height:1.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.next-idea:hover{border-color:#C9D1F2;background:var(--accent-soft)}
+@media(max-width:740px){.next-ideas{gap:6px;max-width:100%}.next-idea{max-width:100%}}
 /* 引用、附件、选中文字后的按钮 */
 .quote-chip{display:flex;align-items:center;gap:8px;margin:2px 4px 6px;padding:6px 10px;border-left:3px solid #B9C3F0;border-radius:0 var(--r-2) var(--r-2) 0;background:var(--panel);font-size:12.5px;color:var(--ink-2)}
 .quote-chip>svg{flex:none;width:14px;height:14px;color:var(--accent)}
