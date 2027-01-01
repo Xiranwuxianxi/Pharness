@@ -32,9 +32,14 @@ const log=join(dataDir,'updates','99.0.0','install.log'),mark=join(dir,'vendor/a
 assert.equal(existsSync(log),false);writeFileSync(mark,'old')
 step('an update is ready in '+dataDir)
 
-spawn(exe,[],{detached:true,stdio:'ignore',env:{...process.env,WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port='+PORT}}).unref()
+// 云端以管理员身份运行，这时 WebView2 只认注册表里的启动参数，不认环境变量。
+const policy='HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments'
+ps(`New-Item -Path '${policy}' -Force | Out-Null; Set-ItemProperty -Path '${policy}' -Name 'pharness.exe' -Value '--remote-debugging-port=${PORT}'`)
+spawn(exe,[],{detached:true,stdio:'ignore'}).unref()
 const before=await until(shown,'the window')
-const page=await until(async()=>{try{return (await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json()).find(x=>x.type==='page')}catch{return null}},'the page')
+const page=await until(async()=>{try{return (await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json()).find(x=>x.type==='page')}catch{return null}},'the page').catch(e=>{
+ console.error(ps("Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe' or Name='pharness.exe'\" | ForEach-Object { $_.CommandLine } | Out-String -Width 2000"));throw e
+})
 const ws=new WebSocket(page.webSocketDebuggerUrl);await new Promise((ok,no)=>{ws.onopen=ok;ws.onerror=()=>no(Error('Could not reach the page'))})
 let id=0
 const evaluate=expression=>new Promise((ok,no)=>{
