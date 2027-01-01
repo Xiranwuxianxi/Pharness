@@ -669,7 +669,7 @@ section.bot-card.is-paused{background:var(--panel)}
 .bot-head button.small{margin-left:0}
 @media(max-width:740px){.bot-entry{margin:6px 0 4px}.bot-entry button{padding-block:6px}.bot-actions button,.bot-sched-actions button,.bot-head-actions button,.bot-overview-body footer button{white-space:normal}.bot-intro>button{width:100%}.bot-dialog,.bot-overview,.bot-runs-dialog{width:94vw;padding:16px}.thread header .bot-head{width:100%}.thread header .bot-head strong{width:auto;max-width:100%}.bot-run-head small{margin-left:0;flex-basis:100%}}
 /* 侧栏左下角：两行两列，图标加文字，窄栏也不换行 */
-.bottom{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;min-width:0;overflow:hidden}
+.bottom{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;min-width:0;flex:none}
 .settings-gear{width:100%;min-width:0;min-height:28px;height:auto;padding:4px 7px;flex-shrink:1;color:var(--ink-2);border-radius:var(--r-2);justify-content:flex-start;gap:6px;overflow:hidden;white-space:nowrap}
 .settings-gear svg{width:15px;height:15px;flex-shrink:0}
 .settings-gear span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
@@ -1311,8 +1311,24 @@ details[open]:not(.bot-menu,.ctx-panel,.sent-file,.bot-live-row,.todo-card)>summ
 .compose .pick-menu>summary::-webkit-details-marker{display:none}
 .compose .pick-menu>summary svg{width:14px;height:14px;stroke-width:1.8}
 .compose .pick-menu>.bot-menu-list{bottom:calc(100% + 6px);top:auto;left:0;right:auto;max-height:320px;overflow:auto;min-width:230px}
+/* 窄屏时菜单贴着输入框两侧展开，不伸出屏幕。 */
+@media(max-width:760px){.compose .pick-menu{position:static}.compose .pick-menu>.bot-menu-list{right:0;min-width:0}}
 .pick-menu .on{font-weight:600;background:var(--selected);color:var(--ink)}
 .pick-menu .muted{color:var(--ink-3)}
+.pick-rest{margin:4px 0 0;padding:8px 10px 2px;border-top:1px solid var(--line);color:var(--ink-3);font-size:11.5px}
+/* 自动路由：推荐标志与说明卡 */
+.route-row{display:flex;align-items:center;gap:2px}
+.route-row>button:first-child{flex:1;min-width:0;gap:8px}
+.route-rec{font-style:normal;font-weight:500;font-size:11px;line-height:18px;padding:0 7px;border-radius:9px;color:var(--on-ink);background:var(--accent)}
+.bot-menu-list .route-info{flex:none;width:28px;justify-content:center;padding:0!important;color:var(--ink-3);background:transparent;cursor:help}
+.bot-menu-list .route-info:hover,.bot-menu-list .route-info:focus-visible{color:var(--accent);background:var(--accent-soft)}
+.route-info svg{width:15px;height:15px;stroke-width:1.8}
+.route-tip{position:fixed;inset:auto;margin:0;box-sizing:border-box;width:348px;max-width:calc(100vw - 20px);max-height:calc(100vh - 20px);overflow:auto;padding:14px 16px;border:1px solid var(--line);border-radius:var(--r-3);background:var(--bg);color:var(--ink-2);box-shadow:var(--shadow-pop);font-size:12.5px;line-height:1.6}
+.route-tip b{display:block;padding:0;background:none;color:var(--ink);font-weight:600;font-size:13px}
+.route-tip ul{margin:4px 0 12px;padding-left:16px}
+.route-tip li{margin:3px 0}
+.route-tip li::marker{color:var(--line-2)}
+.route-tip p{margin:0;padding-top:10px;border-top:1px solid var(--line);color:var(--ink-3);font-size:12px}
 .icon-only{padding:5px;min-width:0}
 .edits-card{border:1px solid var(--line);border-radius:var(--r-2);padding:12px;display:grid;gap:8px;margin:6px 0;max-width:720px;background:var(--panel)}
 .edits-card>div{display:flex;gap:8px}

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { route, classify } from './router.mjs';
+import { CORE_PERSONA } from './prompts.mjs';
 
 const MODELS = [
   { id: 'tiny', tools: false, vision: false, reasoning: false, cost: 0.05, quality: 0.35 },
@@ -19,7 +20,7 @@ test('返回结构与类型', () => {
   assert.match(r.system, /[\u4e00-\u9fff]/);
   assert.match(r.system, /回应语言跟随用户/);
   assert.doesNotMatch(r.system, /中文问答助手/);
-  assert.ok(r.system.length < 200);
+  assert.ok(r.system.length < 400);
 });
 
 test('普通问候 → L0，选最便宜且不需工具能力的模型', () => {
@@ -51,7 +52,7 @@ test('普通代码 → L3，高质量且具推理', () => {
   const r = route('用 Python 写一个函数判断回文字符串', MODELS);
   assert.equal(r.level, 3);
   assert.equal(r.model, 'top');
-  assert.match(r.system, /代码/);
+  assert.equal(r.system, CORE_PERSONA);
 });
 
 test('复杂代码 → L4，选最高质量', () => {
@@ -77,13 +78,12 @@ test('maxTokens 随等级单调不减', () => {
   for (let i = 1; i < toks.length; i++) assert.ok(toks[i].maxTokens >= toks[i - 1].maxTokens);
 });
 
-test('无推理模型时回退到最高质量并要求可检查的小步骤', () => {
+test('无推理模型时回退到最高质量；系统提示不随难度变', () => {
   const ms = MODELS.filter((m) => !m.reasoning);
   const r = route('实现一个 LRU 缓存的代码', ms);
   assert.equal(r.model, 'mid');
   assert.match(r.reason, /回退/);
-  assert.match(r.system, /small checkable steps/);
-  assert.doesNotMatch(r.system, /请先逐步推理/);
+  assert.equal(r.system, route('你好', MODELS).system);
 });
 
 test('路由基础提示不禁止工具，执行能力交给实际宿主', () => {

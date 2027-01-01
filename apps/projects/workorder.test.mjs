@@ -114,15 +114,14 @@ test('Bot 对话：笔记、工作项和长期任务也能一句话交代',async
  assert.match(s.bot.memory,/周报用表格/)
 })
 
-test('没文件夹、没联网，或模型不支持工具时，说一句照样能建任务',async t=>{
+test('没文件夹、没联网时，说一句照样能建任务；模型不支持工具时明说',async t=>{
  const f=await app(t,{script:[[call('1',{action:'schedule',when:'daily 09:00',title:'早报',brief:'看新闻'})],'好了']})
  await f.c('setWebSearch',{on:false})
  const chat=await f.standalone(),s=await f.say(chat,'每天早上9点看新闻')
  assert.ok(f.bodies[0].tools.some(x=>x.function.name==='manage_work'));assert.equal(s.messages.at(-1).body,'好了')
- const g=await app(t,{model:'plain-model',script:['好。\n```pharness-work\n{"actions":[{"action":"schedule","when":"daily 09:00","title":"早报","brief":"看新闻"}]}\n```']})
+ const g=await app(t,{model:'plain-model',script:['好。']})
  const c2=await g.standalone(),s2=await g.say(c2,'每天早上9点看新闻')
- assert.equal(g.bodies[0].tools,undefined);assert.match(JSON.stringify(g.bodies[0].messages),/pharness-work/)
- assert.doesNotMatch(s2.messages.at(-1).body,/pharness-work/);assert.ok(s2.cards||s2.messages.at(-1).cards)
+ assert.equal(g.bodies.length,0);assert.match(s2.messages.at(-1).body,/不支持工具调用/)
 })
 test('本机助手：用代码块安排，用户看不到代码块；不合格时明说没有安排',async t=>{
  let reply='好的，每天 9 点。\n```pharness-work\n{"actions":[{"action":"schedule","title":"早报","when":"daily 09:00","brief":"整理早报"}]}\n```'

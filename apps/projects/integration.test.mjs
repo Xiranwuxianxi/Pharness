@@ -25,7 +25,7 @@ test('Model discovery through service keeps history inside the selected project'
  await wait(10)
  assert.equal(calls.length,1)
  assert.equal(calls[0].model,'alpha-mini')
- assert.deepEqual(calls[0].messages.slice(1).map(x=>x.content),['先前的问题','你好'])
+ assert.deepEqual(calls[0].messages.slice(1).map(x=>x.content.replace(/^\(Today is [^)]*\)\n\n/,'')),['先前的问题','你好'])
  assert.equal((await handle({op:'state',project,chat})).messages.at(-1).body,'已完成')
  assert.equal((await handle({op:'state',project:other})).messages.length,0)
 })

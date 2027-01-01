@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { looksLikeApp, followsUp } from './app-talk.mjs';
+import { glowWanted, looksLikeApp, followsUp } from './app-talk.mjs';
 
 // [文本, 伙伴名, loose, 期望]
 const APP_POS = [
@@ -225,4 +225,12 @@ it('one plain sentence switches the next-step suggestions even inside a working 
     assert.equal(looksLikeApp(s, 'Aevra', {loose: false}), true, s);
   for (const s of ['接下来的建议不要太长', '下一步建议写什么', '给页面加一个关闭建议按钮的图标', '关掉建议按钮的动画', 'Show suggested next steps in the sidebar component'])
     assert.equal(looksLikeApp(s, 'Aevra', {loose: false}), false, s);
+});
+
+describe('glowWanted', () => {
+  const ok = [['aa速度开最大', 'aa', 'max'], ['aa 的速度调到最慢', 'aa', 'min'], ['把aa转速拉满吧', 'aa', 'max'], ['Aevra 速度最大', 'aa', 'max'], ['关掉流光', 'aa', 'off'],
+    ['小白，流光恢复正常', '小白', 'normal'], ['流光太快了', 'aa', 'normal', { now: 'fast' }], ['aa转快一点', 'aa', 'slow', { now: 'min' }], ['速度开最大', 'aa', 'max', { self: true }]];
+  for (const [text, name, want, o] of ok) it(text, () => assert.equal(glowWanted(text, name, o), want));
+  const no = [['速度开最大', 'aa'], ['aaa速度开最大', 'aa'], ['风扇转速开最大', 'aa'], ['aa帮我把视频速度调到最大', 'aa'], ['aa你好', 'aa'], ['aa速度', 'aa'], ['流光是什么意思', 'aa'], ['下载速度最快的网盘', 'aa', { self: true }], ['aa 速度最快的浏览器是哪个', 'aa']];
+  for (const [text, name, o] of no) it('不算：' + text, () => assert.equal(glowWanted(text, name, o), ''));
 });

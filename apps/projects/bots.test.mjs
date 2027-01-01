@@ -677,14 +677,14 @@ test('Manual API runs persist turns and summaries, send instructions and use an 
  assert.ok(!/\s{2}|\n/.test(runs[0].summary))
  // v0.20 reserves instruction space for the mandatory progress guide.
  const system=body.messages[0].content,trimmed=instructions.trim().slice(0,8000-PROGRESS_GUIDE.length-2)
- assert.ok(system.includes(instructionTitle+PROGRESS_GUIDE+'\n\n'+trimmed))
+ assert.ok(system.includes(instructionTitle+trimmed))
  assert.ok(system.indexOf(PARTNER_GUIDE)<system.indexOf(instructionTitle))
  // 触发的运行使用隔离上下文：不带聊天摘要与历史消息。
  assert.ok(!system.includes('Summary of earlier conversation'))
  assert.ok(!system.includes('UNTRUSTED'),'no notes, evidence or prior runs yet')
  assert.ok(!system.includes(instructions.trim()))
  assert.equal(body.messages.at(-1).role,'user')
- assert.equal(body.messages.at(-1).content,'（手动运行）')
+ assert.match(body.messages.at(-1).content,/^\(Today is \d{4}-\d\d-\d\d\.\)\n\n（手动运行）$/)
  assert.equal(body.messages.length,2)
  let state=await f.state(bot)
  assert.deepEqual(state.messages.map(m=>m.role),['user','alpha-mini'])
@@ -695,11 +695,11 @@ test('Manual API runs persist turns and summaries, send instructions and use an 
  runs=await settled(f,bot)
  body=f.remote.calls.at(-1).body
  assert.deepEqual(body.messages.slice(1).map(m=>m.role),['user'])
- assert.equal(body.messages.filter(m=>m.content==='（手动运行）').length,1)
+ assert.equal(body.messages.filter(m=>m.content.endsWith('（手动运行）')).length,1)
  // 最近一次已完成运行的结论进入随机 nonce 围栏的不可信参考层。
- const fence=/<<<UNTRUSTED_([0-9a-f]{16})\n([\s\S]*)\n\1UNTRUSTED>>>$/.exec(body.messages[0].content)
- assert.ok(fence,'reference block is fenced at the end of the system prompt')
- assert.ok(body.messages[0].content.slice(0,fence.index).includes(PROGRESS_GUIDE))
+ const fence=/<<<UNTRUSTED_([0-9a-f]{16})\n([\s\S]*)\n\1UNTRUSTED>>>/.exec(body.messages.at(-1).content)
+ assert.ok(fence,'reference block is fenced in the message, not in the system prompt')
+ assert.ok(body.messages[0].content.includes(PROGRESS_GUIDE)&&!body.messages[0].content.includes('UNTRUSTED'))
  assert.ok(!fence[2].includes(PROGRESS_GUIDE),'mandatory guide stays outside the nonce reference')
  assert.match(fence[2],/Recent run results[\s\S]*- Manual run: first answer/)
  assert.equal(runs.length,2)
@@ -1053,16 +1053,17 @@ test('Direct Bot chat locks bot.model and injects role, instructions and notes; 
  let state=await idle(f,bot)
  assert.equal(calls.length,0)
  assert.equal(state.messages.at(-1).role,'alpha-mini')
- const system=f.remote.calls.at(-1).body.messages[0].content
- assert.ok(system.includes(instructionTitle+PROGRESS_GUIDE+'\n\nBot role set by the user: Release watcher\n\nBe brief'))
- const reference=fenced(system)
+ const system=f.remote.calls.at(-1).body.messages[0].content,told=f.remote.calls.at(-1).body.messages.at(-1).content
+ assert.ok(system.includes(instructionTitle+'Bot role set by the user: Release watcher\n\nBe brief'))
+ const reference=fenced(told)
  assert.match(reference,/Bot notes maintained by the user[^\n]*\nShip on Fridays/)
- assert.ok(system.indexOf(instructionTitle)<system.indexOf('<<<UNTRUSTED_'))
+ assert.ok(!system.includes('UNTRUSTED'))
  // nonce 每次组装都不同。
  await f.call('ask',{project:null,chat:bot,agent:'api-auto',text:'again'})
  await idle(f,bot)
  const nonce=text=>/<<<UNTRUSTED_([0-9a-f]{16})/.exec(text)[1]
- assert.notEqual(nonce(f.remote.calls.at(-1).body.messages[0].content),nonce(system))
+ assert.notEqual(nonce(f.remote.calls.at(-1).body.messages.at(-1).content),nonce(told))
+ assert.equal(f.remote.calls.at(-1).body.messages[0].content,system)
  // 普通会话不带 Bot 配置。
  const plain=await f.call('newStandalone')
  await f.call('ask',{project:null,chat:plain,agent:'api-auto',text:'hello'})
@@ -1263,7 +1264,7 @@ test('ordinary, project and Bot conversations use automatic limits; current loca
  assert.notEqual(completed.messages.at(-1).role,'error',completed.messages.at(-1).body)
  const sent=f.remote.calls.findLast(c=>c.body)?.body.messages
  assert.ok(sent)
- assert.deepEqual(sent.at(-1),{role:'user',content:text})
+ assert.ok(sent.at(-1).role==='user'&&sent.at(-1).content.endsWith('\n\n'+text))
  assert.ok(sent.slice(0,-1).every(m=>!m.content.includes('CURRENT_TURN_')))
  // The same learned factor drives API state/ring usage after the response.
  const state=await f.state(plain)
@@ -1317,7 +1318,7 @@ test('Gated schedules: baseline first, quiet when unchanged, evidence runs on ch
  assert.match(run.evidence,/A notes\.md/)
  assert.ok(!run.evidence.includes('sk-bbbb'))
  const body=f.remote.calls.slice(realFetchCalls).find(c=>c.body?.messages).body
- const reference=fenced(body.messages[0].content)
+ const reference=fenced(body.messages.at(-1).content)
  assert.ok(reference.indexOf('Watch the folder')<reference.indexOf('Evidence excerpted from local files'))
  assert.ok(reference.includes(run.evidence))
  const trigger=(await f.state(bot)).messages[0].body
@@ -1329,7 +1330,7 @@ test('Gated schedules: baseline first, quiet when unchanged, evidence runs on ch
  assert.equal(runs.length,2)
  assert.match((await f.call('botRun',{id:runs[0].id})).run.evidence,/A during\.txt/)
  // 下一轮的参考层带上最近运行结论。
- assert.match(fenced(f.remote.calls.filter(c=>c.body?.messages).at(-1).body.messages[0].content),/Recent run results[\s\S]*- Watch: looked at it/)
+ assert.match(fenced(f.remote.calls.filter(c=>c.body?.messages).at(-1).body.messages.at(-1).content),/Recent run results[\s\S]*- Watch: looked at it/)
 })
 
 test('Local Bots retake the baseline after a run so their own edits do not retrigger; failures keep the old baseline',async t=>{

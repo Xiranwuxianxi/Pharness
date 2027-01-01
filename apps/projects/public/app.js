@@ -10,6 +10,7 @@ import {createSkillHub,filterMine,hub,hubNavHtml,hubNoteHtml,localHtml,mineMoreH
 import {icon,paths} from './icons.js'
 import {linkFiles} from './file-links.js'
 import {managedCommand,helperIcon,reviewsOf,reviewsHtml,crewHtml,crewOf,crewStackHtml,crewStartHtml,stepsOf,stepsHtml,durationText,unansweredId,madeHtml,canRead,fileNamesHtml,canPreview,previewHtml,usesOutside,fileKind,startersHtml,groupChats,quoteText,userBodyHtml,quoteChipHtml,selectBarHtml,pathText,splitFiles,baseName,tocItems,tocHtml,attachmentsHtml,paletteHtml,IMAGE_TYPES,IMAGE_LIMIT,IMAGE_BYTES,QUOTE_MAX} from './chat-ui.js'
+import {createRouteTip,recommendedHtml,routeInfoHtml} from './route-tip.js'
 import {attachItems,dropItems,fileItems} from './drop.js'
 import {brandIcon,brandOf,hasBrand} from './brand-icons.js'
 import {LANGS,getLang,setLangValue,t,localize,applyDocumentLang,isUnknownOp,needsModelName,needsOtherAssistant,internalRequest,localeTag,localizeRouteReason,localizeReplyNotice,localizeName,localizeChatTitle} from './i18n.js'
@@ -92,7 +93,6 @@ export const QUEUE_DELAY_MS=3000
 // 对同一助手、同一文件夹只说明一次，记在这台设备上，新对话不用再点。
 const stored=(key,init)=>{try{return JSON.parse(localStorage.getItem(key))??init}catch{return init}}
 const store=(key,value)=>{try{localStorage.setItem(key,JSON.stringify(value))}catch{}}
-const confirmedSends=new Set(stored('assistantConfirmed',[]))
 // 每个对话记住自己用的助手：和 Grok 聊的那个，切回来还是 Grok。
 const chatAgents=new Map(stored('assistantByChat',[]))
 function rememberAgent(chat,id){
@@ -106,7 +106,7 @@ function useChatAgent(){
  let last='';try{last=localStorage.getItem('assistant')||''}catch{}
  for(const id of [chatAgents.get(th.id),last])if(id&&agents.some(a=>a.id===id)){selected=id;return}
 }
-let messageQueue=[],queueId=0,queueTimer,dispatching=false,confirmingSend=false,renderedSeq=0
+let messageQueue=[],queueId=0,queueTimer,dispatching=false,renderedSeq=0
 const chatContext=()=>({scope:solo()?'standalone':'project',project:solo()?undefined:state.current?.id,chat:state.thread?.id})
 const sameChat=(a,b)=>a.scope===b.scope&&a.project===b.project&&a.chat===b.chat
 const currentQueue=()=>messageQueue.filter(item=>sameChat(item,chatContext()))
@@ -121,7 +121,7 @@ export function queueListHtml(items){
 }
 function flushQueue(){
  clearTimeout(queueTimer)
- if(dispatching||busy||confirmingSend||renderedSeq!==seq||activeKb||mode!=='chat'||view!==state.view||!$('draft'))return
+ if(dispatching||busy||renderedSeq!==seq||activeKb||mode!=='chat'||view!==state.view||!$('draft'))return
  if(!state.thread||state.thread.archived){dropQueue();return}
  const item=currentQueue()[0]
  if(!item)return
@@ -164,25 +164,16 @@ async function sendMessage(item,queued=false){
  }
 }
 function assistantLabel(id){if(id==='pharness-debate')return t('debate.title');if(id==='api-auto')return t('assistant.autoRoute');return localizeName(agents.find(a=>a.id===id)?.label||id)}
-/** 交给本机助手之前要的同意：文件夹授权，以及第一次发给这个助手时说明一次。发送和重发走同一处。 */
+/** 选了谁就直接交给谁，不再确认；只处理文件夹授权。发送和重发走同一处。 */
 async function approveSend(agent,bot,ac=state.thread?.access||{}){
  const local=agent&&agent!=='api-auto'
  // 与服务器端校验一致：需要授权且未决定时不能发送，先允许或拒绝。
  if(local&&ac.dir&&ac.mode==='ask'&&ac.decision==='none'){
   // 独立对话和 Bot 的目录只能由用户自己选，发送即视为允许；项目若专门设成“每次询问”，仍就地问一次。
-  if(!solo()&&!bot&&!await askConfirm(t('perm.askTitle'),t('perm.askBody',{dir:ac.dir}),t('perm.allow')))return false
+  if(!solo()&&!bot&&!await askConfirm(t('perm.askTitle'),t('perm.askBody',{dir:ac.dir}),t('perm.allow'))){flushQueue();return false}
   await rpc(payload('decideDir',{allow:true,path:ac.dir}))
   ac.decision='allow'
  }
- // 已配置好的 API 对话直接发送；同一助手只确认第一次，换助手或换目录会重新说明。
- const sendKey=[agent,ac.decision==='allow'?ac.dir:''].join('|')
- if(bot||!agent||agent==='api-auto'||confirmedSends.has(sendKey))return true
- confirmingSend=true
- let confirmed
- try{confirmed=await askConfirm(t('chat.sendConfirmTitle'),t('chat.sendConfirmLocal',{agent:assistantLabel(agent),dirNote:local&&ac.decision==='allow'?t('chat.sendConfirmDirNote',{dir:ac.dir}):''}),t('chat.sendConfirmOk'))}
- finally{confirmingSend=false}
- if(!confirmed){flushQueue();return false}
- confirmedSends.add(sendKey);store('assistantConfirmed',[...confirmedSends].slice(-200))
  return true
 }
 function schedulePoll(){
@@ -665,10 +656,10 @@ function resendHtml(m){
  if(from==null||pending()||!th||th.archived||internalRequest(state.messages.find(x=>x.id===from)?.body))return ''
  const why=m.role==='user'?'<p>'+escape(t('resend.local'))+'</p>':''
  if(th.kind==='bot')return why+'<div class="resend">'+btn('resend',t('resend.again'),'retry','primary small','bot')+(needsOtherAssistant(m.body)?botBtn('edit',t('run.switchBot'),th.id,'small'):'')+'</div>'
- const can=agents.filter(a=>!['missing','broken','login','exhausted'].includes(a.card?.block?.code)),spent=m.role==='error'&&needsOtherAssistant(m.body)
+ const can=agents.filter(a=>!blockedAgent(a)),spent=m.role==='error'&&needsOtherAssistant(m.body)
  const again=!spent&&can.find(a=>a.id===selected),others=can.filter(a=>a.id!==selected)
  return why+'<div class="resend">'+(again?btn('resend',t(m.role==='user'?'resend.now':'resend.again'),'retry','primary small',escape(again.id),assistantLabel(again.id)):'')+
-  (others.length?'<details class="bot-menu pick-menu"><summary>'+icon('team')+escape(t('resend.other'))+'</summary><div class="bot-menu-list">'+others.map(a=>btn('resend',a.id==='api-auto'?t('assistant.autoRoute'):localizeName(a.label),'','',escape(a.id))).join('')+'</div></details>':'')+
+  (others.length?'<details class="bot-menu pick-menu"><summary>'+icon('team')+escape(t('resend.other'))+'</summary><div class="bot-menu-list">'+others.map(a=>agentItem('resend',a)).join('')+'</div></details>':'')+
   (again||others.length?'':btn('switchAgent',t('run.switch'),'team','primary small'))+'</div>'
 }
 // 任务清单贴在输入框上沿，只在助手干活时出现，点标题收起。
@@ -1464,13 +1455,21 @@ export function chatActionsHtml(th){
  if(th?.kind!=='bot')return extra
  return btn('pin',th.pin?t('chat.unpin'):t('chat.pin'))+btn('rename',t('chat.rename'))+btn('archive',t('chat.archive'))+extra+btn('delete',t('common.delete'),'','danger')
 }
+// 现在用不了的助手：菜单里排到最后，不和能直接用的混在一起。
+const BLOCKED=['missing','broken','login','key','exhausted'],blockedAgent=a=>BLOCKED.includes(a.card?.block?.code)
+const usableFirst=list=>[...list.filter(a=>!blockedAgent(a)),...list.filter(blockedAgent)]
+// 菜单里的一项：自动路由带“推荐”和说明图标。图标单独成按钮，悬停、聚焦、点按都能看。
+const agentItem=(go,a,note='',cls='')=>{
+ const auto=a.id==='api-auto',b=btn(go,auto?t('assistant.autoRoute'):localizeName(a.label)+note,'',cls,escape(a.id))
+ return auto?'<div class="route-row">'+b.replace(/<\/button>$/,recommendedHtml()+'</button>')+routeInfoHtml()+'</div>':b
+}
 // 助手按钮：可见文字是助手名，title/aria-label 附带当前模式说明。thread() 渲染和切换助手后的 outerHTML 替换共用。
 export function agentsButtonHtml(sel=selected){
  const label=assistantLabel(sel)||t('assistant.localNote')
  const note=sel==='api-auto'?t('chat.autoRouteNote'):sel?t('chat.singleInputNote'):t('chat.localSaveNote')
  if(!agents.length)return btn('agents',label,'team','','',label+' · '+note)
  return '<details class="bot-menu pick-menu"><summary title="'+escape(label+' · '+note)+'" aria-label="'+escape(label+' · '+note)+'">'+icon('team')+escape(label)+'</summary><div class="bot-menu-list">'+
-  agents.map(a=>btn('pickAgent',a.id==='api-auto'?t('assistant.autoRoute'):localizeName(a.label)+(['missing','broken','login','exhausted'].includes(a.card?.block?.code)?' · '+t('cap.short.'+a.card.block.code):''),'',a.id===sel?'on':'',escape(a.id))).join('')+btn('agents',t('assistant.manage'),'','muted')+'</div></details>'
+  usableFirst(agents).map((a,i,all)=>(blockedAgent(a)&&!(i&&blockedAgent(all[i-1]))?'<small class="pick-rest">'+escape(t('assistant.notNow'))+'</small>':'')+agentItem('pickAgent',a,blockedAgent(a)?' · '+t('cap.short.'+a.card.block.code):'',(a.id===sel?'on ':'')+(blockedAgent(a)?'muted':''))).join('')+btn('agents',t('assistant.manage'),'','muted')+'</div></details>'
 }
 // 首页点子：每个空白对话给一组，重绘时不变；后台想好新的，内置的那组才换掉。
 let ideas={chat:null,view:null,turn:0}
@@ -1492,8 +1491,9 @@ async function loadIdeas(chat,more=false){
  try{
   let r=await rpc({op:'ideas',chat,more})
   if(!mine())return
-  ideas.view={...r,busy:more&&r.thinking};paintIdeas()
-  if(!r.thinking||r.mine&&!more)return
+  ideas.view={...r,busy:more&&r.thinking&&!r.mine};paintIdeas()
+  // 已经给出自己的一组就不再换掉，后台想的留给下一组。
+  if(!r.thinking||r.mine)return
   r=await rpc({op:'ideas',chat,wait:true})
   if(mine()&&r.mine)ideas.view=r
  }catch{}
@@ -2398,7 +2398,7 @@ const backupUi=backupActions({
 })
 const LEVEL_KEYS=['full','ask','none']
 const levelLabel=k=>t('perm.level.'+k)
-// 输入框旁的文件夹入口：没有目录时显示「选择文件夹」，有目录时显示文件夹名。
+// 输入框旁显示对话所在的文件夹和权限颜色；还没选时不显示，从附件里选，免得两个入口重复。
 // 权限待确认或被拒绝只用状态点和颜色提示；允许、拒绝、撤销都收进弹窗，不再常驻横幅。
 let picking=false
 async function pickFolder(start=''){
@@ -2421,8 +2421,8 @@ export function folderChip(st=state){
  const th=st?.thread
  if(!th||th.archived)return ''
  const f=folderState(st)
- const label=f.dir?folderName(f.dir):t('folder.choose')
- const hint=(f.dir?f.dir+' · ':'')+t('folder.hint')
+ if(!f.dir)return ''
+ const label=folderName(f.dir),hint=f.dir+' · '+t('folder.hint')
  const mark=f.tone==='ask'||f.tone==='deny'?'<i class="folder-dot" aria-hidden="true"></i>':''
  return '<button type="button" data-go="folder" class="folder-chip'+(f.tone?' '+f.tone:'')+'" title="'+escape(hint)+'" aria-label="'+escape(hint)+'">'+icon('folder')+'<span>'+escape(label)+'</span>'+mark+'</button>'
 }
@@ -2734,8 +2734,8 @@ export function agentCardText(a){
 // 主助手选项：API 模型与本机助手分组；没有只读模式的不能选（已选中的仍保留显示，不静默替换）。
 export function botAgentOptions(current,models=[],error=''){
  const known=models.some(a=>a.id===current),item=(id,label,off=false)=>'<option value="'+escape(id)+'"'+(id===current?' selected':'')+(off&&id!==current?' disabled':'')+'>'+escape(label)+'</option>'
- const local=models.map(a=>{const code=a.card?.block?.code;return item(a.id,a.label+(code?' · '+t('cap.short.'+code):''),code==='unsupported')}).join('')
- return '<optgroup label="'+escape(t('bot.agentApi'))+'">'+item('api-auto',t('assistant.autoRoute'))+'</optgroup>'+
+ const local=usableFirst(models).map(a=>{const code=a.card?.block?.code;return item(a.id,a.label+(code?' · '+t('cap.short.'+code):''),code==='unsupported')}).join('')
+ return '<optgroup label="'+escape(t('bot.agentApi'))+'">'+item('api-auto',t('assistant.autoRoute')+' · '+t('route.recommended'))+'</optgroup>'+
   '<optgroup label="'+escape(t('bot.agentLocal'))+'">'+local+(current==='api-auto'||known?'':item(current,current+' · '+t(error?'cap.short.unchecked':'cap.short.missing')))+(local||current!=='api-auto'?'':'<option disabled>'+escape(t('bot.agentNone'))+'</option>')+'</optgroup>'
 }
 function botAgentNote(id,models,error=''){
@@ -6423,7 +6423,7 @@ async function runChatSearch(query){
  let html
  try{
   const items=await rpc({op:'searchChats',query:String(query).trim()})
-  const actions=paletteHtml(query),list=Array.isArray(items)?items:[]
+  const actions=paletteHtml(query,companionNameOf()),list=Array.isArray(items)?items:[]
   html=actions+(list.length||!actions?chatSearchResultsHtml(list,query):'')
  }catch(e){html=chatSearchResultsHtml([],query,localize(e?.message||String(e)))}
  const now=$('chat-search-results')
@@ -6661,7 +6661,7 @@ async function loadProjectPermissions(slot){
 export function localAgentHtml(a){
  const name=localizeName(a.label),c=a.card,code=c?.block?.code==='unsupported'?'':c?.block?.code
  const answered=c?.facts?.answered?.read||c?.facts?.answered?.chat
- const status=code?t('cap.block.'+code)+(c.block.until?t('cap.until',{time:botTime(c.block.until)}):''):t(answered?'agents.ready':'agents.untried')
+ const status=code?t('cap.block.'+code)+(c.block.until?t('cap.until',{time:botTime(c.block.until)}):''):c?.facts?.using?t('agents.using',{model:c.facts.using}):t(answered?'agents.ready':'agents.untried')
  const files=!['http','CLI'].includes(a.mode)
  const can=[t('agents.can.chat'),files?t('agents.can.files'):'',c?.facts?.policy?.bot==='allow'?t('agents.can.bot'):'',t('agents.can.team')].filter(Boolean)
  const dead=code==='missing'||code==='broken'
@@ -6671,7 +6671,7 @@ export function localAgentHtml(a){
   btn('agentChat',t('agents.chat'),'','small'+(dead?'':' primary'),escape(a.id),t('agents.chatHint',{name}))+'</li>'
 }
 export function localAgentsHtml(local,more=[]){
- return '<h3>'+escape(t('agents.title'))+'</h3>'+(local.length?'<ul class="agent-list">'+local.map(localAgentHtml).join('')+'</ul>':'<p>'+escape(t('bot.agentNone'))+'</p>')+
+ return '<h3>'+escape(t('agents.title'))+'</h3>'+(local.length?'<ul class="agent-list">'+usableFirst(local).map(localAgentHtml).join('')+'</ul>':'<p>'+escape(t('bot.agentNone'))+'</p>')+
   (more.length?'<p class="mnote">'+escape(t('agents.more',{names:more.map(localizeName).join(t('conn.sep'))}))+'</p>':'')
 }
 async function loadAgents(slot){
@@ -7061,7 +7061,7 @@ async function perform(action,id,source){
  case 'switchAgent':return perform('agents')
  case 'resend':{
   const from=unansweredId(state.messages),bot=th?.kind==='bot'
-  if(from==null||busy||confirmingSend||pending()||!th||th.archived)break
+  if(from==null||busy||pending()||!th||th.archived)break
   const agent=bot?'api-auto':String(id),context=chatContext()
   if(!bot){selected=agent;rememberAgent(th.id,agent);try{localStorage.setItem('assistant',agent)}catch{}refreshPicker()}
   if(!await approveSend(agent,bot)||!sameChat(context,chatContext())||busy)break
@@ -7083,7 +7083,19 @@ async function perform(action,id,source){
  case 'quoteDrop':setExtra({quote:''});$('draft')?.focus();break
  case 'attachRemove':{const x=draftExtra(),i=Number(id)||0,n=x.images.length,p=x.paths[i-n];if(p)rpc({op:'attachDrop',...ownChat(),path:p.path}).catch(()=>{});setExtra(i<n?{images:x.images.filter((_,k)=>k!==i)}:{paths:x.paths.filter(y=>y!==p)});break}
  case 'asideRemove':{const p=aside.paths[Number(id)||0];if(p){aside.paths=aside.paths.filter(x=>x!==p);rpc({op:'attachDrop',scope:'standalone',project:null,chat:aside.chat,path:p.path}).catch(()=>{});paintAside()}break}
- case 'attach':{const f=document.createElement('input');f.type='file';f.multiple=true;f.onchange=()=>addFiles(fileItems(f.files)).catch(fail);f.click();break}
+ case 'attach':{
+  const r=source.getBoundingClientRect(),menu=placeMenu(attachMenuHtml(),r.left,r.top)
+  menu.style.top=Math.max(4,r.top-menu.offsetHeight-6)+'px'
+  bindSidebarMenuKeys(menu,source);break}
+ // 还没有文件夹的对话：选中的就是它工作的文件夹；已经有了，或是伙伴对话，就随这条消息带上。
+ case 'attachFolder':{
+  closeMsgMenu();if(!th||th.archived)break
+  if(!folderState(state).dir&&!isCompanionThread(state)){await perform('folder');break}
+  const chat=th.id,path=await pickFolder();if(!path)break
+  const had=draftExtra(chat).paths;if(!had.some(p=>p.path===path))setExtra({paths:[...had,{name:folderName(path),path,dir:true}]},chat)
+  if(state.thread?.id===chat)$('draft')?.focus()
+  break}
+ case 'attachFiles':{closeMsgMenu();const f=document.createElement('input');f.type='file';f.multiple=true;f.onchange=()=>addFiles(fileItems(f.files)).catch(fail);f.click();break}
  case 'tocGo':focusMessage(id,{log:$('log')});{const el=document.querySelector('#log article.msg[data-msg="'+id+'"]');el?.scrollIntoView({block:'start',behavior:reducedMotion()?'auto':'smooth'})}break
  case 'cmdk':chatSearchKeepFocus=true;await closeChatSearch();return perform(id)
  case 'preview':if(madeUi.view){dockView='preview';syncDock()}break
@@ -7144,7 +7156,7 @@ async function perform(action,id,source){
  case 'copy':{const m=state.messages.find(x=>String(x?.id)===String(id));closeMsgMenu();if(m){try{await navigator.clipboard.writeText(plainBody(m.body));status(t('opt.copied'))}catch{status(t('opt.copyFailed'))}}break}
  case 'new':case 'fork':dropQueue();await rpc(payload(action,{message:id}));mode='chat';q='';resetRenderWindow();await refresh();$('draft')?.focus();break
  case 'save':{
-   if(!$('draft')||busy||confirmingSend||!th||th.archived)return
+   if(!$('draft')||busy||!th||th.archived)return
    const bot=th.kind==='bot',extra=draftExtra(),images=extra.images.length?extra.images:undefined
    if(extra.loading)return tell(t('attach.reading'))
    const typed=$('draft').value
@@ -7657,6 +7669,7 @@ function bindSidebarMenuKeys(menu,origin){
   entries[(next+entries.length)%entries.length].focus()
  }
 }
+export const attachMenuHtml=()=>'<div class="msg-menu sidebar-menu" id="msg-menu" role="menu" aria-label="'+escape(t('attach.menu'))+'">'+[['attachFiles','file','attach.files'],['attachFolder','folder','attach.folder']].map(([go,glyph,label])=>'<button type="button" role="menuitem" tabindex="-1" data-go="'+go+'">'+icon(glyph)+escape(t(label))+'</button>').join('')+'</div>'
 function closeMsgMenu(){$('msg-menu')?.remove()}
 function openMsgMenu(id,x,y){placeMenu(msgMenuHtml(id),x,y)}
 function placeMenu(html,x,y){
@@ -7771,10 +7784,11 @@ document.addEventListener('click',e=>{
 })
 document.addEventListener('click',e=>{
  const more=e.target.closest?.('.row-more')
- if(!more)return closeMsgMenu()
+ if(!more)return e.target.closest?.('[data-go=attach]')?undefined:closeMsgMenu()
  const r=more.getBoundingClientRect()
  openSidebarMenu(more.closest('.chat-row'),r.right,r.top)
 })
+createRouteTip(document)
 // 菜单点选后或点到别处就收起。
 document.addEventListener('click',e=>{for(const d of document.querySelectorAll('details.bot-menu[open]'))if(!d.contains(e.target)||e.target.closest('.bot-menu-list button'))d.open=false})
 // Bot 面板、概览弹窗与 Bot 会话头部的按钮（data-bot）和添加定时规则表单（data-bot-form）。

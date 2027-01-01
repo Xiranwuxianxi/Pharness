@@ -1,7 +1,7 @@
 // 群聊：成员名册、头像、主持人调度与发言提示。纯逻辑，不碰数据库、网络与界面。
 // 群聊由主 agent 在用户要求“去跟其他几个 agent 沟通一下”时创建，不是用户手动新建。
 
-export const GROUP_MAX_MEMBERS=8
+export const GROUP_MAX_MEMBERS=20
 export const GROUP_NAME_MAX=40
 export const GROUP_TITLE_MAX=80
 export const GROUP_TOPIC_MAX=2000
@@ -51,7 +51,7 @@ export function normalizeMember(input,index=0){
  return {kind,ref,name,avatar}
 }
 
-// 名册：2 到 8 人，类型加标识唯一；头像没给就按名字补一个稳定的。
+// 名册：2 到 20 人，类型加标识唯一；头像没给就按名字补一个稳定的。
 export function normalizeRoster(list){
  if(!Array.isArray(list))throw Error('群聊成员列表不正确')
  const seen=new Set(),out=[]

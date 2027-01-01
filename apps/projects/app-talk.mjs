@@ -230,6 +230,40 @@ export function looksLikeApp(text, name = 'Aevra', opts = {}) {
   }
 }
 
+const LEVELS = ['min', 'slow', 'normal', 'fast', 'max'];
+/**
+ * 整句就是在调伙伴那圈流光时，给出要设成的档位；不是就返回空串。
+ * 只说“速度”要叫到名字或正在和伙伴说话（self）才算；带了别的对象（风扇、视频……）不算。
+ */
+export function glowWanted(text, name = 'Aevra', { self = false, now = 'normal' } = {}) {
+  let s = stripFollow(asText(text)).toLowerCase();
+  if (!s || chars(s).length > 40) return '';
+  let named = self;
+  for (const n of [asText(name).trim().toLowerCase(), DEFAULT]) {
+    if (chars(n).length < 2) continue;
+    // 名字要独立出现：aa 不能从 aaa 里认出来。
+    const at = s.search(new RegExp('(?<![a-z0-9])' + n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![a-z0-9])'));
+    if (at >= 0) { s = s.slice(0, at) + ' ' + s.slice(at + n.length); named = true; }
+  }
+  s = s.replace(/[\s，,、。.!！~～]+/g, '').replace(/^(?:请|麻烦|帮我|给我|你|能不能|能|可以|把|将|的)+/, '').replace(/(?:吧|啊|呀|了|哦|吗|谢谢)+$/, '');
+  s = s.replace(/^(关掉|关闭|关|停掉|恢复)((?:流光|光圈|转速))$/, '$2$1');
+  const m = /^(流光|光圈|转速|速度|glow)(?:的)?(?:转?速度?)?(.*)$/.exec(s), spin = m ? null : /^转(?:得|的)?(.+)$/.exec(s);
+  if (!m && !spin) return '';
+  if (!named && m?.[1] !== '流光') return '';
+  const how = (m ? m[2] : spin[1]).replace(/^(?:给我|再|调|开|设|改|变|加|转|弄|搞|放|拉|到|成|为|得|的|太|更|一下)+/, '').replace(/(?:一?点|一些|些|儿|档|一下|的)+$/, '');
+  if (!how) return '';
+  if (/^(?:最大|最快|最高|极快|拉满|满|飞快|max)$/.test(how)) return 'max';
+  if (/^(?:最小|最慢|最低|极慢|min)$/.test(how)) return 'min';
+  if (/^(?:恢复)?(?:正常|默认|中等|适中|原样|normal)?$/.test(how)) return 'normal';
+  if (/^(?:关|关掉|关闭|停|停掉|off)$/.test(how)) return 'off';
+  const i = now === 'off' ? 0 : Math.max(0, LEVELS.indexOf(now));
+  // “太快”是嫌快，要往下调。
+  const over = /太(?:快|慢)/.exec(s)?.[0];
+  if (/^(?:快|大|高|速)$/.test(how)) return LEVELS[Math.min(4, Math.max(0, i + (over === '太快' ? -1 : 1)))];
+  if (/^(?:慢|小|低)$/.test(how)) return LEVELS[Math.min(4, Math.max(0, i + (over === '太慢' ? 1 : -1)))];
+  return '';
+}
+
 function stripFollow(s) {
   return s.trim().replace(/^[\s"'“”‘’]+|[\s"'“”‘’。.!！?？,，;；:：]+$/g, '');
 }

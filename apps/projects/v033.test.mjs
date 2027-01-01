@@ -41,9 +41,9 @@ test('commands leave the tool table when the user turns them off',async t=>{
  await f.ask()
  await f.idle()
  assert.equal(f.toolNames(0).includes('run_command'),false)
- // 清单、技能、记忆收在工具箱里，要用时再拿。
- const box=f.bodies[0].tools.find(x=>x.function.name==='more_tools').function.parameters.properties.kits.items.enum
- for(const kit of ['planning','skills','memory'])assert.ok(box.includes(kit)||f.toolNames(0).includes({planning:'todo_write'}[kit]),kit)
+ // 其余的一直都在，不用先要。
+ for(const name of ['todo_write','list_skills','memory_search'])assert.ok(f.toolNames(0).includes(name),name)
+ assert.ok(!f.toolNames(0).includes('more_tools'))
 })
 
 test('an allow-listed command waits for approval, runs once approved, and never stores the command line',async t=>{

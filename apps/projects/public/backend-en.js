@@ -444,6 +444,7 @@ export const BACKEND_EN = {
   // gateway.mjs
   '请输入完整的 API 基础地址': 'Please enter a complete API base URL.',
   '不支持这种接口协议': 'This API format is not supported.',
+  '这个模型不支持工具调用，没法在 Pharness 里干活。请在「模型与助手」换一个支持工具的模型。': 'This model cannot call tools, so it cannot do work in Pharness. Choose a model that supports tools under Models & assistants.',
   '请使用 HTTPS 或本机回环地址': 'Please use HTTPS or a localhost loopback URL.',
   '请将凭据单独放在密钥栏': 'Please enter credentials in the API Key field instead of the URL.',
   '模型服务响应超时，已保留本地列表。': 'Model service timed out. Your local list has been kept.',
@@ -1037,6 +1038,8 @@ export const BACKEND_EN = {
 }
 
 export const BACKEND_PATTERNS = [
+  [/^(\n\n)?\[Pharness 提醒\] 原来的模型没有额度了，这次改用 (.+)$/, '$1[Pharness note] The original model is out of quota. Answered instead by $2'],
+  [/^(\n\n)?\[Pharness 提醒\] 原来的模型要登录，这次改用能直接用的 (.+)$/, '$1[Pharness note] The original model needs a sign-in. Answered instead by $2'],
   [/^(\n\n)?\[Pharness 提醒\] ([\s\S]*)$/, '$1[Pharness note] $2'],
   [/^周几列表格式无效：“([\s\S]*?)”，不能有空项或多余的逗号$/, 'Invalid weekday list: "$1". Remove empty items and extra commas.'],
   [/^未知的星期缩写：“([\s\S]*?)”，可用 mon,tue,wed,thu,fri,sat,sun$/, 'Unknown weekday: "$1". Use mon,tue,wed,thu,fri,sat,sun.'],

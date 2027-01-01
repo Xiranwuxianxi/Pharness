@@ -19,7 +19,7 @@ export const LOCAL_COMMANDS={agentvoice:['av.cmd','av']}
 const B=(slug,name,summary)=>({slug,name,vendor:'pharness',category:'builtin',transport:'builtin',summary,verified:true})
 export const CONNECTORS=[
   // —— 自带能力 ——
-  B('web-search','Web search','Search Bing or Google and read the results. On by default for attended runs.'),
+  B('web-search','Web search','Search the live web from several sources at once and read the results. On by default for attended runs.'),
   B('open-page','Open page','Open a public page, follow its links and record sources. Read-only.'),
   B('files','Files in the selected folder','Read, search and stage edits; writes need the full diff and one click.'),
   B('shell','Command execution','Run approved commands in the selected folder. Off by default; asks first.'),

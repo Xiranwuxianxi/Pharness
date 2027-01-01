@@ -35,9 +35,8 @@ test('Aevra, conversations and projects share what the user said; whatever is no
  for(const place of [chat,aevra]){await f.say(place,'海棠商城的主色是什么来着');assert.match(f.system(),/墨绿色/,'knows what was said in the project')}
  for(const place of [chat,other,aevra,project]){
   await f.say(place,'用一句话解释什么是光合作用')
-  assert.doesNotMatch(f.system(),/布丁|墨绿|UNTRUSTED_|"Aevra"/,'nothing extra for an unrelated question')
+  assert.doesNotMatch(f.system(),/布丁|墨绿|UNTRUSTED_/,'nothing extra for an unrelated question')
  }
- for(const place of [chat,project])assert.ok(!f.tools().includes('pharness')||place===aevra)
 })
 
 test('related notes stay small, hide keys, can be dropped, and are forgotten with their conversation',async t=>{
@@ -72,7 +71,7 @@ test('one project does not leak into another unless the user points at it; delet
  await f.say(project,'数据库迁移脚本放在 deploy-orders 目录')
  await f.say(clinic,'数据库迁移脚本放在哪');assert.doesNotMatch(f.system(),/deploy-orders/)
  await f.say(clinic,'shop 的数据库迁移脚本放在哪');assert.match(f.system(),/\[shop\][^\n]*deploy-orders/,'named, so it comes with its source')
- assert.ok(!f.tools().includes('companion_recall'),'the search tool only comes when the past is mentioned')
+ assert.ok(f.tools().includes('companion_recall'),'the search tool is always there')
  await f.say(clinic,'workshop 的数据库迁移脚本放在哪');assert.doesNotMatch(f.system(),/deploy-orders/,'part of another word is not the project name')
  await f.say(chat,'数据库迁移脚本放在哪呀');assert.match(f.system(),/deploy-orders/,'an ordinary conversation sees everything')
  assert.equal((await f.c('companionIndex',{query:'deploy-orders',limit:50})).items[0].where,'shop','entries say where they come from')
@@ -121,4 +120,14 @@ test('next-step suggestions follow a finished answer in chats, projects and Aevr
  const {group}=await f.c('groupStart',{project:null,chat:aevra.chat,title:'选色',topic:'首页用什么颜色',members})
  assert.deepEqual(await next(aevra),{message:null,items:[]},'quiet while a group talk is open')
  await f.c('groupClose',{project:null,chat:aevra.chat,group:group.id});assert.equal((await next(aevra)).items.length,2,'back once it is closed')
+})
+
+test('after a rename every place uses the new name and understands "aa速度开最大"; nothing extra for other sentences',async t=>{
+ const last=b=>String(b.messages.at(-1).content),f=await rig(t,{reply:b=>b.messages.at(-1).role==='tool'?'调好了':/config glow max/.test(last(b))?[call('1','pharness',{command:'/config glow max'})]:'好'}),{chat,aevra,project}=f.places
+ await f.c('companionRename',{name:'aa'})
+ for(const place of [chat,project,aevra]){
+  await f.c('setTools',{glow:'normal'});assert.equal(await f.say(place,'aa速度开最大'),'调好了');assert.equal((await f.c('activity')).glow,'max')
+  assert.match(f.sent.at(-1).messages[0].content,/Your name is "aa"/);assert.match(f.sent.at(-1).messages[0].content,/个人 AI 助理/)
+  await f.say(place,'风扇转速开最大');assert.doesNotMatch(last(f.sent.at(-1)),/Host note/)
+ }
 })

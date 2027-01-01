@@ -51,7 +51,7 @@ test('an API Bot that keeps reopening the same file is stopped by evidence, not 
  const f=await app(t,{reply:(n,b)=>b.messages.at(-1).role==='tool'?{content:review('progress')}:{content:null,tool_calls:[call('1','read_file',{path:'a.txt'})]}});await f.c('modelConnect',{endpoint:'https://x.test/v1',key:'k'})
  const {id,bot}=await f.goal('api-auto');await f.c('botItemRun',{id});const end=await f.rest(id);assert.equal(end.question.reason,'stall_limit_reached')
  const {events}=await f.c('botItem',{id});assert.deepEqual(events.filter(e=>e.type==='progress').map(e=>e.data.kind),['none','none','new_source']);assert.equal(end.review.observed.kind,'none')
- const {runs}=await f.c('chatRuns',{chat:bot,item:id});assert.equal(runs.length,3);assert.ok(f.bodies[2].messages[0].content.includes('Host-recorded handoff'))
+ const {runs}=await f.c('chatRuns',{chat:bot,item:id});assert.equal(runs.length,3);assert.ok(f.bodies[2].messages.some(m=>m.role==='user'&&m.content.includes('Host-recorded handoff')))
 })
 test('inside one run, five steps with nothing new end the search and the model is told once',async t=>{
  const f=await app(t,{reply:(n,b)=>b.tools?{content:null,tool_calls:[call('c'+n,'read_file',{path:'none'+n+'.txt'})]}:{content:'gave up'}});await f.c('modelConnect',{endpoint:'https://x.test/v1',key:'k'})

@@ -1,13 +1,14 @@
 import {DatabaseSync} from 'node:sqlite'
 import {createVersionCache} from './vcache.mjs'
-import {gateway,PROGRESS_GUIDE} from './gateway.mjs'
+import {gateway,NO_TOOLS,PROGRESS_GUIDE} from './gateway.mjs'
 import {learning} from './learning.mjs'
 import {assembleContext,contextLimit,contextView,estimateTokens,normalizeSummary,planCompaction,resolveModelWindow,summaryBatch,summaryTarget} from './context.mjs'
 import {parseSchedule,nextRun,describeSchedule} from './schedule.mjs'
 import {optimizePrompt} from './prompt-optimizer.mjs'
 import {createIdeas} from './ideas.mjs'
+import {ideaNews} from './idea-news.mjs'
 import {createNextIdeas} from './next-ideas.mjs'
-import {asksWeather,createWeather,createWeatherTool} from './weather.mjs'
+import {createWeather,createWeatherTool} from './weather.mjs'
 import {webSearch} from './websearch.mjs'
 import {openStore,storagePath,secretBox,memoryBox,dispatchHash,PS_SYSTEM_FIRST} from './store.mjs'
 import {projectUsage} from './diskusage.mjs'
@@ -23,7 +24,7 @@ import {addressOf,isLocal} from './browser-tabs.mjs'
 import {AVATARS,memberKey,moderatorPrompt,speakerPrompt,parseModerator,nextByRoundRobin,normalizeBody} from './group.mjs'
 import {CONNECTORS,connectorBySlug,installPlan,normalizeSlug} from './connectors.mjs'
 import {probeAgentVoice} from './localprobe.mjs'
-import {ask,discover,memberLabel,openLogin,memberFacts,seatMembers,quotaPeers,withQuota,taskPackagePrompt,promptWithContext,WRITE_TIMEOUT_MS} from './cast.mjs'
+import {ask,discover,setReady,memberLabel,openLogin,memberFacts,seatMembers,quotaPeers,withQuota,taskPackagePrompt,promptWithContext,WRITE_TIMEOUT_MS} from './cast.mjs'
 import {desktop} from './desktop.mjs'
 import {checkChanges,takeSnapshot,evidenceHead,normalizePaths,IGNORED_DIRS} from './evidence.mjs'
 import {createUpdater} from './updater.mjs'
@@ -41,22 +42,23 @@ import {pickBrowser} from './agentbrowser.mjs'
 import {activeProvider} from './search.mjs'
 import {fetchText,htmlLinks,htmlTitle,htmlToText} from './webfetch.mjs'
 import {capabilityCard} from './capabilities.mjs'
-import {TEAM_TIMEOUT_MS,blockGuide,createTeam,helperModes,parseTeamBlock,reportPrompt,teamDescription} from './team.mjs'
+import {EVERYONE_DESCRIPTION,TEAM_TIMEOUT_MS,askEveryone,blockGuide,createTeam,helperModes,parseTeamBlock,reportPrompt,teamDescription} from './team.mjs'
 import {createConnectService} from './connect-service.mjs'
 import {CONNECT_ACTIONS,CONNECT_DESCRIPTION,CONNECT_LAUNCHERS,connectBlockGuide,createRedactor,fillArguments,looksLikeConnect,needsConsent,parseConnectBlock} from './connect-request.mjs'
 import {SERVICES,SERVICE_CATEGORIES,serviceBySlug} from './connector-catalog.mjs'
 import {WORK_ACTIONS,WORK_BOT_ONLY,WORK_SCHEDULES_MAX,looksLikeWork,normalizeWork,parseWorkBlock,resolveWhen,workBlockGuide,workDescription} from './workorder.mjs'
-import {onDemand} from './harness/ondemand.mjs'
-import {COMPANION_GUIDE,MANAGED_GUIDE,PERMANENT_GUIDE,runtimeGuide,taskProfile} from './prompts.mjs'
+import {fitTools} from './harness/fit-tools.mjs'
+import {PERMANENT_GUIDE,stableSystem,taskProfile} from './prompts.mjs'
 import {canDispatch,canRunUnattended,canWrite,readAccess,resolvePolicy,teamAccess} from './access.mjs'
 import {workCopies} from './workcopy.mjs'
 import {createGate,createTaskHost,TASK_OPS} from './taskhost.mjs'
 import {createSlash} from './slashhost.mjs'
 import {createChanges} from './changes.mjs'
 import {createLookTool,createPrograms} from './programs.mjs'
+import {createFreeSearch,fuseResults,sameKey} from './free-search.mjs'
 import {looksLikeSoftware,mergeResults,openSearch} from './search-open.mjs'
-import {appGuide,bareSite,createComputerTool,createPharnessTool,createShowPageTool,launch,openOnComputer} from './steward.mjs'
-import {followsUp,looksLikeApp} from './app-talk.mjs'
+import {appGuide,appNote,bareSite,createComputerTool,createPharnessTool,createShowPageTool,launch,openOnComputer} from './steward.mjs'
+import {followsUp,glowWanted,looksLikeApp} from './app-talk.mjs'
 import {isGreeting} from './router.mjs'
 import {lines as saidLines,refersBack,relevant,search as searchSaid} from './recall.mjs'
 import {createReadTools} from './harness/tools.mjs'
@@ -561,22 +563,31 @@ export function service(initial,file=storagePath(),options={}){
  const builtin=options.browser??(options.fetch||options.webSearch?null:createBrowser({dir:browserDir}))
  const browser=options.browser||!builtin?builtin:pickBrowser({dir:browserDir,builtin})
  const browserActInstance=options.browserAct!==undefined?options.browserAct:(options.fetch||options.webSearch?null:createInteractiveBrowser({dir:join(browserDir,'act')}))
- // 搜索：配置了 Key 的搜索服务优先（稳定、不受验证页影响）；失败或没有时用本机浏览器查 Bing 与 Google；都没有再用 Bing RSS。
+ // 搜索：配置了 Key 的搜索服务优先；没有就同时问两家免登录的公开搜索并合并；都不够时才用本机浏览器查 Bing 与 Google，最后是 Bing RSS。
  const programs=options.programs??createPrograms()
   const searchService=()=>options.searchProvider!==undefined?options.searchProvider:activeProvider()
   const rssSearch=options.rssSearch??promptSearch
  // 免密钥的公开接口（GitHub、npm、维基百科）一起查：软件名这类词，通用搜索常常全是同名的别的东西。
  const askOpen=options.openSearch??(options.fetch||options.browser||options.rssSearch?null:openSearch)
+ const askFree=options.freeSearch!==undefined?options.freeSearch:options.fetch||options.browser||options.rssSearch||options.searchProvider!==undefined?null:createFreeSearch()
+ const dated=rows=>rows.map(({date,from,...x})=>({...x,snippet:(date?date+' · ':'')+x.snippet}))
  const findOnWeb=async(query,o={})=>{
   if(options.webSearch)return {...await promptSearch(query,o),provider:'bing-rss'}
   const side=askOpen?askOpen(query,{limit:6,signal:o.signal}).catch(()=>null):null
+  const free=askFree&&!searchService()?await askFree.search(query,{signal:o.signal}):null
+  if(free?.lists.length){
+   // 百科和代码仓库只再等一秒：那边连不上时不拖慢整次搜索。
+   const extra=await Promise.race([side,new Promise(r=>setTimeout(r,1000,null))])
+   const results=fuseResults(query,[...free.lists,...(extra?.results?.length?[{name:'open',results:extra.results,weight:looksLikeSoftware(query)?.9:.4}]:[])],{limit:8})
+   if(results.length>=3)return {query,results:dated(results),provider:free.lists.map(x=>x.name).join('+'),attempts:free.attempts.filter(a=>a.why!=='ok')}
+  }
   let main=null,failed=null
   try{main=await findMain(query,o)}catch(e){if(o.signal?.aborted)throw e;failed=e}
-  const open=await side,more=open?.results??[]
+  const open=await side,more=[...dated(fuseResults(query,free?.lists??[])),...(open?.results??[])]
   if(!more.length){if(failed)throw failed;return main}
-  const first=main?.results??[],attempts=[...(main?.attempts??failed?.attempts??[]),...open.attempts.filter(a=>!/^(?:ok|skipped)/.test(a.why))]
+  const first=main?.results??[],attempts=[...(free?.attempts??[]).filter(a=>a.why!=='ok'),...(main?.attempts??failed?.attempts??[]),...(open?.attempts??[]).filter(a=>!/^(?:ok|skipped)/.test(a.why))]
   // 查软件时按相关度混排；别的问题以搜索引擎为主，百科只放在后面补充。
-  const results=looksLikeSoftware(query)?mergeResults(query,[first,more],10):[...first,...more.filter(x=>!first.some(y=>y.url===x.url)).slice(0,2)]
+  const results=looksLikeSoftware(query)?mergeResults(query,[first,more],10):[...first,...more.filter(x=>!first.some(y=>y.url===x.url||sameKey(y.url)===sameKey(x.url))).slice(0,2)]
   return {...main,query,results:results.length?results:first,weak:!!main?.weak,provider:main?.provider??'open',attempts}
  }
  const findMain=async(query,o)=>{
@@ -748,8 +759,9 @@ export function service(initial,file=storagePath(),options={}){
   const ctx={hasPackageJson:isFile('package.json'),testScript,hasCargoToml:isFile('Cargo.toml'),hasTauri:isFile('src-tauri/tauri.conf.json'),changedFiles:Array.isArray(changedFiles)?changedFiles:[]}
   return formatMicroRules(selectMicroRules(ctx))
  }
- const kitsInUse=new Map()
- async function harnessTurn(message,{project,chat,text,history,opts,signal,origin,botRun=null,unattended=false,summarized=false,canEdit=true,previousPlan=null,privateRef=false,summaryMeta=null,excludeRefs=[],worker=false,readOnly=false,attached=[],asksApp=false,shared=[],looksBack=false,summaryRow=null,allowCompact=true,recovery={retried:false,emitted:false,effects:false}}){
+ // 每个对话选定的系统提示；模型、角色、工具清单和配置都没变就原样复用，不重新拼。
+ const systems=new Map()
+ async function harnessTurn(message,{project,chat,text,history,opts,signal,origin,botRun=null,unattended=false,summarized=false,canEdit=true,previousPlan=null,privateRef=false,summaryMeta=null,excludeRefs=[],worker=false,readOnly=false,attached=[],shared=[],note='',summaryRow=null,allowCompact=true,recovery={retried:false,emitted:false,effects:false}}){
    let access=store.access(project,chat)
    // 全托管：还没决定的文件夹直接放行；用户明确拒绝过的照样不碰。
    if(access.dir&&access.mode==='ask'&&access.decision==='none'&&managedOn({chat,origin,worker,unattended})){store.call({op:'decideDir',project,chat,allow:true,path:access.dir});access=store.access(project,chat)}
@@ -757,7 +769,8 @@ export function service(initial,file=storagePath(),options={}){
    // 主 Agent：和普通对话一样能改文件、跑命令、派活，另外还能操控整个 Pharness 和这台电脑。
    const companion=store.call({op:'companionState'}).chat===chat
    const present=!worker&&!unattended&&['chat','project','bot'].includes(origin)
-   const authorized=()=>{try{const now=store.access(project,chat);return now.decision==='allow'&&now.dir===root}catch{return false}}
+   // 没选文件夹时只有命令可用，它在自己的工作间里跑，不看文件夹授权。
+   const authorized=name=>{if(!root)return name==='run_command'&&present;try{const now=store.access(project,chat);return now.decision==='allow'&&now.dir===root}catch{return false}}
    // 联网搜索由用户打开；定时、自动续跑、自动汇总等没有人在场的运行始终不联网，避免文件内容随查询词流出。
    const web=!unattended&&store.webSearchOn()
    const webAllowed=()=>{try{return web&&!closed&&store.webSearchOn()}catch{return false}}
@@ -768,28 +781,37 @@ export function service(initial,file=storagePath(),options={}){
    const asksConnect=!worker&&!unattended&&['chat','project','bot'].includes(origin)&&looksLikeConnect(text,SERVICE_NAMES)
    // 主 Agent 能看整台电脑，但没有人在场时不行；其他对话只看用户拖进来的那几处。
    const reach=worker?false:companion&&!unattended?access.mode!=='none':store.chatPaths(chat).length>0
-   // 查天气只发城市级的位置，不带对话内容，所以定时运行也能用；关掉联网就都不查。
-   const forecast=store.webSearchOn()&&asksWeather(text)
-   const guided=harnessOn&&!!(root||web||companion||reach||asksWork||asksConnect||asksApp||looksBack||forecast)
+   // 工具每一轮都给，不看这句话问了什么。
+   const guided=harnessOn
    let pendingFiles=[]
    try{pendingFiles=store.runs.pendingEdits(chat)?.edits?.files??[]}catch{}
    opts={...opts,onContextSent:part=>sentContexts.set(chat,part)}
-   const sessionOpts={...opts,preferTools:!!root||companion||reach,microRules:projectRules(root,pendingFiles),toolGuide:({names,model})=>runtimeGuide({names,model,root:!!root,unattended,date:new Date().toLocaleDateString('en-CA'),text})+(companion?'\n'+COMPANION_GUIDE:'')+(managedOn({chat,origin,worker,unattended})?'\n'+MANAGED_GUIDE:''),get toolReminder(){return root&&!isGreeting(text)?'You have file tools for the folder the user chose, right now. If the request is about the project, folder or a file, call list_files or read_file first; never say you cannot access it and never describe it from memory. Use only relative paths.':''}}
-   let ask=text+(attached.length?await describePaths(files,attached,{tools:guided&&models.session(text,history,guided?sessionOpts:opts).supportsTools,signal}):'')
+   // 说明里的本应用那一段也按对话固定：不管这句有没有提到，模型都知道该用哪个工具改设置。
+   const role=present&&(origin!=='bot'||companion)?appGuide({name:store.call({op:'companionState'}).name||'Aevra',glow:store.toolsSettings().glow,self:true}):''
+   const managed=managedOn({chat,origin,worker,unattended})
+   const system=parts=>{
+     const key=JSON.stringify([parts,role,!!root,unattended,managed,companion]),last=systems.get(chat)
+     if(last?.key===key)return last.text
+     const text=stableSystem({...parts,role,root:!!root,unattended,managed,companion:companion&&!unattended})
+     systems.set(chat,{key,text});return text
+   }
+   const sessionOpts={...opts,preferTools:true,microRules:projectRules(root,pendingFiles),system,preface:'(Today is '+new Date().toLocaleDateString('en-CA')+'.)'}
+   let ask=text+(attached.length?await describePaths(files,attached,{tools:guided,signal}):'')
    // 跟在这句话后面，不动前面的系统说明，模型那边的缓存才不会白费。
+   if(note&&present)ask+='\n\n'+note
    if(shared.length)ask+='\n\n'+saidNote(shared)
    let session=models.session(ask,history,guided?sessionOpts:opts)
-   const workBlock=asksWork&&!(guided&&session.supportsTools)
+   const workBlock=asksWork&&!guided
    if(workBlock){
      const guide=workBlockGuide({bot:origin==='bot',today:localDay(),existing:workSchedules(project,chat)})
      session=models.session(ask,history,{...(guided?sessionOpts:opts),instructions:[opts?.instructions,guide].filter(Boolean).join('\n\n')})
    }
-   const connectBlock=asksConnect&&!(guided&&session.supportsTools)
+   const connectBlock=asksConnect&&!guided
    if(connectBlock)session=models.session(ask,history,{...(guided?sessionOpts:opts),instructions:[opts?.instructions,workBlock?workBlockGuide({bot:origin==='bot',today:localDay(),existing:workSchedules(project,chat)}):'',connectGuide()].filter(Boolean).join('\n\n')})
    contextModels.set(chat,session.modelId)
    if(previousPlan)recordSwitch({from:previousPlan,to:session.plan,kind:'quota',reason:'quota',exhausted:true,at:now()})
-   // 没有可用工具时也走同一个循环：一样有记录、总时限与用量，只是不带工具。
-   const usable=guided&&session.supportsTools,base={chat,message,botRun,origin,policy:usable?'read':'text'}
+   if(guided&&!session.supportsTools)throw Object.assign(Error(NO_TOOLS),{safe:true})
+   const usable=guided,base={chat,message,botRun,origin,policy:usable?'read':'text'}
    const materials=new Set([...(attached.length?['opened_files']:[]),...(privateRef?['bot_context']:[]),...(earlierMaterial({history,summary:summarized?'x':'',runOf:id=>store.runs.ofMessage(chat,id)})?['earlier_material']:[])])
    const limits={...runLimits,
      ...(web&&!options.runLimits?{maxSteps:30,maxMs:600000,maxTokens:600000,maxThread:45000}:{})}
@@ -831,17 +853,19 @@ export function service(initial,file=storagePath(),options={}){
    const compact=usable&&toolPrefs.autoCompact?async()=>{compactAsked=true}:null
    // 无人值守的运行不执行命令、不调外部服务器：只允许只读工具。
    // 没选文件夹的对话也能用命令行工具：在一个专用的空文件夹里跑，每个程序先问用户。
-   const shellHere=()=>usable&&!unattended?shellAdapter({root:root||(present?desk():''),desk:!root,chat,run,emit,council,edits:edits?.readOnly?null:edits}):null
+   const shellHere=()=>usable&&!unattended?shellAdapter({root:root||(present?desk(chat):''),desk:!root,...(worker?{mode:store.shellMode('off')}:{}),chat,run,emit,council,edits:edits?.readOnly?null:edits}):null
    const todo=usable?todoAdapter({chat,run,emit}):null
    const skills=usable&&toolPrefs.skills?skillsAdapter(root):null
-   const memory=usable&&toolPrefs.memory?memoryAdapter():null
+   const memory=usable&&toolPrefs.memory?Object.assign(memoryAdapter(),{readOnly:origin==='permanent'||readOnly}):null
    const mcp=usable&&!unattended?await mcpToolset({chat,run,emit,council}):null
    const connect=usable&&!worker&&!unattended&&['chat','project','bot'].includes(origin)?{description:CONNECT_DESCRIPTION,actions:CONNECT_ACTIONS,run:async args=>{try{return await connectTool({chat,message},args)}catch(e){return {ok:false,code:'failed',text:publicError(e)}}}}:null
    // 群聊只能由在场的主 agent 发起；自动续跑、定时和后台汇总不建群。
    const group=usable&&!worker&&!unattended?{
      start:async args=>{
-       const view=await groupStart({project,chat,...args})
-       return {ok:true,text:'Group chat "'+view.group.title+'" is open with '+view.members.map(m=>m.name).join(', ')+'. The host runs the discussion; tell the user it is on screen.'}
+       try{
+         const view=await groupStart({project,chat,...args})
+         return {ok:true,text:'Group chat "'+view.group.title+'" is open on screen with '+view.members.map(m=>m.name).join(', ')+'. Nobody has spoken yet: tell the user to press the button in the panel to let the next member speak.'}
+       }catch(e){return {ok:false,code:'failed',text:publicError(e)+'\nUsable ids: '+[...groupRoster().models,...groupRoster().seats].map(m=>m.kind+':'+m.ref+' = '+m.name).join('; ')}}
      },
      roster:async()=>{
        const r=groupRoster()
@@ -855,9 +879,9 @@ export function service(initial,file=storagePath(),options={}){
    const helpers=usable&&!worker&&!unattended?teamHelpers({self:session.model,files:!!root||companion&&reach,collaboration}).map(h=>edits||companion&&reach&&canEdit?h:{...h,modes:h.modes.filter(m=>m!=='write')}):[]
    const crewmates=helpers.length?createTeam({helpers,emit,explain:teamFailure,call:job=>teamCall({chat,project,root,edits,collaboration},job)}):null
    const dispatch=usable&&!worker&&!unattended&&['chat','project'].includes(origin)?dispatchTool({project,chat}):null
-   const work=usable&&!worker&&!unattended&&['chat','project','bot'].includes(origin)?{actions:WORK_ACTIONS.filter(x=>origin==='bot'||!WORK_BOT_ONLY.includes(x)),description:workDescription({bot:origin==='bot',today:localDay()}),
+   const work=usable&&!worker&&!unattended&&['chat','project','bot'].includes(origin)?{actions:WORK_ACTIONS.filter(x=>origin==='bot'||!WORK_BOT_ONLY.includes(x)),description:workDescription({bot:origin==='bot'}),
      run:async args=>{try{return await workAction({project,chat,message,agent:'api-auto'},args)}catch(e){return {ok:false,code:'work_failed',text:workFailure(e)}}}}:null
-   const team=crewmates?{description:teamDescription(helpers),timeoutMs:TEAM_TIMEOUT_MS,delegate:crewmates.delegate}:null
+   const team=crewmates?{description:teamDescription(helpers),timeoutMs:TEAM_TIMEOUT_MS,delegate:crewmates.delegate,everyoneDescription:EVERYONE_DESCRIPTION,everyone:({message,only=null},{signal})=>everyone({self:session.model,message,only,chat,project,emit,signal})}:null
    const browserActTools=usable&&web&&!unattended&&browserActInstance?.available?.()!==false&&browserActInstance?createBrowserActTools({browser:browserActInstance,approveSubmit:x=>askUser({title:'browser',action:x.label||'submit',detail:x.url||'',key:null},signal),onShow:()=>emit('page_shown',{})}):null
    const askUser=(what,signal)=>askQueued({chat,run,emit,council},{kind:'host',...what},signal)
    const host=usable&&!worker&&!unattended?[
@@ -869,18 +893,19 @@ export function service(initial,file=storagePath(),options={}){
      open:(target,signal)=>openOnComputer(target,{signal,ask:(path,sig)=>askUser({title:'Pharness',action:path,detail:'',key:null},sig)}),
      permit:signal=>permitComputer(chat,askUser,signal,!!council&&store.managed.of(chat))}):null
    ].filter(Boolean):[]
-   if(usable&&(web||forecast))host.push(createWeatherTool({weather,lang:store.lang(),on:()=>{try{return !closed&&store.webSearchOn()}catch{return false}},
+   // 查天气只发城市级的位置，不带对话内容，所以定时运行也能用；关掉联网就都不查。
+   if(usable&&store.webSearchOn())host.push(createWeatherTool({weather,lang:store.lang(),on:()=>{try{return !closed&&store.webSearchOn()}catch{return false}},
      said:()=>[text,...shared.map(x=>x.text),...(unattended?[]:history.filter(m=>m.role==='user').map(m=>m.body))].join('\n')}))
    if(usable&&reach){const all=companion&&!unattended;host.push(createLocalFilesTool({files,roots:all?()=>store.access(project,chat).mode==='none'?[]:null:()=>store.chatPaths(chat).map(p=>p.path),workIn:all&&canEdit&&!readOnly?p=>workIn(p):null}))}
    // 工具用到才带：说明很长的那些先收着，话里提到、上一轮用过或模型来要时再给。
-   const allTools=()=>createReadTools({docs:(path,o)=>files.text(path,null,{...o,trusted:true}),root,authorized,edits,webAllowed,approveWeb,onMaterial,onLinks,search:web?findOnWeb:null,openPage:web?openPage:null,browserAct:browserActTools,compact,shell:shellHere(),todo,skills,memory,mcp,group,team,work,connect,dispatch,host,recall:toolPrefs.memory&&(companion||looksBack)?recallFor:null,evidenceVersion:()=>evidenceVersions.get(chat)??'',limits:{timeoutMs:45000,webTimeoutMs:90000}})
+   const allTools=()=>createReadTools({docs:(path,o)=>files.text(path,null,{...o,trusted:true}),root,authorized,edits,webAllowed,approveWeb,onMaterial,onLinks,search:web?findOnWeb:null,openPage:web?openPage:null,browserAct:browserActTools,compact,shell:shellHere(),todo,skills,memory,mcp,group,team,work,connect,dispatch,host,recall:toolPrefs.memory&&!worker?recallFor:null,evidenceVersion:()=>evidenceVersions.get(chat)??'',limits:{timeoutMs:45000,webTimeoutMs:90000}})
    let live=null
-   const light=isGreeting(text),kits=kitsInUse.get(chat)??[],wanted=[...(asksConnect?['connect']:[]),...(asksWork||origin==='bot'||botRun!=null?['schedule']:[]),...(root&&!light||history.length>=24?['planning']:[]),...(looksBack?['memory']:[]),...(companion&&/项目|project/i.test(text)?['projects']:[])]
    let effects=new Map()
    const makeTools=()=>{
      const source=allTools()
      effects=new Map(source.specs.map(s=>[s.name,s.sideEffect]))
-     return onDemand(source,{text,light,want:[...wanted,...(live?.used?.()??[])],recent:kits.flatMap(k=>k.ids),rest:[...(companion||asksApp?[]:['app']),...(companion||desktopLevel(chat)==='control'?[]:['computer'])]})
+     // 说明和工具合起来最多占窗口的一半；只看模型和配置，不看这句话有多长。
+     return fitTools(source,specs=>{session.configureTools(specs);const {fixedCost,budget}=session.contextPlan;return fixedCost<=budget/2})
    }
    // 主 Agent 说要在哪个文件夹里动手，就换到那里；之后的读写和命令都只作用于它。
    const workIn=async path=>{
@@ -894,24 +919,19 @@ export function service(initial,file=storagePath(),options={}){
      return {ok:true,text:'Now working in '+root+'. list_files, read_file, write_file, edit_file and run_command use paths relative to it. Changes stay staged until the user saves them.'}
    }
    live=usable?makeTools():{specs:[],run:async()=>({ok:false,code:'unknown_tool',text:''}),revokeWeb(){}}
-   let textOnly=false
-   const tools={get specs(){return textOnly?[]:live.specs},run:(name,...a)=>{
-     if(textOnly)return {ok:false,code:'unknown_tool',text:''}
-     if(name!=='more_tools'&&effects.get(name)!=='read')recovery.effects=true
+   const tools={get specs(){return live.specs},run:(name,...a)=>{
+     if(effects.get(name)!=='read')recovery.effects=true
      return live.run(name,...a)
-   },revokeWeb:()=>live.revokeWeb(),available:()=>textOnly?[]:live.available?.()??live.specs,evidenceVersion:()=>live.evidenceVersion?.()??'',reachable:n=>!textOnly&&!!live.reachable?.(n),explainUnavailable:n=>live.explainUnavailable?.(n)??''}
+   },revokeWeb:()=>live.revokeWeb(),available:()=>live.available?.()??live.specs,evidenceVersion:()=>live.evidenceVersion?.()??'',explainUnavailable:n=>live.explainUnavailable?.(n)??''}
     let out
    // Configure the pinned session before reading its messages or budget.
-   function fitTools(){
+   function measureTools(){
      if(usable){
        session.configureTools(live.available?.()??live.specs)
-       const {budget,reserved}=session.contextPlan
-       textOnly=reserved+129>budget
-       if(textOnly)session.configureTools([])
      }
      if(!sentContexts.has(chat))contextEstimates.set(chat,session.contextPlan.costs)
    }
-   fitTools()
+   measureTools()
    webTools.add(tools)
    async function compactSession(signal,force=false){
     if(!allowCompact)return
@@ -927,7 +947,7 @@ export function service(initial,file=storagePath(),options={}){
     }
    }
    const streamTurn=async(msgs,specs,o)=>{
-    const send=()=>session.turn(msgs,textOnly?[]:specs,{...o,onDelta:(_d,full)=>{
+    const send=(now=specs)=>session.turn(msgs,now,{...o,onDelta:(_d,full)=>{
       if(full){recovery.emitted=true;streamBuffers.set(run,{chat,message,text:String(full).slice(0,100000)})}
       else streamBuffers.delete(run)
     }})
@@ -936,12 +956,14 @@ export function service(initial,file=storagePath(),options={}){
       if(!e.providerContext||recovery.retried||recovery.effects||recovery.emitted||o.signal?.aborted)throw e
       recovery.retried=true
       session.updateContext({retryWindow:e.retryWindow})
-      if(!recovery.effects&&!msgs.some(m=>m.role==='tool'))fitTools()
+      if(usable)live=makeTools()
+      if(!recovery.effects&&!msgs.some(m=>m.role==='tool'))measureTools()
       if(await compactSession(o.signal,true)){
-        if(!recovery.effects&&!msgs.some(m=>m.role==='tool'))fitTools()
+        if(!recovery.effects&&!msgs.some(m=>m.role==='tool'))measureTools()
         emitSummaryRefs()
       }
-      return send()
+      // 窗口比原来以为的小，工具也按新的大小重新收过。
+      return send(specs.length?live.available?.()??live.specs:specs)
     }
    }
    Object.assign(limits,
@@ -954,7 +976,7 @@ export function service(initial,file=storagePath(),options={}){
     if(typeof options.toolTrace==='function')options.toolTrace(ev)
    }
    try{
-    if(await compactSession(signal))fitTools()
+    if(await compactSession(signal))measureTools()
     emitSummaryRefs()
     // 4.5 万只管这一轮查来的资料，历史再长也不算在里面。
     limits.maxContext=Math.max(1,session.contextPlan.room)
@@ -963,7 +985,7 @@ export function service(initial,file=storagePath(),options={}){
     // 历史每一步都要重发（最后收尾还要一次）：不占这一轮的额度，否则长对话查一次资料就得收尾。
     // 这一轮自己查来的东西也会逐步变长，至少留两个窗口的量。
     if(!options.runLimits&&!opts?.maxTokens&&limits.maxTokens)limits.maxTokens=Math.max(limits.maxTokens,2*session.limit)+(limits.maxSteps+1)*carried
-    out=await runLoop({turn:streamTurn,tools,messages:session.messages,plain:()=>{session.noTools();return session.plain()},
+    out=await runLoop({turn:streamTurn,tools,messages:session.messages,plain:()=>{session.noTools();throw Object.assign(Error(NO_TOOLS),{safe:true,code:'no_tools'})},
       signal,emit,limits,cost:session.cost,onTool:onToolWrap})
    }catch(e){
     const canceled=signal?.aborted||e?.name==='AbortError'
@@ -973,8 +995,6 @@ export function service(initial,file=storagePath(),options={}){
    // 失败或中途停止时留下的部分改动也照样列出，由用户决定。
    if(edits&&!closed){await edits.settle().catch(()=>{});if(council&&out?.status!=='canceled')await saveManaged({chat,run,council,emit,signal}).catch(()=>emit('review_finished',{allow:false,why:'human',reason:'not_saved'}))}
    if(closed)throw Object.assign(Error('Canceled'),{name:'AbortError'})
-   // 用过的多留两轮，接着聊同一件事不用再拿一次。
-   if(live.used)kitsInUse.set(chat,[{ids:live.used(),left:2},...kits.map(k=>({...k,left:k.left-1}))].filter(k=>k.left>0&&k.ids.length))
    // 回答里复述了别处的话，下一轮搜索就按接触过往事处理。
    if(borrows(out.text??'',shared,text))onMaterial('earlier_material')
    store.runs.finish(run,out)
@@ -983,10 +1003,13 @@ export function service(initial,file=storagePath(),options={}){
     tokenLedger.record({model:session.model||lastInfo?.model||'api-auto',provider:lastInfo?.provider||'',input:out.usage?.input||0,output:out.usage?.output||0,cached:lastInfo?.cached||0,estimated:!!out.usage?.estimated})
    }catch{}
    // 同一条消息切换连接时保留两次运行记录，只报告最终结果。执行过工具后不重放。
+   if(out.error?.code==='no_tools'&&(recovery.toolless??0)<3&&!Number.isSafeInteger(opts?.modelId)&&!signal?.aborted){
+     // 拒收的已记为不支持，这次会选到别的；最多换三次。
+     recovery.toolless=(recovery.toolless??0)+1
+     return harnessTurn(message,{project,chat,text,history,opts,signal,origin,botRun,unattended,summarized,canEdit,privateRef,summaryMeta,excludeRefs,worker,readOnly,attached,shared,note,summaryRow,allowCompact,recovery,previousPlan})
+   }
    if(out.status==='failed'&&out.error?.quota&&!out.steps&&!previousPlan&&!signal?.aborted&&models.hasOther()){
-     // 换连接重试算同一轮。
-     kitsInUse.set(chat,kits)
-     return harnessTurn(message,{project,chat,text,history,opts,signal,origin,botRun,unattended,summarized,canEdit,privateRef,summaryMeta,excludeRefs,worker,readOnly,attached,asksApp,shared,looksBack,summaryRow,allowCompact,recovery,previousPlan:session.plan})
+     return harnessTurn(message,{project,chat,text,history,opts,signal,origin,botRun,unattended,summarized,canEdit,privateRef,summaryMeta,excludeRefs,worker,readOnly,attached,shared,note,summaryRow,allowCompact,recovery,previousPlan:session.plan})
    }
    // 宿主只读索引：普通对话的运行记一条短条目，失败再写一条报告。伙伴自己的运行不进索引。
    if(!companion)try{
@@ -1021,6 +1044,17 @@ export function service(initial,file=storagePath(),options={}){
   // 能看文件、能写副本的排前面；模型只在没有更合适的人时补位。
    return [...local.sort((a,b)=>b.modes.length-a.modes.length),...api].map(h=>Date.now()-(teamTrouble.get(h.id)??-Infinity)<TEAM_TROUBLE_MS?{...h,shaky:true}:teamGood.has(h.id)?{...h,proven:true}:h)
  }
+ // 同一句话发给每一位：能叫到的都叫，叫不到的写明原因；正在说话的那位自己不算。
+ const ABSENT={missing:'not installed',broken:'installed but does not start',login:'needs a sign-in, and has no model that works without one',key:'has no API key',exhausted:'its quota is used up',unsupported:'cannot take messages from Pharness yet'}
+ function everyonePeople(self){
+   const able=teamHelpers({self,force:true,collaboration:true}).filter(h=>h.modes.includes('think')),ids=new Map(able.map(h=>[h.id,h])),card=cards()
+   return [...able.filter(h=>h.kind==='model').map(h=>({id:h.id,label:h.label,helper:h})),...seats().members.filter(s=>s.id!==self).map(s=>{
+     const helper=ids.get(s.id)
+     return helper?{id:s.id,label:s.label,helper}:{id:s.id,label:s.label,helper:null,why:s.quota.available?ABSENT[card(s.id)?.block?.code]??'not available right now':ABSENT.exhausted}
+   })]
+ }
+ const everyone=({self,message,only,chat,project,emit,signal})=>askEveryone({people:everyonePeople(self),message,only,emit,explain:teamFailure,signal,
+   call:job=>teamCall({chat,project,root:'',edits:null,collaboration:true},job)})
  // 对话里正在干活的助手数，只用来让流光跟着快慢；后台任务另有计数，不重复算。
  let helpersNow=0
  async function teamCall(...a){helpersNow++;try{return await teamCallNow(...a)}finally{helpersNow--}}
@@ -1086,6 +1120,8 @@ export function service(initial,file=storagePath(),options={}){
    // 跟软件本身有关的话（调流光、改设置）不是用户手头的事。
    said:chat=>{if(!store.toolsSettings().memory)return null;const {name}=store.call({op:'companionState'});return saidElsewhere(chat).filter(x=>!looksLikeApp(x.text,name))},
    ready:()=>models.info().count>0,
+   // 测试里换掉了网络时不去外面取。
+   news:options.ideaNews??(options.fetch?async()=>[]:ideaNews),
    write:writeShort(4000,120000)})
  // 答完后的下一步建议：只有人正看着这个对话时由界面来要，后台运行不触发。
  const nextIdeas=createNextIdeas({
@@ -1480,7 +1516,8 @@ export function service(initial,file=storagePath(),options={}){
    }
    return out.join('\n\n')
  }
- const desk=()=>{const dir=join(file===':memory:'?join(tmpdir(),'pharness-desk-'+process.pid):dataDir,'desk');mkdirSync(dir,{recursive:true});return dir}
+ // 每个对话一个：在一处点过的“始终允许”和留下的文件不带到别处。真要跑命令时才建。
+ const desk=chat=>join(file===':memory:'?join(tmpdir(),'pharness-desk-'+process.pid):dataDir,'desk',String(chat))
  function shellAdapter({root,chat,run,emit,council=null,edits=null,desk=false,mode=store.shellMode()}){
    if(mode==='off'||!root)return null
    // 全托管时这条命令在哪跑：box 进沙箱，real 在真实文件夹（先备份），none 是沙箱用不了；其余时候照旧。
@@ -1494,6 +1531,7 @@ export function service(initial,file=storagePath(),options={}){
    return {
     desk,
     async approve(argv,o={}){
+     if(desk)mkdirSync(root,{recursive:true})
      const verdict=classify(argv),place=await placeOf(argv),answer=await this.decide(argv,verdict,place,o)
      if(answer!=='allow')return answer
      const go=()=>{agreed.set(JSON.stringify(argv),place==='none'?'real':place);return 'allow'}
@@ -1990,15 +2028,20 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    const onApp=s=>looksLikeApp(s,pal.name,{loose:!dir})
    // 对伙伴说“转快点”，指的就是它自己。
    const asksApp=present&&(self&&/转速|流光|光圈|转[得的]?(?:快|慢)|\b(?:glow|your light|spin)\b/i.test(text)||onApp(text)||followsUp(text)&&onApp(history.findLast(m=>m.role==='user')?.body??''))
+   // 明说要把流光调到哪一档，或叫了名字：再提醒一句，免得被当成“回答快一点”。
+   const glowTo=present?glowWanted(text,pal.name,{self,now:store.toolsSettings().glow}):'',callsMe=!prompt?.bot&&(!!glowTo||asksApp&&onApp(text))
    const shares=present&&!prompt?.bot&&store.toolsSettings().memory
    const shared=shares?relatedSaid({project,chat,text,excluded}):[],looksBack=shares&&refersBack(text)
    if(shared.length&&agent!=='api-auto')extra.reference=[extra.reference,saidNote(shared)].filter(Boolean).join('\n\n')
-   if(asksApp)extra.instructions=[extra.instructions,appGuide({name:pal.name||'Aevra',glow:store.toolsSettings().glow,self})].filter(Boolean).join('\n\n')
+   // 内置对话的系统提示里一直有这段；本机助手没有，说到时才附。
+   // 和伙伴说话时，换了哪个助手它都叫这个名字。
+   const mine=self||agent==='api-auto'&&!prompt?.bot
+   if((asksApp||glowTo||self&&present)&&(agent!=='api-auto'||!harnessOn))extra.instructions=[extra.instructions,appGuide({name:pal.name||'Aevra',glow:store.toolsSettings().glow,self:mine}),glowTo?appNote({name:pal.name||'Aevra',glow:glowTo,now:store.toolsSettings().glow}):''].filter(Boolean).join('\n\n')
    let role=agent,reply
    if(agent==='api-auto'){
      // API 选模后再装配，避免预裁剪丢掉校准系数允许保留的历史。
      const signal=prompt?.signal??turnControllers.get(chat)?.signal
-     const result=await harnessTurn(id,{project,chat,text,attached,asksApp,shared,looksBack,history,summaryRow:snap.summary,allowCompact:!prompt?.isolated,summarized:!!summary,summaryMeta,excludeRefs:[...excluded],opts:{summary,...limits,...extra},signal,origin:prompt?.permanent?'permanent':prompt?.bot||prompt?.isolated?'bot':project!=null?'project':'chat',botRun:prompt?.runId??null,unattended:!!(prompt?.bot||prompt?.isolated)&&(!!prompt.unattended||prompt.attended!==true),canEdit:!prompt?.crew,worker:!!prompt?.worker,readOnly:!!prompt?.readOnly,privateRef:!!prompt?.reference})
+     const result=await harnessTurn(id,{project,chat,text,attached,shared,note:callsMe?appNote({name:pal.name||'Aevra',glow:glowTo,now:store.toolsSettings().glow}):'',history,summaryRow:snap.summary,allowCompact:!prompt?.isolated,summarized:!!summary,summaryMeta,excludeRefs:[...excluded],opts:{summary,...limits,...extra},signal,origin:prompt?.permanent?'permanent':prompt?.bot||prompt?.isolated?'bot':project!=null?'project':'chat',botRun:prompt?.runId??null,unattended:!!(prompt?.bot||prompt?.isolated)&&(!!prompt.unattended||prompt.attended!==true),canEdit:!prompt?.crew,worker:!!prompt?.worker,readOnly:!!prompt?.readOnly,privateRef:!!prompt?.reference})
      role=result.model;reply=result.connectBlock?runConnectBlock({chat,message:id},result.text):result.text
      if(result.workBlock)reply=await runWorkBlock({project,chat,message:id,agent},reply)
    }else{
@@ -2044,6 +2087,9 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
          }):await delegate(null)
        reply=await askLead(reportPrompt(text,reports).slice(0,15900))
        reply=parseTeamBlock(reply).text
+     }else if(asked?.everyone){
+       const replies=(await everyone({self:agent,message:asked.everyone,only:asked.only,chat,project,signal})).text
+       reply=parseTeamBlock(await askLead(reportPrompt(text,replies).slice(0,15900))).text
      }else if(asked)reply=asked.text
      if(canConnect)reply=runConnectBlock({chat,message:id},reply)
      if(canAssign)reply=await runWorkBlock({project,chat,message:id,agent},reply)
@@ -2120,9 +2166,11 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
  }
  // ===== 说一句就接上外部服务：模型只提出怎么连，要填的内容由用户在回复下面的表单里填 =====
  /** 接入说明里写的本机程序：只认这台电脑上真的装着的那一个，命令解释器一类不算。 */
+ // 解释器、包管理器和 Git 的参数里能直接写要跑的代码，不当成现成的服务来接。
+ const TAKES_CODE=/^(?:node|nodejs|python|pythonw|py|ruby|irb|perl|php|lua|luajit|rscript|r|julia|bun|deno|tsx|ts-node|npm|pnpm|yarn|pipx|git|java|dotnet|go|cargo|make|cmake|awk|gawk|sed|ssh|wsl|msbuild|rundll32|regsvr32|mshta)(?:[\d.]+w?)?$/
  async function localProgram(command){
    const said=String(command??'').trim(),name=said.replace(/\\/g,'/').split('/').pop().toLowerCase().replace(/\.(?:exe|cmd|bat|com)$/,'')
-   if(!/^[a-z0-9][a-z0-9._+-]{1,63}$/.test(name)||CONNECT_LAUNCHERS.includes(name)||classify([name]).decision==='deny')return ''
+   if(!/^[a-z0-9][a-z0-9._+-]{1,63}$/.test(name)||CONNECT_LAUNCHERS.includes(name)||TAKES_CODE.test(name)||classify([name]).decision==='deny')return ''
    const found=[];try{found.push(resolveProgram(name))}catch{}
    try{found.push(...(await programs.find(name)).commands.filter(c=>String(c.name).toLowerCase().replace(/\.(?:exe|cmd|bat|com)$/,'')===name).map(c=>c.path))}catch{}
    const same=p=>process.platform==='win32'?String(p).replace(/\//g,'\\').toLowerCase():String(p)
@@ -3578,10 +3626,13 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
  }
  function groupResolve(list){
    const all=[...groupRoster().models,...groupRoster().seats]
-   const known=new Map(all.map(m=>[memberKey(m),m]))
+   const plain=v=>String(v??'').trim().toLowerCase(),find=(v,kind)=>{
+     const w=plain(v),fits=w?all.filter(m=>(!kind||m.kind===kind)&&[memberKey(m),m.ref,m.name].some(x=>plain(x)===w)):[]
+     return fits.length===1?fits[0]:null
+   }
+   // 模型常把“seat:claude”整个写进 ref，或只写名字：认得准就不退回。写了类别就只在那一类里找，不会把助手换成模型。
    return list.map(m=>{
-     const key=String(m?.kind)+':'+String(m?.ref)
-     const found=known.get(key)
+     const kind=['model','seat'].includes(m?.kind)?m.kind:null,found=all.find(x=>x.kind===kind&&x.ref===String(m?.ref))??find(m?.ref,kind)??find(m?.name,kind)
      if(!found)throw Error('群聊成员不在可用的模型或助手里：'+String(m?.name??m?.ref??'').slice(0,40))
      const name=String(m?.name??'').trim()
      return {kind:found.kind,ref:found.ref,name:name||found.name,avatar:m?.avatar}
@@ -3627,7 +3678,9 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    const project=a.project??null,chat=a.chat
    if(!Number.isSafeInteger(chat))throw Error('群聊只能在对话里创建')
    const members=groupResolve(Array.isArray(a.members)?a.members:[])
-   const id=store.call({op:'groupCreate',project,chat,title:a.title,topic:a.topic,moderator:a.moderator,members})
+   // 主持人写成名字或只写编号也认；不是成员就由 Pharness 自己主持。
+   const named=String(a.moderator??'').trim().toLowerCase(),chair=named&&members.find(m=>[memberKey(m),String(m.ref),m.name].some(v=>String(v).toLowerCase()===named))
+   const id=store.call({op:'groupCreate',project,chat,title:a.title,topic:a.topic,moderator:chair?memberKey(chair):'host',members})
    store.call({op:'groupSay',project,chat,group:id,speaker:'host',name:'主持人',avatar:'',
      body:normalizeBody('群聊已建立。主题：'+(String(a.topic??'').trim()||'（未填写）'))})
    return store.call({op:'groupGet',project,chat,group:id})
@@ -3756,6 +3809,8 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      const configured=members(),id=String(a.id??'')
      if(!Object.hasOwn(configured,id))throw Object.assign(Error('请重新扫描本机助手'),{safe:true})
      const done=await (options.openLogin??openLogin)(id,{members:configured})
+     // 去登录了，说明想用回默认模型：之前临时换的那个不再沿用。
+     if(!options.openLogin)setReady(id)
      // 登录后不用再等冷却，下一次对话直接重试；额度用完的记录不动。
      const peers=quotaPeers(id,configured)
      if(store.quota.status(id,peers,now()).kind==='auth')store.quota.retry(id,peers,now())
@@ -4783,7 +4838,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    if(a.op==='setWebSearch'&&a.on===false)for(const tools of webTools)tools.revokeWeb()
    if(a.op==='state'&&result?.settings){result.settings.managed=store.managed.of(null);result.settings.sandbox=sandboxView();if(result.thread)result.thread.managed=managedOn({chat:result.thread.id})}
    if(a.op==='state'&&result?.messages?.some(m=>m.cards))result.cards=workCards(result.messages)
-   if(a.op==='delete'){nextIdeas.drop(a.chat);compactFailed.delete(a.chat);contextAgents.delete(a.chat);contextModels.delete(a.chat);sentContexts.delete(a.chat);contextEstimates.delete(a.chat)}
+   if(a.op==='delete'){nextIdeas.drop(a.chat);compactFailed.delete(a.chat);contextAgents.delete(a.chat);contextModels.delete(a.chat);sentContexts.delete(a.chat);systems.delete(a.chat);contextEstimates.delete(a.chat)}
    if(a.op==='state'&&result?.thread){
      const chat=result.thread.id,bot=botOf(chat,a.project)
      const lastReply=result.messages.findLast(m=>m.role!=='user'&&m.role!=='pending'&&m.role!=='error')

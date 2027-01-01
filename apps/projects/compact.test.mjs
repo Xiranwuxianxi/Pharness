@@ -127,9 +127,10 @@ test('segments are sized for the summary model and cover every old message exact
  assert.equal(state.context.view.compactedAt,state.summary.updated)
  assert.equal(f.bodies.length,1)
  const sent=f.bodies[0].messages
- assert.match(sent[0].content,/existing fact/)
- assert.equal(sent.at(-1).content,'CURRENT-TURN')
- assert.deepEqual(sent.slice(1,-1).map(m=>m.content),Array.from({length:60-state.summary.covered},(_,i)=>word(state.summary.covered+i+1,550)))
+ assert.doesNotMatch(sent[0].content,/existing fact/)
+ assert.match(sent[1].content,/existing fact/)
+ assert.match(sent.at(-1).content,/\n\nCURRENT-TURN$/)
+ assert.deepEqual(sent.slice(1,-1).map((m,i)=>i?m.content:m.content.split('\n\n---\n\n').at(-1)).filter(x=>!x.startsWith('Summary of')),Array.from({length:60-state.summary.covered},(_,i)=>word(state.summary.covered+i+1,550)))
  assert.ok(sent.some(m=>m.content===word(60,550)))
  assert.equal(f.bodies[0].model,'fixture-mini')
  assert.ok(bodyCost(sent)<=32000*0.6)
@@ -150,7 +151,7 @@ for(const mode of ['failure','disabled','edited','truncated']){
   assert.equal(state.summary?.summary,mode==='edited'?'manual edit':undefined)
   assert.equal(f.summaries.length,mode==='disabled'?0:1)
   assert.equal(state.messages.filter(m=>m.body.startsWith('RECORD-')).length,18)
-  assert.equal(f.bodies[0].messages.at(-1).content,'CURRENT-TURN')
+  assert.match(f.bodies[0].messages.at(-1).content,/\n\nCURRENT-TURN$/)
  })
 }
 
@@ -167,8 +168,8 @@ test('learned overflow summarizes and retries on the same model',async t=>{
  assert.equal(f.calls.at(-1),f.bodies[1])
  assert.ok(state.summary.covered>0)
  assert.equal(f.bodies[0].messages.length,34)
- assert.match(f.bodies[1].messages[0].content,/Summary of earlier conversation/)
- assert.equal(f.bodies[1].messages.at(-1).content,'CURRENT-TURN')
+ assert.ok(f.bodies[1].messages.slice(1).some(m=>/Summary of earlier conversation/.test(m.content)))
+ assert.match(f.bodies[1].messages.at(-1).content,/\n\nCURRENT-TURN$/)
 })
 
 test('a second rejection ends the turn and still learns the latest explicit window',async t=>{

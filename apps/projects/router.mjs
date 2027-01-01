@@ -1,6 +1,6 @@
-// 本地任务分类（L0-L4）+ 质量/成本路由 + 提示自适应。纯函数，无依赖。
-// 路由只选择模型与回答深度；可执行工具由宿主在组装真实请求时决定。
-import {normalizeSpecialties,taskGuidance,taskProfile} from './prompts.mjs'
+// 本地任务分类（L0-L4）+ 质量/成本路由。纯函数，无依赖。
+// 路由只选择模型与回答长度上限，不改系统提示；可执行工具由宿主在组装真实请求时决定。
+import {CORE_PERSONA,normalizeSpecialties,taskProfile} from './prompts.mjs'
 
 // 只是打招呼或道谢，没有别的事。
 export const isGreeting = text => GREETING.test(String(text ?? '').trim());
@@ -17,14 +17,6 @@ const MEDIUM = /解释|说明|总结|摘要|概括|翻译|写一|撰写|改写|�
 const MIN_QUALITY = [0, 0.3, 0.5, 0.7, 0.85];
 const MAX_TOKENS = [256, 768, 1536, 3072, 6144];
 const NEED_REASONING = [false, false, false, true, true];
-
-const LEVEL_PROMPT = [
-  '简短友好地回应，一两句即可。',
-  '直接给出准确答案，简洁明了。',
-  '条理清晰，必要时分点，控制篇幅。',
-  '核对关键约束后给出结论和必要依据；涉及代码时说明适用条件与验证结果。',
-  '围绕需求与约束完成任务；交付可验证的结果，说明关键取舍、边界与尚未验证的部分。不要用冗长思考过程代替交付。',
-];
 
 const clamp01 = (x) => {
   const n = Number(x);
@@ -98,16 +90,6 @@ function pick(level, list, ranks,domains) {
   return { model: m, why: `无模型满足质量≥${minQ}${needR ? '+推理' : ''}，回退到最高质量` };
 }
 
-function buildSystem(level, model, signals, text) {
-  const parts = ['你是协助用户完成任务的个人助手。回应语言跟随用户。', LEVEL_PROMPT[level]];
-  if (model) {
-    if (model.quality < MIN_QUALITY[level]) parts.push('不确定处请明确说明，勿编造。');
-  }
-  if (signals.code && level >= 3) parts.push('代码用 Markdown 代码块并标注语言。');
-  if(level>0){const focus=taskGuidance(text,model??{});if(focus)parts.push(focus)}
-  return parts.join('');
-}
-
 /**
  * @param {string} text 用户输入
  * @param {{id:string,tools?:boolean,vision?:boolean,reasoning?:boolean,cost:number,quality:number}[]} models
@@ -133,7 +115,7 @@ export function route(text, models, options = {}) {
     model: model ? model.id : null,
     maxTokens: MAX_TOKENS[level],
     reason,
-    system: buildSystem(level, model, signals, text),
+    system: CORE_PERSONA,
   };
 }
 

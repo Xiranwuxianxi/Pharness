@@ -186,6 +186,7 @@ export function createPrograms({platform=process.platform,home=homedir(),env=pro
   if(cache&&now()<cache.until)return Promise.resolve(cache.rows)
   if(pending)return pending
   const batches=empty(),snapshot=()=>Object.fromEntries(Object.entries(batches).map(([key,pieces])=>[key,pieces.flat()]))
+  let partial=false
   pending=bounded(async signal=>{
    const jobs=[]
    const add=(key,work)=>{
@@ -225,7 +226,8 @@ export function createPrograms({platform=process.platform,home=homedir(),env=pro
    await ignore(async()=>{for(const src of skillSources())add('guides',()=>guides(src,signal))},null)
    await Promise.all(jobs)
    return snapshot()
-  },snapshot).then(rows=>{cache={rows,until:now()+CACHE_MS};return rows}).finally(()=>{pending=null})
+  // 超时只拿到一部分时不记住，下次重新查，免得一分钟里都说没装。
+  },()=>{partial=true;return snapshot()}).then(rows=>{if(!partial)cache={rows,until:now()+CACHE_MS};return rows}).finally(()=>{pending=null})
   return pending
  }
 

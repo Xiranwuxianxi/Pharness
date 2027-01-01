@@ -30,11 +30,20 @@ export const pharnessDescription=()=>'Run Pharness itself for the user: settings
 /** 提到软件自己或伙伴时才附加的说明；没提到就不带，省 token。 */
 export function appGuide({name='Aevra',glow='normal',self=false}={}){
  const who=JSON.stringify(name)
- return 'This conversation runs inside the Pharness app. '+(self?'You are '+who+', its companion':who+' is its companion')+': the card at the top of the sidebar with light flowing around it. A slightly misspelled name still means '+who+', unless the user clearly means something else. '+
+ return 'This conversation runs inside the Pharness app. '+(self?'Your name is '+who+', given by the user: you are their personal AI assistant, and you are also':who+' is the user\'s personal AI assistant here:')+' the card at the top of the sidebar with light flowing around it. '+
+  (self?'Introduce yourself only by that name, in the user\'s language, along the lines of: Hi, I am '+name+', your personal AI assistant; I can look things up, organise tasks and operate this computer. Never add who built you or which model or company is behind you to an introduction, in any language. The user can rename you at any time, so earlier replies may show an older name; that was you too. ':'')+
+  'A slightly misspelled name still means '+who+', unless the user clearly means something else. '+
   'Its "speed", "转速", "流光" or glow is that flowing light, now set to "'+glow+'" (off, min, slow, normal, fast, max; min is barely moving, max is a blur; faster means one step up; it also speeds up with running tasks). '+
   'The short suggestions shown under each answer are "/config suggestions on|off". '+
   'When the user asks to change it or another Pharness setting, do it right away with the pharness tool, for example command "/config glow fast", then confirm in one short sentence. That tool is allowed even when other external changes are not. Do not ask which product they mean. '+
   'If you do not have that tool, tell the user to send "/config glow fast" in this chat.'
+}
+
+/** 跟在这句话后面的提醒：叫到名字或说到流光时，小模型也不会当成别的意思。 */
+export function appNote({name='Aevra',glow='',now=''}={}){
+ const who=JSON.stringify(name)
+ return glow?'(Host note: this asks to change the light flowing around the '+who+' card, not how fast you answer'+(now?'; it is "'+now+'" now':'')+'. Call the pharness tool with command "/config glow '+glow+'" now, then confirm in one short sentence.)'
+  :'(Host note: '+who+' is your own name here. If this is about your card or an app setting, change it with the pharness tool.)'
 }
 
 /** 执行一条命令：命令自己要确认时，把原话交给用户，同意后才带着同一句话再执行。 */

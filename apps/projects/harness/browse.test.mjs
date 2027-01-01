@@ -39,7 +39,7 @@ async function app(t,script,{pages={},...options}={}){
 }
 test('it searches, opens a result, follows a link and cites the pages, without asking and without a switch',async t=>{
  const f=await app(t,[[call('1','web_search',{query:'新闻'})],[call('2','open_page',{url:'https://news.com/one'})],[call('3','open_page',{url:'https://news.com/two'})],'查到了']);await f.ask();await f.idle()
- assert.deepEqual([f.queries,f.opened],[['新闻'],['https://news.com/one','https://news.com/two']]);assert.match(f.bodies[0].messages[0].content,/Today is \d{4}-\d\d-\d\d\./);assert.match(f.bodies[0].messages[0].content,/public-web tools/);assert.doesNotMatch(f.bodies[0].messages[0].content,/不调用任何工具|不要输出工具调用/);assert.match(f.tools(2).at(-1),/下一页 -> https:\/\/news\.com\/two/)
+ assert.deepEqual([f.queries,f.opened],[['新闻'],['https://news.com/one','https://news.com/two']]);assert.match(f.bodies[0].messages.at(-1).content,/Today is \d{4}-\d\d-\d\d\./);assert.match(f.bodies[0].messages[0].content,/联网：/);assert.doesNotMatch(f.bodies[0].messages[0].content,/不调用任何工具|不要输出工具调用/);assert.match(f.tools(2).at(-1),/下一页 -> https:\/\/news\.com\/two/)
  const {runs}=await f.c('chatRuns',{chat:f.chat});assert.deepEqual(runs[0].sources,['https://news.com/one','https://news.com/two']);assert.equal((await f.events()).some(e=>e.type==='egress_request'),false)
 })
 test('long pages are read in parts from one visit',async t=>{
@@ -141,4 +141,11 @@ test('a search that was never opened contributes no source',async t=>{
 test('only the pages that were opened are listed as sources, not the candidates',async t=>{
  const f=await app(t,[[call('1','web_search',{query:'新闻'})],[call('2','open_page',{url:'https://news.com/two'})],'读了一页']);await f.ask();await f.idle()
  const {runs}=await f.c('chatRuns',{chat:f.chat});assert.deepEqual(runs[0].sources,['https://news.com/two'])
+})
+test('free public sources answer first with dates, and the browser steps in only when they cannot',async t=>{
+ const rows=n=>Array.from({length:n},(_,i)=>({title:'标题'+i,url:'https://s'+i+'.com/',date:'2027-01-01',snippet:'摘要'+i}))
+ const free=q=>({lists:q==='够'?[{name:'parallel',results:rows(3)},{name:'exa',results:rows(1)}]:q==='少'?[{name:'parallel',results:rows(1)}]:[],attempts:q==='够'?[]:[{via:'exa',why:'rate_limited'}]})
+ const f=await app(t,[[call('1','web_search',{query:'够'})],[call('2','web_search',{query:'少'})],[call('3','web_search',{query:'无'})],'ok'],{searchProvider:null,freeSearch:{search:async q=>free(q),close(){}}})
+ await f.ask();await f.idle();assert.deepEqual(f.queries,['少','无']);const out=f.tools(3)
+ assert.match(out[0],/via parallel\+exa[\s\S]*标题0\nhttps:\/\/s0\.com\/\n2027-01-01 · 摘要0/);assert.match(out[1],/news\.com\/one[\s\S]*s0\.com/);assert.match(out[1],/exa:rate_limited/);assert.match(out[2],/news\.com\/one/)
 })

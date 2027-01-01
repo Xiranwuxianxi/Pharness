@@ -163,3 +163,10 @@ test('looseHits 仍可被旧模块调用，但内置过滤不再依赖它给弱�
  assert.equal(weak[0].weak,true)
  assert.deepEqual(filterHits('tauri release',[{title:'x',url:'https://example.org/x',snippet:'y'}]),[])
 })
+
+test('两个词只中一个长词时，没有更好的结果才留下；三个字母以内的不算',()=>{
+ const one={title:'iPhone 官网',url:'https://www.apple.com/iphone/',snippet:'x'},both={title:'iPhone 16 报价',url:'https://a.example/1',snippet:'iPhone 16 价格一览'}
+ assert.deepEqual(filterHits('iPhone 16 价格',[one]).map(x=>x.url),[one.url])
+ assert.deepEqual(filterHits('iPhone 16 价格',[one,both]).map(x=>x.url),[both.url])
+ assert.deepEqual(filterHits('ego browser',[{title:'EGO 餐厅',url:'https://ego.example/',snippet:'dinner'}]),[])
+})

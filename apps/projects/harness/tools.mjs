@@ -48,7 +48,7 @@ const BROWSER_ACT=new Set(['browser_snapshot','browser_click','browser_fill','br
 const MEMORY_TOOLS=new Set(['memory_list','memory_read','memory_write','memory_search'])
 const WRITES=new Set(['write_file','edit_file','move_file','delete_file'])
 // 全部工具名（不论本次是否注册）：缺某个工具时，模型常把工具名当文件名写出来。
-export const TOOL_NAMES=new Set(['list_files','search_files','read_file','write_file','edit_file','move_file','delete_file','web_search','open_page','browser_snapshot','browser_click','browser_fill','browser_select','browser_scroll','search_notes','run_command','todo_write','companion_recall','list_skills','read_skill','memory_list','memory_read','memory_search','memory_write','show_page','pharness','computer','group_roster','group_start','delegate_tasks','manage_work','connect_service','project_tasks','compact_context','local_files','weather'])
+export const TOOL_NAMES=new Set(['list_files','search_files','read_file','write_file','edit_file','move_file','delete_file','web_search','open_page','browser_snapshot','browser_click','browser_fill','browser_select','browser_scroll','search_notes','run_command','todo_write','companion_recall','list_skills','read_skill','memory_list','memory_read','memory_search','memory_write','show_page','pharness','computer','group_roster','group_start','ask_everyone','delegate_tasks','manage_work','connect_service','project_tasks','compact_context','local_files','weather'])
 const NO_RESULTS='No usable results for this query. Do not guess or make up an address, and do not give figures, dates or citations you cannot back with a page you opened or a search result in this conversation. If the question can be asked in English, search again with an English query before you give up. If that also finds nothing, tell the user plainly that the search found nothing, and that they can pass the search engine\'s human check with the button under your reply, or set up a search service key.'
 // 参数或路径不对时给模型一句能照着改的话：不给可恢复信息，模型只会原样重试。
 const HELP={
@@ -104,7 +104,7 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
  if(memory){
   add('memory_list','List the files in the shared memory folder (user notes and active tasks).',obj({}))
   add('memory_read','Read one file from the shared memory folder, for example 10_user/preferences.md.',obj({path:str(300)},['path']))
-  add('memory_write','Save durable facts the user wants remembered, as Markdown in the shared memory folder (10_user/ or 30_tasks/active/ only). To add a note, set append true and write just the new line, for example to 10_user/facts.md; there is no need to list or read anything first. Without append the whole file is replaced. Never write secrets.',obj({path:str(300),content:{type:'string',minLength:1,maxLength:200000},append:{type:'boolean'}},['path','content']),{sideEffect:'memory'})
+  if(!memory.readOnly)add('memory_write','Save durable facts the user wants remembered, as Markdown in the shared memory folder (10_user/ or 30_tasks/active/ only). To add a note, set append true and write just the new line, for example to 10_user/facts.md; there is no need to list or read anything first. Without append the whole file is replaced. Never write secrets.',obj({path:str(300),content:{type:'string',minLength:1,maxLength:200000},append:{type:'boolean'}},['path','content']),{sideEffect:'memory'})
   add('memory_search','Search the shared memory folder for a word or phrase.',obj({query:str(200)},['query']))
  }
  if(skills){
@@ -113,9 +113,9 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
  }
  if(group){
   add('group_roster','List the agents that can join a group chat in this conversation: model ids and local assistant ids. Call it before group_start.',obj({}))
-  add('group_start','Start a group chat when the user asks you to talk with other agents. Give a short title, the topic, and two to eight members taken from group_roster (kind is "model" or "seat", ref is its id, name is how the member is shown). The host opens the panel and runs the discussion; do not write the members\' replies yourself.',
+  add('group_start','Start a group chat when the user asks you to talk with other agents. Give a short title, the topic, and 2 to 20 members; for each, ref is its id or name from group_roster. The panel opens on screen and the user presses the button there to let the next member speak; do not write the members\' replies yourself. To send one message to everyone and collect the replies, use ask_everyone instead.',
    obj({title:str(80),topic:str(2000),moderator:str(120),
-     members:list(obj({kind:str(16),ref:str(120),name:str(40),avatar:str(40)}),2,8)},['title','topic','members']))
+     members:list(obj({kind:str(16),ref:str(120),name:str(40),avatar:str(40)}),2,20)},['title','topic','members']))
  }
  if(work)add('manage_work',work.description,obj({action:{type:'string',enum:work.actions},id:{type:'integer'},title:str(80),when:str(160),brief:str(2000),done_means:str(1000),timezone:str(64)},['action']),{sideEffect:'schedule'})
  if(connect){
@@ -123,6 +123,7 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
   add('connect_service',connect.description,obj({action:{type:'string',enum:connect.actions},service:str(60),transport:{type:'string',enum:['http','stdio']},url:str(500),headers:pair,command:str(60),args:list(str(1000),0,32),env:pair,
    fields:list(obj({key:str(64),label:str(60),help:str(300),secret:{type:'boolean'},optional:{type:'boolean'}},['key','label']),0,8),note:str(300),docs:str(300)},['action']),{sideEffect:'connect',timeoutMs:60000})
  }
+ if(team?.everyone)add('ask_everyone',team.everyoneDescription,obj({message:str(6000),only:list(str(80),0,24)},['message']),{sideEffect:'delegate',timeoutMs:team.timeoutMs})
  if(team)add('delegate_tasks',team.description,obj({tasks:list(obj({title:str(80),brief:str(6000),mode:{type:'string',enum:['think','read','write']},to:str(120)},['title','brief','mode']),1,4)},['tasks']),{sideEffect:'delegate',timeoutMs:team.timeoutMs})
  if(dispatch)add('project_tasks',dispatch.description,obj({action:{type:'string',enum:['start','status','stop']},goal:str(2000),id:{type:'integer'},tasks:list(obj({key:str(40),project:{type:'integer'},title:str(80),brief:str(8000),mode:{type:'string',enum:['think','read','write']},agent:str(120),after:list(str(40),0,8)},['key','title','brief','mode']),1,8)},['action']),{sideEffect:'delegate'})
  // 宿主直接提供的工具（打开网页、操控 Pharness、操作电脑）：自带说明与执行。
@@ -387,6 +388,13 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
    if(!result||typeof result!=='object')fail('failed')
    return output(!!result.ok,result.code??'',String(result.text??''),[],false)
   }
+  if(name==='ask_everyone'){
+   if(!team?.everyone)fail('not_authorized')
+   const result=await team.everyone(args,{signal:ctx.signal})
+   if(!result||typeof result!=='object')fail('failed')
+   onMaterial('helper_reports')
+   return output(!!result.ok,result.code??'',String(result.text??''),[],false)
+  }
   if(name==='delegate_tasks'){
    if(!team)fail('not_authorized')
    const result=await team.delegate(args.tasks,{signal:ctx.signal})
@@ -484,12 +492,13 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
    const text=missingText(name)
    return text?output(false,'unknown_tool',text):output(false,'unknown_tool')
   }
-  if(!checkArgs(spec.parameters,args).ok||Object.hasOwn(args,'query')&&!args.query.trim())return output(false,'bad_args',HELP.bad_args)
+  const checked=checkArgs(spec.parameters,args)
+  if(!checked.ok||Object.hasOwn(args,'query')&&!args.query.trim())return output(false,'bad_args',(checked.details?.length?'Fix this and call again: '+checked.details.join('; ')+'. ':'')+(checked.details?.length&&!Object.hasOwn(spec.parameters.properties??{},'path')&&!Object.hasOwn(spec.parameters.properties??{},'query')?'':HELP.bad_args))
  // 每一步前后都重新核对授权：运行中撤销后，不再读取，也不交出刚读到的内容。
   const files=['list_files','search_files','read_file'].includes(name)||WRITES.has(name)
   // 命令在用户选定的文件夹里运行，所以和读文件一样要核对该文件夹的授权。
   const folder=files||name==='run_command'
-  if(folder&&!authorized())return output(false,'revoked')
+  if(folder&&!authorized(name))return output(false,'revoked')
   // 让浏览器去一个网址和读网页一样是出站：同样先核对地址里有没有带出私有内容。
   const visit=name==='open_page'||name==='browser_snapshot'&&typeof args.url==='string'
   const web=WEB.has(name)||visit,value=visit?args.url:args.query
@@ -549,7 +558,7 @@ export function createReadTools({root='',search=null,notes=null,limits={},author
    if(signal?.aborted)throw abort()
    if(Date.now()>=deadline)fail('timeout')
    if(web&&!webAllowed())fail('revoked_after_send')
-   if(folder&&!authorized())return output(false,'revoked')
+   if(folder&&!authorized(name))return output(false,'revoked')
    // 先登记接触过的材料，再把内容交给模型。
    if(result.ok&&(files||name==='search_notes'))onMaterial('opened_files')
    return result

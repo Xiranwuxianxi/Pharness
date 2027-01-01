@@ -72,9 +72,13 @@ export function parseToolCalls(message,options={}){
  }
  return {calls}
 }
+/** errors 是固定说法；details 多带一个位置，给模型照着改，只含参数名，不含参数内容。 */
 export function checkArgs(schema,args){
- const errors=[]
- const add=s=>{if(errors.length<16&&!errors.includes(s))errors.push(s)}
+ const errors=[],details=[],path=[]
+ const add=(s,extra='')=>{
+  if(errors.length<16&&!errors.includes(s))errors.push(s)
+  const d=(path.join('.')||'arguments')+': '+s+extra;if(details.length<6&&!details.includes(d))details.push(d)
+ }
  try{
   inspect(args)
   function check(s,v,depth=0){
@@ -86,29 +90,30 @@ export function checkArgs(schema,args){
    if(s.enum!==undefined&&(!Array.isArray(s.enum)||!s.enum.some(x=>stable(x)===stable(v))))add('Not in enum')
    if(s.type==='object'){
     const props=object(s.properties)?s.properties:Object.create(null)
-    for(const key of s.required??[])if(!Object.hasOwn(v,key))add('Missing required property')
+    for(const key of s.required??[])if(!Object.hasOwn(v,key))add('Missing required property',' '+key)
     for(const key of Object.keys(v)){
-     if(Object.hasOwn(props,key))check(props[key],v[key],depth+1)
+     if(Object.hasOwn(props,key)){path.push(key);check(props[key],v[key],depth+1);path.pop()}
      else if(s.additionalProperties===false)add('Unexpected property')
     }
    }
    if(s.type==='string'){
     const n=Array.from(v).length
     if(s.minLength!==undefined&&n<s.minLength)add('String too short')
-    if(s.maxLength!==undefined&&n>s.maxLength)add('String too long')
+    if(s.maxLength!==undefined&&n>s.maxLength)add('String too long',' (at most '+s.maxLength+')')
    }
    if(s.type==='number'||s.type==='integer'){
     if(s.minimum!==undefined&&v<s.minimum)add('Number too small')
     if(s.maximum!==undefined&&v>s.maximum)add('Number too large')
    }
    if(s.type==='array'){
-    if(s.maxItems!==undefined&&v.length>s.maxItems)add('Too many items')
+    if(s.minItems!==undefined&&v.length<s.minItems)add('Too few items',' (at least '+s.minItems+')')
+    if(s.maxItems!==undefined&&v.length>s.maxItems)add('Too many items',' (at most '+s.maxItems+')')
     if(s.items)for(const item of v)check(s.items,item,depth+1)
    }
   }
   check(schema,args)
  }catch{add('Invalid data')}
- return {ok:errors.length===0,errors}
+ return {ok:errors.length===0,errors,...(details.length?{details}:{})}
 }
 export function createBudget({maxSteps=12,maxMs=300000,maxTokens=0,now=Date.now}={}){
  maxSteps=limit(maxSteps,12);maxMs=limit(maxMs,300000);maxTokens=limit(maxTokens,0)

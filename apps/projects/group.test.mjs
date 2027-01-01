@@ -121,6 +121,14 @@ test('the owner can speak, close the group, and a closed group takes no more tur
  await assert.rejects(()=>f.c('groupSay',{project:null,chat:f.chat,group:view.group.id,body:'还在吗'}),/群聊已结束/)
 })
 
+test('成员写成名字或带前缀的编号都认得；主持人写错就由 Pharness 主持',async t=>{
+ const f=await app(t,{})
+ const m=f.roster.models[0]
+ const view=await f.start({moderator:'主持人',members:[{kind:'seat',ref:'seat:codex'},{ref:m.name}]})
+ assert.deepEqual(view.members.map(x=>x.kind),['seat','model']);assert.equal(view.group.moderator,'host')
+ await assert.rejects(f.start({members:[{kind:'seat',ref:m.ref},{kind:'seat',ref:'codex'}]}),/不在可用/,'写明是助手就不能换成模型')
+})
+
 test('a group chat belongs to its conversation and cannot be read from another one',async t=>{
  const f=await app(t)
  const view=await f.start()
@@ -144,9 +152,7 @@ test('pure helpers: roster limits, avatars, moderator parsing and round robin',(
  const roster=normalizeRoster([{kind:'model',ref:'1',name:'甲'},{kind:'model',ref:'1',name:'甲'},{kind:'seat',ref:'codex',name:'乙'}])
  assert.equal(roster.length,2)
  assert.equal(pickAvatar('甲'),pickAvatar('甲'))
- assert.throws(()=>normalizeRoster([{kind:'model',ref:'1',name:'甲'},{kind:'model',ref:'2',name:'乙'},{kind:'model',ref:'3',name:'丙'},
-  {kind:'model',ref:'4',name:'丁'},{kind:'model',ref:'5',name:'戊'},{kind:'model',ref:'6',name:'己'},{kind:'model',ref:'7',name:'庚'},
-  {kind:'model',ref:'8',name:'辛'},{kind:'model',ref:'9',name:'壬'}]),/最多/)
+ assert.throws(()=>normalizeRoster(Array.from({length:21},(_,i)=>({kind:'model',ref:String(i),name:'成员'+i}))),/最多/)
  const members=[{kind:'model',ref:'1',name:'甲'},{kind:'seat',ref:'codex',name:'乙'}]
  assert.equal(parseModerator('NEXT: seat:codex',members).speaker.ref,'codex')
  assert.equal(parseModerator('下一位是乙',members).speaker.name,'乙')

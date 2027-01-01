@@ -7,7 +7,7 @@ import {brandIcon,brandOf} from './brand-icons.js'
 const escape=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 
 // ===== 工作步骤 =====
-const STEP_ICONS={read_file:'file',list_files:'folder',search_files:'search',search_notes:'search',web_search:'globe',open_page:'globe',weather:'cloud',show_page:'globe',write_file:'filePlus',edit_file:'fileEdit',move_file:'file',delete_file:'trash',run_command:'terminal',todo_write:'list2',delegate_tasks:'team',group_start:'team',group_roster:'team',connect_service:'plug',manage_work:'calendar',project_tasks:'board',compact_context:'archive',read_skill:'puzzle',list_skills:'puzzle',companion_recall:'clock',more_tools:'plus',pharness:'gear'}
+const STEP_ICONS={read_file:'file',list_files:'folder',search_files:'search',search_notes:'search',web_search:'globe',open_page:'globe',weather:'cloud',show_page:'globe',write_file:'filePlus',edit_file:'fileEdit',move_file:'file',delete_file:'trash',run_command:'terminal',todo_write:'list2',delegate_tasks:'team',ask_everyone:'team',group_start:'team',group_roster:'team',connect_service:'plug',manage_work:'calendar',project_tasks:'board',compact_context:'archive',read_skill:'puzzle',list_skills:'puzzle',companion_recall:'clock',more_tools:'plus',pharness:'gear'}
 export function stepIcon(e){
  if(e?.type==='team_started'||e?.type==='team_finished')return 'team'
  if(e?.type==='egress_decision')return 'globe'
@@ -175,7 +175,7 @@ export const usesOutside=html=>/<(?:script|link|img)\b[^>]*\b(?:src|href)\s*=\s*
 export function startersHtml(view){
  const items=view?.items??[]
  return '<div class="starters"><h2>'+escape(t('chat.emptyLog'))+'</h2><div class="idea-grid">'+
-  (items.length?items.map((x,i)=>'<button type="button" class="idea" data-go="starter" data-id="'+i+'" title="'+escape(x.prompt)+'"><strong><span>'+escape(x.title)+'</span>'+(x.fresh?'<i>'+escape(t('start.fresh'))+'</i>':'')+'</strong><small>'+escape(x.prompt)+'</small></button>').join('')
+  (items.length?items.map((x,i)=>'<button type="button" class="idea" data-go="starter" data-id="'+i+'" title="'+escape(x.prompt)+'"><strong><span>'+escape(x.title)+'</span>'+(x.news?'<i>'+escape(t('start.news'))+'</i>':'')+'</strong><small>'+escape(x.prompt)+'</small></button>').join('')
    :'<span class="idea ghost" aria-hidden="true"></span>'.repeat(4))+'</div>'+
   (items.length?'<button type="button" class="idea-more" data-go="ideasMore"'+(view.busy?' aria-disabled="true"':'')+'>'+icon('refresh')+escape(t(view.busy?'start.thinking':'start.more'))+'</button>':'')+'</div>'
 }
@@ -234,8 +234,8 @@ export const IMAGE_TYPES=['image/png','image/jpeg','image/webp','image/gif']
 export const IMAGE_LIMIT=4,IMAGE_BYTES=2*1024*1024
 // Ctrl+K：上面是常用操作，下面是对话。
 export const PALETTE=[['newStandalone','plus'],['newProject','folder'],['companion','spark'],['connectors','plug'],['settings','gear'],['conversations','chat'],['projects','folder'],['ops','board']]
-export function paletteHtml(query=''){
- const q=String(query).trim().toLowerCase(),hit=PALETTE.filter(([id])=>!q||(t('cmdk.'+id)+' '+id).toLowerCase().includes(q))
- return hit.length?'<div class="cmdk">'+hit.map(([id,ico])=>'<button type="button" class="search-item cmdk-item" data-go="cmdk" data-id="'+id+'">'+icon(ico)+'<span>'+escape(t('cmdk.'+id))+'</span></button>').join('')+'</div>':''
+export function paletteHtml(query='',name='Aevra'){
+ const label=id=>t('cmdk.'+id,{name}),q=String(query).trim().toLowerCase(),hit=PALETTE.filter(([id])=>!q||(label(id)+' '+id).toLowerCase().includes(q))
+ return hit.length?'<div class="cmdk">'+hit.map(([id,ico])=>'<button type="button" class="search-item cmdk-item" data-go="cmdk" data-id="'+id+'">'+icon(ico)+'<span>'+escape(label(id))+'</span></button>').join('')+'</div>':''
 }
 export const attachmentsHtml=list=>list.map((x,i)=>'<span class="attach">'+(x.data?'<img alt="" src="data:'+escape(x.mime)+';base64,'+escape(x.data)+'">':icon(x.dir?'folder':fileKind(x.name).icon))+'<span title="'+escape(x.path||x.name)+'"'+(x.path?' class="file-ref" role="link" tabindex="0" data-made="open" data-run="" data-path="'+escape(x.path)+'"'+(x.dir?' data-dir="1"':''):'')+'>'+escape(x.name)+'</span><button type="button" data-go="attachRemove" data-id="'+i+'" title="'+escape(t('attach.remove'))+'" aria-label="'+escape(t('attach.remove'))+'">'+icon('close')+'</button></span>').join('')

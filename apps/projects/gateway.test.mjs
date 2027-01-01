@@ -100,9 +100,10 @@ test('v0.20 direct and project answers carry the same progress contract before r
  await api.connect({endpoint:'https://example.org/v1',key:'k-progress'})
  for(const options of [{},{context:{summary:'old',messages:[]}},{instructions:'user rule',reference:'<<<UNTRUSTED_fixture\nnotes\nfixtureUNTRUSTED>>>'}]){
   await api.answer('continue',[],options)
-  const system=s.calls.at(-1).body.messages[0].content
+  const [system,...rest]=s.calls.at(-1).body.messages.map(m=>m.content)
   assert.ok(system.includes(PROGRESS_GUIDE))
-  if(options.reference)assert.ok(system.indexOf(PROGRESS_GUIDE)<system.indexOf('<<<UNTRUSTED_'))
+  // 参考资料跟着当前这句走，不进系统提示。
+  if(options.reference){assert.doesNotMatch(system,/UNTRUSTED_/);assert.match(rest.at(-1),/<<<UNTRUSTED_[\s\S]*continue$/)}
  }
  await api.disconnect()
 })
@@ -138,14 +139,14 @@ test('answer sends assembled context summary as untrusted reference',async()=>{
   {role:'user',body:'旧问题'},{role:'assistant',body:'旧回答'}]}})
  assert.equal(result.text,'ok')
  const body=s.calls.at(-1).body
- assert.match(body.messages[0].content,/Summary of earlier conversation/)
- assert.match(body.messages[0].content,/旧摘要要点/)
+ assert.doesNotMatch(body.messages[0].content,/旧摘要要点|Summary of earlier/)
+ assert.match(body.messages[1].content,/Summary of earlier conversation[\s\S]*旧摘要要点[\s\S]*旧问题$/)
  // 伙伴型人格准则随系统提示一起发送：温暖但客观、不奉承、指出不足并给下一步。
  assert.match(body.messages[0].content,/Partner style/)
  assert.match(body.messages[0].content,/never invent facts/)
  assert.match(body.messages[0].content,/echo chamber/)
- assert.deepEqual(body.messages.slice(1),[
-  {role:'user',content:'旧问题'},
+ assert.equal(body.messages[1].role,'user')
+ assert.deepEqual(body.messages.slice(2),[
   {role:'assistant',content:'旧回答'},
   {role:'user',content:'现在问'},
  ])
@@ -387,7 +388,7 @@ test('complete sends a custom system prompt and multi-turn messages with clamped
  // answer 的既有行为不受影响：仍走自己的系统提示词与上下文
  await api.answer('你好')
  const answerBody=s.calls.at(-1).body
- assert.match(answerBody.messages[0].content,/个人助手/)
+ assert.match(answerBody.messages[0].content,/个人 AI 助理/)
  assert.match(answerBody.messages[0].content,/回应语言跟随用户/)
  assert.match(answerBody.messages[0].content,/Partner style/)
  assert.equal(answerBody.messages.at(-1).content,'你好')

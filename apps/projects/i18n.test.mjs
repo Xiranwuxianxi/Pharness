@@ -15,7 +15,7 @@ import {openStore} from './store.mjs'
 // v0.21 M2b：长对话采用「尾部渲染上限 200 条 + 顶部『加载更早』分页 prepend」（非固定行高虚拟化，故 window.mjs 只做测试输入、不入 app.js），
 // app.js 不新增 import（「no new imports」断言保持原样）；新增导出的窗口/分页/定位纯函数及断言见下方 M2b 测试块。
 import {stableHash as dkStableHash, appendOnly as dkAppendOnly} from './diffkit.mjs'
-import {goMode, BOT_RULE_ACTIONS, CHAT_PAGE_SIZE, CHAT_RENDER_LIMIT, QUEUE_DELAY_MS, anchoredScrollTop, appendLog, appendLogWindow, appendMessages, appendOnly, earlierBarHtml, chatWindowRange, chatWindowState, focusMessage, loadEarlierMessages, loadEarlierPage, loadEarlierStart, locateMessageWindow, locateScrollDelta, logInnerHtml, prependLogDom, renderWindowOf, runCardHtml, renderedMessages, resetRenderWindow, setRenderWindow, getRenderWindow, syncEarlierBar, windowedLogHtml, afterLogAppend, queueListHtml, langChoiceHtml, agentsButtonHtml, anyDialogOpen, archivedSectionHtml, backupActions, backupSectionHtml, botActions, botAvatarSrc, botAvatarValue, botDutyBarHtml, botEntryHtml, botHeaderHtml, botLessonsHtml, botLiveHtml, botNeeds, botMemoryHistoryHtml, botDispatchCardsHtml, botOverviewHtml, botPageHtml, botPageSchedulesHtml, botProposalCardsHtml, botQuotaState, botRelTime, botRulesFormHtml, botSeatsHtml, botSettingsHtml, botSettingsPaneHtml, botSidebarHtml, botTime, botWatchHtml, botWorkItemsHtml, chatSearchHtml, chatSearchResultsHtml, contextActions, contextPanelHtml, ctxLevel, ctxRingSvg, ctxTokens, folderChip, folderDialogHtml, folderState, highlightSnippet, historyHtml, historyToolsHtml, chatSearchOrigin, closeChatSearch, projectHistoryHtml, sidebarMenuHtml, messages, moveFolderHtml, moveFolders, msgMenuHtml, navigationHtml, normalizeQuestions, optAnswers, optPick, optQuestionsHtml, optBarHtml, parseArchivedId, restoreView, sameJson, saveBackupFile, settingsButtonHtml, settingsHtml, sidebarHtml, stableHash, standaloneMain, thread, toggleBotList, botSidebarMenuHtml} from './public/app.js'
+import {attachMenuHtml, goMode, BOT_RULE_ACTIONS, CHAT_PAGE_SIZE, CHAT_RENDER_LIMIT, QUEUE_DELAY_MS, anchoredScrollTop, appendLog, appendLogWindow, appendMessages, appendOnly, earlierBarHtml, chatWindowRange, chatWindowState, focusMessage, loadEarlierMessages, loadEarlierPage, loadEarlierStart, locateMessageWindow, locateScrollDelta, logInnerHtml, prependLogDom, renderWindowOf, runCardHtml, renderedMessages, resetRenderWindow, setRenderWindow, getRenderWindow, syncEarlierBar, windowedLogHtml, afterLogAppend, queueListHtml, langChoiceHtml, agentsButtonHtml, anyDialogOpen, archivedSectionHtml, backupActions, backupSectionHtml, botActions, botAvatarSrc, botAvatarValue, botDutyBarHtml, botEntryHtml, botHeaderHtml, botLessonsHtml, botLiveHtml, botNeeds, botMemoryHistoryHtml, botDispatchCardsHtml, botOverviewHtml, botPageHtml, botPageSchedulesHtml, botProposalCardsHtml, botQuotaState, botRelTime, botRulesFormHtml, botSeatsHtml, botSettingsHtml, botSettingsPaneHtml, botSidebarHtml, botTime, botWatchHtml, botWorkItemsHtml, chatSearchHtml, chatSearchResultsHtml, contextActions, contextPanelHtml, ctxLevel, ctxRingSvg, ctxTokens, folderChip, folderDialogHtml, folderState, highlightSnippet, historyHtml, historyToolsHtml, chatSearchOrigin, closeChatSearch, projectHistoryHtml, sidebarMenuHtml, messages, moveFolderHtml, moveFolders, msgMenuHtml, navigationHtml, normalizeQuestions, optAnswers, optPick, optQuestionsHtml, optBarHtml, parseArchivedId, restoreView, sameJson, saveBackupFile, settingsButtonHtml, settingsHtml, sidebarHtml, stableHash, standaloneMain, thread, toggleBotList, botSidebarMenuHtml} from './public/app.js'
 import {knowledgeView} from './public/knowledge.js'
 import {
   DICT, LANGS, applyDocumentLang, getLang, isUnknownOp,
@@ -27,8 +27,8 @@ import {createSlashUi} from './public/slash-ui.js'
 import {connectAddHtml,connectCardHtml,connectTitle,createConnectUi} from './public/connect-ui.js'
 import {replyHtml} from './public/reply.js'
 // 这几个文件的中文都写成 t('中文','English') 成对出现，由 commands.test.mjs 逐处核对，不再重复收进译文表。
-// 只有识别用的词表，没有给用户看的话。
-const VOCABULARY=new Set(['app-talk.mjs','recall.mjs'])
+// 识别用的词表，和发给模型的系统提示，都不是给用户看的话。
+const VOCABULARY=new Set(['app-talk.mjs','recall.mjs','prompts.mjs'])
 const BILINGUAL=new Set(['commands.mjs','client.mjs','tui.mjs','tui-view.mjs','cli-text.mjs', 'connector-catalog.mjs','weather.mjs','ideas.mjs','next-ideas.mjs'])
 
 const crewFixture = (state = 'proposed', patch = {}) => ({state, reason: null, hash: 'plan-<hash>"', summary: 'Crew <summary>', budget: {used: 2, limit: 12}, tasks: [
@@ -537,6 +537,12 @@ test('queue HTML escapes text, exposes removal and keeps the composer compact in
   assert.match(css, /\.compose \.queue-note\{display:block/)
 })
 
+test('the note about a switched model reads in the chosen language', () => {
+  const text = '好。\n\n[Pharness 提醒] 原来的模型没有额度了，这次改用 M4 (qwen4-max)'
+  setLangValue('zh'); assert.equal(localizeReplyNotice(text), text)
+  setLangValue('en'); assert.equal(localizeReplyNotice(text), '好。\n\n[Pharness note] The original model is out of quota. Answered instead by M4 (qwen4-max)')
+})
+
 test('queue wiring shares the send RPC, confirms before enqueue, and resumes after polling and refresh', () => {
   const app = stripJsComments(readFileSync(join(here, 'public/app.js'), 'utf8'))
   const save = app.slice(app.indexOf("case 'save':"), app.indexOf("case 'pin':"))
@@ -554,7 +560,7 @@ test('queue wiring shares the send RPC, confirms before enqueue, and resumes aft
   assert.equal((app.match(/payload\(agent\?'ask':'message'/g) || []).length, 1)
   const flush = app.slice(app.indexOf('function flushQueue()'), app.indexOf('function assistantLabel'))
   assert.doesNotMatch(flush, /askConfirm/)
-  assert.match(flush, /if\(dispatching\|\|busy\|\|confirmingSend\|\|renderedSeq!==seq/)
+  assert.match(flush, /if\(dispatching\|\|busy\|\|renderedSeq!==seq/)
   assert.match(flush, /if\(pending\(\)\|\|anyDialogOpen\(\)\)return/)
   assert.match(flush, /setTimeout\(flushQueue,delay\)/)
   assert.match(app, /updateComposer\(\)\s+flushQueue\(\)/)
@@ -672,7 +678,7 @@ test('queued sends wait three seconds and pending completion, then send FIFO wit
   h.hooks.server.messages = []
   await h.advance(2000)
   assert.deepEqual(h.calls.filter(c => c.op === 'ask').map(c => [c.text, c.agent]), [['first', 'codex'], ['second', 'pi-direct']])
-  assert.equal(h.confirms.length, 2, 'dispatch does not ask again')
+  assert.equal(h.confirms.length, 0, 'the chosen assistant gets the message without another question')
   assert.equal(h.ui.queue.length, 0)
 })
 
@@ -756,13 +762,20 @@ test('reply completion before the delay still waits, and a new message cannot by
   assert.deepEqual(h.calls.filter(c => c.op === 'message').map(c => c.text), ['first', 'second', 'direct'])
 })
 
-test('confirmation cannot race automatic dispatch or enqueue after navigating to another conversation', async () => {
+test('folder permission cannot race automatic dispatch or enqueue after navigating to another conversation', async () => {
+  // 只有项目专门设成“每次询问”时才会问，问的时候对话框开着，排队的不能抢跑。
   let confirm
-  const h = frontHarness({ask: () => new Promise(resolve => { confirm = resolve })})
+  const access = () => ({dir: 'D:/work', mode: 'ask', decision: 'none'})
+  const h = frontHarness({ask: () => new Promise(resolve => {
+    const box = h.nodes.get('desktop-confirm')
+    box.open = true
+    confirm = ok => { box.open = false; resolve(ok) }
+  })})
   await h.input('first')
   await h.advance(3000)
   h.ui.setPending(false)
   h.hooks.server.messages = []
+  h.ui.state.thread.access = access()
   const sending = h.input('second', 'codex')
   await h.settle()
   h.ui.flushQueue()
@@ -772,6 +785,7 @@ test('confirmation cannot race automatic dispatch or enqueue after navigating to
   await h.settle()
   assert.deepEqual(h.calls.filter(c => c.op === 'message').map(c => c.text), ['first'])
   assert.equal(h.ui.queue[0].text, 'second')
+  h.ui.state.thread.access = access()
   const another = h.input('wrong conversation', 'claude')
   await h.settle()
   h.ui.go({...h.hooks.server, thread: {id: 99, draft: 'B'}})
@@ -779,6 +793,7 @@ test('confirmation cannot race automatic dispatch or enqueue after navigating to
   await another
   assert.deepEqual(Array.from(h.ui.queue, item => item.text), ['second'])
   const cancelled = frontHarness({ask: async () => false})
+  cancelled.ui.state.thread.access = access()
   await cancelled.input('cancelled', 'codex')
   assert.equal(cancelled.ui.queue.length, 0)
   assert.equal(cancelled.nodes.get('draft').value, 'cancelled')
@@ -1212,7 +1227,9 @@ test('composer folder chip opens the folder dialog; project folders attach the c
     assert.doesNotMatch(b, /thread-dir|move-btn|chatToProject|chatToStandalone/)
     assert.match(a, /<div class="compose">.*<header>.*data-go="folder" class="folder-chip ask"[^>]*>.*<span>work<\/span><i class="folder-dot"/)
     assert.match(b, /<div class="compose">.*data-go="folder" class="folder-chip ok"[^>]*>.*<span>demo<\/span>/)
-    assert.match(n, new RegExp(`data-go="folder" class="folder-chip"[^>]*>.*<span>${htmlEscape(t('folder.choose'))}</span>`))
+    assert.doesNotMatch(n, /data-go="folder"/, '还没选文件夹时只留附件一个入口')
+    assert.match(n, /data-go="attach"/)
+    assert.match(attachMenuHtml(), /data-go="attachFiles".*data-go="attachFolder"/)
     for (const html of [a, b, n]) assert.doesNotMatch(html, /scope-switch|aria-pressed/, 'no chat/project segmented switch')
     assert.doesNotMatch(a, /data-go="(pin|rename|archive|delete)"/, 'the header menu does not repeat the right-click menu')
     assert.match(a, /data-go="export"/)
@@ -1283,6 +1300,7 @@ test('composer folder chip opens the folder dialog; project folders attach the c
   const css = readFileSync(join(here, 'public/style.css'), 'utf8')
   assert.doesNotMatch(css, /scope-switch|move-option|move-folders|new-standalone|chat-context|#access-slot|thread-dir/)
   assert.match(css, /\.folder-chip/)
+  assert.match(css, /\.bottom\{display:grid[^}]*flex:none\}/, '窗口矮时侧栏底部的连接器和设置不被压扁')
 })
 
 test('chat history search opens a full-page dialog that searches titles and messages', ctx => {
@@ -1730,14 +1748,6 @@ const ALLOW = new Map([
   [' 请根据结果输出最终 JSON（type 为 ', 'prompt-optimizer.mjs: internal search report instruction sent to LLM'],
 
   // router.mjs: internal LLM system prompts & route reason fragments (localized by localizeRouteReason)
-  ['简短友好地回应，一两句即可。', 'router.mjs: internal LLM level system prompt'],
-  ['直接给出准确答案，简洁明了。', 'router.mjs: internal LLM level system prompt'],
-  ['条理清晰，必要时分点，控制篇幅。', 'router.mjs: internal LLM level system prompt'],
-  ['核对关键约束后给出结论和必要依据；涉及代码时说明适用条件与验证结果。', 'router.mjs: internal LLM level system prompt'],
-  ['围绕需求与约束完成任务；交付可验证的结果，说明关键取舍、边界与尚未验证的部分。不要用冗长思考过程代替交付。', 'router.mjs: internal LLM level system prompt'],
-  ['你是协助用户完成任务的个人助手。回应语言跟随用户。', 'router.mjs: internal LLM system prompt'],
-  ['不确定处请明确说明，勿编造。', 'router.mjs: internal LLM system prompt'],
-  ['代码用 Markdown 代码块并标注语言。', 'router.mjs: internal LLM system prompt'],
   ['质量优先(≥', 'router.mjs: route reason fragment translated by localizeRouteReason'],
   ['+推理', 'router.mjs: route reason fragment translated by localizeRouteReason'],
   ['成本优先(质量≥', 'router.mjs: route reason fragment translated by localizeRouteReason'],
@@ -2299,8 +2309,9 @@ test('composer mode note is a tooltip on the assistant button, not a permanent #
   assert.equal(DICT.zh['chat.autoRouteNote'], '自动路由 · 按上下文预算附带历史与摘要')
   assert.equal(DICT.en['chat.autoRouteNote'], 'Auto routing · sends history & summary within context budget')
   for (const k of ['chat.autoRouteNote', 'chat.singleInputNote', 'chat.localSaveNote']) assert.ok(DICT.zh[k].length <= 24, k)
-  // 已配置好的 API 对话不再弹发送确认：相关文案与键都已清理。
-  assert.doesNotMatch(app, /chat\.sendConfirmAuto|chat\.sendConfirmFiles/)
+  // 选了谁就直接发给谁，不再弹发送确认：相关文案与键都已清理。
+  assert.doesNotMatch(app, /sendConfirm|assistantConfirmed|confirmingSend/)
+  assert.ok(!Object.keys(DICT.zh).some(k => k.startsWith('chat.sendConfirm')))
 })
 
 test('prompt clarify questions render options plus a quiet "your own idea" input, escaped', ctx => {
@@ -2906,7 +2917,7 @@ test('Bot create and edit use an in-app dialog, validate input and call botCreat
   assert.equal(d.id, 'bot-edit')
   assert.equal(d.open, true)
   assert.ok(h.ops().includes('agents'), 'model list comes from agents')
-  assert.match(d.innerHTML, /<option value="api-auto" selected>Auto Routing<\/option><\/optgroup><optgroup label="[^"]+"><option value="codex">Codex CLI<\/option>/)
+  assert.match(d.innerHTML, /<option value="api-auto" selected>Auto Routing · Recommended<\/option><\/optgroup><optgroup label="[^"]+"><option value="codex">Codex CLI<\/option>/)
   assert.match(d.innerHTML, /<input name="name" maxlength="80"/)
   assert.match(d.innerHTML, /<textarea name="instructions" maxlength="20000">/)
   assert.match(d.innerHTML, /<input name="workdir" maxlength="4096"/)
@@ -2958,7 +2969,7 @@ test('Bot create and edit use an in-app dialog, validate input and call botCreat
   // agents 失败时只剩自动路由。
   const noAgents = botHarness({agents: () => { throw Error('offline') }})
   const n = await noAgents.ui.create()
-  assert.match(n.innerHTML, /<option value="api-auto" selected>Auto Routing<\/option><\/optgroup><optgroup label="[^"]+"><option disabled>None found<\/option><\/optgroup><\/select>/)
+  assert.match(n.innerHTML, /<option value="api-auto" selected>Auto Routing · Recommended<\/option><\/optgroup><optgroup label="[^"]+"><option disabled>None found<\/option><\/optgroup><\/select>/)
 })
 
 // v0.21 契约同步：avatar 比较基准来自 botDetail（默认返回列表项的 avatar，空值），既有断言不变。

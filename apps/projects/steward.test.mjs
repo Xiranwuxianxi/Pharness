@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {bareSite,commandPolicy,createComputerTool,createPharnessTool,createShowPageTool,openOnComputer,pharnessDescription,pickApp} from './steward.mjs'
+import {appGuide,appNote,bareSite,commandPolicy,createComputerTool,createPharnessTool,createShowPageTool,openOnComputer,pharnessDescription,pickApp} from './steward.mjs'
 import {addressOf,isLocal} from './browser-tabs.mjs'
 import {hostOf,layoutOf,queueInput,webTabsHtml} from './public/web-ui.js'
 
@@ -74,4 +74,8 @@ test('the web panel escapes page titles, keeps a desktop layout and merges point
  assert.equal(layoutOf(450,600).width,900);assert.equal(layoutOf(450,600).height,1200);assert.equal(layoutOf(1200,600).width,1200)
  const q=[];for(const e of [{t:'move',x:1},{t:'move',x:2},{t:'wheel',dx:0,dy:5,mods:0},{t:'wheel',dx:0,dy:7,mods:0},{t:'down'}])queueInput(q,e)
  assert.deepEqual(q,[{t:'move',x:2},{t:'wheel',dx:0,dy:12,mods:0},{t:'down'}])
+})
+test('a renamed assistant knows its name, and a request about the light says exactly what to run',()=>{
+ const me=appGuide({name:'aa',self:true});assert.match(me,/Your name is "aa"/);assert.match(me,/earlier replies may show an older name/);assert.doesNotMatch(appGuide({name:'aa'}),/Your name is/)
+ assert.match(appNote({name:'aa',glow:'max',now:'min'}),/"min" now[\s\S]*"\/config glow max"/);assert.match(appNote({name:'aa'}),/"aa" is your own name/)
 })

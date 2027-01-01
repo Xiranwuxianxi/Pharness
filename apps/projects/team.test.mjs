@@ -7,7 +7,7 @@ import {setTimeout as wait} from 'node:timers/promises'
 import {service} from './service.mjs'
 import {memoryBox} from './store.mjs'
 import {isTeamCopy} from './workcopy.mjs'
-import {TEAM_TOTAL_MAX,blockGuide,createTeam,helperModes,helperPrompt,normalizeTeamTasks,parseTeamBlock,pickHelper} from './team.mjs'
+import {TEAM_TOTAL_MAX,askEveryone,blockGuide,createTeam,helperModes,helperPrompt,normalizeTeamTasks,parseTeamBlock,pickHelper} from './team.mjs'
 
 // ---- 规则：谁能干什么、怎么挑、失败怎么办 ----
 const H=(id,modes=['think','read','write'])=>({id,label:id.toUpperCase(),modes})
@@ -64,6 +64,32 @@ test('本机助手的派活代码块：只认结尾那一个，写入降为只�
  assert.equal(parseTeamBlock('```pharness-team\n{"tasks":[{"brief":"x"}]}\n```\n后面还有话').tasks,null)
  assert.deepEqual(parseTeamBlock('hi\n```pharness-team\n{bad\n```'),{tasks:null,text:'hi'})
  assert.doesNotMatch(blockGuide([H('a')]),/think\/read\/write/)
+})
+
+test('发给所有人：并行、原话照发、不换人代答，没回的写明原因',async()=>{
+ const P=(id,why)=>({id,label:id.toUpperCase(),helper:why?null:H(id),why}),seen=[],events=[];let live=0,peak=0
+ const people=[...Array.from({length:11},(_,i)=>P('a'+i)),P('slow'),P('boom'),P('out','not signed in')]
+ const r=await askEveryone({people,message:'新年好',eachMs:40,emit:(type,data)=>events.push([type,data.helper,data.ok]),call:async({helper,prompt})=>{
+  seen.push(helper.id);assert.ok(prompt.endsWith('\n新年好'));live++;peak=Math.max(peak,live)
+  try{await wait(helper.id==='slow'?300:3);if(helper.id==='boom')throw Error('坏了');return {text:'你好，我是 '+helper.id}}finally{live--}}})
+ assert.equal(seen.length,13);assert.ok(peak>1&&peak<=6);assert.equal(r.ok,true)
+ assert.match(r.text,/Asked 14, answered 11/);assert.match(r.text,/## A10\n你好，我是 a10/)
+ assert.match(r.text,/- SLOW: no answer within/);assert.match(r.text,/- BOOM: 坏了/);assert.match(r.text,/- OUT: not signed in/)
+ assert.equal(events.filter(e=>e[0]==='team_started').length,13);assert.equal(events.filter(e=>e[0]==='team_finished').length,13)
+ const some=await askEveryone({people,message:'hi',only:['A1','没有这个'],call:async()=>({text:'ok'})})
+ assert.match(some.text,/Asked 1, answered 1/);assert.match(some.text,/Not on this computer: 没有这个/)
+ const none=await askEveryone({people,message:'hi',only:['没有'],call:async()=>({text:'ok'})});assert.equal(none.ok,false);assert.match(none.text,/A0/)
+ const blank=await askEveryone({people,message:' ',call:async()=>({text:'x'})});assert.equal(blank.code,'bad_args');assert.match(blank.text,/empty/)
+ let sent=0;for(const only of [['---'],['  ']])assert.equal((await askEveryone({people,message:'hi',only,call:async()=>{sent++;return {text:'x'}}})).ok,false)
+ assert.equal(sent,0,'认不出的名单不能变成发给所有人')
+ await assert.rejects(askEveryone({people,message:'hi',signal:AbortSignal.abort(Error('早停了')),call:async()=>{sent++;return {text:'x'}}}),/早停了/);assert.equal(sent,0)
+ const long=await askEveryone({people:[...Array.from({length:10},(_,i)=>P('b'+i)),...Array.from({length:14},(_,i)=>P('z'+i,'原因'.repeat(90)))],message:'hi',call:async()=>({text:'长'.repeat(5000)})})
+ assert.ok(long.text.length<12000);assert.match(long.text,/- Z13: 原因/)
+ const c=new AbortController(),p=askEveryone({people,message:'hi',signal:c.signal,call:()=>new Promise(()=>{})});c.abort(Error('stop'));await assert.rejects(p,/stop/)
+})
+test('主管代码块可以一次问所有人',()=>{
+ const b=parseTeamBlock('这就去问。\n```pharness-team\n{"everyone":"新年好"}\n```')
+ assert.deepEqual([b.everyone,b.tasks,b.text],['新年好',null,'这就去问。']);assert.deepEqual(parseTeamBlock('```pharness-team\n{"everyone":"hi","only":["Claude"]}\n```').only,['Claude']);assert.match(blockGuide([H('a')]),/"everyone"/)
 })
 
 // ---- 服务接线 ----
@@ -167,6 +193,20 @@ test('a local lead can delegate writes and retain the same pending diff',async t
  assert.equal(run.edits.state,'pending');assert.deepEqual(run.edits.files.map(x=>x.path),['b.txt'])
 })
 
+test('一次发给所有助手：不换人代答，结果回到主管手里；群聊建不成时带上原因和可用编号',async t=>{
+ const f=await app(t,{script:[[call('1','ask_everyone',{message:'新年好'})],'都问到了'],ask:({id})=>{if(id==='second')throw Object.assign(Error('额度用完了'),{safe:true});return '新年好，我是 '+id}})
+ const last=await f.say('给所有助手发一句新年好')
+ assert.equal(last.body,'都问到了');assert.deepEqual(f.asks.map(a=>a.id).sort(),['helper','second'])
+ const back=f.bodies[1].messages.at(-1);assert.match(back.content,/answered 1/);assert.match(back.content,/新年好，我是 helper/);assert.match(back.content,/Second: 额度用完了/)
+ const g=await app(t,{script:[[call('1','group_start',{title:'聊',topic:'新年好',members:Array.from({length:21},(_,i)=>({ref:'m'+i}))})],[call('2','group_start',{title:'聊',topic:'新年好',members:[{ref:'helper'},{ref:'没有的'}]})],'好'],ask:()=>'x'})
+ await g.say('拉个群聊聊新年')
+ assert.match(g.bodies[1].messages.at(-1).content,/members: Too many items \(at most 20\)/);assert.match(g.bodies[2].messages.at(-1).content,/没有的[\s\S]*seat:helper = Helper/)
+})
+test('本机助手当主管也能一次问所有人',async t=>{
+ let n=0;const f=await app(t,{ask:({id})=>id==='second'?'新年好':n++?'大家都回了':'这就问。\n```pharness-team\n{"everyone":"新年好"}\n```'})
+ const last=await f.say('跟所有助手说新年好','helper')
+ assert.equal(last.body,'大家都回了');const other=f.asks.filter(a=>a.id==='second');assert.equal(other.length,1);assert.ok(other[0].text.includes('新年好'));assert.match(f.asks.at(-1).text,/## Second/)
+})
 test('设置里关掉就没有派活工具，也不会叫别的助手；开关会保存',async t=>{
  const f=await app(t,{team:false,script:['ok'],ask:()=>'should not run'})
  await f.say('重构整个项目，分成几块同时做')
