@@ -59,7 +59,7 @@ export function validateHttpServer(config,{allowLoopbackForTests=false}={}){
  * start() 幂等，返回 {tools:[{name,description,inputSchema}]}；close() 中止进行中的请求并尽力结束会话。
  * allowLoopbackForTests 只给测试用：它同时放开协议与地址检查，生产路径永远不要传。
  */
-export function createHttpMcpClient(config,{fetchImpl=fetch,guard=defaultGuard,timeoutMs=15000,callTimeoutMs=60000,allowLoopbackForTests=false}={}){
+export function createHttpMcpClient(config,{fetchImpl=fetch,guard=defaultGuard,timeoutMs=15000,callTimeoutMs=60000,textMax,allowLoopbackForTests=false}={}){
  const server=validateHttpServer(config,{allowLoopbackForTests})
  let closed=false,seq=0,starting=null,sessionId=''
  let tools=[],rejected=0,lastError=''
@@ -264,7 +264,7 @@ export function createHttpMcpClient(config,{fetchImpl=fetch,guard=defaultGuard,t
  async function call(tool,args,{signal,timeoutMs:limit=callTimeoutMs}={}){
   await start({signal})
   const result=await request('tools/call',{name:tool,arguments:args&&typeof args==='object'&&!Array.isArray(args)?args:{}},{timeout:limit,signal})
-  return {ok:!result?.isError,text:contentText(result)}
+  return {ok:!result?.isError,text:contentText(result,textMax)}
  }
 
  async function close(){

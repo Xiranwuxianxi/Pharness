@@ -134,6 +134,8 @@ function keepHit(query,row,info){
  if(info.terms.length>=2&&info.distinct<2)return false
  return true
 }
+// 一条够格的都没有时，放宽到命中一个特征词；三个字母以内的词太容易撞名，不算。
+const almost=info=>info.distinctive.some(t=>/[\u4e00-\u9fff]/.test(t)||t.length>=4)
 // 搜索引擎自己的“图片/文库/资讯”入口不是结果，只是换一种搜法。
 export const SEARCH_HOST=/(^|\.)(bing\.com|google\.[a-z.]+)$/i
 // 只用 Bing 与 Google。Bing 先试国内版（cn.bing.com）；被跳回首页时改用带国内版参数的地址；都不行再试 Google。
@@ -145,14 +147,16 @@ export const ENGINES=[
 
 /** 从结果页取出的条目里挑出真正相关的：公开地址、去重、不是搜索引擎自己的入口，再按命中词数与位置打分排序。一个词都没命中的丢掉。 */
 export function filterHits(query,rows,seen=new Set(),limit=8){
- const scored=[]
+ const strict=[],spare=[]
  for(const [i,x] of (rows??[]).entries()){
   const u=pageUrl(x.url)
   if(!u||seen.has(u.href)||SEARCH_HOST.test(u.hostname))continue
   const info=scoreHit(query,{...x,url:u.href})
-  if(!keepHit(query,{...x,url:u.href},info))continue
-  scored.push({i,score:info.score,item:{title:String(x.title??'').slice(0,200)||u.href,url:u.href,snippet:String(x.snippet??'').slice(0,400)}})
+  const good=keepHit(query,{...x,url:u.href},info)
+  if(!good&&!almost(info))continue
+  ;(good?strict:spare).push({i,score:info.score,item:{title:String(x.title??'').slice(0,200)||u.href,url:u.href,snippet:String(x.snippet??'').slice(0,400)}})
  }
+ const scored=strict.length?strict:spare
  scored.sort((a,b)=>b.score-a.score||a.i-b.i)
  const out=[]
  for(const x of scored){

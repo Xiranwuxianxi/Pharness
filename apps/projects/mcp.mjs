@@ -66,7 +66,7 @@ export function resolveProgram(command,{env=commandEnv(),platform=process.platfo
  fail('mcp_not_found')
 }
 
-export function contentText(result){
+export function contentText(result,max=MCP_TEXT_MAX){
  const parts=[]
  for(const item of Array.isArray(result?.content)?result.content:[]){
   if(item?.type==='text'&&typeof item.text==='string')parts.push(item.text)
@@ -74,7 +74,7 @@ export function contentText(result){
   else if(item?.type)parts.push('('+item.type+' content omitted)')
  }
  if(!parts.length&&result?.structuredContent!==undefined)parts.push(JSON.stringify(result.structuredContent))
- return parts.join('\n').slice(0,MCP_TEXT_MAX)
+ return parts.join('\n').slice(0,max)
 }
 
 // npx、uvx 会再开一层子进程：Windows 上只结束外层，里面的服务会一直留着。
