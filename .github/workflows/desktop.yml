@@ -261,6 +261,12 @@ jobs:
           & "$dir/runtime/node.exe" --input-type=module -e "const m=await import('file:///'+process.argv[1].replaceAll('\\','/')+'/apps/projects/service.mjs');if(!m.service)process.exit(1)" $dir
           if ($LASTEXITCODE) { throw 'The upgraded app does not load' }
 
+      # The same update as a user does it: click the button in the app, then expect it to install and open again.
+      - name: Update from inside the app
+        if: matrix.id == 'windows-x64'
+        shell: pwsh
+        run: node scripts/update-smoke.mjs (Join-Path $env:RUNNER_TEMP 'Picked Folder') (Get-ChildItem one/*.exe).FullName
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ !cancelled() }}
         # Screenshots are for people; a failed upload must not block a release.
