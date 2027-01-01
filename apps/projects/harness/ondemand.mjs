@@ -5,7 +5,7 @@ import {asksWeather} from '../weather.mjs'
 
 const GROUPS={
  // core：正经说事时一直带着，只有打招呼那一句才收起来。
- files:{core:true,names:['list_files','search_files','read_file','write_file','edit_file','move_file','delete_file','run_command','local_files'],about:'read and change files, run commands'},
+ files:{core:true,names:['list_files','search_files','read_file','write_file','edit_file','move_file','delete_file','run_command','local_files','on_this_computer'],about:'look at this computer, read and change files, run commands'},
  app:{core:true,names:['pharness'],about:'this app itself (Pharness), its companion and the light around it: settings and commands'},
  computer:{core:true,names:['computer'],about:'operate programs on this computer'},
  connect:{names:['connect_service'],about:'connect an outside service or MCP server'},
@@ -18,6 +18,8 @@ const GROUPS={
  planning:{names:['todo_write','compact_context'],about:'visible checklist, compress a long conversation'}
 }
 const SAYS={
+ computer:s=>/电脑|桌面|窗口|软件|程序|应用|客户端|浏览器|打开|启动|点击|操作|操控|控制|截图|屏幕|\b(?:computer|desktop|windows?|apps?|programs?|browsers?|open|launch|start|click|operate|control|screen(?:shot)?)\b/i.test(s),
+ connect:s=>/连接|链接|接入|接上|连上|对接|集成|\b(?:connect|integrate|hook up)\b/i.test(s),
  schedule:looksLikeWork,
  projects:s=>/后台|(?:所有|各个?|其他|别的|多个|每个|哪个|几个)项目|\b(?:background|(?:other|all|every|each|across) projects?)\b/i.test(s),
  group:s=>/群聊|拉个?群|圆桌|(?:一起|互相|他们|大家).{0,6}(?:聊|讨论|辩论)|\b(?:group chat|round ?table|debate)\b/i.test(s),

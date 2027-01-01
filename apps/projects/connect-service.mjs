@@ -52,14 +52,14 @@ export function createConnectService({store,secrets,oauth,readSecret,clients,htt
   return id
  }
  /** 目录里有的用现成方案；没有的按描述整理。模型不能借用目录里的名字去连别的地址。 */
- function specFrom(input){
+ function specFrom(input,local=''){
   const known=serviceBySlug(input?.service)
   if(known)return serviceSpec(known)
-  return ownName(normalizeProposal(input))
+  return ownName(normalizeProposal(input,{local}))
  }
  const ownName=spec=>serviceBySlug(spec.name)||spec.name.startsWith('cx-')?{...spec,name:('my-'+spec.name.replace(/^cx-/,'')).slice(0,28)}:spec
- function propose(input,{chat=null}={}){
-  const spec=specFrom(input)
+ function propose(input,{chat=null,local=''}={}){
+  const spec=specFrom(input,local)
   return {id:create(spec,chat),spec,view:connectView(spec)}
  }
  function paste(text){const {spec,values:filled}=parsePastedConfig(text);return card(create(ownName(spec),null,filled))}
@@ -144,7 +144,7 @@ export function createConnectService({store,secrets,oauth,readSecret,clients,htt
    (open.length?'. In its tool arguments you may write '+open.join(', ')+'; the host fills in the real value':'')
  }
  /** 模型的 connect_service 工具；返回的文字里没有任何真实值。 */
- async function tool(input,{chat,attach,test}){
+ async function tool(input,{chat,attach,test,local=''}){
   const action=String(input?.action??'')
   if(action==='find'){
    const hits=findServices(input.service??'',12),saved=new Set(rows().map(r=>r.name))
@@ -160,12 +160,12 @@ export function createConnectService({store,secrets,oauth,readSecret,clients,htt
   }
   if(action!=='propose')throw fault('bad_args')
   let made
-  try{made=propose(input,{chat})}
+  try{made=propose(input,{chat,local})}
   catch(e){return {ok:false,code:'bad_args',text:'That setup cannot be used ('+(e.why||'invalid')+'). '+(HINTS[e.why]??'Check the vendor documentation and try once more.')}}
   attach(made.id,made.spec.title)
   const need=made.spec.fields.map(f=>f.label+(f.help?' ('+f.help+')':''))
-  return {ok:true,text:(made.spec.auth==='login'?'A "Sign in" button':'A private form')+' for "'+made.spec.title+'" is shown under your reply.'+
-   (need.length?' It asks for: '+need.join('; ')+'.':'')+' You will not see what the user enters. In one or two sentences say where to find these values, then stop. Do not say it is connected yet; its tools appear after the user finishes.'}
+  return {ok:true,text:(made.spec.auth==='login'?'A "Sign in" button':need.length?'A private form':'A card with one "Connect" button')+' for "'+made.spec.title+'" is shown under your reply.'+
+   (need.length?' It asks for: '+need.join('; ')+'.':'')+''+(need.length?' You will not see what the user enters. In one or two sentences say where to find these values, then stop.':' Nothing has to be filled in: say so in one sentence, then stop.')+' Do not say it is connected yet; its tools appear after the user finishes.'}
  }
  return {propose,paste,quick,signin,submit,cancel,reopen,card,tool,values,makeClient,rowOf}
 }

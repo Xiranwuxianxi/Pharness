@@ -6545,7 +6545,7 @@ export function teamSettingsHtml(tools={}){
 }
 // 命令执行三态：与后端 prefs.shell_mode（off/ask/auto）一致；只读当前值，改动走 setTools。
 export function shellSettingsHtml(tools={}){
- const cur=['off','ask','auto'].includes(tools?.shell)?tools.shell:'off'
+ const cur=['off','ask','auto'].includes(tools?.shell)?tools.shell:'ask'
  const opts=[['off',t('shell.opt.off')],['ask',t('shell.opt.ask')],['auto',t('shell.opt.auto')]]
   .map(([v,l])=>'<option value="'+v+'"'+(cur===v?' selected':'')+'>'+escape(l)+'</option>').join('')
  return '<label>'+escape(t('shell.label'))+'<select id="shell-mode">'+opts+'</select></label>'+

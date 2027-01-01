@@ -57,6 +57,83 @@ export function queryWords(q){
  for(const m of String(q).toLowerCase().matchAll(/[a-z0-9]{3,}/g))set.add(m[0])
  return [...set]
 }
+// 过泛的词：单独命中它们说明不了结果和查询是一回事。
+const GENERIC=new Set(['the','and','for','with','from','that','this','what','how','www','http','https','com','org','net',
+ 'browser','browsers','agent','agents','search','web','official','homepage','download','install','mcp','server','servers',
+ 'api','tool','tools','app','apps','software','project','github','npm','wiki','docs','guide','latest','version','release',
+ 'page','site','online','free','best','connect','connection','website','documentation','ai','open','source'])
+const GENERIC_ZH=/^(?:浏览|览器|官网|官方|搜索|下载|安装|教程|最新|版本|什么|怎么|如何|连接|服务|务器|软件|工具|项目|接口|开源|请问|帮我|一下|查一|查询)$/
+const isGeneric=term=>GENERIC.has(term)||GENERIC_ZH.test(term)||/^\d{1,4}$/.test(term)
+const escapeRe=s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')
+function wholeHit(text,term){
+ if(!text||!term||!text.includes(term))return 0
+ if(/^[a-z0-9][a-z0-9+._-]*$/i.test(term)){
+  const re=new RegExp('(?:^|[^a-z0-9])'+escapeRe(term)+'(?:[^a-z0-9]|$)','i')
+  return re.test(text)?2:1
+ }
+ return 2
+}
+/** 打分用的查询词：中文二字片段、英文（含 AI 这类两字母词）、网址主机与路径。queryWords 仍保持旧切法给已有测试。 */
+export function scoreTerms(q){
+ const raw=String(q??''),set=new Set()
+ for(const m of raw.matchAll(/https?:\/\/[^\s]+/gi)){
+  try{
+   const u=new URL(m[0]),host=u.hostname.replace(/^www\./i,'').toLowerCase()
+   if(host)set.add(host)
+   for(const p of (host+u.pathname).toLowerCase().split(/[^a-z0-9\u4e00-\u9fff]+/))if(p.length>=2&&!/^\d$/.test(p))set.add(p)
+  }catch{}
+ }
+ const lower=raw.toLowerCase()
+ for(const m of lower.matchAll(/[\u4e00-\u9fff]{2,}/g))for(let i=0;i<m[0].length-1;i++)set.add(m[0].slice(i,i+2))
+ for(const m of lower.matchAll(/[a-z][a-z0-9+._-]{1,}|[0-9]{3,}/g)){
+  const w=m[0].replace(/^[^a-z0-9]+|[^a-z0-9]+$/g,'')
+  if(w.length>=2)set.add(w)
+  for(const p of w.split(/[._+-]+/))if(p.length>=2)set.add(p)
+ }
+ return [...set]
+}
+function queryHref(q){
+ const m=String(q??'').match(/https?:\/\/[^\s]+/i)
+ return m?pageUrl(m[0]):null
+}
+function looksLikeError(q){
+ return /(?:[A-Z][A-Za-z]+Error|\bE[A-Z0-9]{3,}\b|ERR_[A-Z0-9_]+|errno|Traceback|Exception|报错|异常|错误代码)/.test(String(q??''))
+}
+/** 一条结果相对查询的相关度：标题 > 摘要 > 网址，整词 > 子串。 */
+export function scoreHit(query,row){
+ const terms=scoreTerms(query),title=String(row?.title??'').toLowerCase(),snippet=String(row?.snippet??'').toLowerCase(),url=String(row?.url??'').toLowerCase()
+ let score=0,distinct=0
+ const hitTerms=[]
+ for(const term of terms){
+  const t=wholeHit(title,term),s=wholeHit(snippet,term),u=wholeHit(url,term)
+  if(!t&&!s&&!u)continue
+  distinct++;hitTerms.push(term)
+  if(t)score+=t===2?12:8
+  else if(s)score+=s===2?6:4
+  else score+=u===2?3:2
+ }
+ score+=distinct*20
+ const distinctive=hitTerms.filter(t=>!isGeneric(t))
+ return {score,distinct,hitTerms,terms,distinctive}
+}
+function keepHit(query,row,info){
+ if(!info.terms.length)return true
+ const href=queryHref(query)
+ if(href){
+  try{
+   const got=new URL(String(row?.url??'')),want=href.hostname.replace(/^www\./i,''),host=got.hostname.replace(/^www\./i,'')
+   if(host===want||host.endsWith('.'+want)||String(row?.url??'').toLowerCase().includes(href.href.toLowerCase().replace(/\/$/,'')))return true
+  }catch{}
+ }
+ if(info.distinct===0)return false
+ if(info.terms.length===1)return true
+ if(!info.distinctive.length)return false
+ if(looksLikeError(query)&&(info.distinct>=2||info.hitTerms.some(t=>t.length>=6)))return true
+ const distinctiveTerms=info.terms.filter(t=>!isGeneric(t))
+ if(/[\u4e00-\u9fff]/.test(query)&&distinctiveTerms.length>=4)return info.distinctive.length>=2||info.distinctive.length/distinctiveTerms.length>=0.3
+ if(info.terms.length>=2&&info.distinct<2)return false
+ return true
+}
 // 搜索引擎自己的“图片/文库/资讯”入口不是结果，只是换一种搜法。
 export const SEARCH_HOST=/(^|\.)(bing\.com|google\.[a-z.]+)$/i
 // 只用 Bing 与 Google。Bing 先试国内版（cn.bing.com）；被跳回首页时改用带国内版参数的地址；都不行再试 Google。
@@ -66,22 +143,29 @@ export const ENGINES=[
  {name:'google',url:q=>'https://www.google.com/search?q='+encodeURIComponent(q)+'&hl='+(/[\u4e00-\u9fff]/.test(q)?'zh-CN':'en'),rows:HITS_GOOGLE},
 ]
 
-/** 从结果页取出的条目里挑出真正相关的：公开地址、去重、不是搜索引擎自己的入口、至少命中四分之一的查询词。 */
+/** 从结果页取出的条目里挑出真正相关的：公开地址、去重、不是搜索引擎自己的入口，再按命中词数与位置打分排序。一个词都没命中的丢掉。 */
 export function filterHits(query,rows,seen=new Set(),limit=8){
- const words=queryWords(query),need=Math.max(1,Math.ceil(words.length/4)),out=[]
- for(const x of rows??[]){
-  const u=pageUrl(x.url),text=(String(x.title??'')+' '+String(x.snippet??'')+' '+String(x.url??'')).toLowerCase()
-  // 至少命中四分之一的查询词：只蹭到一个年份或地名的结果不算。
-  if(!u||seen.has(u.href)||SEARCH_HOST.test(u.hostname)||(words.length&&words.filter(w=>text.includes(w)).length<need))continue
-  seen.add(u.href);out.push({title:String(x.title??'').slice(0,200)||u.href,url:u.href,snippet:String(x.snippet??'').slice(0,400)})
+ const scored=[]
+ for(const [i,x] of (rows??[]).entries()){
+  const u=pageUrl(x.url)
+  if(!u||seen.has(u.href)||SEARCH_HOST.test(u.hostname))continue
+  const info=scoreHit(query,{...x,url:u.href})
+  if(!keepHit(query,{...x,url:u.href},info))continue
+  scored.push({i,score:info.score,item:{title:String(x.title??'').slice(0,200)||u.href,url:u.href,snippet:String(x.snippet??'').slice(0,400)}})
+ }
+ scored.sort((a,b)=>b.score-a.score||a.i-b.i)
+ const out=[]
+ for(const x of scored){
+  if(seen.has(x.item.url))continue
+  seen.add(x.item.url);out.push(x.item)
   if(out.length>=limit)break
  }
  return out
 }
 
 /**
- * 关键词一个都没命中时的兜底：只做去重和排除搜索引擎自己的入口，把候选原样交出去并标成 weak，
- * 由模型打开页面核实。宁可给候选，也不把「没匹配上关键词」谎报成「没有结果」。
+ * 兼容导出：agentbrowser 仍会调用。内置浏览器搜索已不再走这条兜底。
+ * 关键词一个都没命中时，调用方若仍使用本函数，会得到去重后的候选并标 weak。
  */
 export function looseHits(rows,seen=new Set(),limit=8){
  const out=[]
@@ -223,7 +307,7 @@ export function createBrowser({dir,path=findBrowser(),idleMs=180000,start=spawn,
   read:(url,o)=>visit(url,READ,o),
   async search(query,{signal,limit=8,deadline,timeoutMs}={}){
    const q=String(query).trim().slice(0,200);if(!q)fail('bad_args')
-   const seen=new Set(),looseSeen=new Set(),results=[],loose=[],attempts=[]
+   const seen=new Set(),results=[],attempts=[]
    const order=/[\u4e00-\u9fff]/.test(q)?ENGINES:ENGINES.slice(1)
    let last,used=''
    for(const [i,engine] of order.entries()){
@@ -239,17 +323,13 @@ export function createBrowser({dir,path=findBrowser(),idleMs=180000,start=spawn,
      const rows=/^https:\/\/[^/]+\/search\?/.test(page.url)?page.rows:[]
      const found=filterHits(q,rows,seen,limit-results.length)
      if(found.length){used=used||engine.name;results.push(...found);attempts.push({engine:engine.name,rows:rows.length,kept:found.length})}
-     else{
-      loose.push(...looseHits(rows,looseSeen,limit))
-      attempts.push({engine:engine.name,rows:rows.length,kept:0,why:rows.length?'no_keyword_match':'no_rows'})
-     }
+     else attempts.push({engine:engine.name,rows:rows.length,kept:0,why:rows.length?'no_keyword_match':'no_rows'})
     }catch(e){if(signal?.aborted)throw e;last=e;attempts.push({engine:engine.name,why:String(e?.code??'failed')})}
     if(results.length>=3||i===order.length-1)break
    }
-   // 关键词一个都没命中时不谎报「没有结果」：把候选交出去并标 weak，由模型打开核实。
-   if(!results.length&&loose.length){results.push(...loose.slice(0,limit));used=used||'weak'}
+   // 一个词都没命中就如实空结果，不再把无关页面标成 weak 交给模型。
    if(!results.length&&last)throw Object.assign(last,{attempts})
-   return {query:q,results,engine:results.length?used:'',weak:results.some(r=>r.weak),attempts}
+   return {query:q,results,engine:results.length?used:'',weak:false,attempts}
   },
   /** 打开可见窗口让用户自己登录；窗口关掉后，后台仍能用这次的登录状态。 */
   async signIn(raw){

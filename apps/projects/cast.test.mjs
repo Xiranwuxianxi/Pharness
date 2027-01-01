@@ -220,7 +220,7 @@ for(const kind of ['claude','codex','agy','zcode','openclaw','qoder'])test('CLI 
   const record=f.read()
   assert.deepEqual(record.env,{PHARNESS_CHAT:'42',PHARNESS_PROJECT:'8',AGENT_CAST_ACTIVE:'1',CLAUDECODE:null,CODEX_THREAD_ID:null,FIXTURE_VALUE:'value from file'})
   const prompt=['agy','zcode'].includes(kind)?record.args[record.args.indexOf('-p')+1]:record.input
-  assert.match(prompt,/Read only/);assert.match(prompt,/past/);assert.match(prompt,/question & % ! "/)
+  assert.match(prompt,/The user is present[\s\S]*Do not create, change or delete files in the project directory/);assert.match(prompt,/past/);assert.match(prompt,/question & % ! "/)
   assert.equal(existsSync(record.cwd),false,'isolated workspace was removed')
   if(kind==='codex'){
     assert.deepEqual(record.args.slice(0,4),['exec','--skip-git-repo-check','-c','sandbox_mode="workspace-write"'])

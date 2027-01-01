@@ -43,7 +43,7 @@ import {fetchText,htmlLinks,htmlTitle,htmlToText} from './webfetch.mjs'
 import {capabilityCard} from './capabilities.mjs'
 import {TEAM_TIMEOUT_MS,blockGuide,createTeam,helperModes,parseTeamBlock,reportPrompt,teamDescription} from './team.mjs'
 import {createConnectService} from './connect-service.mjs'
-import {CONNECT_ACTIONS,CONNECT_DESCRIPTION,connectBlockGuide,createRedactor,fillArguments,looksLikeConnect,needsConsent,parseConnectBlock} from './connect-request.mjs'
+import {CONNECT_ACTIONS,CONNECT_DESCRIPTION,CONNECT_LAUNCHERS,connectBlockGuide,createRedactor,fillArguments,looksLikeConnect,needsConsent,parseConnectBlock} from './connect-request.mjs'
 import {SERVICES,SERVICE_CATEGORIES,serviceBySlug} from './connector-catalog.mjs'
 import {WORK_ACTIONS,WORK_BOT_ONLY,WORK_SCHEDULES_MAX,looksLikeWork,normalizeWork,parseWorkBlock,resolveWhen,workBlockGuide,workDescription} from './workorder.mjs'
 import {onDemand} from './harness/ondemand.mjs'
@@ -53,6 +53,8 @@ import {workCopies} from './workcopy.mjs'
 import {createGate,createTaskHost,TASK_OPS} from './taskhost.mjs'
 import {createSlash} from './slashhost.mjs'
 import {createChanges} from './changes.mjs'
+import {createLookTool,createPrograms} from './programs.mjs'
+import {looksLikeSoftware,mergeResults,openSearch} from './search-open.mjs'
 import {appGuide,bareSite,createComputerTool,createPharnessTool,createShowPageTool,launch,openOnComputer} from './steward.mjs'
 import {followsUp,looksLikeApp} from './app-talk.mjs'
 import {isGreeting} from './router.mjs'
@@ -70,7 +72,7 @@ import {importSkills,installSkillFiles,localSkillSources,removeSkill,scanLocalSk
 import {createSkillCatalog} from './skill-catalog.mjs'
 import {createSkillLifecycle,estimateSkillTokens} from './skill-lifecycle.mjs'
 import {buildMcpViewRows,planSkillMove,SKILL_STALE_DAYS} from './capabilities-hub.mjs'
-import {createMcpClient,parseToolName,toolName,validateServer} from './mcp.mjs'
+import {createMcpClient,parseToolName,resolveProgram,toolName,validateServer} from './mcp.mjs'
 import {createConnectBridge} from './connect-bridge.mjs'
 import {createHttpMcpClient,validateHttpServer,defaultGuard} from './mcp-http.mjs'
 import {createConnectorSecrets} from './connector-secrets.mjs'
@@ -560,10 +562,24 @@ export function service(initial,file=storagePath(),options={}){
  const browser=options.browser||!builtin?builtin:pickBrowser({dir:browserDir,builtin})
  const browserActInstance=options.browserAct!==undefined?options.browserAct:(options.fetch||options.webSearch?null:createInteractiveBrowser({dir:join(browserDir,'act')}))
  // 搜索：配置了 Key 的搜索服务优先（稳定、不受验证页影响）；失败或没有时用本机浏览器查 Bing 与 Google；都没有再用 Bing RSS。
+ const programs=options.programs??createPrograms()
   const searchService=()=>options.searchProvider!==undefined?options.searchProvider:activeProvider()
   const rssSearch=options.rssSearch??promptSearch
+ // 免密钥的公开接口（GitHub、npm、维基百科）一起查：软件名这类词，通用搜索常常全是同名的别的东西。
+ const askOpen=options.openSearch??(options.fetch||options.browser||options.rssSearch?null:openSearch)
  const findOnWeb=async(query,o={})=>{
   if(options.webSearch)return {...await promptSearch(query,o),provider:'bing-rss'}
+  const side=askOpen?askOpen(query,{limit:6,signal:o.signal}).catch(()=>null):null
+  let main=null,failed=null
+  try{main=await findMain(query,o)}catch(e){if(o.signal?.aborted)throw e;failed=e}
+  const open=await side,more=open?.results??[]
+  if(!more.length){if(failed)throw failed;return main}
+  const first=main?.results??[],attempts=[...(main?.attempts??failed?.attempts??[]),...open.attempts.filter(a=>!/^(?:ok|skipped)/.test(a.why))]
+  // 查软件时按相关度混排；别的问题以搜索引擎为主，百科只放在后面补充。
+  const results=looksLikeSoftware(query)?mergeResults(query,[first,more],10):[...first,...more.filter(x=>!first.some(y=>y.url===x.url)).slice(0,2)]
+  return {...main,query,results:results.length?results:first,weak:!!main?.weak,provider:main?.provider??'open',attempts}
+ }
+ const findMain=async(query,o)=>{
   // 每条路径失败都记下原因再换下一条：搜索服务 → 本机浏览器 → Bing RSS，不在同一条路上原地重试。
   const attempts=[]
   const note=(via,why,url)=>attempts.push({via,why,...(url?{url}:{})})
@@ -740,6 +756,7 @@ export function service(initial,file=storagePath(),options={}){
    let root=access.decision==='allow'&&access.dir?access.dir:''
    // 主 Agent：和普通对话一样能改文件、跑命令、派活，另外还能操控整个 Pharness 和这台电脑。
    const companion=store.call({op:'companionState'}).chat===chat
+   const present=!worker&&!unattended&&['chat','project','bot'].includes(origin)
    const authorized=()=>{try{const now=store.access(project,chat);return now.decision==='allow'&&now.dir===root}catch{return false}}
    // 联网搜索由用户打开；定时、自动续跑、自动汇总等没有人在场的运行始终不联网，避免文件内容随查询词流出。
    const web=!unattended&&store.webSearchOn()
@@ -785,12 +802,12 @@ export function service(initial,file=storagePath(),options={}){
    for(const m of [text,...history.filter(m=>m.role==='user').map(m=>m.body)])onLinks(String(m??'').match(/https?:\/\/[^\s<>"'（）【】，。；]+/g)??[])
    const council=managedOn({chat,origin,worker,unattended})?councilFor({chat,run,emit:(...a)=>emit(...a),goal:text,self:()=>session.model}):null
    const approveWeb=async(query,{signal,page=false})=>{
-     const seen=[...materials,...(!materials.has('earlier_material')&&borrows(query,shared,[text,...history.filter(m=>m.role==='user').map(m=>m.body)].join('\n'))?['earlier_material']:[])]
-     const verdict=egressDecision({on:webAllowed(),attended:!unattended,materials:page&&known.has(plain(query))?[]:seen})
+     const own=[text,...history.filter(m=>m.role==='user').map(m=>m.body)].join('\n')
+     const seen=[...materials,...(!materials.has('earlier_material')&&borrows(query,shared,own)?['earlier_material']:[])]
+     const verdict=egressDecision({on:webAllowed(),attended:!unattended,page,text:query,own,materials:page&&(known.has(plain(query))||bareSite(query))?[]:seen})
      if(verdict!=='ask')return verdict
-     if(page&&bareSite(query))return 'allow'
-     // 用户选过“本对话都允许”：查询直接发。模型自己拼的网址，只有在没碰过文件、笔记或登录页时才一并放行。
-     if(store.runs.trusted(chat)&&(!page||seen.every(m=>m==='earlier_material')))return 'allow'
+     // 用户选过“本对话都允许”：查询直接发；模型自己拼的、能夹带内容的网址仍要看一眼。
+     if(!page&&store.runs.trusted(chat))return 'allow'
      if(council&&await council({kind:'web',title:page?'open page':'web search',action:query,detail:'The conversation contains: '+seen.join(', ')},signal))return 'allow'
      let settle,decision='expired',timer
      const answer=new Promise((resolve,reject)=>{settle=resolve;signal.addEventListener('abort',()=>reject(signal.reason),{once:true});timer=setTimeout(()=>resolve('expired'),options.webAskMs??120000)})
@@ -813,7 +830,8 @@ export function service(initial,file=storagePath(),options={}){
    const toolPrefs=store.toolsSettings()
    const compact=usable&&toolPrefs.autoCompact?async()=>{compactAsked=true}:null
    // 无人值守的运行不执行命令、不调外部服务器：只允许只读工具。
-   const shellHere=()=>usable&&!unattended?shellAdapter({root,chat,run,emit,council,edits:edits?.readOnly?null:edits,mode:companion||council?(store.shellChosen()??'ask'):undefined}):null
+   // 没选文件夹的对话也能用命令行工具：在一个专用的空文件夹里跑，每个程序先问用户。
+   const shellHere=()=>usable&&!unattended?shellAdapter({root:root||(present?desk():''),desk:!root,chat,run,emit,council,edits:edits?.readOnly?null:edits}):null
    const todo=usable?todoAdapter({chat,run,emit}):null
    const skills=usable&&toolPrefs.skills?skillsAdapter(root):null
    const memory=usable&&toolPrefs.memory?memoryAdapter():null
@@ -845,8 +863,9 @@ export function service(initial,file=storagePath(),options={}){
    const host=usable&&!worker&&!unattended?[
     web?createShowPageTool({choice:()=>store.toolsSettings().webOpen,remember:v=>store.call({op:'setTools',webOpen:v}),show:(url,where,signal)=>showPage({url,where,approveWeb,emit},signal)}):null,
     origin!=='bot'||companion?createPharnessTool({slash,ask:askUser,lang:store.lang(),chat,careful:!companion}):null,
-    companion||council||desktopLevel(chat)?createComputerTool({
-     call:(op,args)=>desktopApi.call(chat,op,args,{confirmRisky:companion||!!council,vouch:council&&(x=>council({kind:'host',title:'computer',action:x.op+' '+x.keys+' in '+x.target,detail:x.detail}))}),
+    present?createLookTool({programs}):null,
+    companion||council||desktopAllowed(chat)?createComputerTool({
+     call:(op,args)=>desktopApi.call(chat,op,args,{confirmRisky:true,vouch:council&&(x=>council({kind:'host',title:'computer',action:x.op+' '+x.keys+' in '+x.target,detail:x.detail}))}),
      open:(target,signal)=>openOnComputer(target,{signal,ask:(path,sig)=>askUser({title:'Pharness',action:path,detail:'',key:null},sig)}),
      permit:signal=>permitComputer(chat,askUser,signal,!!council&&store.managed.of(chat))}):null
    ].filter(Boolean):[]
@@ -861,7 +880,7 @@ export function service(initial,file=storagePath(),options={}){
    const makeTools=()=>{
      const source=allTools()
      effects=new Map(source.specs.map(s=>[s.name,s.sideEffect]))
-     return onDemand(source,{text,light,want:[...wanted,...(live?.used?.()??[])],recent:kits.flatMap(k=>k.ids),rest:companion||asksApp?[]:['app']})
+     return onDemand(source,{text,light,want:[...wanted,...(live?.used?.()??[])],recent:kits.flatMap(k=>k.ids),rest:[...(companion||asksApp?[]:['app']),...(companion||desktopLevel(chat)==='control'?[]:['computer'])]})
    }
    // 主 Agent 说要在哪个文件夹里动手，就换到那里；之后的读写和命令都只作用于它。
    const workIn=async path=>{
@@ -1421,6 +1440,8 @@ export function service(initial,file=storagePath(),options={}){
    }
  }
  function desktopLevel(chat){try{const mode=store.call({op:'desktopPrefs'}).desktop;if(mode==='off')return null;const {level}=store.call({op:'desktopGrantGet',chat});return level==='none'?null:level??(mode==='ask'?null:mode)}catch{return null}}
+ /** 用户没有关掉、也没有对这个对话说不，就给模型操作电脑的办法；真正动手前仍会问一次。 */
+ function desktopAllowed(chat){try{return store.call({op:'desktopPrefs'}).desktop!=='off'&&store.call({op:'desktopGrantGet',chat}).level!=='none'}catch{return false}}
  // 第一次操作电脑时在对话里问一次，同意后这个对话一直有效；随时可在权限里收回。
  async function permitComputer(chat,ask,signal,managed=false){
    if(desktopLevel(chat)==='control')return true
@@ -1459,7 +1480,8 @@ export function service(initial,file=storagePath(),options={}){
    }
    return out.join('\n\n')
  }
- function shellAdapter({root,chat,run,emit,council=null,edits=null,mode=store.shellMode()}){
+ const desk=()=>{const dir=join(file===':memory:'?join(tmpdir(),'pharness-desk-'+process.pid):dataDir,'desk');mkdirSync(dir,{recursive:true});return dir}
+ function shellAdapter({root,chat,run,emit,council=null,edits=null,desk=false,mode=store.shellMode()}){
    if(mode==='off'||!root)return null
    // 全托管时这条命令在哪跑：box 进沙箱，real 在真实文件夹（先备份），none 是沙箱用不了；其余时候照旧。
    // 审的时候说好在哪跑，跑的时候就在哪跑：中途关掉全托管或沙箱，不能让已放行的命令换到没保护的地方。
@@ -1470,6 +1492,7 @@ export function service(initial,file=storagePath(),options={}){
     return (await sandbox.ready()).ok&&await sandbox.safeFrom(root)?'box':'none'
    }
    return {
+    desk,
     async approve(argv,o={}){
      const verdict=classify(argv),place=await placeOf(argv),answer=await this.decide(argv,verdict,place,o)
      if(answer!=='allow')return answer
@@ -2096,7 +2119,16 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    return [text,...failed.map(m=>'（没有安排成功：'+m+'）')].filter(Boolean).join('\n\n')||'已安排。'
  }
  // ===== 说一句就接上外部服务：模型只提出怎么连，要填的内容由用户在回复下面的表单里填 =====
- const connectTool=({chat,message},args)=>connects.tool(args,{chat,attach:(id,title)=>store.bots.addCard(message,{kind:'connect',id,title}),test:name=>self.handle({op:'mcpTest',name})})
+ /** 接入说明里写的本机程序：只认这台电脑上真的装着的那一个，命令解释器一类不算。 */
+ async function localProgram(command){
+   const said=String(command??'').trim(),name=said.replace(/\\/g,'/').split('/').pop().toLowerCase().replace(/\.(?:exe|cmd|bat|com)$/,'')
+   if(!/^[a-z0-9][a-z0-9._+-]{1,63}$/.test(name)||CONNECT_LAUNCHERS.includes(name)||classify([name]).decision==='deny')return ''
+   const found=[];try{found.push(resolveProgram(name))}catch{}
+   try{found.push(...(await programs.find(name)).commands.filter(c=>String(c.name).toLowerCase().replace(/\.(?:exe|cmd|bat|com)$/,'')===name).map(c=>c.path))}catch{}
+   const same=p=>process.platform==='win32'?String(p).replace(/\//g,'\\').toLowerCase():String(p)
+   return (isAbsolute(said)?found.find(p=>same(p)===same(said)):found[0])??''
+ }
+ const connectTool=async({chat,message},args)=>connects.tool(args,{chat,local:args?.action==='propose'&&args.command?await localProgram(args.command):'',attach:(id,title)=>store.bots.addCard(message,{kind:'connect',id,title}),test:name=>self.handle({op:'mcpTest',name})})
  const connectGuide=()=>connectBlockGuide({catalog:SERVICES.map(s=>s.slug),connected:store.call({op:'mcpServers'}).map(r=>r.name)})
  function runConnectBlock({chat,message},reply){
    const {proposal,text,error}=parseConnectBlock(reply)

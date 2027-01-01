@@ -4,7 +4,7 @@ import {mkdirSync,mkdtempSync,realpathSync,rmSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {setTimeout as wait} from 'node:timers/promises'
-import {findBrowser,innerAddress,pageUrl,queryWords} from '../browser.mjs'
+import {filterHits,findBrowser,innerAddress,pageUrl,queryWords} from '../browser.mjs'
 import {PROVIDERS,activeProvider} from '../search.mjs'
 import {fetchText,htmlLinks,htmlTitle,htmlToText} from '../webfetch.mjs'
 import {runLoop} from './run.mjs'
@@ -15,6 +15,8 @@ import {navigationHtml,runCardHtml,signInHtml} from '../public/app.js'
 test('search results must contain a word of the query',()=>{
  assert.deepEqual(queryWords('2026年上海最低工资标准 官方').slice(0,3),['年上','上海','海最']);assert.ok(queryWords('Tauri 2 tray icon').includes('tauri')&&!queryWords('Tauri 2 tray icon').includes('2'))
  assert.deepEqual(queryWords('雨'),[])
+ assert.deepEqual(filterHits('Ego browser AI agent MCP',[{title:'EGO Restaurant',url:'https://ego-restaurant.example/menu',snippet:'ego dining'},{title:'citrolabs/ego-lite',url:'https://github.com/citrolabs/ego-lite',snippet:'Ego browser for AI agents'}]).map(x=>x.url),['https://github.com/citrolabs/ego-lite'])
+ assert.deepEqual(filterHits('Ego 浏览器 AI',[{title:'无关页',url:'https://example.org/x',snippet:'nothing'}]),[])
 })
 test('only public web addresses can be opened',()=>{
  for(const u of ['http://127.0.0.1/','http://localhost:8080','https://192.168.1.1','http://10.0.0.5','http://169.254.169.254/latest/meta-data','http://[::1]/','http://[fd00::1]/','http://[::ffff:127.0.0.1]/','http://2130706433/','http://0x7f.1/','http://printer/','http://nas.local','https://u:p@example.com','file:///C:/x','javascript:alert(1)','chrome://settings','x',null,'https://e.com/'+'a'.repeat(3000)])assert.equal(pageUrl(u),null,String(u).slice(0,60))
@@ -48,13 +50,13 @@ test('after a file is opened, known links still open, but an address the model m
  const p=await f.pending();assert.deepEqual([p.destination,p.materials],['page',['opened_files']]);assert.deepEqual(f.opened,['https://news.com/one']);assert.equal(runCardHtml({id:1},[{type:'egress_request',data:p}],{live:true}).includes('webAlways'),false)
  await f.c('webDecision',{chat:f.chat,run:p.run,allow:false});await f.idle();assert.deepEqual(f.opened,['https://news.com/one'])
 })
-test('"always in this chat" stops query prompts but never covers made-up addresses once private material was read; turning web off forgets it',async t=>{
- const f=await app(t,[[call('1','read_file',{path:'a.txt'}),call('2','web_search',{query:'一'}),call('3','web_search',{query:'二'}),call('4','open_page',{url:'https://made.up.com/x'})],'ok',[call('5','read_file',{path:'a.txt'}),call('6','web_search',{query:'三'})],'ok']);await f.folder();await f.ask()
- let p=await f.pending();assert.equal(p.query,'一');await f.c('webDecision',{chat:f.chat,run:p.run,allow:true,always:true});await wait(20);p=await f.pending();assert.equal(p.destination,'page');assert.deepEqual(f.queries,['一','二']);await f.c('webDecision',{chat:f.chat,run:p.run,allow:false});await f.idle()
- await f.c('setWebSearch',{on:false});await f.c('setWebSearch',{on:true});await f.ask();p=await f.pending();assert.equal(p.query,'三');await f.c('webDecision',{chat:f.chat,run:p.run,allow:false});await f.idle()
+test('"always in this chat" stops prompts for personal details in queries but never covers addresses that can carry content; turning web off forgets it',async t=>{
+ const f=await app(t,[[call('1','read_file',{path:'a.txt'}),call('2','web_search',{query:'a@x.test'}),call('3','web_search',{query:'b@x.test'}),call('4','open_page',{url:'https://made.up.com/?x=1'})],'ok',[call('5','read_file',{path:'a.txt'}),call('6','web_search',{query:'c@x.test'})],'ok']);await f.folder();await f.ask()
+ let p=await f.pending();assert.equal(p.query,'a@x.test');await f.c('webDecision',{chat:f.chat,run:p.run,allow:true,always:true});await wait(20);p=await f.pending();assert.equal(p.destination,'page');assert.deepEqual(f.queries,['a@x.test','b@x.test']);await f.c('webDecision',{chat:f.chat,run:p.run,allow:false});await f.idle()
+ await f.c('setWebSearch',{on:false});await f.c('setWebSearch',{on:true});await f.ask();p=await f.pending();assert.equal(p.query,'c@x.test');await f.c('webDecision',{chat:f.chat,run:p.run,allow:false});await f.idle()
 })
 test('a sign-in or human check is handed to the user, not worked around; signed-in pages count as private',async t=>{
- const f=await app(t,[[call('1','open_page',{url:'https://site.com/hot?x=1'})],[call('2','open_page',{url:'https://mail.com/in'}),call('3','web_search',{query:'来自邮件'})],'ok'],{pages:{'https://site.com/hot?x=1':Object.assign(Error('needs_person'),{code:'needs_person',url:'https://site.com/verify?token=1'})}});await f.ask('看 https://site.com/hot?x=1 和 https://mail.com/in')
+ const f=await app(t,[[call('1','open_page',{url:'https://site.com/hot?x=1'})],[call('2','open_page',{url:'https://mail.com/in'}),call('3','web_search',{query:'来自邮件 li.si@corp.test'})],'ok'],{pages:{'https://site.com/hot?x=1':Object.assign(Error('needs_person'),{code:'needs_person',url:'https://site.com/verify?token=1'})}});await f.ask('看 https://site.com/hot?x=1 和 https://mail.com/in')
  const p=await f.pending();assert.deepEqual(p.materials,['signed_in_page']);await f.c('webDecision',{chat:f.chat,run:p.run,allow:false});await f.idle();assert.match(f.tools(1)[0],/needs_person[\s\S]*Do not try to get around it/)
  const ev=await f.events(),html=signInHtml(ev);assert.match(html,/data-go="webSignIn" data-id="https:\/\/site\.com\/verify"/);assert.equal(html.includes('token'),false);assert.equal((await f.c('webSignIn',{url:'https://site.com/verify'})).host,'site.com');assert.deepEqual(f.signins,['https://site.com/verify'])
 })

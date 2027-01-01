@@ -1,5 +1,6 @@
 // 本地轻量全网搜索：Bing RSS，无第三方依赖。搜索查询会发送给 Bing，隐私说明见 README 与设计文档。
 // 只取 RSS 的标题/链接/摘要，不抓取页面全文；失败抛简短中文错误，由调用方捕获后继续。
+import {filterHits} from './browser.mjs'
 const UA='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
 const ENTITY={amp:'&',lt:'<',gt:'>',quot:'"',apos:"'"}
 // 单遍解码命名/数字/十六进制实体，避免 &amp;lt; 被二次解码。
@@ -49,7 +50,7 @@ export async function webSearch(query,{limit=6,fetchImpl=fetch,timeoutMs=15000,s
     if(seen.has(href.href))continue
     seen.add(href.href)
     results.push({title:field('title').slice(0,200)||href.href,url:href.href,snippet:field('description').slice(0,500)})
-    if(results.length>=max)break
   }
-  return {query:q,results}
+  const ranked=filterHits(q,results,new Set(),max),full=new Map(results.map(x=>[x.url,x]))
+  return {query:q,results:ranked.map(x=>({...x,title:full.get(x.url)?.title??x.title,snippet:full.get(x.url)?.snippet??x.snippet}))}
 }

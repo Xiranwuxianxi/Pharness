@@ -8,13 +8,13 @@ const item=(title,link,description)=>'<title>'+title+'</title><link>'+link+'</li
 const okFetch=xml=>async()=>({ok:true,status:200,text:async()=>xml})
 
 test('解析 RSS 的标题/链接/摘要，解码实体与 CDATA，去掉 HTML 标签',async()=>{
-  const xml=rss([item('标题 &amp; 说明','https://example.com/a','&lt;b&gt;摘要&lt;/b&gt; 价格&#20803;起 &#x5143; &quot;引号&quot; &apos;单引号&apos;')])
+  const xml=rss([item('测试查询 标题 &amp; 说明','https://example.com/a','测试查询 &lt;b&gt;摘要&lt;/b&gt; 价格&#20803;起 &#x5143; &quot;引号&quot; &apos;单引号&apos;')])
   const r=await webSearch('测试查询',{fetchImpl:okFetch(xml)})
   assert.equal(r.query,'测试查询')
   assert.equal(r.results.length,1)
-  assert.equal(r.results[0].title,'标题 & 说明')
+  assert.equal(r.results[0].title,'测试查询 标题 & 说明')
   assert.equal(r.results[0].url,'https://example.com/a')
-  assert.equal(r.results[0].snippet,'摘要 价格元起 元 "引号" \'单引号\'')
+  assert.equal(r.results[0].snippet,'测试查询 摘要 价格元起 元 "引号" \'单引号\'')
   const cdata=rss([item('<![CDATA[CDATA 标题]]>','https://example.com/b','<![CDATA[<p>CDATA 摘要</p>]]>')])
   const c=await webSearch('q',{fetchImpl:okFetch(cdata)})
   assert.equal(c.results[0].title,'CDATA 标题')
@@ -74,4 +74,14 @@ test('非 200、超时与网络异常抛简短中文错误，不泄露内部细�
   // 空结果不算失败
   const empty=await webSearch('q',{fetchImpl:okFetch(rss([]))})
   assert.deepEqual(empty.results,[])
+})
+
+test('关键词对不上的 RSS 条目丢掉，只蹭到一个泛词也不保留',async()=>{
+  const xml=rss([
+    item('EGO Restaurant','https://ego-restaurant.example/menu','dining'),
+    item('citrolabs ego-lite browser agent','https://github.com/citrolabs/ego-lite','Ego browser for AI agents'),
+    item('完全无关','https://example.org/other','nothing')
+  ])
+  const r=await webSearch('Ego browser AI agent MCP',{fetchImpl:okFetch(xml),limit:8})
+  assert.deepEqual(r.results.map(x=>x.url),['https://github.com/citrolabs/ego-lite'])
 })

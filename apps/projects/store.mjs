@@ -866,7 +866,7 @@ export function openStore(file,initial,options={}){
    return {name:typeof item.name==='string'?item.name.replace(/[\u0000-\u001f\u007f]/g,'').slice(0,200):'',mime:item.mime,data}
   })
  }
- const shellMode=()=>one('SELECT shell_mode FROM prefs WHERE id=1')?.shell_mode??'off'
+ const shellMode=()=>one('SELECT shell_mode FROM prefs WHERE id=1')?.shell_mode??'ask'
  // 沙箱默认开；一个开关管开和关。
  const sandboxOn=()=>(one('SELECT sandbox FROM prefs WHERE id=1')?.sandbox??1)===1
  const lang=()=>one('SELECT lang FROM prefs WHERE id=1')?.lang==='zh'?'zh':'en'
@@ -874,9 +874,8 @@ export function openStore(file,initial,options={}){
  // 伙伴卡片边上那圈流光：关、极慢、慢、标准、快、极快。
  const GLOWS=['off','min','slow','normal','fast','max']
  const toolsSettings=()=>{const row=one('SELECT shell_mode,browser_profile,auto_compact,skills_on,memory_on,team_on,web_open,glow,next_ideas FROM prefs WHERE id=1')??{}
-  return {shell:row.shell_mode??'off',browserProfile:row.browser_profile??'isolated',autoCompact:(row.auto_compact??1)===1,skills:(row.skills_on??1)===1,memory:(row.memory_on??1)===1,team:(row.team_on??1)===1,nextIdeas:(row.next_ideas??1)===1,webOpen:row.web_open==='system'?'system':'builtin',glow:GLOWS.includes(row.glow)?row.glow:'normal'}}
+  return {shell:row.shell_mode??'ask',browserProfile:row.browser_profile??'isolated',autoCompact:(row.auto_compact??1)===1,skills:(row.skills_on??1)===1,memory:(row.memory_on??1)===1,team:(row.team_on??1)===1,nextIdeas:(row.next_ideas??1)===1,webOpen:row.web_open==='system'?'system':'builtin',glow:GLOWS.includes(row.glow)?row.glow:'normal'}}
  // 主 Agent 执行命令默认是“每次先问”；只有用户亲手关掉过才算关。
- const shellChosen=()=>one('SELECT shell_mode FROM prefs WHERE id=1')?.shell_mode??null
  /** 标题取用户自己写的第一行，开头引用的那段话不算。 */
  const titleLine=body=>{const l=body.split('\n');return (l.find(x=>x.trim()&&!/^> ?/.test(x))??l[0]).trim()}
  // 英文不在单词中间截断；中文照字数截。
@@ -2273,7 +2272,7 @@ export function openStore(file,initial,options={}){
  const managed={lend:c=>run('INSERT OR IGNORE INTO managed_desktop(chat) VALUES(?)',c),lent:()=>all('SELECT chat FROM managed_desktop').map(r=>r.chat),back:c=>run('DELETE FROM managed_desktop WHERE chat=?',c),
   of:c=>one('SELECT enabled FROM managed WHERE chat IN (?,0) ORDER BY chat DESC LIMIT 1',c??0)?.enabled===1,own:c=>{const r=one('SELECT enabled FROM managed WHERE chat=?',c);return r?r.enabled===1:null},
   set:(c,on)=>on===null?run('DELETE FROM managed WHERE chat=?',c):run('INSERT INTO managed(chat,enabled,updated) VALUES(?,?,?) ON CONFLICT(chat) DO UPDATE SET enabled=excluded.enabled,updated=excluded.updated',c,on?1:0,Date.now())}
- return {chatSummary:summaryRow,chatPaths,allPaths,folderSeals,managed,models,bots,quota,runs,webSearchOn,lang,shellMode,shellChosen,sandboxOn,browserProfile,toolsSettings,unanswered,begin,finish,close,access,exportTables,backupRoots,importTables,imagesFor,dataVersion:currentVersion,record:(p,c,role,text)=>transact(()=>{chat(p,c);const now=Date.now();run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,role,text,now);run('UPDATE chats SET updated=? WHERE id=?',now,c)}),call:(a,options)=>READS.has(a.op)?call(a,options):transact(()=>call(a,options))}
+ return {chatSummary:summaryRow,chatPaths,allPaths,folderSeals,managed,models,bots,quota,runs,webSearchOn,lang,shellMode,sandboxOn,browserProfile,toolsSettings,unanswered,begin,finish,close,access,exportTables,backupRoots,importTables,imagesFor,dataVersion:currentVersion,record:(p,c,role,text)=>transact(()=>{chat(p,c);const now=Date.now();run('INSERT INTO messages(chat,role,body,created) VALUES(?,?,?,?)',c,role,text,now);run('UPDATE chats SET updated=? WHERE id=?',now,c)}),call:(a,options)=>READS.has(a.op)?call(a,options):transact(()=>call(a,options))}
 }
 
 const unit=(v,name)=>{
