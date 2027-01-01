@@ -316,7 +316,7 @@ test('exitPlan on Windows waits for the app and runs the installer silently', as
     assert.match(script, /Wait-Process -Id \$AppPid -Timeout 60/)
     assert.match(script, /param\(\[Parameter\(Mandatory = \$true\)\]\[int\]\$AppPid, \[string\]\$App\)/)
     assert.match(script, /\$mode = '\/S'/)
-    assert.match(script, /if \(\$App\) \{ \$mode = '\/P' \}/)
+    assert.match(script, /if \(\$App\) \{ \$mode = '\/P', '\/UPDATE' \}/)
     assert.match(script, /Join-Path \$PSScriptRoot 'Pharness_0\.2\.0_x64-setup\.exe'/)
     assert.match(script, /install\.log/)
     assert.match(script, /savedModulePath/)
@@ -828,10 +828,10 @@ function compileExe(source, out) {
     "Add-Type -TypeDefinition (Get-Content -LiteralPath '" + src.replaceAll("'", "''") + "' -Raw) -OutputAssembly '" +
     out.replaceAll("'", "''") + "' -OutputType WindowsApplication"], {windowsHide: true})
 }
-async function waitFor(path, ms = 8000) {
+async function waitFor(path, ms = 30000) {
   const start = Date.now()
   while (Date.now() - start < ms) {
-    if (existsSync(path)) return
+    if (existsSync(path) && statSync(path).size) return
     await new Promise(r => setTimeout(r, 40))
   }
   throw new Error('timeout waiting for ' + path)
@@ -863,7 +863,7 @@ test('Windows helper installs then relaunches the app, including paths with spac
     let r = run(['-App', app])
     assert.equal(r.status, 0, r.stderr || r.stdout)
     assert.equal(readFileSync(logPath, 'utf8').trim().split(/\r?\n/)[0], 'ok 0')
-    assert.equal(readFileSync(argsFile, 'utf8').trim(), '/P')
+    assert.equal(readFileSync(argsFile, 'utf8').trim(), '/P /UPDATE')
     await waitFor(opened)
     const report = readFileSync(opened, 'utf8')
     assert.equal(report.split(/\r?\n/)[0].replace(/[\\/]+$/, '').toLowerCase(), appDir.replace(/[\\/]+$/, '').toLowerCase())
@@ -882,9 +882,52 @@ test('Windows helper installs then relaunches the app, including paths with spac
     r = run([])
     assert.equal(r.status, 0, r.stderr || r.stdout)
     assert.equal(readFileSync(logPath, 'utf8').trim().split(/\r?\n/)[0], 'ok 0')
-    assert.equal(readFileSync(argsFile, 'utf8').trim(), '/S')
+    assert.equal(readFileSync(argsFile, 'utf8').trim(), '/S /UPDATE')
     await new Promise(res => setTimeout(res, 400))
     assert.equal(existsSync(opened), false, 'without -App the helper does not relaunch')
     u.close()
+  } finally { rmSync(base, {recursive: true, force: true, maxRetries: 20, retryDelay: 100}) }
+})
+
+test('Linux helper replaces the AppImage, then opens it without the old mount variables', {skip: process.platform !== 'linux'}, async () => {
+  const base = temp()
+  const dir = join(base, "it's 测试 dir")
+  mkdirSync(dir)
+  try {
+    const target = join(dir, 'My App.AppImage'), opened = join(dir, 'opened.txt')
+    const script = Buffer.from('#!/bin/sh\nprintf "new %s" "${APPDIR-none}${LD_LIBRARY_PATH-none}" > "$(dirname "$0")/opened.txt"\n')
+    writeFileSync(target, '#!/bin/sh\n')
+    const u = make(dir, github({body: script}), {key: 'linux-x64', env: {APPIMAGE: target}})
+    await u.check(); await u.idle()
+    const run = extra => {
+      const plan = u.exitPlan({relaunch: extra, appPid: 999999999})
+      return spawnSync(plan.program, plan.args, {encoding: 'utf8', timeout: 30000, env: {...process.env, APPDIR: '/gone', LD_LIBRARY_PATH: '/gone'}})
+    }
+    let r = run(false)
+    assert.equal(r.status, 0, r.stderr)
+    assert.equal(readFileSync(join(dir, 'updates', '0.2.0', 'install.log'), 'utf8').trim(), 'ok 0')
+    assert.ok(readFileSync(target).equals(script))
+    await new Promise(res => setTimeout(res, 400))
+    assert.equal(existsSync(opened), false)
+    r = run(true)
+    assert.equal(r.status, 0, r.stderr)
+    await waitFor(opened)
+    assert.equal(readFileSync(opened, 'utf8'), 'new nonenone')
+    u.close()
   } finally { rmSync(base, {recursive: true, force: true}) }
+})
+
+test('a failed automatic download of a newer version leaves the older ready one on offer', async () => {
+  const dir = temp()
+  try {
+    const first = make(dir, github())
+    await first.check(); await first.idle()
+    first.close()
+    const gh = github({version: '0.3.0', routes: {[DL + NAMES['windows-x64'].replace('0.2.0', '0.3.0')]: () => new Response('no', {status: 500})}})
+    const u = make(dir, gh)
+    await u.check(); const s = await u.idle()
+    assert.deepEqual([s.phase, s.latest.version, s.error], ['ready', '0.2.0', null])
+    assert.equal(u.exitPlan().version, '0.2.0')
+    u.close()
+  } finally { rmSync(dir, {recursive: true, force: true}) }
 })

@@ -108,8 +108,9 @@ function helperScript(os,dir,assetName){
    'try {',
    '  Wait-Process -Id $AppPid -Timeout 60 -ErrorAction SilentlyContinue',
    "  if (Get-Process -Id $AppPid -ErrorAction SilentlyContinue) { Write-Result 'fail timeout'; exit 1 }",
-   "  $mode = '/S'",
-   "  if ($App) { $mode = '/P' }",
+   // /UPDATE keeps shortcuts the user removed from coming back; /P shows progress and closes by itself.
+   "  $mode = '/S', '/UPDATE'",
+   "  if ($App) { $mode = '/P', '/UPDATE' }",
    '  $process = Start-Process -FilePath $asset -ArgumentList $mode -Wait -PassThru',
    "  if ($process.ExitCode -eq 0) { Write-Result 'ok 0'; Reopen-App; exit 0 }",
    "  Write-Result ('fail ' + $process.ExitCode)",
@@ -203,6 +204,7 @@ export function createUpdater(options={}){
  let lastAttemptAt=null,autoRetry=false
  const timers=[]
  const holdReady=()=>!!(staged&&intact(staged))
+ const stagedInfo=()=>({version:staged.version,notes:staged.notes??'',pubDate:staged.pubDate??'',releaseUrl:staged.releaseUrl??RELEASE_PAGE})
  const clearAttempt=()=>{
    notInstalled=false
    if(state.attemptedVersion){state.attemptedVersion=null;saveState()}
@@ -271,11 +273,9 @@ export function createUpdater(options={}){
        phase='error';error={code:'write'}
        clearAttempt()
      }else if(intact(s)){
-       staged=s;phase='ready'
-       latest={version:s.version,notes:s.notes??'',pubDate:s.pubDate??'',releaseUrl:s.releaseUrl??RELEASE_PAGE}
-       // Helper never wrote install.log: the previous exit plan did not run.
-       if(state.attemptedVersion===s.version&&!existsSync(join(root,s.version,'install.log')))notInstalled=true
-       else if(state.attemptedVersion&&state.attemptedVersion!==s.version)clearAttempt()
+       staged=s;phase='ready';latest=stagedInfo()
+       // An install was attempted and this is still the old build: the helper never ran, or it changed another copy.
+       if(state.attemptedVersion===s.version)notInstalled=true
      }else removeVersion(s.version)
    }
    if(state.attemptedVersion&&(!staged||state.attemptedVersion!==staged.version))clearAttempt()
@@ -384,7 +384,7 @@ export function createUpdater(options={}){
    const code=closed?'aborted':e instanceof UpdateError?e.updateCode:'network'
    if(!manual&&(code==='network'||code==='http'))autoRetry=true
    // A finished download must stay installable: auto failures keep ready and hide the error.
-   if(!manual&&holdReady()){phase='ready';error=null;return}
+   if(!manual&&holdReady()){phase='ready';error=null;latest=stagedInfo();return}
    phase='error'
    error={code}
  }
