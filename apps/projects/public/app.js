@@ -7908,7 +7908,7 @@ document.addEventListener('change',e=>{
  }
  else if(el.id==='shell-mode'){
   // 命令执行开关：只有后端确认后才算生效；失败时把下拉框恢复成原值，不留假状态。
-  const prev=state.settings?.tools?.shell??'off'
+  const prev=state.settings?.tools?.shell??'ask'
   el.disabled=true
   rpc({op:'setTools',shell:el.value}).then(r=>{
    if(state.settings)state.settings.tools=r?.settings?.tools??{...(state.settings.tools||{}),shell:el.value}

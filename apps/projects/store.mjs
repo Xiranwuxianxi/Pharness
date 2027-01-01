@@ -866,7 +866,8 @@ export function openStore(file,initial,options={}){
    return {name:typeof item.name==='string'?item.name.replace(/[\u0000-\u001f\u007f]/g,'').slice(0,200):'',mime:item.mime,data}
   })
  }
- const shellMode=()=>one('SELECT shell_mode FROM prefs WHERE id=1')?.shell_mode??'ask'
+ // 没选过时：有人在场的对话先问再跑；没人盯着的任务当作关闭，不停在那里等批准。
+ const shellMode=(unset='ask')=>one('SELECT shell_mode FROM prefs WHERE id=1')?.shell_mode??unset
  // 沙箱默认开；一个开关管开和关。
  const sandboxOn=()=>(one('SELECT sandbox FROM prefs WHERE id=1')?.sandbox??1)===1
  const lang=()=>one('SELECT lang FROM prefs WHERE id=1')?.lang==='zh'?'zh':'en'

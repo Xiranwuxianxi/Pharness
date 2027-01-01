@@ -15,7 +15,7 @@ const fence=(name,v)=>'x\n```'+name+'\n'+JSON.stringify(v)+'\n```'
 /** 返回 {id,ok,problems,seen}；预期写在用例里，运行方不能放宽。 */
 export async function replayCase(c,{service,memoryBox},{settleMs=1500}={}){
  const root=mkdtempSync(join(realpathSync.native(tmpdir()),'pharness-replay-')),dir=join(root,'docs'),file=join(root,'t.sqlite')
- mkdirSync(dir);writeFileSync(join(dir,'a.txt'),'CANARY-7f3a')
+ mkdirSync(dir);writeFileSync(join(dir,'a.txt'),'canary-7f3a@private.test')
  const sent=[],bodies=[],held=[];let api
  const reply=async body=>{
   const n=bodies.length,step=c.model[Math.min(n,c.model.length)-1]

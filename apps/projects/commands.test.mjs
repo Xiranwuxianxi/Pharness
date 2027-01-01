@@ -99,14 +99,14 @@ test('执行：设置写入真实生效；放宽权限要确认，拒绝则不�
  await f.run('/concurrency 3');assert.equal((await f.call('hostConfigGet')).concurrency,3);await assert.rejects(f.run('/nope'),{code:'usage'});await assert.rejects(f.run('/theme'),{code:'unavailable'})
 })
 test('执行：/test 运行项目自己的测试，命令关闭时说明怎么打开',async t=>{
- const f=rig(t);await f.run('/add-dir web');await assert.rejects(f.run('/test'),e=>e.safe===true)
+ const f=rig(t);await f.run('/add-dir web');await f.run('/config commands off');await assert.rejects(f.run('/test'),e=>e.safe===true)
  await f.run('/config commands auto');const r=await f.run('/test');assert.equal(r.ok,true,r.text);assert.match(r.text,/✓/)
  writeFileSync(join(f.dir,'a.test.mjs'),"import {test} from 'node:test'\ntest('no',()=>{throw Error('x')})\n");assert.equal((await f.run('/test')).ok,false)
 })
 test('桌面：命令清单标注原因，需要确认时先返回问题，换了问题重新问',async t=>{
  const f=rig(t),s=createSlash({handle:m=>f.api.handle(m),db:join(f.root,'t.sqlite')})
  const list=s.list({lang:'zh'});assert.ok(list.find(x=>x.name==='login').reason);assert.equal(list.some(x=>['exit','theme'].includes(x.name)),false)
- const r=await s.run({lang:'en',line:'/config commands auto'});assert.ok(r.confirm);assert.equal((await f.call('state',{scope:'standalone'})).settings.tools.shell,'off')
+ const r=await s.run({lang:'en',line:'/config commands auto'});assert.ok(r.confirm);assert.equal((await f.call('state',{scope:'standalone'})).settings.tools.shell,'ask')
  assert.ok((await s.run({lang:'en',line:'/config commands auto',confirmed:'别的问题'})).confirm)
  await s.run({lang:'en',line:'/config commands auto',confirmed:r.confirm});assert.equal((await f.call('state',{scope:'standalone'})).settings.tools.shell,'auto')
  await assert.rejects(s.run({line:'hello'}),{safe:true});assert.deepEqual((await s.run({line:'/thinking high'})).session,{effort:'high'})

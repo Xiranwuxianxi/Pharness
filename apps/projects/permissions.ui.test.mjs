@@ -68,16 +68,16 @@ test('the approvals are wired to the real service operations',()=>{
  assert.ok(app.includes("runInfo.ask.set(r.active,r.commandAsk)"),'the pending command reaches the card')
 })
 
-test('the command execution switch offers the three real modes and falls back to off',ctx=>{
+test('the command execution switch offers the three real modes and falls back to asking',ctx=>{
  ctx.after(()=>setLangValue('en'))
  setLangValue('en')
  const off=shellSettingsHtml()
  assert.match(off,/id="shell-mode"/)
  for(const v of ['off','ask','auto'])assert.match(off,new RegExp('<option value="'+v+'"'))
- assert.match(off,/<option value="off" selected>/,'没有设置时显示默认的关闭')
- assert.match(shellSettingsHtml({shell:'ask'}),/<option value="ask" selected>/)
+ assert.match(off,/<option value="ask" selected>/,'没有设置时显示默认的先问再跑')
+ assert.match(shellSettingsHtml({shell:'off'}),/<option value="off" selected>/)
  assert.match(shellSettingsHtml({shell:'auto'}),/<option value="auto" selected>/)
- assert.match(shellSettingsHtml({shell:'nonsense'}),/<option value="off" selected>/,'未知值回到默认')
+ assert.match(shellSettingsHtml({shell:'nonsense'}),/<option value="ask" selected>/,'未知值回到默认')
 })
 
 test('the switch is wired to the real backend call and rolls back when it fails',()=>{

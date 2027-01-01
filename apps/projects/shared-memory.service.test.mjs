@@ -43,7 +43,7 @@ test('Aevra, conversations and projects share what the user said; whatever is no
 test('related notes stay small, hide keys, can be dropped, and are forgotten with their conversation',async t=>{
  const f=await rig(t),{chat,other}=f.places
  await f.say(other,'布丁的疫苗本密码: hunter2secret');await f.say(other,'你好');await f.say(other,'布丁每天喂两次，'+'每次半碗猫粮加温水，'.repeat(60))
- await f.say(chat,'你好');const plain=f.system().length
+ await f.say(chat,'一加一等于几');const plain=f.system().length
  await f.say(chat,'布丁一天喂几次');const grown=f.system().length-plain
  assert.match(f.system(),/布丁每天喂两次/);assert.doesNotMatch(f.system(),/hunter2secret/)
  assert.ok(grown>0&&grown<1200,'added '+grown+' characters')

@@ -1211,7 +1211,7 @@ export function service(initial,file=storagePath(),options={}){
  // ===== 跨项目任务：同一套队列给桌面版、后台服务、命令行和主 agent 用 =====
  const slash=createSlash({handle:m=>self.handle(m),db:file})
  const tasks=createTaskHost({file:file===':memory:'?':memory:':join(dataDir,'tasks.sqlite'),store,copies,now:Date.now,everyMs:options.taskEveryMs,openEdits,editsOp,teamHelpers,teamCall:teamCallNow,turnControllers,failure,
-   executeTurn:(...a)=>executeTurn(...a),shellAdapter:a=>shellAdapter(a),complete:a=>promptComplete(a),evidenceVersion:chat=>evidenceVersions.get(chat)??'',streamText:run=>streamBuffers.get(run)?.text??'',get commandAsks(){return commandAsks},webAsks})
+   executeTurn:(...a)=>executeTurn(...a),shellAdapter:a=>shellAdapter({mode:store.shellMode('off'),...a}),complete:a=>promptComplete(a),evidenceVersion:chat=>evidenceVersions.get(chat)??'',streamText:run=>streamBuffers.get(run)?.text??'',get commandAsks(){return commandAsks},webAsks})
  const gate=createGate(()=>tasks.heavyLimit())
  if(options.taskAuto!==false)tasks.orchestra.begin()
  /** 主 agent 用来同时推进几个项目的工具；只有一个项目时不出现，省下这段说明。 */

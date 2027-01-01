@@ -36,8 +36,8 @@ async function app(t,script,{options={},setup=null}={}){
  return {c,chat,dir,root,bodies,idle,toolNames,runs,until,lastRun,ask:(text='开始')=>c('ask',{project:null,chat,agent:'api-auto',text})}
 }
 
-test('commands stay out of the tool table until the user turns them on',async t=>{
- const f=await app(t,['好'])
+test('commands leave the tool table when the user turns them off',async t=>{
+ const f=await app(t,['好'],{setup:({c})=>c('setTools',{shell:'off'})})
  await f.ask()
  await f.idle()
  assert.equal(f.toolNames(0).includes('run_command'),false)

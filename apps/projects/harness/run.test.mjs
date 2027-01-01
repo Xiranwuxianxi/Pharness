@@ -267,6 +267,7 @@ test('asking for run_command without being offered it says the command tool is o
   ?{message:{content:null,tool_calls:[call('c1','run_command',{command:['node','--version']})]}}
   :{message:{content:'命令执行是关闭的，我不能运行它。'}}),
   chat=await f.c('newStandalone')
+ await f.c('setTools',{shell:'off'})
  await f.c('setWorkdir',{project:null,chat,path:f.dir,allow:true})
  await f.c('ask',{project:null,chat,agent:'api-auto',text:'跑一下 node --version'})
  const s=await f.done(chat)
