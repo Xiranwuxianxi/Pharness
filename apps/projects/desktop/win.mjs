@@ -27,17 +27,22 @@ export function encodeRequest(payload){
  return JSON.stringify(payload).replace(/[\u007f-\uffff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'))+'\n'
 }
 
+// 低级键盘钩子过滤：只认物理 Esc 按下，排除 LLKHF_INJECTED(0x10) 与 LLKHF_LOWER_IL_INJECTED(0x02)。
+export function shouldTriggerWinEsc(message,vkCode,flags){
+ return (message===0x0100||message===0x0104)&&vkCode===0x1b&&((flags&0x12)===0)
+}
+
 // 按 id 认领结果；进程只有一个，PowerShell 按请求到达顺序处理。
-export function createSession({spawnChild=spawn,shell=SHELL,args=BASE,idleMs=SESSION_IDLE_MS}={}){
- let current=null,seq=0,starts=0,idleTimer=null
+export function createSession({spawnChild=spawn,shell=SHELL,args=BASE,idleMs=SESSION_IDLE_MS,onEvent=null}={}){
+ let current=null,seq=0,starts=0,idleTimer=null,watching=false
  const children=new Set()
  const clearIdle=()=>{if(idleTimer){clearTimeout(idleTimer);idleTimer=null}}
  const armIdle=()=>{
   clearIdle()
-  if(!Number.isFinite(idleMs)||idleMs<=0||!current||current.dead||current.pending.size>0)return
+  if(watching||!Number.isFinite(idleMs)||idleMs<=0||!current||current.dead||current.pending.size>0)return
   idleTimer=setTimeout(()=>{
    idleTimer=null
-   if(current&&!current.dead&&current.pending.size===0)kill(current,fail('桌面会话已退出','idle'))
+   if(!watching&&current&&!current.dead&&current.pending.size===0)kill(current,fail('桌面会话已退出','idle'))
   },idleMs)
   idleTimer.unref?.()
  }
@@ -62,6 +67,7 @@ export function createSession({spawnChild=spawn,shell=SHELL,args=BASE,idleMs=SES
     const line=d.buffer.slice(0,i);d.buffer=d.buffer.slice(i+1)
     const reply=lastJson(line)
     if(!reply)continue
+    if(reply.event){try{onEvent?.(reply)}catch{};continue}
     const p=d.pending.get(reply.id)
     if(p){d.pending.delete(reply.id);p.settle(reply)}
    }
@@ -98,12 +104,14 @@ export function createSession({spawnChild=spawn,shell=SHELL,args=BASE,idleMs=SES
   },
   // 停止时中断仍在执行的动作，并清掉自己启动的会话进程。
   stop(){
+   watching=false
    clearIdle()
    for(const child of children){child.stopped=true;try{child.kill()}catch{}}
    children.clear()
    if(current)kill(current,fail('桌面操作已中断','stopped'))
    current=null
   },
+  setWatching(v){watching=!!v;if(watching)clearIdle();else armIdle()},
   get alive(){return !!current&&!current.dead},
   get starts(){return starts},
  }
@@ -112,7 +120,8 @@ export function createSession({spawnChild=spawn,shell=SHELL,args=BASE,idleMs=SES
 export function createAdapter(){
  const running=new Set()
  const oneshot=process.env.PHARNESS_DESKTOP_ONESHOT==='1'
- const session=createSession()
+ let escHandler=null
+ const session=createSession({onEvent:e=>{if(e?.event==='esc')escHandler?.()}})
  function once(op,args={},timeout=15000){
    return new Promise((resolve,reject)=>{
      const child=execFile(SHELL,[...BASE],
@@ -161,8 +170,31 @@ export function createAdapter(){
    type:({windowId,ref,text,expect})=>run('type',{windowId,ref,text,expect},15000+text.length*5),
    key:({windowId,key,modifiers})=>run('key',{windowId,key,modifiers}),
    scroll:({windowId,direction,amount,x,y})=>run('scroll',{windowId,direction,amount,x,y}),
+   // 被动低级键盘钩子监听物理 Esc，复用现有常驻 PowerShell 进程，不吞按键、排除注入按键。
+   async watchEsc(onEsc){
+     if(oneshot)return {supported:false,active:false,reason:'oneshot',stop(){}}
+     let active=false,stopped=false
+     const handler=()=>{
+       if(!active||stopped)return
+       active=false;stopped=true;escHandler=null;session.setWatching(false)
+       try{onEsc?.()}catch{}
+     }
+     escHandler=handler
+     const stop=()=>{
+       if(stopped)return
+       stopped=true;active=false
+       if(escHandler===handler)escHandler=null
+       session.setWatching(false)
+       if(session.alive)session.ask('watchEscStop',{},2000).catch(()=>{})
+     }
+     const res=await session.ask('watchEscStart',{},5000)
+     if(stopped){if(session.alive)session.ask('watchEscStop',{},2000).catch(()=>{});return {supported:true,active:false,stop(){}}}
+     if(!res?.active){if(escHandler===handler)escHandler=null;return {supported:true,active:false,reason:String(res?.reason||'hook_failed'),stop(){}}}
+     active=true;session.setWatching(true)
+     return {supported:true,active:true,stop}
+   },
    // 停止时中断仍在执行的动作。
-   stop(){session.stop();for(const child of running){child.stopped=true;child.kill()}},
+   stop(){escHandler=null;session.setWatching(false);session.stop();for(const child of running){child.stopped=true;child.kill()}},
    session,
  }
 }

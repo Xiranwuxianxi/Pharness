@@ -820,6 +820,7 @@ function syncRuns(){
  // Bot 回复后可能刚开始分工：立刻取一次，让输入框上方显示出来。
  if(key!==runInfo.key){runInfo.key=key;loadRuns();if(state.thread?.kind==='bot')botUi.reload()}else decorateRuns()
  decorateWork()
+ syncDesktopPolling()
 }
 function messageArticle(m){
  // v0.21 仅追加：已落 DOM 的旧 <article> 不再重画，故新建的 <article> 不随当前时刻（fmt 的分钟）变化；
@@ -1627,7 +1628,7 @@ export function thread(st=state,embedded=false,dock=''){
  // v0.21 M2b：短对话（<= 上限）输出与旧 messages(st) 逐字一致；长对话只渲染尾部窗口并在顶部带「加载更早」。
  const logHtml=(st.messages||[]).length<=CHAT_RENDER_LIMIT?messages(st):windowedLogHtml(st)
  return '<div class="thread'+(bot?' bot-thread':cmp?' companion-thread':'')+'">'+(embedded?'':head)+overview+'<div id="log" role="log">'+logHtml+'</div><div class="to-bottom"><button type="button" id="to-bottom" data-go="toBottom" hidden title="'+escape(t('chat.toBottom'))+'" aria-label="'+escape(t('chat.toBottom'))+'">'+icon('down')+'</button></div>'+
- (st.messages?.length||bot||th.archived?'':cmp?'<div id="crew-start">'+crewStartHtml(agents,localizeName)+'</div>':startersHtml(ideasFor(th.id)))+'<div id="todo-dock"></div><div id="toc-slot"></div>'+dock+'<div id="group-panels">'+groupPanelsHtml()+'</div>'+(th.archived?'':('<div class="compose"><div id="extra-slot"></div><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="slash-box" class="slash-box" hidden></div><div id="slash-chip"></div><div id="refs-pill-slot" class="refs-pill"></div><div id="message-queue" aria-live="polite"></div><header>'+chip+permChip(st)+picker+btn('optimize','','wand','icon-only','',t('chat.optimizeHint'))+btn('attach','','paperclip','icon-only','',t('attach.hint'))+'<small id="saving"></small>'+contextPanelHtml(st,ctxOpen)+goButtonHtml()+'</header></div>'))+'</div>'
+ (st.messages?.length||bot||th.archived?'':cmp?'<div id="crew-start">'+crewStartHtml(agents,localizeName)+'</div>':startersHtml(ideasFor(th.id)))+'<div id="todo-dock"></div><div id="desktop-handoff">'+desktopHandoffHtml(desktopAvailable?desktopState:null)+'</div><div id="toc-slot"></div>'+dock+'<div id="group-panels">'+groupPanelsHtml()+'</div>'+(th.archived?'':('<div class="compose"><div id="extra-slot"></div><textarea id="draft" maxlength="100000" placeholder="'+escape(t('chat.draftPlaceholder'))+'"></textarea><div id="slash-box" class="slash-box" hidden></div><div id="slash-chip"></div><div id="refs-pill-slot" class="refs-pill"></div><div id="message-queue" aria-live="polite"></div><header>'+chip+permChip(st)+picker+btn('optimize','','wand','icon-only','',t('chat.optimizeHint'))+btn('attach','','paperclip','icon-only','',t('attach.hint'))+'<small id="saving"></small>'+contextPanelHtml(st,ctxOpen)+goButtonHtml()+'</header></div>'))+'</div>'
 }
 // ===== 连接器面板：已接入的在最前，其余按类别排；点“连接”就在面板里填私密表单 =====
 export const connUi={catalog:null,servers:[],q:'',cat:'',probes:{}}
@@ -5252,38 +5253,65 @@ async function loadDesktop(){
  syncDesktopPolling()
  maybeOnboard()
 }
-function desktopBar(){
- const d=desktopState
- if(!desktopAvailable||!d||(d.mode==='off'&&!d.stopped))return ''
- if(d.stopped)return '<div class="desktop-bar stopped" role="status">'+icon('lock')+'<span>'+escape(t('desktop.barStopped'))+'</span>'+btn('desktopResume',t('desktop.barResume'),'','small','',t('desktop.barResumeHint'))+'</div>'
- if(!state.thread)return ''
- if(d.level==='read'||d.level==='control')return '<div class="desktop-bar" role="status" aria-live="polite" title="'+escape(t('desktop.barBgTitle'))+'">'+icon('lock')+'<span>'+escape(t('desktop.barActive',{level:t('desktop.level.'+d.level)}))+'</span>'+btn('desktopStop',t('desktop.barStop'),'','small','',t('desktop.barStopHint'))+btn('chatPerm',t('desktop.barPerms'),'','small','',t('permChat.hint'))+'</div>'
+export function desktopBarHtml(d=desktopState,hasThread=!!state.thread){
+ if(!d||(d.mode==='off'&&!d.stopped))return ''
+ if(d.stopped){
+  const label=d.stoppedBy==='esc'?t('desktop.barReclaimed'):t('desktop.barStopped')
+  return '<div class="desktop-bar stopped" role="status">'+icon('lock')+'<span>'+escape(label)+'</span>'+btn('desktopResume',t('desktop.barResume'),'','small','',t('desktop.barResumeHint'))+'</div>'
+ }
+ if(!hasThread)return ''
+ if(d.level==='read'||d.level==='control'){
+  const escNote=d.operating&&d.esc?.supported?(d.esc.available?' · '+t('desktop.barEscHint'):' · '+t('desktop.barEscUnavailable')):''
+  return '<div class="desktop-bar" role="status" aria-live="polite" title="'+escape(t('desktop.barBgTitle'))+'">'+icon('lock')+'<span>'+escape(t('desktop.barActive',{level:t('desktop.level.'+d.level)})+escNote)+'</span>'+btn('desktopStop',t('desktop.barStop'),'','small','',t('desktop.barStopHint'))+btn('chatPerm',t('desktop.barPerms'),'','small','',t('permChat.hint'))+'</div>'
+ }
  // 没开启就不占地方；需要时从对话的“更多”菜单里开启。
  return ''
 }
+export function desktopHandoffHtml(d=desktopState){
+ const h=d&&!d.stopped?d.handoff:null
+ if(!h)return ''
+ const win=String(h.windowTitle||'').trim()||t('desktop.handoffWindowFallback')
+ const rk='desktop.handoffReason.'+String(h.reason||'')
+ const reason=t(rk)===rk?String(h.reason||''):t(rk)
+ return '<div class="desktop-handoff" role="status" aria-live="polite"><div><strong>'+escape(t('desktop.handoffTitle'))+'</strong><p>'+escape(t('desktop.handoffBody',{window:win,reason}))+'</p></div>'+btn('desktopContinue',t('desktop.handoffContinue'),'','primary small','',t('desktop.handoffContinueHint'))+'</div>'
+}
+function desktopBar(){
+ return desktopAvailable?desktopBarHtml(desktopState,!!state.thread):''
+}
 function updateDesktopBar(){
  paintPermChip()
- $('desktop-slot').innerHTML=desktopBar()
+ if($('desktop-slot'))$('desktop-slot').innerHTML=desktopBar()
+ if($('desktop-handoff'))$('desktop-handoff').innerHTML=desktopAvailable?desktopHandoffHtml(desktopState):''
 }
 function renderGlobalBars(){
  updateDesktopBar()
 }
-// 待确认轮询：仅 mode 非 off 且 risk==='ask' 且当前有对话时进行；页面隐藏时暂停。
+// 桌面状态与待确认轮询：待确认、操作进行中、暂停待人工或对话回复中都同步最新状态；页面隐藏时暂停。
 function syncDesktopPolling(){
  clearTimeout(desktopPollTimer);desktopPollTimer=null
  const d=desktopState
- if(!desktopAvailable||!d||d.stopped||d.mode==='off'||d.risk!=='ask'||!state.thread||document.hidden)return
- desktopPollTimer=setTimeout(pollDesktopPending,1500)
+ if(!desktopAvailable||!d||d.mode==='off'||!state.thread||document.hidden)return
+ const needPoll=!d.stopped&&(d.risk==='ask'||d.operating||d.handoff||(d.level==='control'||d.level==='read')&&pending())
+ if(!needPoll)return
+ desktopPollTimer=setTimeout(pollDesktopPending,d.operating?800:1500)
 }
 async function pollDesktopPending(){
  const chat=state.thread?.id
- if(chat==null||!desktopAvailable||desktopState?.stopped||desktopState?.risk!=='ask')return
+ if(chat==null||!desktopAvailable||!desktopState)return
  try{
-  const r=await rpc({op:'desktopPending',chat})
-  if(state.thread?.id!==chat||desktopState?.stopped)return
-  const items=(r.items||[]).filter(x=>!desktopHandled.has(x.id)&&x.id!==desktopShownId&&!desktopQueue.some(y=>y.id===x.id)).sort((a,b)=>(a.createdAt||0)-(b.createdAt||0))
-  desktopQueue.push(...items)
-  showDesktopConfirm()
+  const st=await rpc({op:'desktopState',chat})
+  if(state.thread?.id!==chat)return
+  const prevStopped=desktopState.stopped
+  desktopState=st
+  updateDesktopBar()
+  if(st.stopped&&!prevStopped){desktopQueue=[];desktopShownId=null;if($('desktop-confirm')?.open)$('desktop-confirm').close()}
+  if(!st.stopped&&st.risk==='ask'){
+   const r=await rpc({op:'desktopPending',chat})
+   if(state.thread?.id!==chat||desktopState?.stopped)return
+   const items=(r.items||[]).filter(x=>!desktopHandled.has(x.id)&&x.id!==desktopShownId&&!desktopQueue.some(y=>y.id===x.id)).sort((a,b)=>(a.createdAt||0)-(b.createdAt||0))
+   desktopQueue.push(...items)
+   showDesktopConfirm()
+  }
  }catch(e){
   if(isUnknownOp(e))desktopMarkUnavailable(e)
  }finally{syncDesktopPolling()}
@@ -6940,7 +6968,7 @@ async function perform(action,id,source){
   return paintRefs()
  }
  if(action.startsWith('group'))return groupAction(action,id)
- const urgent=['desktopStop','desktopResume','desktopConfirmAllow','desktopConfirmDeny','desktopConfirmClose'].includes(action)
+ const urgent=['desktopStop','desktopResume','desktopContinue','desktopConfirmAllow','desktopConfirmDeny','desktopConfirmClose'].includes(action)
  if(!urgent){
   if(busy&&action!=='close')return tell(t('common.saving'))
   await draftSave
@@ -7433,9 +7461,16 @@ async function perform(action,id,source){
  case 'desktopStop':case 'desktopResume':{
    try{
      const r=await desktopCall(action)
-     if(desktopState)desktopState.stopped=r.stopped
+     if(desktopState){desktopState.stopped=r.stopped;if(!r.stopped)desktopState.stoppedBy=''}
      updateDesktopBar();syncDesktopPolling()
      if(action==='desktopStop'){desktopQueue=[];desktopShownId=null;$('desktop-confirm').close()}
+   }catch(e){fail(e)}
+   break}
+ case 'desktopContinue':{
+   try{
+     const r=await desktopCall('desktopContinue',{chat:state.thread?.id})
+     if(desktopState)desktopState.handoff=r?.handoff??null
+     updateDesktopBar();syncDesktopPolling()
    }catch(e){fail(e)}
    break}
  case 'desktopOnboard':openOnboard();break

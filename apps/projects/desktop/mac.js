@@ -924,6 +924,40 @@ function opScroll(req) {
   }
 }
 
+// 仅读取硬件 HID 键盘上的 Esc（vk=53）状态：不申请额外输入监听权限，也不会被 CGEventPostToPid 合成按键误触。
+function isHardwareEscSupported() {
+  if (!importFramework('CoreGraphics')) return false;
+  try {
+    return typeof $.CGEventSourceKeyState === 'function';
+  } catch (e) {
+    return false;
+  }
+}
+
+function isHardwareEscDown() {
+  var hidState = $.kCGEventSourceStateHIDSystemState !== undefined ? $.kCGEventSourceStateHIDSystemState : 1;
+  return Boolean($.CGEventSourceKeyState(hidState, 53));
+}
+
+function opWatchEsc(req) {
+  if (!isHardwareEscSupported()) {
+    throw makeErr('unsupported', '当前 macOS 环境无法读取硬件按键状态');
+  }
+  var intervalSec = Math.max(0.02, Math.min(0.2, safeNum(req.intervalMs, 40) / 1000));
+  var maxMs = Math.max(200, Math.min(30000, Math.round(safeNum(req.maxMs, 15000))));
+  var deadline = Date.now() + maxMs;
+  var wasDown = isHardwareEscDown();
+  while (Date.now() < deadline) {
+    var down = isHardwareEscDown();
+    if (down && !wasDown) {
+      return { pressed: true };
+    }
+    wasDown = down;
+    delay(intervalSec);
+  }
+  return { pressed: false, timeout: true };
+}
+
 function dispatch(req) {
   if (!req || typeof req !== 'object') {
     throw makeErr('invalid_args', '请求参数无效');
@@ -938,6 +972,7 @@ function dispatch(req) {
     case 'type': return opType(req);
     case 'key': return opKey(req);
     case 'scroll': return opScroll(req);
+    case 'watchEsc': return opWatchEsc(req);
     default:
       throw makeErr('invalid_args', '不支持的操作类型');
   }

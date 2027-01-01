@@ -8,9 +8,11 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
 
-# 直接写字节流，结果编码不依赖控制台设置。
+# 直接写字节流，结果编码不依赖控制台设置；与异步钩子线程共用锁避免行交错。
 function Write-Reply($value) {
-    $bytes = [Text.UTF8Encoding]::new($false).GetBytes((ConvertTo-Json -InputObject $value -Compress -Depth 8) + "`n")
+    $json = ConvertTo-Json -InputObject $value -Compress -Depth 8
+    if ('Desk' -as [type]) { [Desk]::WriteOut($json); return }
+    $bytes = [Text.UTF8Encoding]::new($false).GetBytes($json + "`n")
     $stream = [Console]::OpenStandardOutput()
     $stream.Write($bytes, 0, $bytes.Length)
     $stream.Flush()
@@ -75,6 +77,98 @@ public static class Desk {
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
     [DllImport("user32.dll", SetLastError = true)] static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
     [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr desktop);
+    public delegate IntPtr HookProc(int code, IntPtr wParam, IntPtr lParam);
+    [StructLayout(LayoutKind.Sequential)] struct KBDLLHOOKSTRUCT { public uint vkCode, scanCode, flags, time; public IntPtr extra; }
+    [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam, lParam; public uint time; public POINT pt; }
+    [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SetWindowsHookExW(int idHook, HookProc lpfn, IntPtr hMod, uint dwThreadId);
+    [DllImport("user32.dll", SetLastError = true)] static extern bool UnhookWindowsHookEx(IntPtr hhk);
+    [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] static extern int GetMessageW(out MSG lpMsg, IntPtr hWnd, uint min, uint max);
+    [DllImport("user32.dll")] static extern bool TranslateMessage(ref MSG lpMsg);
+    [DllImport("user32.dll")] static extern IntPtr DispatchMessageW(ref MSG lpMsg);
+    [DllImport("user32.dll", SetLastError = true)] static extern bool PostThreadMessageW(uint idThread, uint msg, IntPtr w, IntPtr l);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandleW(string moduleName);
+
+    static readonly object OutLock = new object();
+    public static void WriteOut(string json) {
+        byte[] bytes = Encoding.UTF8.GetBytes(json + "\n");
+        lock (OutLock) {
+            var stream = Console.OpenStandardOutput();
+            stream.Write(bytes, 0, bytes.Length);
+            stream.Flush();
+        }
+    }
+
+    // 被动低级键盘钩子：在独立阻塞消息循环线程上运行（零轮询 CPU），只认物理 Esc 按下、不吞按键、排除注入标记。
+    static readonly object EscLock = new object();
+    static Thread escThread = null;
+    static uint escThreadId = 0;
+    static IntPtr escHook = IntPtr.Zero;
+    static HookProc escProc = null;
+    static int escFired = 0;
+    public static bool ShouldTriggerEsc(uint message, uint vkCode, uint flags) {
+        return (message == 0x0100u || message == 0x0104u) && vkCode == 0x1Bu && (flags & 0x12u) == 0u;
+    }
+    public static bool StartEscWatch() {
+        StopEscWatch();
+        lock (EscLock) {
+            escFired = 0;
+            ManualResetEventSlim ready = new ManualResetEventSlim(false);
+            bool installed = false;
+            Thread t = new Thread(delegate() {
+                uint tid = GetCurrentThreadId();
+                escThreadId = tid;
+                HookProc proc = delegate(int nCode, IntPtr wParam, IntPtr lParam) {
+                    if (nCode >= 0) {
+                        uint msg = (uint)wParam.ToInt64();
+                        if (msg == 0x0100u || msg == 0x0104u) {
+                            KBDLLHOOKSTRUCT k = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
+                            if (ShouldTriggerEsc(msg, k.vkCode, k.flags) && Interlocked.Exchange(ref escFired, 1) == 0) {
+                                WriteOut("{\"event\":\"esc\"}");
+                                PostThreadMessageW(tid, 0x0012u, IntPtr.Zero, IntPtr.Zero);
+                            }
+                        }
+                    }
+                    return CallNextHookEx(escHook, nCode, wParam, lParam);
+                };
+                escProc = proc;
+                IntPtr h = SetWindowsHookExW(13, proc, GetModuleHandleW(null), 0);
+                escHook = h;
+                installed = h != IntPtr.Zero;
+                ready.Set();
+                if (!installed) { escThreadId = 0; escProc = null; return; }
+                try {
+                    MSG m;
+                    while (GetMessageW(out m, IntPtr.Zero, 0, 0) > 0) {
+                        TranslateMessage(ref m);
+                        DispatchMessageW(ref m);
+                    }
+                }
+                finally {
+                    if (escHook != IntPtr.Zero) { UnhookWindowsHookEx(escHook); escHook = IntPtr.Zero; }
+                    escThreadId = 0;
+                    escProc = null;
+                }
+            });
+            t.IsBackground = true;
+            escThread = t;
+            t.Start();
+            ready.Wait(2000);
+            if (!installed) { escThread = null; return false; }
+            return true;
+        }
+    }
+    public static void StopEscWatch() {
+        Thread t;
+        uint tid;
+        lock (EscLock) {
+            t = escThread;
+            tid = escThreadId;
+            escThread = null;
+            if (tid != 0) PostThreadMessageW(tid, 0x0012u, IntPtr.Zero, IntPtr.Zero);
+        }
+        if (t != null && t.IsAlive && t != Thread.CurrentThread) t.Join(500);
+    }
 
     // 使用物理像素坐标，窗口矩形、控件矩形与截图尺寸才能对上。
     public static void DpiAware() {
@@ -715,7 +809,16 @@ try {
             }
             finally { $stream.Dispose() }
         }
-        'quit' { exit 0 }
+        'watchEscStart' {
+            Import-Desk $false
+            $active = [Desk]::StartEscWatch()
+            $reply = @{ ok = $true; supported = $true; active = $active; reason = $(if ($active) { '' } else { 'hook_failed' }) }
+        }
+        'watchEscStop' {
+            if ('Desk' -as [type]) { [Desk]::StopEscWatch() }
+            $reply = @{ ok = $true; active = $false }
+        }
+        'quit' { if ('Desk' -as [type]) { [Desk]::StopEscWatch() }; exit 0 }
         default { throw '未知桌面操作' }
     }
     if ('Desk' -as [type]) { [Desk]::Release() }
@@ -737,3 +840,4 @@ catch {
     Write-Reply $errReply
 }
 } while ($daemon)
+if ('Desk' -as [type]) { try { [Desk]::StopEscWatch() } catch { } }

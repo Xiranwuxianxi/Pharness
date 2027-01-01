@@ -379,7 +379,7 @@ export function service(initial,file=storagePath(),options={}){
    return ans.text
  }
  const library=learning(file,initial,request,options)
- const desktopApi=options.desktop||desktop(store,{dataDir:dirname(file===':memory:'?storagePath():file),...options.desktopOptions})
+ const desktopApi=options.desktop||desktop(store,{turnActive:chat=>turnControllers.has(chat),dataDir:dirname(file===':memory:'?storagePath():file),...options.desktopOptions})
  // 只有 Rust 宿主会传 --desktop；浏览器版 server.mjs 不传，更新器固定 supported:false 且不联网。
  const desktopHost=options.desktopHost??process.argv.includes('--desktop')
  const updater=options.updater||createUpdater({dataDir:dirname(file===':memory:'?storagePath():file),desktopHost,

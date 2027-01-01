@@ -1942,6 +1942,11 @@ export function createAdapter(options = {}) {
     return {ok: true, via: 'xsend'}
   }
 
+  // Linux 下无法在不抢占按键或额外提权的前提下可靠区分实体 Esc，如实返回不支持。
+  function watchEsc() {
+    return {supported: false, active: false, reason: 'unsupported', stop() {}}
+  }
+
   function stop() {
     probeCache = null
   }
@@ -1957,6 +1962,7 @@ export function createAdapter(options = {}) {
     type,
     key,
     scroll,
+    watchEsc,
     stop,
   }
 }

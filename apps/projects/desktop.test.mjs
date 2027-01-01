@@ -6,7 +6,7 @@ import {existsSync,mkdtempSync,readFileSync,readdirSync,realpathSync,rmSync,stat
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {createSession,encodeRequest,lastJson} from './desktop/win.mjs'
+import {createSession,encodeRequest,lastJson,shouldTriggerWinEsc} from './desktop/win.mjs'
 import {EventEmitter} from 'node:events'
 import {crc32,deflateSync} from 'node:zlib'
 import {DatabaseSync} from 'node:sqlite'
@@ -14,7 +14,7 @@ import {setTimeout as wait} from 'node:timers/promises'
 import {openStore} from './store.mjs'
 import {service} from './service.mjs'
 import {castEnv} from './cast.mjs'
-import {assessRisk,desktop,expandPlaceholders,sanitizeText} from './desktop.mjs'
+import {assessRisk,desktop,detectDesktopHandoff,expandPlaceholders,sanitizeText} from './desktop.mjs'
 import {decodePng,encodePng,redactRects} from './desktop/png.mjs'
 
 // 临时根目录必须先规范化（macOS /var 符号链接、Windows 8.3 短名），
@@ -1288,4 +1288,318 @@ test('接管输入：按控件编号操作时先换算成屏幕坐标，定位�
  const noWindow=s.run('click',{windowId:9,ref:'2'})
  await assert.rejects(noWindow,/窗口不存在/)
  assert.equal(drive.calls.length,2)
+})
+
+test('登录、密码、两步验证与人机验证判定：命中真实场景，不误报正文和单个登录按钮',()=>{
+ const hit=(windowInfo,nodes=[])=>detectDesktopHandoff({windowInfo,nodes})?.reason??null
+ // 登录页：账号 + 密码框 + 登录按钮；或邮箱 + 登录按钮；或扫码登录；或明确登录窗口标题。
+ assert.equal(hit({title:'GitHub'},[
+  node('0','Window','GitHub','',0,0,400,300),
+  node('1','Edit','Username','',10,40,200,24),
+  node('2','Edit','Password','',10,70,200,24,{password:true}),
+  node('3','Button','Sign in','',10,110,80,28),
+ ]),'login')
+ assert.equal(hit({title:'示例站点'},[
+  node('0','Window','示例站点','',0,0,400,300),
+  node('1','Edit','邮箱','',10,40,200,24),
+  node('2','Button','登录','',10,80,80,28),
+ ]),'login')
+ assert.equal(hit({title:'微信登录'},[
+  node('0','Window','微信登录','',0,0,300,360),
+  node('1','Text','请使用手机扫码登录','',10,200,200,20),
+ ]),'login')
+ // 纯密码解锁对话框（唯一输入框是密码框，或标题明确要求输入密码）。
+ assert.equal(hit({title:'保险箱'},[
+  node('0','Window','保险箱','',0,0,300,200),
+  node('1','Edit','主密码','',10,40,200,24,{password:true}),
+  node('2','Button','确定','',10,80,60,24),
+ ]),'password')
+ assert.equal(hit({title:'Enter Password'},[]),'password')
+ // 两步验证：短信验证码 / 动态码输入框、发送验证码按钮、两步验证标题。
+ assert.equal(hit({title:'账户'},[
+  node('0','Window','账户','',0,0,400,300),
+  node('1','Edit','短信验证码','',10,40,160,24),
+  node('2','Button','验证','',180,40,60,24),
+ ]),'two_factor')
+ assert.equal(hit({title:'Two-factor authentication'},[
+  node('0','Window','Two-factor authentication','',0,0,400,300),
+  node('1','Edit','6-digit code','',10,40,160,24),
+ ]),'two_factor')
+ // 人机验证：标题、勾选框、滑块提示、图形验证码。
+ assert.equal(hit({title:'Just a moment...'},[
+  node('0','Window','Just a moment...','',0,0,400,300),
+  node('1','CheckBox','Verify you are human','',10,40,200,24),
+ ]),'captcha')
+ assert.equal(hit({title:'安全验证'},[
+  node('0','Window','安全验证','',0,0,320,240),
+  node('1','Text','向右滑动完成拼图验证','',10,80,200,20),
+ ]),'captcha')
+ assert.equal(hit({title:'提交表单'},[
+  node('0','Window','提交表单','',0,0,400,300),
+  node('1','Edit','图形验证码','',10,40,120,24),
+  node('2','Button','换一张','',140,40,60,24),
+ ]),'captcha')
+
+ // ---- 误报样例：以下情况都不得暂停 ----
+ // 1. 普通页面右上角只有一个“登录”按钮和搜索框。
+ assert.equal(hit({title:'首页 - 百科'},[
+  node('0','Window','首页 - 百科','',0,0,800,600),
+  node('1','Edit','搜索','',100,10,300,24),
+  node('2','Button','登录','',700,10,60,24),
+  node('3','Text','今日推荐','',20,60,100,20),
+ ]),null)
+ // 2. 正文/文档/输入框内容里提到“密码”“验证码”“登录”，但没有对应控件角色。
+ assert.equal(hit({title:'记事本'},[
+  node('0','Window','记事本','',0,0,600,400),
+  node('1','Document','正文','忘记密码请联系管理员，输入验证码后再登录。',10,30,580,300),
+  node('2','Text','如果忘记密码或收不到短信验证码，请查看下方帮助文档并联系技术支持处理。','',10,340,560,20),
+  node('3','Button','保存','',10,370,60,24),
+ ]),null)
+ // 3. 编辑器/文档窗口标题里包含“密码”“登录”字样，没有密码框和验证码控件。
+ assert.equal(hit({title:'密码管理指南.md - 记事本'},[
+  node('0','Window','密码管理指南.md - 记事本','',0,0,600,400),
+  node('1','Edit','编辑区','密码要定期更换',10,30,580,300),
+  node('2','Button','保存','',10,350,60,24),
+ ]),null)
+ // 4. 隐藏的密码框不触发。
+ assert.equal(hit({title:'商城首页'},[
+  node('0','Window','商城首页','',0,0,800,600),
+  node('1','Edit','密码','',10,10,100,24,{password:true,visible:false}),
+  node('2','Edit','搜索商品','',100,10,300,24),
+  node('3','Button','登录','',700,10,60,24),
+ ]),null)
+ // 5. 聊天窗口里的正文消息提到验证码。
+ assert.equal(hit({title:'聊天记录'},[
+  node('0','Window','聊天记录','',0,0,500,400),
+  node('1','Text','对方说：刚收到验证码不要发给陌生人，注意防诈骗','',10,40,400,20),
+  node('2','Edit','输入消息','',10,340,360,24),
+  node('3','Button','发送','',380,340,60,24),
+ ]),null)
+ // 6. 普通设置页只有一个“修改密码”链接。
+ assert.equal(hit({title:'个人资料'},[
+  node('0','Window','个人资料','',0,0,500,400),
+  node('1','Edit','昵称','小明',10,40,200,24),
+  node('2','Hyperlink','修改密码','',10,80,80,20),
+  node('3','Button','保存','',10,120,60,24),
+ ]),null)
+})
+
+test('登录和验证码暂停：登录窗口不执行动作，读树带提示且仍脱敏，继续或界面恢复后才能做',async t=>{
+ const loginWin={...WIN,id:12,title:'登录 - 示例账号 '+PHONE}
+ const loginNodes=[
+  node('0','Window',loginWin.title,'',100,50,300,200),
+  node('1','Edit','账号','alice@example.com',120,80,180,24),
+  node('2','Edit','密码','raw-secret',120,115,180,24,{password:true}),
+  node('3','Button','登录','',120,150,80,28),
+ ]
+ const s=setup(t,{level:'control',fake:{windows:[loginWin],nodes:loginNodes}})
+ // 读到界面树后：仍按脱敏规则返回，同时标记暂停并写入对话可见状态。
+ const tree=await s.run('getTree',{windowId:12})
+ assert.equal(tree.paused,true)
+ assert.equal(tree.needsHuman,true)
+ assert.equal(tree.handoff.reason,'login')
+ assert.match(tree.handoff.message,/请你来完成/)
+ assert.ok(!JSON.stringify(tree).includes(PHONE)&&!JSON.stringify(tree).includes('raw-secret'))
+ assert.equal(tree.nodes[2].value,'')
+ assert.equal((await s.rpc('desktopState',{chat:s.chat})).handoff?.reason,'login')
+ // 点击、输入、按键都不执行动作，返回“请你来完成”。
+ for(const [op,args] of [['click',{windowId:12,ref:'3'}],['type',{windowId:12,ref:'1',text:'bob'}],['key',{windowId:12,key:'a'}]]){
+  const res=await s.run(op,args)
+  assert.equal(res.ok,false,op)
+  assert.equal(res.paused,true,op)
+  assert.equal(res.needsHuman,true,op)
+  assert.match(res.message,/请你来完成/,op)
+ }
+ assert.equal(s.f.did('click').length+s.f.did('type').length+s.f.did('key').length,0,'暂停期间零动作执行')
+ // 密码框本身在任何情况下仍直接阻止。
+ await assert.rejects(s.run('type',{windowId:12,ref:'2',text:'abc'}),/密码框不允许自动输入/)
+ // 用户点“继续”后：状态清除，可以执行下一步。
+ assert.deepEqual(await s.rpc('desktopContinue',{chat:s.chat}),{ok:true,handoff:null})
+ assert.equal((await s.rpc('desktopState',{chat:s.chat})).handoff,null)
+ assert.deepEqual(await s.run('click',{windowId:12,ref:'3'}),{ok:true})
+ assert.equal(s.f.did('click').length,1)
+ // 若界面接着跳到人机验证（原因改变），必须再次停下。
+ s.f.windows=[{...loginWin,title:'安全验证'}]
+ s.f.nodes=[node('0','Window','安全验证','',100,50,300,200),node('1','Text','向右滑动完成拼图验证','',120,100,200,24),node('2','Button','提交','',120,150,80,28)]
+ const cap=await s.run('click',{windowId:12,ref:'2'})
+ assert.equal(cap.paused,true);assert.equal(cap.reason,'captcha')
+ assert.equal(s.f.did('click').length,1)
+ // 用户未点“继续”，但手动完成验证后界面已无验证特征：下一次操作自动放行并清掉提示。
+ s.f.windows=[{...loginWin,title:'工作台 - 示例应用'}]
+ s.f.nodes=[node('0','Window','工作台 - 示例应用','',100,50,300,200),node('1','Button','新建','',120,150,80,28)]
+ assert.deepEqual(await s.run('click',{windowId:12,ref:'1'}),{ok:true})
+ assert.equal(s.f.did('click').length,2)
+ assert.equal((await s.rpc('desktopState',{chat:s.chat})).handoff,null)
+})
+
+test('误报样例不暂停：普通页面只有登录按钮或正文提及密码时正常执行动作',async t=>{
+ const pageWin={...WIN,id:15,title:'首页 - 百科'}
+ const pageNodes=[
+  node('0','Window','首页 - 百科','',100,50,600,400),
+  node('1','Edit','搜索','',120,70,240,24),
+  node('2','Button','登录','',520,70,60,24),
+  node('3','Document','正文','忘记密码请联系管理员。',120,120,400,200),
+ ]
+ const s=setup(t,{level:'control',fake:{windows:[pageWin],nodes:pageNodes}})
+ const tree=await s.run('getTree',{windowId:15})
+ assert.equal(tree.paused,undefined)
+ assert.deepEqual(await s.run('type',{windowId:15,ref:'1',text:'hello'}),{ok:true})
+ assert.equal(s.f.did('type').length,1)
+ assert.equal((await s.rpc('desktopState',{chat:s.chat})).handoff,null)
+})
+
+test('Esc 收回控制：仅操作期间监听，按下后立即取消排队与在途动作，操作结束后监听停止',async t=>{
+ let triggerEsc=null,starts=0,stops=0,active=false
+ const gates=[]
+ const s=setup(t,{level:'control',escTailMs:0})
+ s.f.adapter.watchEsc=onEsc=>{
+  starts++;active=true;triggerEsc=onEsc
+  return {supported:true,active:true,stop(){if(active){active=false;stops++}}}
+ }
+ // 空闲时不监听，也不会因为旧回调停止。
+ assert.equal(starts,0)
+ // 单次操作：期间监听开启，结束后立刻停止，不留后台监听。
+ await s.run('key',{windowId:7,key:'a'})
+ assert.equal(starts,1);assert.equal(stops,1);assert.equal(active,false)
+ // 空闲状态下误触旧回调不会触发停止。
+ triggerEsc?.()
+ assert.equal((await s.rpc('desktopState',{chat:s.chat})).stopped,false)
+
+ // 排队与在途动作：按下 Esc 立即走 stop()，取消后续排队动作并拒绝之后的所有操作，直到恢复。
+ s.f.adapter.key=async args=>{
+  await new Promise(done=>gates.push(done))
+  s.f.calls.push(['key',args])
+  return {ok:true}
+ }
+ const j1=s.run('key',{windowId:7,key:'a'}),j2=s.run('key',{windowId:7,key:'b'})
+ await until(()=>gates.length===1)
+ const during=await s.rpc('desktopState',{chat:s.chat})
+ assert.equal(during.operating,true)
+ assert.deepEqual([during.esc.supported,during.esc.active,during.esc.available],[true,true,true])
+ // 模拟实体 Esc 按下。
+ triggerEsc()
+ assert.equal(active,false,'收回后立刻停监听')
+ assert.ok(s.f.stops>=1,'适配器收到 stop 中断')
+ gates[0]()
+ const res=await Promise.allSettled([j1,j2])
+ assert.equal(res[1].status,'rejected')
+ assert.match(res[1].reason.message,STOPPED)
+ assert.deepEqual(s.f.did('key').map(x=>x.key),['a','a'],'排队的 b 没有执行')
+ const after=await s.rpc('desktopState',{chat:s.chat})
+ assert.equal(after.stopped,true)
+ assert.equal(after.stoppedBy,'esc')
+ assert.equal(after.operating,false)
+ await assert.rejects(s.run('listWindows'),STOPPED)
+ // 恢复后清除 stoppedBy，恢复可用。
+ assert.deepEqual(await s.rpc('desktopResume'),{stopped:false})
+ assert.equal((await s.rpc('desktopState',{chat:s.chat})).stoppedBy,'')
+})
+
+test('Esc 收回控制：同一轮回答里两步之间仍在监听，这一轮结束后停止监听',async t=>{
+ let triggerEsc=null,starts=0,stops=0,active=false,turn=true
+ const asked=[]
+ const s=setup(t,{level:'control',escTailMs:30,turnActive:chat=>{asked.push(chat);return turn}})
+ s.f.adapter.watchEsc=onEsc=>{
+  starts++;active=true;triggerEsc=onEsc
+  return {supported:true,active:true,stop(){if(active){active=false;stops++}}}
+ }
+ await s.run('key',{windowId:7,key:'a'})
+ await wait(120)
+ assert.equal(active,true,'模型在想下一步时仍在监听')
+ assert.equal((await s.rpc('desktopState',{chat:s.chat})).operating,true)
+ assert.ok(asked.length>0&&asked.every(x=>x===s.chat),'按正在操作的对话判断这一轮是否结束')
+ // 第二步沿用同一个监听，不重复安装。
+ await s.run('key',{windowId:7,key:'b'})
+ assert.equal(starts,1)
+ // 这一轮回答结束：监听自动停，旧回调不再起作用。
+ turn=false
+ await until(()=>!active)
+ assert.equal(stops,1)
+ triggerEsc()
+ const idle=await s.rpc('desktopState',{chat:s.chat})
+ assert.deepEqual([idle.stopped,idle.operating],[false,false])
+ // 新一轮：在两步之间按 Esc，立刻收回控制，下一步不执行。
+ turn=true
+ await s.run('key',{windowId:7,key:'c'})
+ assert.equal(starts,2)
+ triggerEsc()
+ const after=await s.rpc('desktopState',{chat:s.chat})
+ assert.deepEqual([after.stopped,after.stoppedBy,after.operating,active],[true,'esc',false,false])
+ await assert.rejects(s.run('key',{windowId:7,key:'d'}),STOPPED)
+ assert.deepEqual(s.f.did('key').map(x=>x.key),['a','b','c'])
+})
+
+test('Esc 监听：一轮回答长时间没有新操作时也会停止监听',async t=>{
+ let active=false
+ const s=setup(t,{level:'control',escTailMs:20,escTurnMs:60,turnActive:()=>true})
+ s.f.adapter.watchEsc=()=>{active=true;return {supported:true,active:true,stop(){active=false}}}
+ await s.run('key',{windowId:7,key:'a'})
+ assert.equal(active,true)
+ await until(()=>!active)
+ assert.equal((await s.rpc('desktopState',{chat:s.chat})).operating,false)
+})
+
+test('登录识别：标题里只是提到登录或验证的普通窗口不暂停，真正的登录窗口会暂停',async t=>{
+ const check=async title=>{
+  const win={...WIN,id:16,title}
+  const s=setup(t,{level:'control',fake:{windows:[win],nodes:[node('0','Window',title,'',100,50,300,200),node('1','Button','新建','',120,150,80,28)]}})
+  return (await s.run('getTree',{windowId:16})).handoff?.reason||''
+ }
+ for(const title of ['Login issue #12','身份验证流程设计','登录页改版讨论 - 飞书','登录页设计','Login test','login.mjs - Visual Studio Code'])assert.equal(await check(title),'',title)
+ for(const title of ['Sign in to GitHub · GitHub','登录 - 知乎','支付宝登录','身份验证'])assert.equal(await check(title),title==='身份验证'?'two_factor':'login',title)
+})
+
+test('Esc 监听：注入的 Esc 不触发、监听失败不影响操作且如实报告、不支持平台如实报告',async t=>{
+ // Windows 低级钩子过滤规则：仅物理 Esc 按下（无 LLKHF_INJECTED / LLKHF_LOWER_IL_INJECTED 标记）才触发。
+ assert.equal(shouldTriggerWinEsc(0x0100,0x1B,0x00),true,'物理 Esc 按下触发')
+ assert.equal(shouldTriggerWinEsc(0x0104,0x1B,0x00),true,'SysKeyDown 物理 Esc 触发')
+ assert.equal(shouldTriggerWinEsc(0x0100,0x1B,0x10),false,'SendInput/keybd_event 注入的 Esc 不触发')
+ assert.equal(shouldTriggerWinEsc(0x0100,0x1B,0x02),false,'低完整性注入的 Esc 不触发')
+ assert.equal(shouldTriggerWinEsc(0x0101,0x1B,0x00),false,'按键抬起不触发')
+ assert.equal(shouldTriggerWinEsc(0x0100,0x0D,0x00),false,'非 Esc 键不触发')
+
+ // AI 自己发出的 key('esc') 不应触发收回控制。
+ const sSelf=setup(t,{level:'control',escTailMs:0})
+ let escStopped=0
+ sSelf.f.adapter.watchEsc=()=>({supported:true,active:true,stop(){escStopped++}})
+ assert.deepEqual(await sSelf.run('key',{windowId:7,key:'esc'}),{ok:true})
+ assert.equal((await sSelf.rpc('desktopState',{chat:sSelf.chat})).stopped,false)
+ assert.equal(escStopped,1)
+
+ // 监听启动失败：不能影响电脑操作本身，但状态如实反映 Esc 不可用。
+ const sFail=setup(t,{level:'control'})
+ sFail.f.adapter.watchEsc=()=>{throw Error('hook_failed')}
+ assert.deepEqual(await sFail.run('key',{windowId:7,key:'a'}),{ok:true})
+ const stFail=await sFail.rpc('desktopState',{chat:sFail.chat})
+ assert.equal(stFail.esc.supported,true)
+ assert.equal(stFail.esc.available,false)
+
+ // 不支持的平台：接口如实返回不支持。
+ const sNo=setup(t,{level:'control'})
+ sNo.f.adapter.watchEsc=()=>({supported:false,active:false,reason:'unsupported',stop(){}})
+ assert.deepEqual(await sNo.run('key',{windowId:7,key:'a'}),{ok:true})
+ const stNo=await sNo.rpc('desktopState',{chat:sNo.chat})
+ assert.equal(stNo.esc.supported,false)
+ assert.equal(stNo.esc.available,false)
+ assert.equal(stNo.esc.reason,'unsupported')
+})
+
+test('win.mjs 常驻会话：异步 esc 事件单独回调，不干扰按 id 匹配的请求回复',async()=>{
+ const children=[]
+ const spawnChild=()=>{
+  const child=new EventEmitter()
+  child.stdin={write:s=>{child.written=(child.written||'')+s;return true},on(){}}
+  child.stdout=new EventEmitter();child.stdout.setEncoding=()=>{}
+  child.kill=()=>{child.killed=true}
+  children.push(child)
+  return child
+ }
+ const events=[]
+ const session=createSession({spawnChild,onEvent:e=>events.push(e)})
+ const job=session.ask('status',{},1000)
+ const req=JSON.parse(children[0].written.trim())
+ children[0].stdout.emit('data','{"event":"esc"}\n{"id":'+req.id+',"read":true}\n')
+ assert.equal((await job).read,true)
+ assert.deepEqual(events,[{event:'esc'}])
+ session.stop()
 })

@@ -87,6 +87,7 @@ export function createComputerTool({call,open,permit}){
    if(a.window!==undefined)args.windowId=id(a.window)
    for(const k of ['ref','x','y','text','key','modifiers','direction','amount'])if(a[k]!==undefined)args[k]=a[k]
    const out=await call(OPS[a.action],args)
+   if(out?.paused&&a.action!=='look')return {ok:false,code:'needs_person',text:String(out.message||'')}
    return {ok:true,text:JSON.stringify(out)}
   }}
 }

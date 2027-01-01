@@ -1,7 +1,7 @@
 // Pharness macOS 桌面操控适配器：通过 osascript (JXA) 调用 mac.js 执行应用级后台定向输入，
 // 并使用 screencapture -l 后台截屏，不占用本机键鼠或切换前台焦点。
 // 本模块可在非 macOS 环境通过注入 options.exec / options.which 进行离线单测。
-import {execFile} from 'node:child_process'
+import {execFile, spawn} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 import {accessSync, constants as fsConstants} from 'node:fs'
 import {readFile, unlink} from 'node:fs/promises'
@@ -275,6 +275,7 @@ export function createAdapter(options = {}) {
   const env = options.env ?? process.env
   const hostPlatform = options.platform ?? process.platform
   const exec = options.exec ?? defaultExec
+  const spawnChild = options.spawn ?? spawn
   const which = options.which ?? createDefaultWhich(env, hostPlatform)
   const scriptPath = options.scriptPath ?? fileURLToPath(SCRIPT_URL)
   const statusCacheMs = options.statusCacheMs ?? 5000
@@ -283,6 +284,7 @@ export function createAdapter(options = {}) {
   const captureTmpDir = options.tmpDir ?? tmpdir()
 
   let statusCache = null
+  const escWatchers = new Set()
 
   async function hasCmd(cmd) {
     try {
@@ -551,8 +553,70 @@ export function createAdapter(options = {}) {
     return res?.via ? {ok: true, via: String(res.via)} : {ok: true}
   }
 
+  // 仅看硬件 Esc 按键状态（CGEventSourceKeyState + HIDSystemState），不申请额外权限、不吞按键。
+  async function watchEsc(onEsc) {
+    if (!(await hasCmd('osascript'))) {
+      return {supported: false, active: false, reason: 'missing_dependency', stop() {}}
+    }
+    let active = true
+    let child = null
+    const stop = () => {
+      if (!active) return
+      active = false
+      escWatchers.delete(handle)
+      const c = child
+      child = null
+      if (c) {
+        try { c.kill() } catch {}
+      }
+    }
+    const startSlice = () => {
+      if (!active) return
+      let out = ''
+      let c
+      try {
+        c = spawnChild('osascript', ['-l', 'JavaScript', scriptPath, JSON.stringify({op: 'watchEsc', intervalMs: 40, maxMs: 15000})], {
+          env,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        })
+      } catch {
+        stop()
+        return
+      }
+      child = c
+      c.stdout?.on('data', d => { out += String(d) })
+      c.on('error', () => {
+        if (child === c) child = null
+        stop()
+      })
+      c.on('close', () => {
+        if (child === c) child = null
+        if (!active) return
+        const parsed = parseJxaJson(out)
+        if (parsed?.ok && parsed.result?.pressed) {
+          stop()
+          try { onEsc?.() } catch {}
+          return
+        }
+        if (parsed?.ok && parsed.result?.timeout) {
+          startSlice()
+          return
+        }
+        stop()
+      })
+    }
+    const handle = {supported: true, active: true, stop}
+    escWatchers.add(handle)
+    startSlice()
+    if (!active) {
+      return {supported: true, active: false, reason: 'watch_failed', stop() {}}
+    }
+    return handle
+  }
+
   function stop() {
     statusCache = null
+    for (const w of [...escWatchers]) w.stop()
   }
 
   return {
@@ -566,6 +630,7 @@ export function createAdapter(options = {}) {
     type,
     key,
     scroll,
+    watchEsc,
     stop,
   }
 }

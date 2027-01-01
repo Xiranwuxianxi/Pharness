@@ -2,6 +2,7 @@
 // 不依赖 macOS / Linux 桌面环境，通过注入模拟 exec / which / env 验证，且不修改 package.json。
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
+import {EventEmitter} from 'node:events'
 import {execFile, execFileSync} from 'node:child_process'
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
@@ -1147,4 +1148,55 @@ test('mac.js：expect 为 null 时坐标点在窗口本身可点；读不到树�
   res = m.call({op: 'click', windowId: 101, x: 120, y: 110, expect: null})
   assert.equal(res.ok, true)
   assert.equal(m.log.some(x => x.act === 'pid'), true)
+})
+
+test('macOS Esc 监听：用 CGEventSourceKeyState 读硬件状态，不额外申权，停时清理子进程', async () => {
+  const macSrc = readFileSync(join(root, 'apps/projects/desktop/mac.js'), 'utf8')
+  assert.ok(macSrc.includes('CGEventSourceKeyState'), 'mac.js 应使用 CGEventSourceKeyState')
+  assert.ok(macSrc.includes('kCGEventSourceStateHIDSystemState'), 'mac.js 应读取硬件 HID 状态，不因注入按键误触')
+
+  const spawned = []
+  const makeChild = () => {
+    const child = new EventEmitter()
+    child.stdout = new EventEmitter()
+    child.stderr = new EventEmitter()
+    child.killed = false
+    child.kill = () => { child.killed = true }
+    return child
+  }
+  const adapter = createDarwinAdapter({
+    which: async () => '/usr/bin/osascript',
+    spawn: (cmd, args) => {
+      const c = makeChild()
+      spawned.push({cmd, args, child: c})
+      return c
+    },
+  })
+  let hits = 0
+  const w = await adapter.watchEsc(() => { hits++ })
+  assert.equal(w.supported, true)
+  assert.equal(w.active, true)
+  assert.equal(spawned.length, 1)
+  assert.equal(spawned[0].cmd, 'osascript')
+  assert.equal(JSON.parse(spawned[0].args[3]).op, 'watchEsc')
+  spawned[0].child.stdout.emit('data', JSON.stringify({ok: true, result: {pressed: true}}) + '\n')
+  spawned[0].child.emit('close', 0)
+  assert.equal(hits, 1)
+
+  // 主动停止时立刻清理子进程，之后不再回调。
+  const w2 = await adapter.watchEsc(() => { hits++ })
+  w2.stop()
+  assert.equal(spawned[1].child.killed, true)
+  spawned[1].child.stdout.emit('data', JSON.stringify({ok: true, result: {pressed: true}}) + '\n')
+  spawned[1].child.emit('close', 0)
+  assert.equal(hits, 1)
+})
+
+test('Linux Esc 监听：如实返回不支持', async () => {
+  const adapter = createLinuxAdapter({env: {DISPLAY: ':0'}, which: async () => null})
+  const w = await adapter.watchEsc(() => {})
+  assert.equal(w.supported, false)
+  assert.equal(w.active, false)
+  assert.equal(w.reason, 'unsupported')
+  assert.equal(typeof w.stop, 'function')
 })

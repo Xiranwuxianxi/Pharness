@@ -52,6 +52,73 @@ export function assessRisk({op,args={},element=null,windowInfo=null}){
  return {risk:'control',reason:''}
 }
 
+// ---- 登录、密码、两步验证与人机验证识别（纯函数）----
+// 规则：只看当前目标窗口标题、密码框角色与可见控件文字；不读正文（Document/Paragraph/长段文字/输入框值），
+// 普通页面右上角单个“登录”按钮或编辑器文档标题提到“密码”不触发。
+const BODY_ROLE=/document|paragraph|article|webarea|scrollarea|rich/i
+const PWD_ROLE=/^(?:axsecuretextfield|password\s*text|passwordbox)$/i
+const EDIT_ROLE=/^(?:edit|axtextfield|entry|textbox|text\s*box|editbar|input)$/i
+const BTN_ROLE=/^(?:button|push\s*button|axbutton|hyperlink|link|axlink|submit)$/i
+const CHECK_ROLE=/^(?:checkbox|check\s*box|axcheckbox)$/i
+const DOC_TITLE=/\.(?:md|txt|docx?|pdf|json|ya?ml|js|ts|py)\b|记事本|notepad|文档|笔记|教程|指南|说明|博客|帮助中心/i
+const CAPTCHA_TITLE=/\b(?:re?captcha|hcaptcha|turnstile)\b|人机验证|安全验证|行为验证|滑动验证|滑块验证|拼图验证|图形验证码|请解决以下难题|verify (?:you are|that you are) (?:a )?human|are you a robot|i['’]?m not a robot|unusual traffic|just a moment\.\.\.|human verification/i
+const CAPTCHA_CTRL=/\b(?:re?captcha|hcaptcha|turnstile)\b|人机验证|安全验证|行为验证|滑动验证|滑块验证|向右滑动|拖动滑块|拼图验证|图形验证码|点选文字|我不是机器人|verify (?:you are|that you are) (?:a )?human|i['’]?m not a robot|are you a robot|human verification|click to verify|slide to verify|press and hold/i
+const CAPTCHA_INPUT=/图形验证码|图片验证码|图形码|\bcaptcha\b/i
+const CAPTCHA_REFRESH=/换一张|刷新验证码|看不清|reload captcha|new captcha/i
+const TFA_TITLE=/两步验证|双重验证|二次验证|身份验证|手机验证|短信验证|邮箱验证|安全校验|two[- ]factor|2[- ]?step verification|multi[- ]factor|\b(?:2fa|mfa|otp|totp)\b|authenticator|verify your identity|enter (?:verification |security )?code/i
+const TFA_INPUT=/短信验证码|动态码|动态口令|安全码|校验码|一次性密码|验证码|(?:verification|security|auth(?:entication)?|sms|email|one[- ]time|6[- ]digit|confirm(?:ation)?)\s*code|\b(?:otp|totp|2fa|mfa|passcode)\b/i
+const TFA_CTRL=/两步验证|双重验证|二次验证|获取验证码|发送验证码|重新发送验证码|身份验证器|two[- ]factor|2[- ]?step verification|authenticator app|send (?:verification )?code|resend code|verify your identity/i
+const LOGIN_TITLE=/(?:^|[\s\-·—|()【】\[\]])(?:账号登录|用户登录|扫码登录|快捷登录|密码登录|安全登录|登录|登入|注册并登录)(?:$|[\s\-·—|()【】\[\]])|(?:账号|用户|扫码|微信|手机|邮箱|快捷|安全)登录$|\b(?:sign\s*in|log\s*in|login|authentication\s+required)\b/i
+const LOGIN_WORD=/(?:账号|帐号|用户|扫码|微信|手机|邮箱|快捷|密码|安全)?(?:登录|登入)|sign\s*in|log\s*in|login|authentication\s+required/i
+const PWD_TITLE=/输入密码|请输入密码|密码验证|解锁|enter\s+(?:your\s+)?password|unlock\s+(?:vault|keyring|safe)|passphrase/i
+const ACCOUNT_INPUT=/账号|帐号|用户名|登录名|手机号|手机|邮箱|电子邮件|\b(?:account|username|user\s*name|user\s*id|login|email|e-?mail|phone|mobile)\b/i
+const LOGIN_BTN=/^(?:登录|登入|立即登录|安全登录|确认登录|下一步|继续登录|sign\s*in|log\s*in|login|continue|next)$/i
+const LOGIN_STRONG_BTN=/^(?:登录|登入|立即登录|安全登录|确认登录|账号登录|扫码登录|密码登录|sign\s*in|log\s*in|login)$/i
+const QR_LOGIN=/扫码登录|二维码登录|微信扫码|scan\s+(?:qr\s*)?code\s+to\s+(?:sign|log)\s*in|qr\s*code\s*login/i
+const HANDOFF_LABEL={captcha:'人机验证',two_factor:'两步验证',login:'登录',password:'输入密码'}
+const handoffMessage=(reason,title)=>'目标窗口「'+(title||'当前窗口')+'」正在'+(HANDOFF_LABEL[reason]||'验证')+'，已暂停操作，请你来完成。完成后请点击「继续」。'
+
+// 标题或小标签几乎就是这几个字才算；“Login issue #12”“身份验证流程设计”这类提到而已的不算。
+const MENTION=/流程|设计|需求|文档|方案|讨论|测试|说明|记录|问题|教程|报告|代码|改版|\b(?:issues?|bugs?|tests?|docs?|flows?|specs?|guides?|design|logs?)\b|\.(?:[cm]?[jt]sx?|py|md|html?|css|json|go|rs|java|php|vue|txt|docx?|pdf)\b/i
+const mostly=(text,re)=>String(text??'').split(/\s*[-–—|·【】\[\]()（）]\s*/).some(s=>re.test(s)&&!MENTION.test(s)&&
+ s.replace(new RegExp(re.source,re.flags.includes('g')?re.flags:re.flags+'g'),'').replace(/\b(?:to|with|at)\b.*$/i,'').replace(/authentication|required|\b(?:page|please|your|the)\b|页面|请|一下|您的|你的/gi,'').replace(/[\s:：,，.。!！?？…]/g,'').length<=4)
+export function detectDesktopHandoff({windowInfo=null,nodes=[]}={}){
+ const title=String(windowInfo?.title??'').trim()
+ const docTitle=DOC_TITLE.test(title)
+ const list=Array.isArray(nodes)?nodes:[]
+ const pwdBoxes=[],edits=[],buttons=[],checks=[],labels=[]
+ for(const n of list){
+  if(!n||n.visible===false)continue
+  const role=String(n.role??'').trim(),name=String(n.name??'').trim()
+  const enabled=n.enabled!==false
+  const isPwd=enabled&&(Boolean(n.password)||PWD_ROLE.test(role))
+  if(isPwd)pwdBoxes.push({n,name})
+  if(isPwd||enabled&&(EDIT_ROLE.test(role)||role==='text'))edits.push({n,name,isPwd})
+  if(enabled&&BTN_ROLE.test(role))buttons.push({n,name})
+  if(enabled&&CHECK_ROLE.test(role))checks.push({n,name})
+  if(!BODY_ROLE.test(role)&&name&&name.length<=60&&!/[。！？]/.test(name.slice(0,-1)))labels.push({n,name})
+ }
+ // 按钮和勾选框上的字直接算；普通文字要几乎就是那句话，网页小标题提到“人机验证”不算。
+ const ctrlTexts=[...checks,...buttons].map(x=>x.name),shown=re=>ctrlTexts.some(t=>re.test(t))||labels.some(l=>mostly(l.name,re))
+ if(!docTitle&&CAPTCHA_TITLE.test(title))return {reason:'captcha'}
+ if(shown(CAPTCHA_CTRL))return {reason:'captcha'}
+ if(edits.some(e=>CAPTCHA_INPUT.test(e.name)))return {reason:'captcha'}
+ if(edits.some(e=>/验证码|校验码|verification code|security code/i.test(e.name))&&[...ctrlTexts,...labels.map(l=>l.name)].some(t=>CAPTCHA_REFRESH.test(t)))return {reason:'captcha'}
+ if(!docTitle&&mostly(title,TFA_TITLE))return {reason:'two_factor'}
+ if(edits.some(e=>TFA_INPUT.test(e.name)))return {reason:'two_factor'}
+ if(shown(TFA_CTRL)&&(edits.length>0||shown(/两步验证|双重验证|二次验证|two[- ]factor|2[- ]?step verification|verify your identity/i)))return {reason:'two_factor'}
+ const hasAccount=edits.some(e=>!e.isPwd&&ACCOUNT_INPUT.test(e.name))
+ if(pwdBoxes.length>0){
+  if(hasAccount||buttons.some(b=>LOGIN_BTN.test(b.name))||(!docTitle&&LOGIN_TITLE.test(title))||labels.some(l=>/登录|登入|sign\s*in|log\s*in|login/i.test(l.name)))return {reason:'login'}
+  if(edits.every(e=>e.isPwd)||(!docTitle&&PWD_TITLE.test(title))||labels.some(l=>/请输入密码|输入密码|解锁|enter.*password|unlock/i.test(l.name)))return {reason:'password'}
+ }
+ if(hasAccount&&buttons.some(b=>LOGIN_STRONG_BTN.test(b.name)))return {reason:'login'}
+ if(!docTitle&&mostly(title,LOGIN_WORD))return {reason:'login'}
+ if(labels.some(l=>QR_LOGIN.test(l.name))&&!docTitle)return {reason:'login'}
+ if(!docTitle&&mostly(title,PWD_TITLE))return {reason:'password'}
+ return null
+}
+
 // ---- 脱敏（纯函数）----
 // 单字值不参与比对，否则会把普通文本大面积遮住。多行值同时比对不同换行写法。
 function needles(values){
@@ -93,7 +160,7 @@ function publicMessage(e,fallback){
 const refuse=(message,decision,extra={})=>Object.assign(Error(message),{audit:{decision,...extra}})
 
 const METHODS=['status','listWindows','getTree','screenshot','focus','click','type','key','scroll']
-const unsupported={platform:process.platform,status:()=>({read:false,control:false,tree:false,details:['当前平台桌面适配不可用']})}
+const unsupported={platform:process.platform,status:()=>({read:false,control:false,tree:false,details:['当前平台桌面适配不可用']}),watchEsc:()=>({supported:false,active:false,reason:'unsupported',stop(){}})}
 for(const name of METHODS.slice(1))unsupported[name]=()=>{throw Object.assign(Error('当前平台桌面适配不可用'),{code:'unsupported'})}
 const usable=x=>x&&METHODS.every(name=>typeof x[name]==='function')
 async function loadAdapter(){
@@ -114,15 +181,26 @@ export function desktop(store,options={}){
  const pad=options.redactPad??4
  const now=options.now||Date.now
  // targets：每个对话用 focus 选定的虚拟目标窗口，与系统的前台窗口无关。
- const pending=new Map(),trees=new Map(),targets=new Map()
- let stopped=false,closed=false,loading,windowCache=null,statusCache=null,server=null,ipcToken='',queue=Promise.resolve()
+ const pending=new Map(),trees=new Map(),targets=new Map(),handoffs=new Map(),handoffAck=new Map()
+ let stopped=false,stoppedBy='',closed=false,loading,loadedAdapter=null,windowCache=null,statusCache=null,server=null,ipcToken='',queue=Promise.resolve()
+ let activeOps=0,escWatcher=null,escStarting=null,lastOpAt=0,lastChat=null,lingerTimer=null
+ // 两步之间模型在想下一步时也算“正在操作”，不然那几秒按 Esc 没有反应：这一轮回答没结束就继续听，最多等两分钟；认不出是哪一轮的只多听几秒。
+ const ESC_TURN_MS=options.escTurnMs??120000,ESC_TAIL_MS=options.escTailMs??5000
+ const operating=()=>activeOps>0||!!lastOpAt&&now()-lastOpAt<(options.turnActive?.(lastChat)?ESC_TURN_MS:ESC_TAIL_MS)
+ function linger(){
+   clearTimeout(lingerTimer);lingerTimer=null
+   if(activeOps>0||closed||stopped)return
+   if(!operating()){stopEscWatch();return}
+   lingerTimer=setTimeout(linger,Math.min(1000,ESC_TAIL_MS));lingerTimer.unref?.()
+ }
+ let escState={supported:false,active:false,available:false,reason:''}
 
- const adapter=()=>loading??=options.adapter?Promise.resolve(usable(options.adapter)?options.adapter:unsupported):loadAdapter()
+ const adapter=()=>loading??=(options.adapter?Promise.resolve(usable(options.adapter)?options.adapter:unsupported):loadAdapter()).then(x=>(loadedAdapter=x))
  // 接管输入的适配器与后台适配器分开加载：后台路径不导入 drive-win.mjs。
- let driveLoading
- const driveApi=()=>driveLoading??=options.driveAdapter!==undefined
+ let driveLoading,loadedDrive=null
+ const driveApi=()=>driveLoading??=(options.driveAdapter!==undefined
    ?Promise.resolve(options.driveAdapter||null)
-   :import('./desktop/drive-win.mjs').then(m=>m.createDriveAdapter()).catch(()=>null)
+   :import('./desktop/drive-win.mjs').then(m=>m.createDriveAdapter()).catch(()=>null)).then(x=>(loadedDrive=x))
  // 返回 true 表示不需要坐标；返回 null 表示无法确定位置，必须拒绝执行。
  function drivePoint(op,plan){
    if(op==='key')return true
@@ -206,17 +284,32 @@ export function desktop(store,options={}){
  // 同一窗口、同一位置、同一参数下的界面树短时间内复用；任何输入动作之后立即作废。
  // 截图涂黑不走这里：它每次都重新读取，不拿缓存当依据。
  const treeCache=createDesktopCache({maxEntries:8})
- async function readTree(chat,args){
-   const list=await windowsFor(args.windowId)
+ async function readTree(chat,args,{fresh=false}={}){
+   const list=fresh?await windows(true):await windowsFor(args.windowId)
    const win=list.find(w=>sameId(w.id,args.windowId))
    const rect=win?{x:win.x,y:win.y,w:win.w,h:win.h}:undefined
    const key=String(args.windowId)+'|'+JSON.stringify([args.maxDepth??null,args.maxNodes??null])
-   const cached=treeCache.getTree(key,{rect})
+   const cached=fresh?null:treeCache.getTree(key,{rect})
    const result=cached??await (await adapter()).getTree(args)
    if(!cached)treeCache.setTree(key,result,{rect})
    const nodes=Array.isArray(result?.nodes)?result.nodes:[]
    rememberTree(chat,args.windowId,nodes)
    return nodes
+ }
+ // 判定登录/密码/两步验证/人机验证；界面已无特征时自动解除，用户点“继续”后仅对同一原因放行。
+ function checkHandoff(chat,windowInfo,nodes,windowId,values){
+   const hit=detectDesktopHandoff({windowInfo,nodes})
+   const key=chat+':'+String(windowId)
+   if(!hit){
+     handoffAck.delete(key)
+     if(handoffs.has(chat)&&sameId(handoffs.get(chat).windowId,windowId))handoffs.delete(chat)
+     return null
+   }
+   if(handoffAck.get(key)?.reason===hit.reason)return null
+   const windowTitle=sanitizeText(String(windowInfo?.title??''),values)
+   const info={windowId,windowTitle,reason:hit.reason,detectedAt:now(),message:handoffMessage(hit.reason,windowTitle)}
+   handoffs.set(chat,info)
+   return info
  }
  function cleanNode(node,values){
    const text=v=>clip(sanitizeText(String(v??''),values),2000)
@@ -295,12 +388,13 @@ export function desktop(store,options={}){
    const latest=[...trees.get(chat)?.values()||[]].at(-1)?.windowId
    send.windowId??=send.ref!=null?latest??targets.get(chat):targets.get(chat)??latest
    if(send.windowId==null)throw Error(NO_TARGET)
-   const list=await windowsFor(send.windowId)
+   const needFresh=handoffs.has(chat)||handoffAck.has(chat+':'+String(send.windowId))
+   const list=needFresh?await windows(true):await windowsFor(send.windowId)
    plan.window=list.find(w=>sameId(w.id,send.windowId))||null
    // 列表可用却找不到该窗口时无法判断风险，不执行。
    if(!plan.window&&list.length)throw Error('窗口不存在或已关闭，请重新列出窗口')
    if(send.ref!=null){
-     if(!treeOf(chat,send.windowId)?.elements.has(send.ref))try{await readTree(chat,{windowId:send.windowId})}catch(e){if(e?.code==='secure_desktop')throw e}
+     if(needFresh||!treeOf(chat,send.windowId)?.elements.has(send.ref))try{await readTree(chat,{windowId:send.windowId},{fresh:needFresh})}catch(e){if(e?.code==='secure_desktop')throw e}
      plan.element=treeOf(chat,send.windowId)?.elements.get(send.ref)||null
      // 让适配器核对目标仍是判断过的那个控件，避免界面变化后点到别处。
      if(plan.element)send.expect={role:plan.element.role,name:plan.element.name}
@@ -309,13 +403,21 @@ export function desktop(store,options={}){
      // 坐标点击：缓存的树可能早于界面变化或根本没读过，因此每次重新读取，只用这次读到的结果判断命中控件。
      // 读取失败时不退回旧缓存，只按窗口标题判断风险。
      let fresh=null
-     try{await readTree(chat,{windowId:send.windowId});fresh=treeOf(chat,send.windowId)}catch(e){if(e?.code==='secure_desktop')throw e}
+     try{await readTree(chat,{windowId:send.windowId},{fresh:true});fresh=treeOf(chat,send.windowId)}catch(e){if(e?.code==='secure_desktop')throw e}
      plan.element=hitAt(fresh,send.x,send.y)
      // expect 协议（适配器据此核对实际要点的控件，不一致即拒绝且不执行动作）：
      //   {role,name}：调用方按该控件判断过风险，适配器选中的必须是它；
      //   null：调用方没有确认过任何控件（读树失败或坐标处没有控件），只按窗口判断过风险，适配器不得对具体控件执行动作；
      //   字段不存在：不要求核对（只出现在按 ref 操作且树里找不到该控件时，沿用原有行为）。
      send.expect=plan.element?{role:plan.element.role,name:plan.element.name}:null
+   }
+   if((op==='type'&&send.ref==null)||op==='key'){
+     const have=treeOf(chat,send.windowId)
+     if(have&&!needFresh)plan.nodes=[...have.elements.values()]
+     else try{
+       const res=await (await adapter()).getTree({windowId:send.windowId})
+       plan.nodes=Array.isArray(res?.nodes)?res.nodes:[]
+     }catch(e){if(e?.code==='secure_desktop')throw e}
    }
 
    const title=sanitizeText(plan.window?.title||'',values),name=sanitizeText(plan.element?.name||'',values)
@@ -346,11 +448,46 @@ export function desktop(store,options={}){
      pending.set(item.id,item)
    })
  }
- function stop(){
+ function stopEscWatch(){
+   const w=escWatcher;escWatcher=null
+   if(escState.active)escState={...escState,active:false}
+   try{w?.stop?.()}catch{}
+ }
+ // 只在 AI 正在操作电脑的这一轮里监听物理 Esc（两步之间也算）；监听失败不阻断动作，如实记为 Esc 不可用。
+ async function startEscWatch(){
+   if(escWatcher||closed||stopped||!operating())return
+   if(escStarting){await escStarting;return}
+   escStarting=(async()=>{
+     try{
+       const a=await adapter()
+       if(typeof a.watchEsc!=='function'){escState={supported:false,active:false,available:false,reason:'unsupported'};return}
+       const res=await a.watchEsc(()=>{
+         if(!operating()||stopped||closed)return
+         stop({by:'esc'})
+         audit(null,{op:'stop',risk:'read',decision:'allowed',detail:'按 Esc 收回控制'})
+       })
+       if(!operating()||stopped||closed){try{res?.stop?.()}catch{};return}
+       if(res?.supported===false){escState={supported:false,active:false,available:false,reason:String(res.reason||'unsupported')};return}
+       if(res?.active){escWatcher=res;escState={supported:true,active:true,available:true,reason:''};return}
+       try{res?.stop?.()}catch{}
+       escState={supported:true,active:false,available:false,reason:String(res?.reason||'failed')}
+     }catch{
+       escState={supported:true,active:false,available:false,reason:'failed'}
+     }
+   })()
+   try{await escStarting}finally{escStarting=null}
+ }
+ function stop({by='user'}={}){
    stopped=true
+   stoppedBy=by
+   clearTimeout(lingerTimer);lastOpAt=0
+   stopEscWatch()
    cancelAll()
-   // 让适配器中断仍在执行的动作。
-   if(loading)loading.then(x=>x.stop?.()).catch(()=>{})
+   // 让适配器立即中断仍在执行的动作。
+   if(loadedAdapter)try{loadedAdapter.stop?.()}catch{}
+   else if(loading)loading.then(x=>x.stop?.()).catch(()=>{})
+   if(loadedDrive)try{loadedDrive.stop?.()}catch{}
+   else if(driveLoading)driveLoading.then(x=>x?.stop?.()).catch(()=>{})
    return {stopped}
  }
 
@@ -449,9 +586,13 @@ export function desktop(store,options={}){
      return {windows:list.map(w=>({...w,title:sanitizeText(String(w.title??''),values)}))}
    }
    if(op==='getTree'){
-     const nodes=await readTree(chat,plan.send)
+     const nodes=await readTree(chat,plan.send,{fresh:handoffs.has(chat)||handoffAck.has(chat+':'+String(plan.send.windowId))})
+     const win=windowCache?.list?.find(w=>sameId(w.id,plan.send.windowId))||plan.window
      record.detail='共 '+nodes.length+' 个节点'
-     return {nodes:nodes.map(n=>cleanNode(n,values))}
+     const paused=checkHandoff(chat,win,nodes,plan.send.windowId,values)
+     const out={nodes:nodes.map(n=>cleanNode(n,values))}
+     if(paused)Object.assign(out,{paused:true,needsHuman:true,handoff:paused})
+     return out
    }
    if(op==='formPlan'){
      const nodes=await readTree(chat,plan.send)
@@ -471,19 +612,29 @@ export function desktop(store,options={}){
    }
    if(op==='screenshot')return takeScreenshot(plan,state.image,values,record)
    return enqueue(async()=>{
-     const api=plan.send.mode==='drive'?(await driveApi()):await adapter()
-     if(plan.send.mode==='drive'&&!api)
-       throw refuse('当前平台没有接管输入的实现，本次操作未执行。','failed')
-     // 排队期间可能已停止、撤销授权或删除对话。
-     const {refusal}=gate(chat,op)
-     if(refusal)throw refuse(refusal,'denied')
-     // 动作可能改变窗口标题或打开新窗口，之后重新读取。
+     activeOps++;lastChat=chat
      try{
-       const done=await api[op](plan.send)
-       if(op==='focus'){targets.delete(chat);targets.set(chat,plan.send.windowId);if(targets.size>200)targets.delete(targets.keys().next().value)}
-       const via=typeof done?.via==='string'?done.via:plan.send.mode==='drive'?'drive':null
-       return via?{ok:true,via}:{ok:true}
-     }finally{windowCache=null;treeCache.invalidate()}
+       // 排队期间可能已停止、撤销授权或删除对话。
+       const {refusal}=gate(chat,op)
+       if(refusal)throw refuse(refusal,'denied')
+       const api=plan.send.mode==='drive'?(await driveApi()):await adapter()
+       if(plan.send.mode==='drive'&&!api)
+         throw refuse('当前平台没有接管输入的实现，本次操作未执行。','failed')
+       await startEscWatch()
+       // 启动监听期间用户可能已按停止或 Esc。
+       const afterWatch=gate(chat,op).refusal
+       if(afterWatch)throw refuse(afterWatch,'denied')
+       // 动作可能改变窗口标题或打开新窗口，之后重新读取。
+       try{
+         const done=await api[op](plan.send)
+         if(op==='focus'){targets.delete(chat);targets.set(chat,plan.send.windowId);if(targets.size>200)targets.delete(targets.keys().next().value)}
+         const via=typeof done?.via==='string'?done.via:plan.send.mode==='drive'?'drive':null
+         return via?{ok:true,via}:{ok:true}
+       }finally{windowCache=null;treeCache.invalidate()}
+     }finally{
+       activeOps=Math.max(0,activeOps-1)
+       if(activeOps===0&&!stopped){lastOpAt=now();linger()}
+     }
    })
  }
  // 只有一套虚拟输入：所有对话的操作排成一队，同一时刻最多执行一个。等待用户确认时不占用队列。
@@ -508,7 +659,7 @@ export function desktop(store,options={}){
    if(closed)throw Error('桌面服务已关闭')
    store.call({op:'desktopGrantGet',chat})
    if(op==='stop'){
-     stop()
+     stop({by:'agent'})
      audit(chat,{op,risk:'read',decision:'allowed'})
      return {stopped:true}
    }
@@ -535,6 +686,15 @@ export function desktop(store,options={}){
      if(risk==='block'){
        if(op==='type')record.detail=''
        throw refuse(reason==='self'?'不能操作 Pharness 自己的窗口，请由用户本人处理。':'密码框不允许自动输入。','blocked')
+     }
+     // 点击、输入、按键前：目标窗口处在登录、输入密码、两步验证或人机验证时暂停并交给用户。
+     if(['click','type','key'].includes(op)){
+       const nodes=plan.nodes??[...(treeOf(chat,plan.send.windowId)?.elements.values()||[])]
+       const paused=checkHandoff(chat,plan.window,nodes,plan.send.windowId,values)
+       if(paused){
+         audit(chat,{...record,risk:'guard',decision:'blocked',detail:paused.message})
+         return {ok:false,paused:true,needsHuman:true,...paused}
+       }
      }
      if(risk==='guard'&&state.risk==='guard')
        throw refuse('该操作被本地安全策略拦截，如需执行请在 Pharness 的桌面设置中调整风险处理方式。','blocked')
@@ -584,12 +744,24 @@ export function desktop(store,options={}){
      let level=null
      if(a.chat!=null)try{level=levelOf(a.chat,state.mode)}catch{}
      const waiting=[...pending.values()].filter(x=>a.chat==null||x.chat===a.chat).length
-     return {platform:process.platform,...state,level,stopped,capabilities:await capabilities(),pending:waiting}
+     const handoff=a.chat!=null&&handoffs.has(a.chat)?{...handoffs.get(a.chat)}:null
+     return {platform:process.platform,...state,level,stopped,stoppedBy,operating:operating(),esc:{...escState},handoff,capabilities:await capabilities(),pending:waiting}
    },
    desktopSetPref:a=>publicPrefs(store.call({op:'desktopSetPref',mode:a.mode,risk:a.risk,image:a.image,drive:a.drive,onboarded:a.onboarded,closeAction:a.closeAction})),
    desktopGrant:a=>store.call({op:'desktopGrantSet',chat:a.chat,level:a.level}),
-   desktopStop:stop,
-   desktopResume(){stopped=false;return {stopped}},
+   desktopStop:()=>stop({by:'user'}),
+   desktopResume(){stopped=false;stoppedBy='';return {stopped}},
+   desktopContinue(a){
+     if(a.chat!=null){
+       const cur=handoffs.get(a.chat)
+       if(cur){handoffAck.set(a.chat+':'+String(cur.windowId),{reason:cur.reason});handoffs.delete(a.chat)}
+     }else{
+       for(const [c,cur] of handoffs)handoffAck.set(c+':'+String(cur.windowId),{reason:cur.reason})
+       handoffs.clear()
+     }
+     treeCache.invalidate()
+     return {ok:true,handoff:null}
+   },
    desktopPending(a){
      store.call({op:'desktopGrantGet',chat:a.chat})
      return {items:[...pending.values()].filter(x=>x.chat===a.chat).map(({id,kind,op,summary,detail,textPreview,windowTitle,via,createdAt})=>
@@ -667,8 +839,13 @@ export function desktop(store,options={}){
  // 取消、审计和清理文件都在返回前同步完成；Promise 只等端口释放。
  function close(){
    closed=true
+   clearTimeout(lingerTimer)
+   stopEscWatch()
    cancelAll()
-   if(loading)loading.then(x=>x.stop?.()).catch(()=>{})
+   if(loadedAdapter)try{loadedAdapter.stop?.()}catch{}
+   else if(loading)loading.then(x=>x.stop?.()).catch(()=>{})
+   if(loadedDrive)try{loadedDrive.stop?.()}catch{}
+   else if(driveLoading)driveLoading.then(x=>x?.stop?.()).catch(()=>{})
    if(!server)return Promise.resolve()
    const old=server
    server=null

@@ -269,7 +269,10 @@ b.bad{color:var(--danger);background:var(--danger-soft)}
 .desktop-bar{display:flex;align-items:center;gap:4px;height:100%;padding:0 6px;font-size:11.5px;color:var(--ink-2)}
 .desktop-bar svg{width:13px;height:13px}
 .desktop-bar.stopped{background:var(--danger-soft);color:var(--danger)}
-#desktop-slot:empty{display:none}
+#desktop-slot:empty,#desktop-handoff:empty{display:none}
+.desktop-handoff{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 16px 8px;padding:10px 14px;border:1px solid var(--line-2);border-radius:var(--r-2);background:var(--warn-soft);font-size:13px}
+.desktop-handoff strong{display:block;margin-bottom:2px;color:var(--ink)}
+.desktop-handoff p{margin:0;color:var(--ink-2);overflow-wrap:anywhere}
 .desktop-body{display:flex;flex-direction:column;gap:12px}
 .desktop-body header{justify-content:space-between;padding-bottom:10px;border-bottom:1px solid var(--line)}
 .desktop-body label{display:grid;gap:5px;font-size:12.5px;color:var(--ink-2)}

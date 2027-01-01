@@ -34,6 +34,13 @@ test('the computer tool asks first and maps each action to one desktop operation
  assert.deepEqual(calls.at(-1),['click',{windowId:42,ref:'e3'}])
  assert.equal((await make(true).run({action:'open'})).code,'bad_args')
  await make(true).run({action:'open',target:'记事本'});assert.deepEqual(opened,['记事本'])
+ // 遇到登录或人机验证暂停时，操作类返回 needs_person 且把“请你来完成”交回模型，look 保留界面树与提示。
+ const paused={ok:false,paused:true,needsHuman:true,reason:'login',windowId:42,windowTitle:'登录',message:'目标窗口「登录」正在登录，已暂停操作，请你来完成。完成后请点击「继续」。'}
+ const handoffTool=createComputerTool({permit:async()=>true,call:async(op)=>op==='getTree'?{nodes:[],...paused}:paused,open:async()=>({ok:true,text:''})})
+ const actRes=await handoffTool.run({action:'click',window:'42',ref:'1'})
+ assert.equal(actRes.ok,false);assert.equal(actRes.code,'needs_person');assert.match(actRes.text,/请你来完成/)
+ const lookRes=await handoffTool.run({action:'look',window:'42'})
+ assert.equal(lookRes.ok,true);assert.match(lookRes.text,/请你来完成/)
 })
 
 test('opening apps takes only installed names, never command lines, and paths need consent',async()=>{
