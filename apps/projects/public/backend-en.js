@@ -610,6 +610,7 @@ export const BACKEND_EN = {
   '推迟天数需为 1 到 90 之间的整数': 'The snooze days must be a whole number from 1 to 90.',
   '当前对话不存在': 'Conversation does not exist.',
   '当前项目没有此对话': 'This conversation does not belong to the current project.',
+  '窗口内容刚才没有读到，请重新读取后再操作': 'The window could not be read just now. Read it again before acting.',
   '从备份导入，先暂停。确认后点继续。': 'Imported from a backup and paused. Choose Continue when you are ready.',
   '上一个任务执行者还在退出，请稍后再继续。': 'The previous worker is still shutting down. Try again in a moment.',
   '上次调用已中断，未自动重发。': 'The previous request was interrupted and was not automatically retried.',

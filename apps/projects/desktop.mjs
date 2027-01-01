@@ -421,7 +421,11 @@ export function desktop(store,options={}){
      try{
        const res=await (await adapter()).getTree({windowId:send.windowId})
        plan.nodes=Array.isArray(res?.nodes)?res.nodes:[]
-     }catch(e){if(e?.code==='secure_desktop')throw e}
+     }catch(e){
+       if(e?.code==='secure_desktop')throw e
+       // 之前读得到、现在读不到：不能拿旧内容当现状去按键打字。忘掉旧的，让助手重新读一次。
+       if(send.ref==null&&trees.get(chat)?.delete(String(send.windowId)))throw Error('窗口内容刚才没有读到，请重新读取后再操作')
+     }
    }
 
    const title=sanitizeText(plan.window?.title||'',values),name=sanitizeText(plan.element?.name||'',values)

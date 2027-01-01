@@ -1462,6 +1462,14 @@ test('登录暂停：同一窗口换成登录页后，按旧界面发来的按�
  }
 })
 
+test('登录暂停：按键前读不到窗口时不拿旧内容当现状',async t=>{
+ const s=setup(t,{level:'control'});await s.run('getTree',{windowId:7})
+ s.f.adapter.getTree=async()=>{throw Error('read failed')}
+ await assert.rejects(s.run('key',{windowId:7,key:'a'}),/重新读取/);assert.equal(s.f.did('key').length,0)
+ // 从来读不到内容的程序仍可按窗口标题判断后操作。
+ assert.equal((await s.run('key',{windowId:7,key:'a'})).ok,true)
+})
+
 test('登录暂停：点继续时已经登录好就不留放行，下次登录页照样停；还在那一页才放行，久了也失效',async t=>{
  const win={...WIN,id:22,title:'GitHub'},work=[node('0','Window','GitHub','',100,50,300,200),node('3','Button','新建','',120,150,80,28)]
  const login=[node('0','Window','GitHub','',100,50,300,200),node('1','Edit','用户名','',120,80,180,24),node('2','Edit','密码','',120,115,180,24,{password:true}),node('3','Button','Sign in','',120,150,80,28)]
