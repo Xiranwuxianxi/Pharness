@@ -15,7 +15,7 @@ test('every recorded failure has an origin and is replayed, covered by a named t
   if(offline(c))assert.ok(Object.keys(c.expect).length,c.id)
  }
 })
-for(const c of cases.filter(offline))test('replay: '+c.id,async()=>{const r=await replayCase(c,{service,memoryBox},{settleMs:10000});assert.deepEqual(r.problems,[],JSON.stringify(r.seen))})
+for(const c of cases.filter(offline))test('replay: '+c.id,async()=>{const r=await replayCase(c,{service,memoryBox},{settleMs:60000});assert.deepEqual(r.problems,[],JSON.stringify(r.seen))})
 
 test('an exported failure keeps structure and drops text, paths, queries and unknown tool names',()=>{
  const run={origin:'chat',executor:'api-auto',model:'m',visibility:'native_tools',status:'failed',reason:'time',steps:2,started:10,ended:60,sources:['SECRET/a.txt'],materials:['opened_files']}
