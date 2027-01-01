@@ -198,3 +198,10 @@ test('新鲜事：只取标题，滤掉促销，哪个来源坏了都不影响�
  assert.equal(asked.length,4);assert.ok(asked.every(([u,h])=>u.startsWith('https://')&&Object.keys(h).join()==='User-Agent'))
  assert.deepEqual(await ideaNews({lang:'en',fetchImpl:async()=>{throw Error('offline')}}),[])
 })
+
+test('取资讯时关了记忆，往事不再发给模型',async()=>{
+ let on=true,asked=0,state={}
+ const ideas=createIdeas({load:()=>state,save:x=>{state=x},lang:()=>'zh',ready:()=>true,said:()=>on?[{id:1,at:1,text:'我在写小说',where:'chat'}]:null,
+  news:async()=>{on=false;return []},write:async()=>{asked++;return '[]'}})
+ ideas.show();await new Promise(r=>setTimeout(r,10));assert.equal(asked,0)
+})

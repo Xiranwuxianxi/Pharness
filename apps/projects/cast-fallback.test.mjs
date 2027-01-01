@@ -101,3 +101,16 @@ test('a non-quota fallback failure does not exhaust the member',async()=>{
   throw Error('Model is unsupported')
  }}),/unsupported/)
 })
+
+test('a backup that needs a sign-in does not end the search while another provider of the same assistant works',async()=>{
+ const member={kind:'acp',model:'home/main',fallbacks:['home/alt']},tried=[]
+ const got=await runWithModelFallback({member,timeoutMs:5000+1000,list:async()=>['home/alt','home/last','keyed/M4'],run:async model=>{
+  tried.push(model);if(model==='home/main')throw quotaError();if(model==='home/alt')throw Error('HTTP 401 invalid API key');return {answer:'ok'}
+ }})
+ assert.deepEqual(tried,['home/main','home/alt','keyed/M4']);assert.deepEqual([got.switchedFrom,got.reason],['home/main','quota'])
+})
+test('a remembered model that breaks is forgotten, also when it times out',async()=>{
+ let dropped=0;const late=Object.assign(Error('timeout'),{code:'ETIMEDOUT'})
+ await assert.rejects(runWithModelFallback({member:{kind:'acp',model:''},ready:'keyed/M4',dropReady:()=>dropped++,timeoutMs:1000,list:async()=>[],run:async()=>{throw late}}),e=>e===late)
+ assert.equal(dropped,1)
+})

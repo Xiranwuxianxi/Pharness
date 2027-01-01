@@ -7092,7 +7092,8 @@ async function perform(action,id,source){
  case 'attachFolder':{
   closeMsgMenu();if(!th||th.archived)break
   if(!folderState(state).dir&&!isCompanionThread(state)){await perform('folder');break}
-  const chat=th.id,path=await pickFolder();if(!path)break
+  const chat=th.id,own=ownChat(),picked=await pickFolder();if(!picked)break
+  const {path}=await rpc({op:'attachPick',...own,path:picked})
   const had=draftExtra(chat).paths;if(!had.some(p=>p.path===path))setExtra({paths:[...had,{name:folderName(path),path,dir:true}]},chat)
   if(state.thread?.id===chat)$('draft')?.focus()
   break}

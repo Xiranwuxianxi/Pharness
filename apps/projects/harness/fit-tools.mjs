@@ -5,7 +5,8 @@
 // 越靠前越先收；没列在这里的（看文件、跑命令、上网、看这台电脑）最后才收。
 const SHED=[
  ['group_roster','group_start'],['compact_context','todo_write'],['weather'],['project_tasks'],['manage_work'],
- ['memory_list','memory_read','memory_write','memory_search'],['list_skills','read_skill'],['show_page'],
+ ['memory_list','memory_read','memory_write','memory_search','companion_recall','search_notes'],['list_skills','read_skill'],['show_page'],
+ ['browser_snapshot','browser_click','browser_fill','browser_select','browser_scroll'],
  ['mcp'],['computer'],['pharness'],['connect_service'],['ask_everyone','delegate_tasks'],['move_file','delete_file','search_files'],
  ['run_command'],['on_this_computer'],['local_files'],['write_file','edit_file'],['list_files','read_file'],['open_page'],['web_search']
 ]

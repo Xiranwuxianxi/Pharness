@@ -21,7 +21,8 @@ export function parseExa(text){
  }).filter(Boolean)
 }
 export const FREE_SOURCES=[
- {name:'parallel',url:'https://search.parallel.ai/mcp',tool:'web_search',args:(q,_n,session)=>({objective:q,search_queries:[q],session_id:session}),parse:parseParallel},
+ {name:'parallel',url:'https://search.parallel.ai/mcp',tool:'web_search',// 编号每次新生成，对方没法把几次搜索连起来。
+  args:(q,_n,session)=>({objective:q,search_queries:[q],session_id:session}),parse:parseParallel},
  {name:'exa',url:'https://mcp.exa.ai/mcp',tool:'web_search_exa',args:(q,n)=>({query:q,objective:q,numResults:n}),parse:parseExa},
 ]
 const LIMITED=/rate.?limit|too many requests|quota/i
@@ -31,14 +32,14 @@ const LIMITED=/rate.?limit|too many requests|quota/i
  * 返回 {lists:[{name,results}],attempts}，全都失败时 lists 为空。
  */
 export function createFreeSearch({sources=FREE_SOURCES,http={},now=Date.now,timeoutMs=8000,graceMs=1500,restMs=10000}={}){
- const clients=new Map(),rest=new Map(),strikes=new Map(),session=crypto.randomUUID()
+ const clients=new Map(),rest=new Map(),strikes=new Map()
  async function one(s,query,{limit,signal}){
   if((rest.get(s.name)??0)>now())throw Object.assign(Error('rate_limited'),{code:'rate_limited'})
   let client=clients.get(s.name)
   if(!client){client=createHttpMcpClient({name:s.name,url:s.url},{timeoutMs,callTimeoutMs:timeoutMs,textMax:200000,...http});client.busy=0;clients.set(s.name,client)}
   client.busy++
   try{
-   const r=await client.call(s.tool,s.args(query,limit,session),{signal})
+   const r=await client.call(s.tool,s.args(query,limit,crypto.randomUUID()),{signal})
    if(!r.ok)throw Object.assign(Error('failed'),{code:LIMITED.test(r.text)?'rate_limited':'failed'})
    strikes.delete(s.name)
    return s.parse(r.text).slice(0,limit)

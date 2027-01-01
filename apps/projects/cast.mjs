@@ -430,7 +430,7 @@ async function askOnce(id,text,image='',dir='',meta={}){
    const before=write||teamCopy?null:snapshot(job.workspace)
    dispatched=true
    const ready=readyOf(data,id,member)
-   const got=await runWithModelFallback({member,ready:ready?.model||'',env:childEnv,cwd:job.workspace,signal:meta.signal,timeoutMs,clock:meta.quotaClock||Date.now,
+   const got=await runWithModelFallback({member,ready:ready?.model||'',dropReady:()=>setReady(id),env:childEnv,cwd:job.workspace,signal:meta.signal,timeoutMs,clock:meta.quotaClock||Date.now,
      run:async(model,budget,fallback,swapped=false)=>{
        if(teamCopy&&!await isTeamCopy(meta.teamCopy,job.workspace))throw Object.assign(Error('The helper needs a verified temporary project copy.'),{refused:true})
        const next={...member,model,firm:!fallback&&!swapped&&member.firm}

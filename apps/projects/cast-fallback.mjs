@@ -67,7 +67,7 @@ export function readyModels(models,used){
 }
 
 /** ready 是上次换成功、记下来的模型：直接从它开始，用不了再走原来的路。 */
-export async function runWithModelFallback({member,env,cwd,signal,timeoutMs,clock=Date.now,run,list=listed,ready=''}){
+export async function runWithModelFallback({member,env,cwd,signal,timeoutMs,clock=Date.now,run,list=listed,ready='',dropReady=()=>{}}){
   const deadline=performance.now()+timeoutMs
   const remaining=()=>{
     if(signal?.aborted)throw cancelledError()
@@ -79,6 +79,8 @@ export async function runWithModelFallback({member,env,cwd,signal,timeoutMs,cloc
   let retry=false
   if(ready)try{const result=await run(ready,timeoutMs,false,true);return {...result,model:result.model||ready,kept:true}}catch(error){
     if(signal?.aborted)throw cancelledError()
+    // 记住的那个坏了就忘掉，下次不再先撞它。
+    dropReady()
     if(stop(error))throw error
     retry=true
   }
@@ -109,7 +111,7 @@ export async function runWithModelFallback({member,env,cwd,signal,timeoutMs,cloc
     initial=error.model||initial
   }
   const seen=new Set([family(initial),family(member.model||'')]),tried=[]
-  let nonQuota
+  let nonQuota,down=false
   async function tryModels(models){
     for(const candidate of models){
       const model=candidate.trim(),key=family(model)
@@ -119,12 +121,13 @@ export async function runWithModelFallback({member,env,cwd,signal,timeoutMs,cloc
       tried.push(model)
       try{
         const result=await run(model,left,true)
-        return {...result,model:result.model||model,switchedFrom:initial}
+        return {...result,model:result.model||model,switchedFrom:initial,...(member.kind==='acp'?{reason:'quota',until:first.quotaResult.resetAt??null}:{})}
       }catch(error){
         if(signal?.aborted)throw cancelledError()
         if(error?.refused||['ABORT_ERR','ETIMEDOUT'].includes(error?.code)||error?.name==='AbortError')throw error
         const status=classifyCastFailure(error,clock())
-        if(status.kind==='auth'||status.kind==='network')throw error
+        // 要登录或连不上：这一家不再试，看同一位助手有没有别家可用。
+        if(status.kind==='auth'||status.kind==='network'){if(member.kind!=='acp')throw error;nonQuota??=error;down=true;return}
         if(!quotaKinds.has(status.kind))nonQuota??=error
         else if(!status.exhausted)nonQuota??=Object.assign(error,{quotaResult:status})
       }
@@ -140,7 +143,7 @@ export async function runWithModelFallback({member,env,cwd,signal,timeoutMs,cloc
   }
   // 同一家多半共用一份额度：再试两个就够，别把整张清单撞一遍。
   const near=automaticModels(models,initial,member.kind),same=near.filter(m=>provider(m)===provider(initial)&&!free(m)&&!seen.has(family(m)))
-  const automatic=await tryModels(near.filter(m=>!same.includes(m)||!provider(initial)||same.indexOf(m)<2))
+  const automatic=!down&&await tryModels(near.filter(m=>!same.includes(m)||!provider(initial)||same.indexOf(m)<2))
   if(automatic)return automatic
   if(member.kind==='acp'){
     const got=await elsewhere(models,initial,{reason:'quota',until:first.quotaResult.resetAt??null},m=>m===ready||seen.has(family(m)))

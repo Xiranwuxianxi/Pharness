@@ -131,3 +131,12 @@ test('after a rename every place uses the new name and understands "aa速度开�
   await f.say(place,'风扇转速开最大');assert.doesNotMatch(last(f.sent.at(-1)),/Host note/)
  }
 })
+
+test('asking the recall tool inside a project does not reach into another project',async t=>{
+ const f=await rig(t,{reply:b=>b.messages.at(-1).role==='tool'?'查过了':/查一下/.test(String(b.messages.at(-1).content))?[call('1','companion_recall',{query:'deploy-orders'})]:'好'}),{chat,project}=f.places,clinic=await f.second()
+ await f.say(project,'数据库迁移脚本放在 deploy-orders 目录')
+ const found=()=>f.sent.at(-1).messages.findLast(m=>m.role==='tool').content
+ await f.say(clinic,'帮我查一下脚本位置');assert.doesNotMatch(found(),/deploy-orders 目录/)
+ await f.say(clinic,'帮我查一下 shop 的脚本位置');assert.match(found(),/deploy-orders 目录/,'named by the user')
+ await f.say(chat,'帮我查一下脚本位置');assert.match(found(),/deploy-orders 目录/,'an ordinary conversation still sees it')
+})

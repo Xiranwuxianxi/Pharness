@@ -200,3 +200,12 @@ test('createAttachments.tidy removes only expired unreferenced copies',async t=>
  assert.equal(await readFile(keep,'utf8'),'still attached')
  assert.ok((await stat(fresh)).isDirectory())
 })
+
+test('a folder the user picked is registered for that message; private or missing places are refused',async t=>{
+ const {project,store,attachments}=await fixture(t),scope={project:'project',chat:'chat'},picked=join(project,'second folder, draft')
+ await mkdir(picked)
+ assert.deepEqual(await attachments.pick({...scope,path:picked}),{name:'second folder, draft',...folder(picked)})
+ assert.deepEqual(store.calls,[{op:'pathAdd',...scope,...folder(picked)}])
+ await assert.rejects(attachments.pick({...scope,path:picked+' gone'}),/不能附加/)
+ assert.equal(store.calls.length,1)
+})

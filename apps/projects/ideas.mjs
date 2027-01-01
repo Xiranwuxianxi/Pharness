@@ -324,6 +324,8 @@ export function createIdeas({load,save,lang,said,ready,write,news=async()=>[],no
   const enough=takeSaid(talk).length,past=[...new Set([...s.pool.map(x=>x.title),...s.seen,...s.used])]
   const heads=await news({lang:s.lang,signal}).catch(()=>[])
   signal.throwIfAborted()
+  // 取资讯的这会儿用户关了记忆：不再把往事发出去。
+  if(!said(0))return false
   const prompt=ideaPrompt({said:talk.map(x=>({text:x.text,where:x.project==null?'':x.where,at:new Date(x.at).toISOString().slice(0,10)})),projects:names,used:past.toReversed(),angles,news:heads,known:Math.min(2,enough),lang:s.lang,today:day,nonce:Math.floor(random()*1e9).toString(36)})
   const list=parseIdeas(await write(prompt,signal),{used:past,projects:names,lang:s.lang})
   // 想的这会儿用户关了记忆：结果不留。

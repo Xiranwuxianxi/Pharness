@@ -583,7 +583,7 @@ export function service(initial,file=storagePath(),options={}){
   const free=askFree&&!searchService()?await askFree.search(query,{signal:o.signal}):null
   if(free?.lists.length){
    // 百科和代码仓库只再等一秒：那边连不上时不拖慢整次搜索。
-   const extra=await Promise.race([side,new Promise(r=>setTimeout(r,1000,null))])
+   const extra=await Promise.race([side,new Promise(r=>setTimeout(r,1000,null).unref())])
    const results=fuseResults(query,[...free.lists,...(extra?.results?.length?[{name:'open',results:extra.results,weight:looksLikeSoftware(query)?.9:.4}]:[])],{limit:8})
    if(results.length>=3)return {query,results:dated(results),provider:free.lists.map(x=>x.name).join('+'),attempts:free.attempts.filter(a=>a.why!=='ok')}
   }
@@ -745,12 +745,14 @@ export function service(initial,file=storagePath(),options={}){
  }
  // 编号取负，和索引条目分开，用户照样能在“已参考”里单条去掉。
  const saidRefs=items=>items.map(x=>({id:-x.id,kind:'said',title:x.text.replace(/\s+/g,' ').slice(0,120),at:new Date(x.at).toISOString()}))
- const recallShared=({chat,excluded=new Set(),emit=()=>{}})=>async({query,limit})=>{
+ const recallShared=({chat,project=null,text='',excluded=new Set(),emit=()=>{}})=>async({query,limit})=>{
+  // 在项目里不串别的项目；用户这句话点了那个项目的名，或说的是以前的事，才给。
+  const low=text.toLowerCase(),back=refersBack(text),near=x=>project==null||x.project==null||x.project===project||back||namesIt(low,x.where)
   // 用户去掉的那句，换个来源也不再给。
   const gone=[...excluded].filter(x=>x.startsWith('index:-')).map(x=>store.call({op:'saidText',id:Number(x.slice(7))}).replace(/\s+/g,' ').slice(0,60)).filter(Boolean)
   // 找不到来自哪个对话的旧条目，多半是对话早已删掉，不再给。
-  const index=store.call({op:'companionIndex',query,limit}).items.filter(x=>x.kind!=='run'||x.chat),key=x=>x.title.replace(/\s+/g,' ').slice(0,60),known=new Set(index.map(key))
-  const said=searchSaid(query,saidElsewhere(chat),{limit}).map(x=>({id:-x.id,kind:'said',where:x.where,title:x.text.replace(/\s+/g,' ').slice(0,120),at:x.at})).filter(x=>!known.has(key(x)))
+  const index=store.call({op:'companionIndex',query,limit}).items.filter(x=>(x.kind!=='run'||x.chat)&&near(x)),key=x=>x.title.replace(/\s+/g,' ').slice(0,60),known=new Set(index.map(key))
+  const said=searchSaid(query,saidElsewhere(chat).filter(near),{limit}).map(x=>({id:-x.id,kind:'said',where:x.where,title:x.text.replace(/\s+/g,' ').slice(0,120),at:x.at})).filter(x=>!known.has(key(x)))
   const kept=[...index,...said].filter(x=>!excluded.has('index:'+x.id)&&!gone.includes(key(x))).sort((a,b)=>b.at-a.at).slice(0,limit)
    .map(x=>x.kind==='said'?{...x,summary:store.call({op:'saidReply',id:-x.id})}:x).filter(x=>!keyLike(x.title+'\n'+x.summary))
   if(!kept.length)return {ok:true,text:'No indexed entry matches. Say so plainly; do not guess what happened earlier.'}
@@ -851,7 +853,7 @@ export function service(initial,file=storagePath(),options={}){
    const emitSummaryRefs=()=>emit('context_refs',{...(summaryMeta?{summaryTitle:summaryMeta.title,summaryCovered:summaryMeta.covered,summaryChars:summaryMeta.chars}:{}),excluded:excludeRefs.length})
    const excluded=new Set(excludeRefs)
    if(shared.length)emit('context_refs',{recall:saidRefs(shared)})
-   const recallFor=recallShared({chat,excluded,emit})
+   const recallFor=recallShared({chat,project,text,excluded,emit})
    // 只读任务也要看到前一个任务备好的改动，但拿不到任何写入工具。
    const openHere=async()=>{const opened=usable&&root&&canEdit&&!unattended?await openEdits({project,chat,run,root}):null;return opened&&readOnly?{...opened,readOnly:true}:opened}
    let edits=await openHere()
@@ -902,7 +904,8 @@ export function service(initial,file=storagePath(),options={}){
      permit:signal=>permitComputer(chat,askUser,signal,!!council&&store.managed.of(chat))}):null
    ].filter(Boolean):[]
    // 查天气只发城市级的位置，不带对话内容，所以定时运行也能用；关掉联网就都不查。
-   if(usable&&store.webSearchOn())host.push(createWeatherTool({weather,lang:store.lang(),on:()=>{try{return !closed&&store.webSearchOn()}catch{return false}},
+   // 没有人在场时，只有任务本身说到天气才给，免得无关的任务去查位置。
+   if(usable&&store.webSearchOn()&&(!unattended||/天气|气温|温度|降温|预报|下雨|下雪|带伞|weather|forecast|temperature|\b(?:rain|snow)/i.test(text)))host.push(createWeatherTool({weather,lang:store.lang(),on:()=>{try{return !closed&&store.webSearchOn()}catch{return false}},
      said:()=>[text,...shared.map(x=>x.text),...(unattended?[]:history.filter(m=>m.role==='user').map(m=>m.body))].join('\n')}))
    if(usable&&reach){const all=companion&&!unattended;host.push(createLocalFilesTool({files,roots:all?()=>store.access(project,chat).mode==='none'?[]:null:()=>store.chatPaths(chat).map(p=>p.path),workIn:all&&canEdit&&!readOnly?p=>workIn(p):null}))}
    // 工具用到才带：说明很长的那些先收着，话里提到、上一轮用过或模型来要时再给。
@@ -1093,7 +1096,7 @@ export function service(initial,file=storagePath(),options={}){
    const able=teamHelpers({self,force:true,collaboration:true}).filter(h=>h.modes.includes('think')),ids=new Map(able.map(h=>[h.id,h])),card=cards()
    return [...able.filter(h=>h.kind==='model').map(h=>({id:h.id,label:h.label,helper:h})),...seats().members.filter(s=>s.id!==self).map(s=>{
      const helper=ids.get(s.id)
-     return helper?{id:s.id,label:s.label,helper}:{id:s.id,label:s.label,helper:null,why:s.quota.available?ABSENT[card(s.id)?.block?.code]??'not available right now':ABSENT.exhausted}
+     return helper?{id:s.id,label:s.label,helper}:{id:s.id,label:s.label,helper:null,why:ABSENT[card(s.id)?.block?.code]??(s.quota.exhausted?ABSENT.exhausted:'not available right now')}
    })]
  }
  const everyone=({self,message,only,chat,project,emit,signal})=>askEveryone({people:everyonePeople(self),message,only,emit,explain:teamFailure,signal,
@@ -1164,7 +1167,7 @@ export function service(initial,file=storagePath(),options={}){
    said:chat=>{if(!store.toolsSettings().memory)return null;const {name}=store.call({op:'companionState'});return saidElsewhere(chat).filter(x=>!looksLikeApp(x.text,name))},
    ready:()=>models.info().count>0,
    // 测试里换掉了网络时不去外面取。
-   news:options.ideaNews??(options.fetch?async()=>[]:ideaNews),
+   news:async o=>store.webSearchOn()?(options.ideaNews??(options.fetch?async()=>[]:ideaNews))(o):[],
    write:writeShort(4000,120000)})
  // 答完后的下一步建议：只有人正看着这个对话时由界面来要，后台运行不触发。
  const nextIdeas=createNextIdeas({
@@ -3795,6 +3798,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
  const self={close(){
    nextIdeas.close()
    if(probeTimer)clearInterval(probeTimer)
+   try{askFree?.close?.()}catch{}
   if(permanentTimer)clearInterval(permanentTimer)
   for(const live of permanentLive.values()){try{live.controller.abort()}catch{}}
   try{store.call({op:'permanentReleaseMine'})}catch{}
@@ -3942,6 +3946,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      return {on:!isBot&&store.managed.of(chat),own:chat==null?null:store.managed.own(chat),byDefault:store.managed.of(null),reviewers:pair.map(h=>h.label),ready:pair.length>=2}
    }
    if(a.op==='attachFind')return attachments.find(a)
+   if(a.op==='attachPick')return attachments.pick(a)
    if(a.op==='attachBegin')return attachments.begin(a)
    if(a.op==='attachPut')return attachments.put(a)
    if(a.op==='attachDone')return attachments.done(a)

@@ -75,6 +75,14 @@ export function createAttachments({files,drops,store}){
    }
    return {found}
   },
+  /** 用户在文件夹窗口里亲手选的：位置已经知道，登记后这条消息才带得上。 */
+  async pick(a){
+   store.access(a.project??null,a.chat)
+   const path=await files.resolvePath(String(a.path??'')).catch(()=>null)
+   if(!path||path===parse(path).root||isSensitive(basename(path)))throw Error('这个位置不能附加，请换一个文件夹')
+   const dir=(await stat(path)).isDirectory()
+   return {name:basename(path),...grant(a,path,dir)}
+  },
   async begin(a){
    store.access(a.project??null,a.chat);const id=randomUUID(),path=await drops.begin(id,a.name);if(a.dir)await mkdir(path,{recursive:true})
    open.set(id,{chat:a.chat,project:a.project??null,path,dir:!!a.dir});if(open.size>50)open.delete(open.keys().next().value)

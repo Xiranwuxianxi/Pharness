@@ -835,7 +835,7 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    }
    return {model:entry.name,modelId:entry.id,limit:modelLimit(entry,c,options).limit,plan:planRef(c),supportsTools:!!entry.tools,
      // 收尾那一步不带工具，但系统提示照旧按这次注册的工具写，前后一个字不差。
-     configureTools(specs){registered=toolsEnabled?toolSpecs(Array.isArray(specs)?specs:[]):[];if(registered.length)named=toolNames(registered);cached=null},
+     configureTools(specs){registered=toolsEnabled?toolSpecs(Array.isArray(specs)?specs:[]):[];named=toolNames(registered);cached=null},
      updateContext(next){options={...options,...next};if(next.history)history=next.history;cached=null},
      get contextPlan(){
        const p=preparedFor(registered)

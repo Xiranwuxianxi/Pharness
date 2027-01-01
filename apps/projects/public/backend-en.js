@@ -140,6 +140,7 @@ export const BACKEND_EN = {
   "[换方向] 上一条路没有新进展，下一步换一个明显不同的做法": "[change direction] The last approach brought nothing new; take a clearly different one next",
   "最近 ": "The last ",
   " 步没有新进展。不要重复记录里已经做过的检查，换一个明显不同的方向：别的文件、别的角度，或目标里还没碰过的部分。": " steps brought nothing new. Do not repeat checks already recorded; take a clearly different direction: other files, another angle, or a part of the goal not touched yet.",
+  "这个位置不能附加，请换一个文件夹": "That location cannot be attached. Choose another folder.",
   "这个长期任务已经结束": "This permanent job has already ended.",
   "这一步没有完成": "This step did not finish.",
   'INSERT INTO chats(project,title,updated) VALUES(NULL,\'长期伙伴\',?)': "INSERT INTO chats(project,title,updated) VALUES(NULL,'Long-term companion',?)",

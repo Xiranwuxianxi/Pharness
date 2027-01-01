@@ -1839,8 +1839,8 @@ export function openStore(file,initial,options={}){
     const q=String(a.query??'').trim().slice(0,200),limit=Math.min(50,Math.max(1,Number(a.limit)||20))
     const kind=['run','task','note'].includes(a.kind)?a.kind:null
     const items=q
-      ?all('SELECT i.id,i.kind,i.ref,i.title,i.summary,i.at,i.chat,p.name AS "where" FROM companion_index i LEFT JOIN chats c ON c.id=i.chat LEFT JOIN projects p ON p.id=c.project WHERE (i.kind=? OR ? IS NULL) AND (i.title LIKE ? OR i.summary LIKE ?) ORDER BY i.at DESC LIMIT ?',kind,kind,'%'+q+'%','%'+q+'%',limit)
-      :all('SELECT i.id,i.kind,i.ref,i.title,i.summary,i.at,i.chat,p.name AS "where" FROM companion_index i LEFT JOIN chats c ON c.id=i.chat LEFT JOIN projects p ON p.id=c.project WHERE (i.kind=? OR ? IS NULL) ORDER BY i.at DESC LIMIT ?',kind,kind,limit)
+      ?all('SELECT i.id,i.kind,i.ref,i.title,i.summary,i.at,i.chat,c.project,p.name AS "where" FROM companion_index i LEFT JOIN chats c ON c.id=i.chat LEFT JOIN projects p ON p.id=c.project WHERE (i.kind=? OR ? IS NULL) AND (i.title LIKE ? OR i.summary LIKE ?) ORDER BY i.at DESC LIMIT ?',kind,kind,'%'+q+'%','%'+q+'%',limit)
+      :all('SELECT i.id,i.kind,i.ref,i.title,i.summary,i.at,i.chat,c.project,p.name AS "where" FROM companion_index i LEFT JOIN chats c ON c.id=i.chat LEFT JOIN projects p ON p.id=c.project WHERE (i.kind=? OR ? IS NULL) ORDER BY i.at DESC LIMIT ?',kind,kind,limit)
     return {items}
   }
   if(a.op==='companionReport'){
