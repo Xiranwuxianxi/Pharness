@@ -182,7 +182,8 @@ test('Windows sandbox', {skip:process.platform!=='win32',timeout:300000},async t
   const elapsed=performance.now()-start
   const ps=join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe')
   const {stdout}=await exec(ps,['-NoProfile','-NonInteractive','-Command',`(Get-Process -Id ${second.pid}).PeakWorkingSet64`],{
-   ...runOptions,timeout:60000,env:{...process.env,TEMP:scratch,TMP:scratch}
+   // 只找系统自带模块：云端机器装了整套 Azure 模块，逐个扫描会超时。
+   ...runOptions,timeout:60000,env:{...process.env,PSModulePath:join(dirname(ps),'Modules'),TEMP:scratch,TMP:scratch}
   })
   const peak=Number(stdout.trim())
   assert.ok(peak>0,stdout)
