@@ -102,7 +102,7 @@ async function startWhenFree(options,waitMs){
 }
 const runningTasks=async api=>{try{return (await api.handle({op:'taskList',status:'running',limit:200})).map(x=>x.id)}catch{return []}}
 /** 刚停下的任务可能还没落库，隔一会儿再试。 */
-async function resumeTasks(api,ids){for(const id of ids)for(let i=0;i<10;i++)try{await api.handle({op:'taskResume',id});break}catch{await sleep(500)}}
+async function resumeTasks(api,ids){for(const id of ids)for(let i=0;i<10;i++)try{await api.handle({op:'taskResume',id,auto:true});break}catch{await sleep(500)}}
 /** 桌面版启动后接手后台：命令行原来开着的那个先让位，应用关掉时再还给它。已有另一个桌面版在当后台就不抢。 */
 export async function hostDesktop({db,api}){
  const other=await connect(db);let ids=[],back=false

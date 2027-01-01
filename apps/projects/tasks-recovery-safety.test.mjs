@@ -5,7 +5,7 @@ import {mkdtempSync,rmSync} from 'node:fs'
 import {DatabaseSync} from 'node:sqlite'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {openTasks,recoveryAudit} from './tasks.mjs'
+import {createOrchestra,openTasks,recoveryAudit} from './tasks.mjs'
 
 const T=(key,more={})=>({key,project:1,brief:'做 '+key,mode:'write',...more})
 function runsOf(list,events={}){
@@ -86,7 +86,7 @@ test('关闭中的执行者停止前，第二个执行者不能恢复任务或�
  try{
   const [first,second]=owner.create({goal:'g',tasks:[T('first'),T('second')]}).tasks
   assert.ok(owner.claim(first.id,9,55))
-  assert.equal(owner.interruptForClose(first.id).status,'interrupted')
+  assert.equal(owner.settleForClose(first.id,{status:'interrupted',reason:'host_closed'}).status,'interrupted')
   assert.equal(next.draining(first.id),true)
   assert.deepEqual(next.recover({audit:()=>true}),[])
   assert.equal(next.claim(second.id,9,55),null)
@@ -105,4 +105,56 @@ test('恢复：旧库缺 recoveries 与 attempt_at 时补列，历史 host_close
   const s=openTasks(file,{now:()=>clock})
   try{assert.equal(s.get(w.id).recoveries,0);assert.deepEqual(s.recover(),[w.id]);assert.equal(s.get(w.id).status,'queued');assert.equal(s.get(w.id).recoveries,1);assert.ok(s.get(w.id).attemptAt>0)}finally{s.close()}
  }finally{rmSync(dir,{recursive:true,force:true})}
+})
+
+test('恢复核对：事件超过一页也要翻完，后面藏着的命令不能漏',()=>{
+ const rows=Array.from({length:1203},(_,i)=>({seq:i+1,...ev('tool_result',{name:'read_file',ok:true})}));rows[1100]={seq:1101,...ev('command_started',{program:'npm'})}
+ const paged=list=>({list:()=>[{id:2,chat:5,started:1200,executor:'api-auto'}],get:()=>null,events:(id,after)=>list.filter(e=>e.seq>after).slice(0,500)})
+ assert.equal(recoveryAudit({chat:5,attemptAt:1000},paged(rows)).safe,false)
+ assert.equal(recoveryAudit({chat:5,attemptAt:1000},paged(rows.toSpliced(1100,1))).safe,true)
+})
+
+const two=fn=>async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'ph-two-')),file=join(dir,'t.sqlite'),s=openTasks(file)
+ const host={recoverAudit:()=>true,summarize:async()=>''},o=createOrchestra({store:s,host})
+ try{await fn({s,o,file})}finally{s.close();rmSync(dir,{recursive:true,force:true})}
+}
+test('换后台自动接着做：暂停的、要人核对的、超时的不动；到次数上限的接着做',two(({s,o})=>{
+ const ids=s.create({goal:'g',tasks:['a','b','c','d'].map(k=>T(k))}).tasks.map(t=>t.id)
+ const set=[['paused','user'],['interrupted','recovery_unsafe'],['interrupted','timeout'],['interrupted','recovery_limit']]
+ ids.forEach((id,i)=>s.update(id,{status:set[i][0],reason:set[i][1],recoveries:2}))
+ for(const id of ids)o.carryOn(id)
+ assert.deepEqual(ids.map(id=>s.get(id).status),['paused','interrupted','interrupted','queued']);assert.equal(s.get(ids[3]).recoveries,0)
+ // 用户自己点继续仍然可以。
+ assert.equal(o.resume(ids[1]).status,'queued')
+}))
+
+test('关闭时暂停、停止和超时各按原来的意思落库，执行者退出前别人接不了手',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'ph-closing-')),file=join(dir,'t.sqlite'),s=openTasks(file),next=openTasks(file)
+ let release;const held=new Promise(r=>{release=r})
+ const host={recoverAudit:()=>true,summarize:async()=>'',facts:()=>({}),agents:()=>[{id:'api-auto'}],open:async t=>{await held;return {chat:t.id+50}}}
+ const o=createOrchestra({store:s,host,concurrency:()=>9})
+ try{
+  const ids=s.create({goal:'g',tasks:[T('pause'),T('stop'),T('late',{timeoutMs:5000})]}).tasks.map(t=>t.id)
+  s.update(ids[2],{});o.begin();for(let i=0;i<200&&o.live.size<3;i++)await new Promise(r=>setTimeout(r,5))
+  assert.equal(o.live.size,3)
+  s.update(ids[0],{control:'pause'});s.update(ids[1],{control:'stop'});o.live.get(ids[2]).stop('timeout')
+  const done=o.close()
+  assert.deepEqual(ids.map(id=>[next.get(id).status,next.get(id).reason]),[['paused','user'],['canceled','user'],['interrupted','timeout']])
+  assert.deepEqual(ids.map(id=>next.draining(id)),[true,true,true],'还没退干净')
+  next.update(ids[0],{status:'queued',reason:''});assert.equal(next.claim(ids[0],9),null,'占用没放开就不能认领')
+  release();await done
+  assert.ok(next.claim(ids[0],9));assert.deepEqual(next.recover({audit:()=>true}),[],'超时的不自动接上')
+ }finally{release();s.close();next.close();rmSync(dir,{recursive:true,force:true})}
+})
+
+test('进程号被别的程序占用：租约长时间没人续才接手，刚睡醒的第一眼不抢',()=>{
+ let clock=1e6;const dir=mkdtempSync(join(tmpdir(),'ph-reuse-')),file=join(dir,'t.sqlite'),owner=openTasks(file,{pid:process.ppid,start:7,now:()=>clock}),s=openTasks(file,{now:()=>clock})
+ try{
+  const [t]=owner.create({goal:'g',tasks:[T('w')]}).tasks;owner.claim(t.id,9,55)
+  clock+=8*3600000;assert.deepEqual(s.recover({audit:()=>true}),[]);clock+=3600000;assert.deepEqual(s.recover({audit:()=>true}),[],'只看了两次不算')
+  owner.beat(t.id);assert.deepEqual(s.recover({audit:()=>true}),[])
+  clock+=120000;let out=[];for(let i=0;i<40&&!out.length;i++){out=s.recover({audit:()=>true});clock+=20000}
+  assert.deepEqual(out,[t.id]);assert.equal(s.get(t.id).status,'queued');assert.ok(s.claim(t.id,9,55))
+ }finally{owner.close();s.close();rmSync(dir,{recursive:true,force:true})}
 })

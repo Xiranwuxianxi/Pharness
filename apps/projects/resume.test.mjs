@@ -19,6 +19,10 @@ test('记录分成看过的、做完的、失败的和结果不明的',()=>{
  assert.match(part('Looked at'),/read_file "a\.txt"/);assert.match(part('Finished actions'),/mcp__mail__send/);assert.match(part('Finished actions'),/program npm \(succeeded\)/)
  assert.match(part('Tried and failed'),/open_page .*\(timeout\)/);assert.match(part('Started, outcome unknown'),/mcp__pay__order/);assert.match(note,/\[done\] "查资料"\n- \[was doing\] "写稿"/);assert.match(note,/"b\.txt"/)
 })
+test('已经发出去却被取消或超时的动作算结果不明，只读的仍算失败',()=>{
+ const {failed,unknown}=attemptSteps([start('1','mcp__mail__send'),end('1','mcp__mail__send',false,'canceled'),start('2','run_command'),end('2','run_command',false,'timeout'),start('3','read_file',{path:'a'}),end('3','read_file',false,'timeout'),start('4','mcp__mail__send'),end('4','mcp__mail__send',false,'not_approved')])
+ assert.deepEqual(unknown,['mcp__mail__send','run_command']);assert.deepEqual(failed.map(x=>x.code),['timeout','not_approved'])
+})
 test('什么都没做过就没有记录；很长时只留最近的；换行不能伪装成新的一段',()=>{
  assert.equal(resumeNote([]),'');assert.equal(resumeNote([{run:{status:'failed'},events:[{type:'model_waiting',data:{}}],todo:[]}]),'')
  const many=Array.from({length:90},(_,i)=>[start(String(i),'read_file',{path:'f'+i+'.txt'}),end(String(i),'read_file')]).flat(),note=resumeNote([{run:{},events:many}])

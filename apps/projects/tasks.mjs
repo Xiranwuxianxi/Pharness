@@ -38,9 +38,17 @@ export function recoveryAudit(task,runs){
  for(const r of current.values()){
   if((r.executor??'api-auto')!=='api-auto')return {safe:false,reason:'external_executor'}
   if(typeof runs.events!=='function')return {safe:false,reason:'run_events_unavailable'}
-  let events
-  try{events=runs.events(r.id,0)}catch{return {safe:false,reason:'run_events_unavailable'}}
-  if(!Array.isArray(events))return {safe:false,reason:'run_events_unavailable'}
+  // 记录一次最多给 500 条，长任务要翻完所有页：漏看一条命令就可能把它重做一遍。
+  const events=[]
+  for(let after=0;;){
+   let page
+   try{page=runs.events(r.id,after)}catch{return {safe:false,reason:'run_events_unavailable'}}
+   if(!Array.isArray(page))return {safe:false,reason:'run_events_unavailable'}
+   events.push(...page)
+   const last=page.at(-1)?.seq
+   if(!page.length||!(last>after))break
+   after=last
+  }
   for(const e of events){
    const type=e?.type
    if(!SAFE_EVENTS.has(type))return {safe:false,reason:'event:'+(typeof type==='string'?type:'unknown')}
@@ -101,7 +109,7 @@ CREATE TABLE IF NOT EXISTS checkpoints(id INTEGER PRIMARY KEY AUTOINCREMENT,task
 CREATE TABLE IF NOT EXISTS host_config(key TEXT PRIMARY KEY,value TEXT NOT NULL,updated INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS host_leases(role TEXT PRIMARY KEY,pid INTEGER NOT NULL,start INTEGER,until INTEGER NOT NULL);`
 
-// 所有者用“进程号＋本次打开时的随机编号”标识，再配合租约：进程没了立刻能认出来，编号被别的程序复用也最多等一个租约。
+// 所有者用“进程号＋本次打开时的随机编号”标识，再配合租约：进程没了立刻能认出来，编号被别的程序复用时，见 watchOwner。
 export function openTasks(file,{now=Date.now,pid=process.pid,start=randomInt(1,2**47)}={}){
  const db=new DatabaseSync(file)
  db.exec('PRAGMA busy_timeout=4000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;');db.exec(SCHEMA)
@@ -133,13 +141,22 @@ export function openTasks(file,{now=Date.now,pid=process.pid,start=randomInt(1,2
  const mine=r=>r.owner_pid===pid&&(r.owner_start??null)===(start??null)
  const exists=p=>{if(!Number.isSafeInteger(p)||p<=0)return false;if(p===pid)return true;try{process.kill(p,0);return true}catch(e){return e.code!=='ESRCH'}}
  const hold=(role,ms)=>run('INSERT INTO host_leases(role,pid,start,until) VALUES(?,?,?,?) ON CONFLICT(role) DO UPDATE SET pid=excluded.pid,start=excluded.start,until=excluded.until',role,pid,start,now()+ms)
- const ownerAlive=r=>!!r.owner_pid&&exists(r.owner_pid)
+ // 进程号可能在重启后被别的程序占用。租约过期后，连续十分钟、至少看了三十次都没人续，才认定原来的执行者没了；
+ // 只看时长不够：电脑睡醒的第一眼，活着的执行者也还没来得及续。
+ const doubt=new Map(),gone=new Map()
+ const ownerAlive=r=>!!r.owner_pid&&gone.get(r.id)!==r.owner_pid+':'+r.lease_until&&exists(r.owner_pid)
+ const watchOwner=r=>{
+  if(!r.owner_pid||mine(r)||r.lease_until>now()){doubt.delete(r.id);return}
+  const key=r.owner_pid+':'+r.lease_until,d=doubt.get(r.id)
+  if(d?.key!==key){doubt.set(r.id,{key,since:now(),seen:1});return}
+  if(++d.seen>=30&&now()-d.since>=600000)gone.set(r.id,key)
+ }
  // 旧进程还活着就绝不抢：即使租约过期，也可能是暂停、卡住或正在续约；等人工暂停/停止或进程真正退出。
  const abandoned=r=>!mine(r)&&!ownerAlive(r)
  const group=id=>one('SELECT * FROM task_groups WHERE id=?',Number(id))??null
  return {
   event,get,update,group,tx,
-  draining(id){const r=one('SELECT status,owner_pid FROM tasks WHERE id=?',id);return !!r&&r.status!=='running'&&ownerAlive(r)},
+  draining(id){const r=one('SELECT id,status,owner_pid,lease_until FROM tasks WHERE id=?',id);return !!r&&r.status!=='running'&&ownerAlive(r)},
   create({goal,chat=null,project=null,source='',tasks}){
    const list=normalizeTasks(tasks)
    return tx(()=>{
@@ -172,8 +189,9 @@ export function openTasks(file,{now=Date.now,pid=process.pid,start=randomInt(1,2
   /** 原子认领：两个进程同时看到同一个任务时，只有一个能拿到。共用的对话一起占下，同一对话里不会同时跑两个。 */
   claim(id,limit,chat=null){
    return tx(()=>{
-    const n=one("SELECT count(*) AS n FROM tasks WHERE status='running'").n
-    if(n>=limit||chat!=null&&all("SELECT status,owner_pid FROM tasks WHERE owner_pid IS NOT NULL AND chat=? AND id<>?",chat,id).some(r=>r.status==='running'||ownerAlive(r)))return null
+    const n=one("SELECT count(*) AS n FROM tasks WHERE status='running'").n,self=one('SELECT id,owner_pid,lease_until FROM tasks WHERE id=?',id)
+    if(self&&ownerAlive(self))return null
+    if(n>=limit||chat!=null&&all("SELECT id,status,owner_pid,lease_until FROM tasks WHERE owner_pid IS NOT NULL AND chat=? AND id<>?",chat,id).some(r=>r.status==='running'||ownerAlive(r)))return null
     const r=run("UPDATE tasks SET status='running',reason='',chat=coalesce(chat,?),owner_pid=?,owner_start=?,lease_until=?,attempts=attempts+1,started=coalesce(started,?),attempt_at=?,ended=NULL,updated=? WHERE id=? AND status='queued' AND control=''",chat,pid,start,now()+TASK_LIMITS.leaseMs,now(),now(),now(),id)
     if(!r.changes)return null
     event(id,'status',{status:'running'});return get(id)
@@ -191,12 +209,13 @@ export function openTasks(file,{now=Date.now,pid=process.pid,start=randomInt(1,2
     run('UPDATE tasks SET owner_pid=NULL,owner_start=NULL,lease_until=0,control=?,recoveries=CASE WHEN ? THEN 0 ELSE recoveries END WHERE id=?','',done?1:0,id)
     return update(id,{...patch,...(done?{ended:now()}:{})})})
   },
-  interruptForClose(id){
+  /** 关闭时先落结论，占用留到执行者真正退出（releaseAfterClose），免得别的进程同时动同一份副本。 */
+  settleForClose(id,patch){
    return tx(()=>{const r=one('SELECT * FROM tasks WHERE id=?',id);if(!r||r.status!=='running'||!mine(r))return null
-    return update(id,{status:'interrupted',reason:'host_closed'})})
+    return update(id,{...patch,control:'',...(SETTLED.includes(patch.status)?{recoveries:0,ended:now()}:{})})})
   },
   releaseAfterClose(id){
-   run("UPDATE tasks SET owner_pid=NULL,owner_start=NULL,lease_until=0 WHERE id=? AND status!='running' AND owner_pid=? AND owner_start=?",id,pid,start)
+   run("UPDATE tasks SET owner_pid=NULL,owner_start=NULL,lease_until=0 WHERE id=? AND status!='running' AND owner_pid=? AND owner_start IS ?",id,pid,start)
   },
   /**
    * 回收中断任务。所有者进程已不在（硬退出）或上次正常关闭时留下的 host_closed，满足安全条件就自动重新排队，
@@ -247,6 +266,7 @@ export function openTasks(file,{now=Date.now,pid=process.pid,start=randomInt(1,2
      out.push(fresh.id)
     })
    }
+   for(const r of all("SELECT * FROM tasks WHERE owner_pid IS NOT NULL AND status IN ('running','interrupted')"))watchOwner(r)
    for(const r of all("SELECT * FROM tasks WHERE status='running'"))if(abandoned(r))act(r,true)
    for(const r of all("SELECT * FROM tasks WHERE status='interrupted' AND reason IN ('host_closed','owner_gone')")){
     if(ownerAlive(r))continue
@@ -416,7 +436,8 @@ export function createOrchestra({store,host,now=Date.now,everyMs=1000,concurrenc
    if(why!=='lost')try{store.settle(task.id,patch)}catch{}
    onChange(task.id);if(!closed)pump()
   })()
-  live.set(task.id,{controller,job,stop(reason){why=reason;controller.abort()}})
+  // 已经因为超时等原因中止的，后来的关闭不能改写原因。
+  live.set(task.id,{controller,job,why:()=>why,stop(reason){if(!controller.signal.aborted)why=reason;controller.abort()}})
  }
  // 没有 begin 过的一方只登记任务、不领取；begin 时限定了一组，就始终只碰这一组。
  let again=false,begun=false,only=null
@@ -450,21 +471,54 @@ export function createOrchestra({store,host,now=Date.now,everyMs=1000,concurrenc
  return {
   pump,saveCheckpoint,live,
   begin(group=null){if(!begun){begun=true;only=group;timer=setInterval(pump,everyMs);timer.unref?.();queueMicrotask(pump)}},
-  pause(id){const t=need(id,['queued','running']);if(t.status==='queued')return store.update(id,{status:'paused',reason:'user'});store.update(id,{control:'pause'});live.get(id)?.stop('pause');return store.get(id)},
-  stop(id){
-   const t=need(id,LIVE)
-   if(t.status==='running'){store.update(id,{control:'stop'});live.get(id)?.stop('stop');return store.get(id)}
-   return store.update(id,{status:'canceled',reason:'user',ended:now()})
+  // 查状态和改状态放在同一个事务里：别的进程可能正好在这中间认领了它。
+  pause(id){
+   const t=store.tx(()=>{const t=need(id,['queued','running']);return store.update(id,t.status==='queued'?{status:'paused',reason:'user'}:{control:'pause'})})
+   if(t.status==='running')live.get(id)?.stop('pause')
+   return store.get(id)
   },
-  resume(id){const t=need(id);if(t.status==='queued'||t.status==='running')return t.recoveries?store.update(id,{recoveries:0}):t;if(!['paused','interrupted','waiting','blocked'].includes(t.status))throw fail('bad_state','这个任务现在不能这样操作');ensureReleased(t.id);store.reopenGroup(t.group);const r=store.update(id,{status:'queued',reason:'',control:'',recoveries:0});pump();return r},
-  retry(id){const t=need(id,['failed','canceled','interrupted','waiting','blocked']);ensureReleased(t.id);store.reopenGroup(t.group);const r=store.update(id,{status:'queued',reason:'retry',control:'',ended:null,recoveries:0});store.requeueDependents(id);pump();return r},
+  stop(id){
+   const t=store.tx(()=>{const t=need(id,LIVE);return store.update(id,t.status==='running'?{control:'stop'}:{status:'canceled',reason:'user',ended:now()})})
+   if(t.status==='running')live.get(id)?.stop('stop')
+   return store.get(id)
+  },
+  resume(id){
+   const r=store.tx(()=>{
+    const t=need(id);if(t.status==='queued'||t.status==='running')return t.recoveries?store.update(id,{recoveries:0}):t
+    if(!['paused','interrupted','waiting','blocked'].includes(t.status))throw fail('bad_state','这个任务现在不能这样操作')
+    ensureReleased(t.id);store.reopenGroup(t.group);return store.update(id,{status:'queued',reason:'',control:'',recoveries:0})
+   })
+   pump();return r
+  },
+  /** 换后台时自动接着做：只认已经核对过能安全接上的。用户暂停的、要人核对的、在等授权的一律不动。 */
+  carryOn(id){
+   pump()
+   const r=store.tx(()=>{
+    const t=need(id);if(t.status==='queued'||t.status==='running')return t.recoveries?store.update(id,{recoveries:0}):t
+    if(t.status!=='interrupted'||!['host_closed','owner_gone','recovery_limit'].includes(t.reason))return t
+    // 旧执行者还没退干净，等下一次再看。
+    if(t.reason!=='recovery_limit')throw fail('bad_state','上一个任务执行者还在退出，请稍后再继续。')
+    ensureReleased(t.id);store.reopenGroup(t.group);return store.update(id,{status:'queued',reason:'',control:'',recoveries:0})
+   })
+   pump();return r
+  },
+  retry(id){
+   const r=store.tx(()=>{
+    const t=need(id,['failed','canceled','interrupted','waiting','blocked']);ensureReleased(t.id);store.reopenGroup(t.group)
+    const r=store.update(id,{status:'queued',reason:'retry',control:'',ended:null,recoveries:0});store.requeueDependents(id);return r
+   })
+   pump();return r
+  },
   /** 交接：先留检查点，再换执行者；新执行者从检查点接着做，不用用户重讲一遍。 */
   handoff(id,agent){
    const t=need(id),name=line(agent,120);if(!name)throw fail('bad_agent','请指定要交接给谁')
    ensureReleased(t.id)
-   const checkpoint=saveCheckpoint(t,'handoff');store.reopenGroup(t.group)
-   if(t.status==='running'){store.update(id,{agent:name,control:'handoff'});live.get(id)?.stop('handoff')}
-   else store.update(id,{agent:name,status:'queued',reason:'handoff',control:'',ended:null,recoveries:0})
+   const checkpoint=saveCheckpoint(t,'handoff')
+   const after=store.tx(()=>{
+    const t=need(id);ensureReleased(t.id);store.reopenGroup(t.group)
+    return store.update(id,t.status==='running'?{agent:name,control:'handoff'}:{agent:name,status:'queued',reason:'handoff',control:'',ended:null,recoveries:0})
+   })
+   if(after.status==='running')live.get(id)?.stop('handoff')
    note(id,'handoff',{to:name,checkpoint});pump();return {task:store.get(id),checkpoint}
   },
   /** 还有没有执行者没退出。 */
@@ -476,12 +530,14 @@ export function createOrchestra({store,host,now=Date.now,everyMs=1000,concurrenc
     const t=store.get(id)
     if(!t||t.status!=='running'){l.stop('');continue}
     // 关闭前已经明确暂停、停止或交接的任务按用户指令落库，不伪装成服务中断。
-    if(t.control==='pause'){try{store.settle(id,{status:'paused',reason:'user'})}catch{};l.stop('pause');continue}
-    if(t.control==='stop'){try{store.settle(id,{status:'canceled',reason:'user'})}catch{};l.stop('stop');continue}
+    if(t.control==='pause'){try{store.settleForClose(id,{status:'paused',reason:'user'})}catch{};l.stop('pause');continue}
+    if(t.control==='stop'){try{store.settleForClose(id,{status:'canceled',reason:'user'})}catch{};l.stop('stop');continue}
     if(t.control==='handoff'){l.stop('handoff');continue}
+    // 刚好超时、还没落库的，仍按超时停下，不当成服务中断自动接上。
+    if(l.why()==='timeout'){try{store.settleForClose(id,{status:'interrupted',reason:'timeout'})}catch{};continue}
     try{saveCheckpoint(t,'interrupt')}catch{}
     // The row records the interruption immediately, but another runner cannot take over until this one stops.
-    try{store.interruptForClose(id)}catch{}
+    try{store.settleForClose(id,{status:'interrupted',reason:'host_closed'})}catch{}
     l.stop('closed')
    }
    return Promise.allSettled(jobs.map(([id,l])=>l.job.finally(()=>store.releaseAfterClose(id))))

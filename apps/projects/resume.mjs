@@ -17,7 +17,10 @@ export function attemptSteps(events=[]){
   if(e?.type==='tool_started'&&e.data?.name)open.set(e.data.id??e.data.name,what(e))
   else if(e?.type==='tool_result'&&e.data?.name){
    const key=e.data.id??e.data.name,label=open.get(key)??short(e.data.name,80);open.delete(key)
-   if(e.data.name!=='todo_write')(e.data.ok?done:failed).push({label,name:e.data.name,code:short(e.data.code,40)})
+   // 已经发出去、却因取消或超时没等到结果的动作，可能已经生效，算结果不明。
+   const sure=e.data.ok||READS.has(e.data.name)||STAGED.has(e.data.name)||!['canceled','timeout','revoked_after_send'].includes(e.data.code)
+   if(!sure)open.set(key+'#'+open.size,label)
+   else if(e.data.name!=='todo_write')(e.data.ok?done:failed).push({label,name:e.data.name,code:short(e.data.code,40)})
   }else if(e?.type==='command_finished'&&e.data?.program)programs.push(short(e.data.program,60)+(e.data.ok?' (succeeded)':' (failed)'))
   else if(e?.type==='team_finished'&&e.data?.title)(e.data.ok?done:failed).push({label:'helper '+short(e.data.helper,80)+': '+short(e.data.title,80),name:'helper',code:''})
  }

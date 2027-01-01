@@ -24,7 +24,7 @@ export const hostControl=db=>({
  async restart(){
   const api=await connect(db),mine=api?(await api.handle({op:'taskList',status:'running',limit:200})).map(t=>t.id):[]
   await this.stop();const next=await spawnDaemon(db)
-  for(const id of mine)try{await next.handle({op:'taskResume',id})}catch{}
+  for(const id of mine)try{await next.handle({op:'taskResume',id,auto:true})}catch{}
   return next.handle({op:'daemonStatus'})
  }
 })

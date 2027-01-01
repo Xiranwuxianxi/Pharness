@@ -2290,11 +2290,14 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
  }
  /** 这句话上几次没答完时做到了哪里；要在重发删掉失败提示之前取。 */
  function cutShort(chat,message){
-   const tried=store.runs.list(chat).filter(r=>r.message>message&&r.status!=='completed'&&r.status!=='running').slice(0,3).reverse()
+   const all=store.runs.list(chat).filter(r=>r.message>message&&r.status!=='completed'&&r.status!=='running')
    const events=id=>{const out=[];for(let after=0;out.length<2000;){const page=store.runs.events(id,after);out.push(...page);if(page.length<500)break;after=page.at(-1).seq}return out}
-   const note=tried.length?resumeNote(tried.map(run=>({run,events:events(run.id),todo:store.runs.todoOf(run.id)})),{files:store.runs.pendingEdits(chat)?.edits.files??[]}):''
+   // 换模型时会留下几条什么都没做的记录，不能让它们把真正做过事的那次挤掉。
+   const tried=[];for(const run of all){const a={run,events:events(run.id),todo:store.runs.todoOf(run.id)};if(resumeNote([a])&&tried.unshift(a)===3)break}
+   const note=tried.length?resumeNote(tried,{files:store.runs.pendingEdits(chat)?.edits.files??[]}):''
    // 上次读过的私有材料一并记上，上网前的检查才不会漏。
-   return note?{note,materials:[...new Set(tried.flatMap(r=>r.materials??['earlier_material']))]}:null
+   const materials=[...new Set(all.flatMap(r=>r.materials??['earlier_material']))]
+   return note||materials.length?{note,materials}:null
  }
  async function dispatch(id,job,dir){
    const {project,chat,agent,text}=job

@@ -98,9 +98,12 @@ export function createTaskHost(d){
    const id=store.begin({project,chat,agent:who,text:prompt}),controller=new AbortController(),abort=()=>controller.abort()
    if(signal.aborted)abort();else signal.addEventListener('abort',abort,{once:true})
    d.turnControllers.set(chat,controller)
+   // 检查点和前面任务的结论会带进这次的提示：它们读过私有材料，这次上网前就要照样检查。
+   const seen=[chat,...(task.after??[]).map(x=>db.get(x)?.chat)].filter(Boolean).flatMap(c=>store.runs.list(c)).filter(r=>r.message!==id)
+   const materials=[...new Set(seen.flatMap(r=>r.materials??['earlier_material']))]
    let out
    try{
-    out=native?await d.executeTurn(id,{project,chat,agent:NATIVE,text:prompt},root,{worker:true,history:false,readOnly:task.mode!=='write',signal:controller.signal,modelId:task.model??agent.ref})
+    out=native?await d.executeTurn(id,{project,chat,agent:NATIVE,text:prompt},root,{worker:true,history:false,resume:{materials},readOnly:task.mode!=='write',signal:controller.signal,modelId:task.model??agent.ref})
      :await seat({id,project,chat,agent,text:prompt,mode:task.mode,root,signal:controller.signal})
     if(controller.signal.aborted)throw Object.assign(Error('Canceled'),{name:'AbortError'})
     store.finish(project,chat,id,out.role,out.reply)
@@ -216,7 +219,7 @@ export function createTaskHost(d){
    }
    case 'taskPause':return orchestra.pause(taskOf(a.id).id)
    case 'taskStop':return orchestra.stop(taskOf(a.id).id)
-   case 'taskResume':{const t=taskOf(a.id);return t.reason==='folder_access'?fail('需要先允许助手访问此目录，或拒绝后在隔离目录运行。','approval_required'):orchestra.resume(t.id)}
+   case 'taskResume':{const t=taskOf(a.id);return t.reason==='folder_access'?fail('需要先允许助手访问此目录，或拒绝后在隔离目录运行。','approval_required'):a.auto===true?orchestra.carryOn(t.id):orchestra.resume(t.id)}
    case 'taskRetry':return orchestra.retry(taskOf(a.id).id)
    case 'taskHandoff':{const t=taskOf(a.id);return orchestra.handoff(t.id,known(a.agent,t.mode))}
    case 'taskAllow':return allow(taskOf(a.id),a.allow===true)
