@@ -3,7 +3,7 @@
 <p align="center"><strong>Your personal AI workspace for getting a team of assistants to work as one.</strong></p>
 <p align="center">Desktop for Windows, macOS and Linux · The browser and CLI share the same local data</p>
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
-<p align="center"><a href="https://github.com/Xiranwuxianxi/Pharness/releases/latest"><strong>Download Pharness</strong></a> · <a href="#quick-start">Quick Start</a></p>
+<p align="center"><a href="https://github.com/Xiranwuxianxi/Pharness/releases/latest"><strong>Download Pharness</strong></a> · <a href="#quick-start">Quick Start</a> · <a href="#version-history">Version History</a> · <a href="#whats-next">What's Next</a></p>
 
 <p align="center">
   <img src="docs/assets/pharness-hero.webp" width="100%" alt="Four distinct workstations feed pieces of a single deliverable into a central hub">
@@ -30,7 +30,7 @@ You may already have several AI assistants installed and a few model providers c
 
 ![Several agents working together in Pharness](docs/assets/screen-crew.png)
 
-**Starter ideas** — Every new chat offers four ideas to drop into the message box: three continuing your work and one new direction.
+**Starter ideas** — Every new chat offers four ideas to drop into the message box: one continuing your work and three you have not tried, including something from recent news.
 
 ![Starter ideas in Pharness](docs/assets/screen-ideas.png)
 
@@ -44,7 +44,7 @@ You may already have several AI assistants installed and a few model providers c
 - **The assistants you already have.** Pharness finds Claude Code, Codex, Gemini / Antigravity, Grok, Kimi, OpenCode, Pi, WorkBuddy, Qwen and others on your computer and works with them alongside your connected models.
 - **One model is enough.** It gets a second, fresh context and acts as its own sub-agent for sharing and checking work.
 - **No stepping on toes.** Assistants that change files each work in their own copy. You see the differences before anything is merged.
-- **Quota fallback.** When an assistant runs out of quota or is rate-limited, a backup model steps in first, then another assistant. Sign-in errors, timeouts, cancellations and file-writing tasks are not switched silently.
+- **Quota fallback.** When an assistant runs out of quota or is rate-limited, a backup model steps in first, then another assistant. When a sign-in is needed, only a usable model of the same assistant steps in. Timeouts, cancellations and file-writing tasks are never handed to another assistant silently.
 - **Group chat.** Let several models and assistants discuss a question in front of you. Join in at any time, or choose who leads.
 - **Nothing hidden.** Who is working, how far along, how long it took and what came back are all in the conversation.
 
@@ -70,6 +70,7 @@ You may already have several AI assistants installed and a few model providers c
 
 - Ask about the weather without naming a city. It finds out where you are, and scheduled reports work too.
 - Decides by itself when to look something up, then searches, opens pages, follows links and cites its sources.
+- Search needs no sign-in and no key. Every question is looked up live with several services, merged, ranked and dated, with newer pages first when you ask about something recent.
 - Built-in web panel. You sign in to websites yourself, and it never handles your password.
 - Clicks buttons and fills in forms for you, and asks before submitting.
 
@@ -82,7 +83,7 @@ You may already have several AI assistants installed and a few model providers c
 
 - Pick a provider template and enter only the key; if the service has no model list, enter a model name too. Custom addresses auto-detect five API formats: OpenAI Chat, OpenAI Responses, Anthropic, Gemini and Ollama. The latter four were tested with mock services, not yet with real accounts one by one.
 - Chooses a model by task difficulty. Connections that run out of quota move to a waiting area until you restore them with one click.
-- Lower token usage: tools load on demand, memory is sent only when relevant, and provider prompt caches still hit.
+- Lower token usage: the instructions and tool list stay the same within a conversation, so provider prompt caches can hit, and memory is sent only when relevant.
 - Long conversations look after themselves: the limit follows what the model really supports, up to 400k tokens on automatic, and at 80% the AI summarizes the older part.
 - One click beside the message box improves your prompt, and undo brings the original back.
 
@@ -102,9 +103,9 @@ You may already have several AI assistants installed and a few model providers c
 
 - Keep important facts and preferences and reuse them next time.
 - Your companion, chats and projects share one memory: say it once and it is known everywhere. Only relevant items are sent, with no extra copy kept. Deleting a chat stops using what was said there, and you can see which items were included and remove them one by one.
-- Every new chat opens with four starter ideas: three picking up your ongoing work and one new direction you have not tried. Click one to put the full request into the message box, or ask for another batch.
+- Every new chat opens with four starter ideas: one picking up your ongoing work and three new ones, including one inspired by recent news. Ideas you have seen stay away until everything has been shown. Click one to put the full request into the message box, or ask for another batch.
 - After each answer you also get up to three short suggestions for what to say next. Click one to fill the message box, or just ask to turn them off.
-- Your connected model comes up with the starter ideas from memory on this computer. With memory off, only built-in ideas appear and no request is sent.
+- Your connected model comes up with the starter ideas from memory on this computer. Headlines come from public feeds (IThome, sspai, Solidot, Hacker News and GitHub), and those requests carry nothing about you. With memory off, only built-in ideas appear and no request is sent.
 - Notes are plain Markdown files that open without Pharness.
 
 ### One set of data, three ways to use it
@@ -143,6 +144,91 @@ Fully Managed mode starts **off**. Once you explicitly enable it, eligible work 
 Commands run in a **built-in sandbox**: nothing to install, no Docker, no resident process. It starts with the first command in a throw-away copy and is cleaned up when the reply ends. It can read files on your computer while real files stay untouched; files that tests or builds write along the way are not brought back. Changes made inside come back and are saved automatically only after both models approve them, with one-click undo. Commands that must touch the real folder, such as Git or installing packages, get an automatic backup first, with Restore one click away. One switch turns the sandbox on and off.
 
 Payments, publishing, pushes, privilege escalation, actions involving passwords, `git clean`, Git history rewrites and content too large to review always stay under your direct control. On Windows the sandbox cannot block network access or reading, and it cannot block deletion in the few folders another tool has already made writable to low-privilege programs; that is why real files are backed up before they are touched. On macOS and Linux it also cuts off the internet and hides key folders; on the few Linux distributions that cannot create a sandbox, Pharness backs up or asks you first.
+
+<a name="version-history"></a>
+
+## Version History
+
+### 0.6.0 (current)
+
+| Area | What changed |
+| --- | --- |
+| **Fully Managed mode** | New, and off by default. Two models from different providers review each risky step on their own. It runs only if both agree; otherwise Pharness stops and asks you. |
+| **Safety** | A built-in sandbox with nothing to install and no Docker. Commands that must touch the real folder get an automatic backup first, with one-click restore. |
+| **Files** | Drop files and folders into any conversation. Click a file mentioned in an answer to open it; web pages, Markdown, images and source code open beside the chat. |
+| **Search** | No sign-in and no key. Questions are looked up live with Parallel, Exa and public sources such as Wikipedia, then merged, ranked and dated. It asks first when a search might carry something private. |
+| **This computer** | Checks which programs are installed or running, and can operate them from ordinary conversations after asking you the first time. |
+| **Ideas** | Four in every new chat: usually one continuing your work, one from recent news and the rest new directions. Most answers also suggest up to three things to say next. |
+| **Weather** | No need to name a city, and scheduled reports work too. |
+| **Memory** | Your companion, chats and projects share one memory. Only related items are sent; you can see which ones and remove them one by one. |
+| **Long conversations** | The limit follows the model's real context window, up to 400k tokens on automatic. At about 80% the older part is summarized, and original messages are kept. |
+| **Long tasks** | Conversations and long-running goals no longer stop at a step, time or token count. When one approach keeps finding nothing new, it changes direction and goes on. If a model runs out of quota the next one continues from the same point; work stops only when none has quota left. |
+| **Models** | Most provider templates need only a key, custom addresses support five API formats, and connections with no quota or an invalid key move to a waiting area. |
+| **Local assistants** | When a model is out of quota, the same assistant switches to one that works; some also do this when a model needs a sign-in. Ask every ready assistant at once, and hold group chats with up to 20 members. |
+| **Reliability** | Instructions and tools stay the same on every turn, so the model is far less likely to forget what it can do halfway through. |
+| **Chat** | Resend unanswered messages, see each step and the total time, quote a passage, ask on the side and press Ctrl+K to find chats and actions. One attach button, and no extra confirmation when sending. |
+
+**Before you update:** your projects, chats and settings are kept, though backing up first is still a good idea. On Windows the sandbox cannot block network access, reading files, or deletion in the few folders another tool has already opened up. Anthropic, Gemini, Ollama and OpenAI Responses were tested with simulated services only. The interface has been checked by hand on Windows only; on macOS and Linux only automated tests without the interface were run. See the full [0.6.0 release notes](docs/releases/v0.6.0.md).
+
+<details>
+<summary><strong>Earlier versions</strong></summary>
+
+**0.5.0** (2026-12-31)
+
+- Connect outside services by asking, with 140 in the catalog at the time. Keys go into a private form the model cannot see.
+- Mail for Gmail, QQ Mail, NetEase, iCloud and others: it reads mail and saves drafts, and you press send.
+- The main agent can run Pharness and programs on your computer, and hand work to sub-agents.
+- Web pages open beside the chat in tabs shared by you and the AI.
+- The desktop app, browser and command line share one background service and stay in sync.
+- A new main window with chat in the middle, files on the right and real memory and CPU use at the bottom.
+
+See the full [0.5.0 release notes](docs/releases/v0.5.0.md).
+
+**0.4.0** (2026-12-30)
+
+- The workbench can search a project and create, rename and delete files.
+- Tasks arriving from chat apps are stored on this computer, survive a restart and get signed replies.
+- Connectors can sign in through the browser, with encrypted tokens you can revoke.
+- It can operate the browser already on your computer instead of bundling one.
+- Fixed mismatched errors in the Windows background service.
+
+**0.3.0** (2026-12-30, tag only, no installers)
+
+- Answers appear word by word.
+- A step that keeps repeating without progress is stopped and another approach is tried.
+- A lasting usage ledger by day and by model.
+- A three-pane workbench, debates between assistants and automatic switching when quota runs out.
+- Assistants changing the same Git repository each work in an isolated folder.
+
+**0.2.0** (2026-12-29)
+
+- Aevra, the always-present companion.
+- Connectors, Skills and MCP in one place.
+- Desktop control recognizes text and blacks out sensitive areas. Takeover mode is off by default.
+- Canceling a task ends its whole group of programs, and commands are checked more strictly.
+
+**0.1.0** (2026-12-26)
+
+- The first desktop version: projects and chats, model connections and automatic selection, local assistants, Bots and scheduled tasks.
+- Knowledge base and shared memory, prompt optimization and background desktop control.
+- English and Chinese, data export and import, and automatic updates.
+
+</details>
+
+<a name="whats-next"></a>
+
+## What's Next
+
+### Better long tasks
+
+Step limits and switching between models are already fixed in 0.6.0. These parts are **not done yet**.
+
+| Today | Planned |
+| --- | --- |
+| Being stuck is judged by whether new results came back, or by the model's own report | Pharness also checks progress against the goal itself |
+| Each step of a long-running goal carries only a short text record | A clear record of what is done, what is left and the evidence, so work survives a restart or a change of assistant |
+| Long-running goals can only read: no file changes, no web search or pages | File changes in a copy and web lookups within the permissions you give, saved after you confirm |
+| One long-running goal moves forward at a time | Several goals that do not affect each other can run together |
 
 ## Guides
 

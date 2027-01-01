@@ -36,7 +36,8 @@ Since v0.9, folder permissions control whether Pharness passes a local directory
 
 ### Ideas on a new conversation
 
-- The ideas come from the model you are connected to. Up to 12 of your recent messages (72 characters each at most) and up to 8 project names are sent, automatically at most once every six hours.
+- The ideas come from the model you are connected to. Up to 12 of your recent messages (72 characters each at most) and up to 8 project names are sent. A new batch is made automatically only when you open a blank conversation and few unseen ideas are left, at least half an hour apart and at most six times a day; asking for another set also makes one.
+- With web access on, headlines from public sites are fetched for inspiration: ITHome, SSPAI, Solidot, Hacker News and GitHub. Only titles are read and nothing of yours is sent. Turning web access off stops this.
 - Text that looks like a credential is never included. With memory off nothing is sent and only built-in ideas appear.
 
 ### Weather and location
@@ -51,9 +52,11 @@ Since v0.9, folder permissions control whether Pharness passes a local directory
 - Pharness makes outbound requests only in these cases.
   1. Model API endpoints you explicitly configure and invoke;
   2. Bing RSS queries when triggered inside the Prompt Optimizer (title/link/snippet only);
-  3. Looking things up online is a built-in ability the model uses when it needs to (`/config websearch off` disables it). It searches (Bing, then Google; never 360 Search) and opens public pages to read their text and links — by a plain HTTP request first, then the local Chrome or Edge, then a search service you configured with an environment-variable key; the query and the address go to the search site and to the site being opened. every request the page makes is checked before it is sent; the browser only navigates and reads, never clicks, fills in forms or downloads. If agent-browser is installed (`PHARNESS_AGENT_BROWSER` or on `PATH`) and its self-check passes, it drives the local Chrome through a local guard proxy that checks every address; otherwise the built-in browser is used. When a Chinese search finds nothing usable, the model searches again in English;
+  3. Looking things up online is a built-in ability the model uses when it needs to (`/config websearch off` disables it). It searches (Parallel and Exa together first, through their public sign-in-free endpoints, sending only the search words and nothing about you; then Bing and Google if that is not enough; never 360 Search. If you configured a search service key, that service is used first and those two are not asked) and opens public pages to read their text and links — by a plain HTTP request first, then the local Chrome or Edge, then a search service you configured with an environment-variable key; the query and the address go to the search site and to the site being opened. every request the page makes is checked before it is sent; the browser only navigates and reads, never clicks, fills in forms or downloads. If agent-browser is installed (`PHARNESS_AGENT_BROWSER` or on `PATH`) and its self-check passes, it drives the local Chrome through a local guard proxy that checks every address; otherwise the built-in browser is used. When a Chinese search finds nothing usable, the model searches again in English;
   4. Local CLI assistants you explicitly dispatch (which use their own network/model settings);
-  5. GitHub Releases update checks and package downloads with integrity verification in the desktop edition when auto-update is enabled or triggered manually.
+  5. Public headlines for the ideas on a new conversation (see above; off when web access is off);
+  6. Location and weather lookups when you ask about the weather or your city (see above);
+  7. GitHub Releases update checks and package downloads with integrity verification in the desktop edition when auto-update is enabled or triggered manually.
 - Once signed in, the browser edition can do everything the app can, so it is only offered on this machine: requests without a sign-in, from other sites or to other addresses are refused. It uses no cookies, and only digests are kept on disk. To sign every browser out, delete `web.json` in the data folder and restart the app.
 
 ### Local Data Locations
