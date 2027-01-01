@@ -4,7 +4,7 @@ import {mkdirSync,mkdtempSync,realpathSync,rmSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {setTimeout as wait} from 'node:timers/promises'
-import {runLoop} from './run.mjs'
+import {OPEN_LIMITS,runLoop} from './run.mjs'
 import {eventJson} from './events.mjs'
 import {createProgressGuard} from './contracts.mjs'
 import {createReadTools} from './tools.mjs'
@@ -310,4 +310,34 @@ test('tools added halfway count against the model window, so results shrink in t
   tools:{get specs(){return specs},available:()=>specs,run:async(x,a)=>{if(specs.length<4)specs=[...specs,{name:'extra'+specs.length,description:'d',parameters:{type:'object'}}];return {ok:true,text:a.path+'x'.repeat(2000)}}},
   messages:[{role:'user',content:'q'}],limits:{maxContext:9000,maxSteps:20},cost:(m,t)=>({input:size(m,t),output:10})})
  assert.equal(seen.length,5);assert.ok(seen.every(x=>x<=9000),seen.join())
+})
+
+test('by default a task is not cut off by steps: it runs until the model finishes',async()=>{
+ const r=rig([...Array.from({length:80},(_,i)=>wants(call('c'+i,'read_file',{path:'p'+i}))),says('all read')]),out=await r.go({limits:OPEN_LIMITS})
+ assert.deepEqual([out.status,out.reason,out.text,out.steps],['completed','','all read',80]);assert.ok(r.seen.every(s=>s.tools===1))
+})
+test('spinning makes the run change direction and go on; a new result clears the count',async()=>{
+ const dead=n=>wants(call('d'+n,'read_file',{path:'gone'+n})),files=async(_n,a)=>a.path.startsWith('gone')?{ok:false,code:'not_found',text:''}:{ok:true,text:'found '+a.path}
+ const r=rig([...[1,2,3,4,5,6].map(dead),wants(call('x','read_file',{path:'other'})),says('done another way')],files),out=await r.go({limits:OPEN_LIMITS})
+ assert.deepEqual([out.status,out.reason,out.text],['completed','','done another way'])
+ assert.deepEqual(r.events.filter(e=>e[0]==='loop_redirect').map(e=>e[1]),[{count:1,steps:6}])
+ const turned=r.seen[6].messages.at(-1);assert.equal(turned.role,'user');assert.match(turned.content,/pick a clearly different approach/);assert.equal(r.seen[6].tools,1,'tools stay available')
+})
+test('only a run that finds nothing new in any direction closes, and it does close',async()=>{
+ const r=rig([()=>wants(call('s'+r.seen.length,'read_file',{path:'gone'+r.seen.length}))],async()=>({ok:false,code:'not_found',text:''}))
+ const out=await r.go({limits:{...OPEN_LIMITS,redirects:2}});assert.equal(out.reason,'invalid_response','a model that still asks for tools at the end gives no answer')
+ assert.equal(r.events.filter(e=>e[0]==='loop_redirect').length,2);assert.equal(r.seen.at(-1).tools,0)
+})
+test('one slow request is tried again before the run closes',async()=>{
+ const r=rig([slow,says('second try')]),out=await r.go({limits:{...OPEN_LIMITS,turnMs:60}});assert.deepEqual([out.status,out.reason,out.text],['completed','','second try'])
+})
+test('a very long task folds its oldest steps, keeps the request, and every call stays paired',async()=>{
+ const size=m=>JSON.stringify(m).length,r=rig([...Array.from({length:60},(_,i)=>wants(call('c'+i,'read_file',{path:'file-'+i}))),says('end')],async(_n,a)=>({ok:true,text:a.path+' '+'x'.repeat(600)}))
+ const out=await r.go({limits:{...OPEN_LIMITS,maxContext:()=>9000},cost:(m,t)=>({input:size(m)+size(t),output:10})})
+ assert.deepEqual([out.status,out.text,out.steps],['completed','end',60])
+ for(const {messages} of r.seen){
+  assert.ok(size(messages)<9500,String(size(messages)));assert.equal(messages[1].content,'q')
+  const asked=messages.flatMap(m=>m.tool_calls?.map(c=>c.id)??[]),answered=messages.filter(m=>m.role==='tool').map(m=>m.tool_call_id);assert.deepEqual(asked,answered)
+ }
+ assert.match(JSON.stringify(r.seen.at(-1).messages),/Earlier steps were shortened.*file-50/)
 })

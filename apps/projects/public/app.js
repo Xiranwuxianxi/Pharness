@@ -580,7 +580,7 @@ export function workCardHtml(card,live){
  }
  if(kind==='long_task'){
   const st=String(live.status),tone=st==='active'?'ok':st==='blocked'?'wait':'off'
-  return '<section class="work-card">'+head([tone,t('perm.status.'+st)])+'<p>'+escape(t('work.steps',{done:live.steps,total:live.max_steps}))+'</p><footer>'+
+  return '<section class="work-card">'+head([tone,t('perm.status.'+st)])+'<p>'+escape(live.max_steps?t('work.steps',{done:live.steps,total:live.max_steps}):t('work.stepsOpen',{done:live.steps}))+(st==='blocked'&&permanentReason(live)?' · '+escape(permanentReason(live)):'')+'</p><footer>'+
    (st==='active'?workBtn('pause',card,t('work.pause')):st==='paused'||st==='blocked'?workBtn('resume',card,t('work.resume')):'')+(st==='stopped'||st==='done'?'':workBtn('delete',card,t('perm.stop'),'danger'))+'</footer></section>'
  }
  return '<section class="work-card">'+head([live.status==='done'?'ok':'off',botItemStatusLabel(live.status)])+'<footer>'+workBtn('open',card,t('work.openItem'))+'</footer></section>'
@@ -5691,23 +5691,24 @@ export function permanentTitleFromGoal(goal){
 }
 export function permanentCreatePayload({project=null,chat=null,goal='',budget,maxSteps}={}){
  const text=String(goal??'')
- const nextBudget=budget===''||budget==null?20000:Number(budget)
- const nextSteps=maxSteps===''||maxSteps==null?20:Number(maxSteps)
- return {op:'permanentCreate',project,chat,title:permanentTitleFromGoal(text),goal:text,budget:Number.isFinite(nextBudget)?nextBudget:20000,maxSteps:Number.isFinite(nextSteps)?nextSteps:20,attended:true}
+ // 留空就是不限。
+ const cap=v=>Number.isFinite(Number(v))?Math.max(0,Number(v)):0
+ return {op:'permanentCreate',project,chat,title:permanentTitleFromGoal(text),goal:text,budget:cap(budget),maxSteps:cap(maxSteps),attended:true}
 }
 export function permanentCreateHtml(){
  return '<form id="perm-create"><label>'+escape(t('perm.goal'))+'<textarea name="goal" required maxlength="2000" placeholder="'+escape(t('perm.goalPlaceholder'))+'"></textarea></label>'+
   '<details class="perm-advanced"><summary>'+escape(t('perm.advanced'))+'</summary>'+
-  '<label>'+escape(t('perm.budget'))+'<input name="budget" type="number" min="1000" max="2000000" value="20000"></label>'+
-  '<label>'+escape(t('perm.maxSteps'))+'<input name="maxSteps" type="number" min="1" max="200" value="20"></label></details>'+
+  '<label>'+escape(t('perm.budgetCap'))+'<input name="budget" type="number" min="1000" placeholder="'+escape(t('perm.unlimited'))+'"></label>'+
+  '<label>'+escape(t('perm.maxSteps'))+'<input name="maxSteps" type="number" min="1" placeholder="'+escape(t('perm.unlimited'))+'"></label></details>'+
   '<button class="primary" type="submit">'+escape(t('perm.start'))+'</button></form>'
 }
 function permanentReason(j){
  const err=String(j?.last_error??'').trim()
  if(err==='budget')return t('perm.reason.budget')
  if(err==='steps')return t('perm.reason.steps')
+ if(err==='quota')return t('perm.reason.quota')
  if(err)return err
- if(j?.status==='blocked')return t(Number(j.steps)>=Number(j.max_steps)?'perm.reason.steps':'perm.reason.budget')
+ if(j?.status==='blocked')return t(Number(j.max_steps)&&Number(j.steps)>=Number(j.max_steps)?'perm.reason.steps':'perm.reason.budget')
  if(j?.status==='paused')return t(Number(j.idle_streak)>=3?'perm.reason.idle':'perm.reason.paused')
  return j?.status==='stopped'?t('perm.reason.stopped'):''
 }
@@ -5718,7 +5719,7 @@ export function permanentPanelHtml(jobs=[]){
   if(j.status==='paused'||j.status==='blocked')acts.push('<button type="button" data-perm="resume" data-id="'+j.id+'">'+escape(t('perm.resume'))+'</button>')
   if(j.status!=='stopped'&&j.status!=='done')acts.push('<button type="button" data-perm="stop" data-id="'+j.id+'">'+escape(t('perm.stop'))+'</button>')
   return '<article class="perm-job"><h3>'+escape(j.title)+'</h3><p>'+escape(j.goal)+'</p><small>'+escape(t('perm.status.'+j.status))+' · '+
-   escape(t('perm.steps'))+' '+Number(j.steps)+'/'+Number(j.max_steps)+' · '+escape(t('perm.budget'))+' '+Number(j.budget_spent)+'/'+Number(j.budget)+
+   escape(t('perm.steps'))+' '+Number(j.steps)+(Number(j.max_steps)?'/'+Number(j.max_steps):'')+' · '+escape(t('perm.budget'))+' '+Number(j.budget_spent)+(Number(j.budget)?'/'+Number(j.budget):'')+
    (why?' · '+escape(why):'')+'</small><div class="group">'+acts.join('')+'</div></article>'
  }).join(''):'<p class="cn-empty">'+escape(t('perm.none'))+'</p>'
  return '<div class="perm-list">'+rows+'</div>'

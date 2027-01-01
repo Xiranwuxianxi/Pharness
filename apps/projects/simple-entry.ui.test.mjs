@@ -75,7 +75,7 @@ test('the four sidebar buttons show distinct icons and visible labels',ctx=>{
  assert.match(app,/return sidebarHtml\(\)\+'<div class="bottom">'\+connectorsButtonHtml\(\)\+settingsButtonHtml\(\)\+'<\/div>'/)
 })
 
-test('one-line create uses the first line as title and default budget and steps',ctx=>{
+test('one-line create uses the first line as title and no limits unless the user sets them',ctx=>{
  ctx.after(()=>setLangValue('en'))
  setLangValue('zh')
  const html=permanentCreateHtml()
@@ -84,14 +84,14 @@ test('one-line create uses the first line as title and default budget and steps'
  assert.doesNotMatch(html,/name="title"/)
  assert.match(html,/<details class="perm-advanced">/)
  assert.doesNotMatch(html,/<details class="perm-advanced" open/)
- assert.match(html,/name="budget"[^>]*value="20000"/)
- assert.match(html,/name="maxSteps"[^>]*value="20"/)
+ assert.match(html,/name="budget"[^>]*placeholder="不限"/)
+ assert.match(html,/name="maxSteps"[^>]*placeholder="不限"/)
  assert.match(html,/>开始</)
  const goal='把这个项目的文档补齐，每次做一小步\n后面还有说明'
  assert.equal(permanentTitleFromGoal(goal),'把这个项目的文档补齐，每次做一小步')
  assert.equal(permanentTitleFromGoal('一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十多余'),'一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十')
  assert.deepEqual(permanentCreatePayload({project:3,chat:8,goal}),{
-  op:'permanentCreate',project:3,chat:8,title:'把这个项目的文档补齐，每次做一小步',goal,budget:20000,maxSteps:20,attended:true,
+  op:'permanentCreate',project:3,chat:8,title:'把这个项目的文档补齐，每次做一小步',goal,budget:0,maxSteps:0,attended:true,
  })
  assert.deepEqual(permanentCreatePayload({project:3,chat:8,goal,budget:'45000',maxSteps:'7'}),{
   op:'permanentCreate',project:3,chat:8,title:'把这个项目的文档补齐，每次做一小步',goal,budget:45000,maxSteps:7,attended:true,

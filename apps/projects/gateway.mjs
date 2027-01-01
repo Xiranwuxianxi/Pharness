@@ -139,11 +139,17 @@ async function providerError(response,checkStream=false){
  }catch{return undefined}
 }
 const errorDetail=error=>typeof error==='string'?error:[error?.code,error?.type,error?.message].filter(v=>typeof v==='string').join(' ')
+// 额度只属于这一个模型（同一连接里的其他模型还能用），还是整个账号都没了。说不清时按单个模型算，逐个试完才算整个连接用完。
+const accountOut=(status,error)=>{
+ let all='';try{all=JSON.stringify(error)??''}catch{}
+ if(/per[_ -]?model|(?:this|current|requested) model|(?:该|此|当前|这个)模型/i.test(all))return false
+ return status===402||/insufficient[_ ]?(?:quota|balance|credit)|balance|billing|arrears|余额|欠费/i.test(errorDetail(error))
+}
 function limitError(status,error,retryAfter){
  const wait=Number(retryAfter),until=Number.isFinite(wait)&&wait>0&&wait<366*86400?Date.now()+wait*1000:0
  if(status===402||!soonAgain(error)&&/insufficient[_ ]?quota|quota.{0,40}(?:exhaust|exceed|used up)|balance|billing|arrears|额度|余额|欠费/i.test(errorDetail(error))){
    const at=until?new Date(until):null
-   return safe('模型服务额度已用完'+(at?'，预计 '+(at.getMonth()+1)+' 月 '+at.getDate()+' 日恢复':'')+'。请换用本机助手，或连接其他模型服务。',{status,quota:true,until})
+   return safe('模型服务额度已用完'+(at?'，预计 '+(at.getMonth()+1)+' 月 '+at.getDate()+' 日恢复':'')+'。请换用本机助手，或连接其他模型服务。',{status,quota:true,until,account:accountOut(status,error)})
  }
  return safe('模型服务请求过于频繁，请稍后再试。',{status})
 }
@@ -178,7 +184,7 @@ import {envRef,isEnvRef,readEnvKey} from './envkey.mjs'
 import {pickNextApiPlan} from './quota-failover.mjs'
 import {PROTOCOLS,cleanBase,decodeChat,decodeModels,decodeStream,encodeChat,guessProtocol,modelContextWindow,modelsRequest} from './protocols.mjs'
 // 自动换连接：每次请求最多切换几次；一时太频繁的连接在本次请求里冷却多久。
-const MAX_PLAN_SWITCHES=4
+const MAX_PLAN_SWITCHES=32
 const RATE_COOLDOWN_MS=60000
 const MIN_GUESSED_WINDOW=8000
 // 只给主机名（含端口），不给路径、查询串或凭据。
@@ -401,7 +407,7 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    catch(e){if(typed)await forget(ref);throw e}
    if(typed&&old?.secret&&old.secret!==ref)await forget(old.secret)
    keys.set(result.id,{ref,value:Promise.resolve(use)})
-   spent.delete(result.id)
+   clearOut(result.id)
    return {...info(),connection:result.id,added:result.added,removed:result.removed}
  }
  // 导入前测试：只探测地址与 Key，不保存连接、模型或密钥。
@@ -478,7 +484,7 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    }
    if(typed&&c.secret&&c.secret!==ref)await forget(c.secret)
    keys.set(c.id,{ref,value:Promise.resolve(use)})
-   spent.delete(c.id);generation++
+   clearOut(c.id);generation++
    return {...info(),connection:c.id,added:result.added,removed:result.removed}
  }
  // 以后再说：现在不提示，过一会儿再试探。
@@ -559,12 +565,25 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    const prev=useLog.get(entry.id)||{uses:0,last:0}
    useLog.set(entry.id,{uses:prev.uses+1,last:Date.now()})
  }
+ // 没额度的连接、没额度的单个模型、刚被限流的连接：都记到什么时候再试。
+ const outModels=new Map(),busy=new Map()
+ const isOut=m=>spent.get(m.connection)>Date.now()||outModels.get(m.id)>Date.now(),isBusy=m=>busy.get(m.connection)>Date.now()
+ const ready=()=>catalog.models().filter(m=>m.enabled&&m.status==='active')
+ const clearOut=connection=>{spent.delete(connection);busy.delete(connection);for(const m of catalog.models())if(m.connection===connection)outModels.delete(m.id)}
+ // 现在还有没有能用的模型；没有的话，是不是因为额度都用完了。
+ function supply(){
+   const rows=ready()
+   return {usable:rows.some(m=>!isOut(m)),quota:rows.some(isOut)||catalog.connections().some(c=>c.status!=='active'&&c.retired_reason==='quota')}
+ }
  // 共享选模：answer 与 complete 都走同一套路由键、回退与错误规则。
  function select(text,{tools=false,vision=false,modelId,connection}={}){
    const connections=new Map(catalog.connections().map(c=>[c.id,c]))
    let rows=catalog.models().filter(m=>m.enabled&&m.status==='active'&&(connection===undefined||m.connection===connection))
-   const usable=rows.filter(m=>!(spent.get(m.connection)>Date.now()))
-   if(usable.length)rows=usable
+   // 点名的模型照发一次，由服务商说了算；自动选择时绕开没额度的，再绕开刚被限流的。
+   if(!Number.isSafeInteger(modelId)){
+     const usable=rows.filter(m=>!isOut(m));if(usable.length)rows=usable
+     const calm=rows.filter(m=>!isBusy(m));if(calm.length)rows=calm
+   }
    // 有图片时只选支持视觉的模型：把图片发给纯文本模型只会得到一句看不懂。
    if(vision){
      rows=rows.filter(m=>m.vision)
@@ -617,7 +636,16 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
        // 短消息或带图片时被拒，多半是误报或图片太大，不能算到窗口头上。
        else if(!entry.context_window&&attempted>=MIN_GUESSED_WINDOW*2&&!body.messages.some(m=>Array.isArray(m.content)))guessed.set(modelKey(entry,c),e.retryWindow)
      }
-     if(e.quota){spent.set(c.id,e.until||Date.now()+600000);retire(c,{reason:'quota',retryAt:e.until||Date.now()+600000})}
+     if(e.quota){
+       const until=e.until||Date.now()+600000
+       outModels.set(entry.id,until)
+       // 同一连接里还有没试过的模型就先留着连接；都没额度了，整个连接才移入等待区。
+       e.sibling=!e.account&&ready().some(m=>m.connection===c.id&&!isOut(m))
+       if(!e.sibling){
+         const at=e.account?until:Math.min(...ready().filter(m=>m.connection===c.id).map(m=>outModels.get(m.id)??until),until)
+         spent.set(c.id,at);retire(c,{reason:'quota',retryAt:at})
+       }
+     }else if(e.status===429)busy.set(c.id,Date.now()+RATE_COOLDOWN_MS)
      if(denied(e))throw await expire(c,e.status)
      if(gone(e)){
        catalog.remove(entry.id)
@@ -629,7 +657,7 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
      throw safe('摘要生成失败，请稍后重试')
    const value=response?.choices?.[0]?.message?.content
    if(!raw&&(typeof value!=='string'||!value.trim()))throw safe('模型没有返回文本')
-   spent.delete(c.id);markUsed(entry)
+   spent.delete(c.id);busy.delete(c.id);outModels.delete(entry.id);markUsed(entry)
    const u=response.usage||{}
    if(round===generation){
      const k=modelKey(entry,c)
@@ -675,6 +703,8 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
        const kind=pinned?null:failoverKind(e)
        if(!kind||signal?.aborted||switches>=MAX_PLAN_SWITCHES)throw e
        const from=selected.c,at=Date.now()
+       // 只是这个模型没额度：先换同一连接里的另一个。
+       if(e.sibling){let next=null;try{next=reselect(from.id)}catch{}if(next){selected=next;continue}}
        failed.set(from.id,kind==='quota'?{available:false,exhausted:true,resetAt:e.until||undefined,kind}:{kind,cooldownUntil:at+RATE_COOLDOWN_MS})
        let target=null
        for(let id;!target&&(id=nextConnection(from.id,failed,skip,vision))!=null;){
@@ -863,5 +893,5 @@ export function gateway(send=fetch,{catalog=modelCatalog(new DatabaseSync(':memo
    }
    return withFailover(select(routeBy,{modelId}),attempt,connection=>select(routeBy,{connection}),{signal,onDelta,pinned:Number.isSafeInteger(modelId)})
  }
- return {hasOther:()=>new Set(catalog.models().filter(m=>m.enabled&&m.status==='active'&&!(spent.get(m.connection)>Date.now())).map(m=>m.connection)).size>0,connect,test,refresh,restore,dismiss,snooze,probeRetired,add,update,remove,disconnect,answer,session,complete,summaryModel,context,info}
+ return {supply,hasOther:({calm=false}={})=>ready().some(m=>!isOut(m)&&!(calm&&isBusy(m))),connect,test,refresh,restore,dismiss,snooze,probeRetired,add,update,remove,disconnect,answer,session,complete,summaryModel,context,info}
 }

@@ -64,3 +64,12 @@ test('every permanent label exists in both languages',()=>{
   assert.ok(DICT.zh[key]?.trim(),'zh '+key)
  }
 })
+
+test('a job without limits shows plain counts, and running out of quota on every model is spelled out',ctx=>{
+ ctx.after(()=>setLangValue('en'))
+ setLangValue('zh')
+ const open=permanentPanelHtml([{id:1,title:'T',goal:'G',status:'active',steps:37,max_steps:0,budget_spent:90000,budget:0,last_error:''}])
+ assert.match(open,/步数 37 ·/);assert.match(open,/token 用量 90000/);assert.doesNotMatch(open,/\/0/)
+ const out=permanentPanelHtml([{id:2,title:'T',goal:'G',status:'blocked',steps:3,max_steps:0,budget_spent:10,budget:0,last_error:'quota'}])
+ assert.match(out,/所有模型都没额度了/);assert.match(out,/data-perm="resume"/)
+})

@@ -8,6 +8,8 @@ export function nextState(state,event){
 const object=v=>v!==null&&typeof v==='object'&&!Array.isArray(v)&&[Object.prototype,null].includes(Object.getPrototypeOf(v))
 const forbidden=new Set(['__proto__','prototype','constructor'])
 const limit=(n,fallback)=>Number.isSafeInteger(n)&&n>=0?n:fallback
+// 步数与时间可以写 Infinity：不设上限。
+const open=(n,fallback)=>n===Infinity?n:limit(n,fallback)
 function inspect(value,maxDepth=64){
  const seen=new Set()
  function visit(v,depth){
@@ -116,7 +118,7 @@ export function checkArgs(schema,args){
  return {ok:errors.length===0,errors,...(details.length?{details}:{})}
 }
 export function createBudget({maxSteps=12,maxMs=300000,maxTokens=0,now=Date.now}={}){
- maxSteps=limit(maxSteps,12);maxMs=limit(maxMs,300000);maxTokens=limit(maxTokens,0)
+ maxSteps=open(maxSteps,12);maxMs=open(maxMs,300000);maxTokens=limit(maxTokens,0)
  let steps=0,tokens=0,elapsedMs=0
  const start=now()
  const elapsed=()=>elapsedMs=Math.max(elapsedMs,Number(now())-start||0)
@@ -173,7 +175,9 @@ export function createProgressGuard({maxSame=2,narrowAt=3,stopAt=5,maxPivots=1,a
  },isBlocked(name,args,at=version){
   const key=keyOf(name,args)
   return key!==null&&blocked.has(key)&&blocked.get(key)===String(at??'')
- },get pivotsLeft(){return maxPivots-pivots}}
+ },
+ // 已经要求换了方向：重新开始计数。试过的死路仍然封着，见过的结果仍然不算新证据。
+ turn(){dry=0;pivots=0;last='';count=0},get pivotsLeft(){return maxPivots-pivots}}
 }
 export function classifyRunError(e){
  try{

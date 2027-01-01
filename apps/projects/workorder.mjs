@@ -34,7 +34,7 @@ const COMMON='Use it only for what the user asks for in this conversation, never
 /** 有宿主工具时的工具说明。 */
 export const workDescription=({bot=false,today=''}={})=>'Set up work that continues after this reply. '+(today?'Today is '+today+'. ':'')+
  'action "schedule": run brief at a time or repeatedly; when is '+WHEN+'. "update", "pause", "resume", "delete": change an existing schedule by id; "list" shows ids. '+
- '"long_task": keep working towards the goal in brief in small steps with default limits. '+
+ '"long_task": keep working towards the goal in brief in small steps, with no step limit, until it is met. '+
  (bot?'"work_item": add brief to this Bot\'s work list, with done_means as the acceptance condition. "note": save brief to this Bot\'s lasting notes when the user asks to remember it. ':'')+COMMON
 /** 这句话像不像在交代以后要做的事；只决定要不要给本机助手附上说明，不直接执行任何事。 */
 export const looksLikeWork=(s='')=>/每(?:天|日|周|星期|礼拜|月|隔|个?小时|\d+\s*(?:分钟|小时|天))|工作日|周末|定时|定期|到点|提醒|(?:分钟|小时|天)后|明天|后天|下周|长期|持续|一直(?:做|推进|盯|跟)|暂停|恢复|取消|删(?:掉|除)|改(?:成|到|为)|记住|记下|工作项|待办|帮我把这件事|\b(?:every|daily|weekly|weekdays?|schedule[ds]?|remind|tomorrow|next week|in \d+ (?:minutes?|hours?|days?)|long.?running|keep (?:working|going)|pause|resume|cancel|remember|to.?do)\b/i.test(String(s))

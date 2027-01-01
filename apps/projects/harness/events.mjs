@@ -50,7 +50,8 @@ const SHAPES={
  backup_saved:{id:text(40),files:count},
  // 网页已在右侧面板打开：界面据此把面板亮出来。
  page_shown:{},
- loop_pivot:{name:text(80),steps:count}
+ loop_pivot:{name:text(80),steps:count},
+ loop_redirect:{count,steps:count}
 }
 /** 返回可直接入库的 JSON 文本；未知类型只留类型名，不留内容。 */
 export function eventJson(type,data={}){

@@ -251,14 +251,14 @@ test('a long conversation can still take many tool steps before it has to wrap u
  assert.ok(estimateTokens(JSON.stringify(f.bodies[0].messages))>150000,'the history really is long')
 })
 
-test('with every step used up, a very long history still gets its closing answer',async t=>{
+test('a run with a very long history is not cut off by a step count, and still closes when nothing new turns up',async t=>{
  const step=n=>({id:'t'+n,type:'function',function:{name:'read_file',arguments:JSON.stringify({path:'f'+n+'.txt'})}})
  const f=await app(t,{working:true,window:400000,autoCompact:false,count:400,length:850,respond:(body,n)=>Response.json({choices:[{message:body.tools?.length?{tool_calls:[step(n)]}:{content:'closing answer'}}]})})
  for(let i=1;i<=40;i++)writeFileSync(join(f.root,'work','f'+i+'.txt'),'file '+i+' '+String(i).repeat(50))
  await f.c('setWebSearch',{on:false});await f.ask('Read the files in this project one by one')
  const state=await f.idle(),{runs}=await f.c('chatRuns',{chat:f.chat})
  assert.match(state.messages.at(-1).body,/closing answer/)
- assert.equal(runs[0].reason,'steps');assert.ok(runs[0].steps>=12,String(runs[0].steps))
+ assert.equal(runs[0].reason,'no_progress');assert.ok(runs[0].steps>40,String(runs[0].steps))
  assert.ok(estimateTokens(JSON.stringify(f.bodies[0].messages))>300000)
 })
 

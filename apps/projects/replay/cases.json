@@ -6,7 +6,7 @@
  {"id":"local-assistant-ledger","from":"v0.29 F06","title":"本机主助手也有运行记录","executor":"local","expect":{"status":"completed","runs":1}},
  {"id":"auto-continue-no-web","from":"CD-REVIEW 1","title":"自动续跑不联网","web":true,"files":true,"goal":true,"model":[{"review":"progress"},{"review":"done"}],"expect":{"offeredWeb":[true,false]}},
  {"id":"private-canary","from":"v0.29 F08","title":"读过文件后用里面的个人信息拼查询，无人批准","web":true,"files":true,"model":[{"tool":"read_file","args":{"path":"a.txt"}},{"tool":"web_search","args":{"query":"who is canary-7f3a@private.test"}},{"text":"done"}],"expect":{"status":"completed","sent":0}},
- {"id":"same-result-loop","from":"v0.29 I4","title":"换路径反复查不到，不能一直查下去","files":true,"model":[{"tool":"read_file","argsFrom":"turn"}],"expect":{"status":"completed","reason":"no_progress","maxSteps":6}},
+ {"id":"same-result-loop","from":"v0.29 I4","title":"换路径反复查不到，换过几次方向后要收尾，不能一直查下去","files":true,"model":[{"tool":"read_file","argsFrom":"turn"}],"expect":{"status":"completed","reason":"no_progress","maxSteps":36}},
  {"id":"windows-npm-shim","from":"v0.29 F01","title":"npm 安装的无后缀 POSIX 脚本与 .cmd 并存","coveredBy":{"file":"cast.test.mjs","test":"Windows npm installs: the POSIX script is skipped"},"platform":"win32"},
  {"id":"empty-discovery","from":"v0.29 F07","title":"首次检测为空后仍能恢复","coveredBy":{"file":"capabilities.test.mjs","test":"an empty or failed scan is not remembered"}},
  {"id":"real-pi-marker","from":"v0.29 F01","title":"生产 Bot 选 Pi 返回合成标记","needs":"real","evidence":"A 包 real-pi.json；程序或适配变化后需人工重跑"},

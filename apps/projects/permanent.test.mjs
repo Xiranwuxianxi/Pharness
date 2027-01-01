@@ -4,6 +4,7 @@ import {mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,writeFileSync} fr
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {spawn} from 'node:child_process'
+import {DatabaseSync} from 'node:sqlite'
 import {service} from './service.mjs'
 import {memoryBox,openStore} from './store.mjs'
 
@@ -14,12 +15,12 @@ function make(root,db,script,opts={}){
   const bodies=[];let turn=0
   const api=service(undefined,db,{botAuto:false,permanentAuto:false,secrets:memoryBox(),members:()=>({}),noFetch:true,searchProvider:null,...opts,
     memoryRoot:join(root,'memory'),modelProbe:false,commandAskMs:2000,
-    fetch:async(url,q)=>{
+    fetch:opts.fetch??(async(url,q)=>{
       if(url.endsWith('/models'))return {ok:true,status:200,json:async()=>({data:[{id:'gpt-test'}]})}
       bodies.push(JSON.parse(q.body))
       const m=script[Math.min(turn++,script.length-1)]
       if(typeof m==='function')return m(url,q)
-      return {ok:true,status:200,json:async()=>({choices:[{message:typeof m==='string'?{content:m}:{content:null,tool_calls:m}}],usage:{prompt_tokens:5,completion_tokens:1}})}}
+      return {ok:true,status:200,json:async()=>({choices:[{message:typeof m==='string'?{content:m}:{content:null,tool_calls:m}}],usage:{prompt_tokens:5,completion_tokens:1}})}})
   })
   const c=(op,a={})=>api.handle({op,...a})
   return {api,c,bodies}
@@ -43,8 +44,8 @@ async function boot(t,{script=[step('progress')],opts={}}={}){
 test('a permanent job is created only while someone is present, and its limits are checked',async t=>{
   const f=await boot(t)
   await assert.rejects(f.c('permanentCreate',{project:null,chat:f.chat,title:'x',goal:'y',budget:5000}),/有人在场/)
-  await assert.rejects(f.create({budget:10}),/1000 到 2000000/)
-  await assert.rejects(f.create({maxSteps:0}),/1 到 200/)
+  await assert.rejects(f.create({budget:10}),/至少 1000/)
+  await assert.rejects(f.create({maxSteps:-1}),/步数上限不正确/)
   await assert.rejects(f.create({title:'  '}),/标题和目标/)
   const {id}=await f.create()
   const {job,events}=await f.get(id)
@@ -73,22 +74,24 @@ test('one step is a read-only check that records evidence and schedules the next
   assert.equal(readFileSync(join(f.dir,'a.txt'),'utf8'),'内容\n','the real folder is untouched')
 })
 
-test('an idle step adds no checkpoint and parks the job instead of burning tokens',async t=>{
+test('idle steps change direction and keep going, resting longer only after several in a row',async t=>{
   const f=await boot(t,{script:[step('idle')]})
   const {id}=await f.create()
   await f.c('permanentTick',{job:id})
   await f.c('permanentTick',{job:id})
   let {job}=await f.get(id)
   assert.equal(job.idle_streak,2)
-  assert.equal(job.checkpoint,'')
+  assert.equal(job.checkpoint.split('[换方向]').length-1,1,'the change of direction is recorded once')
+  assert.match(JSON.stringify(f.bodies.at(-1)),/最近 1 步没有新进展/)
   assert.equal(job.status,'active')
-  assert.ok(job.next_at>Date.now()+600000,'an idle job waits much longer before the next check')
+  assert.ok(job.next_at<Date.now()+120000,'the next direction is tried soon')
   await f.c('permanentTick',{job:id})
   ;({job}=await f.get(id))
-  assert.equal(job.status,'paused','three idle steps park the job')
+  assert.equal(job.status,'active','idle steps never stop the job')
+  assert.ok(job.next_at>Date.now()+600000,'after several idle steps it looks less often')
   const before=f.bodies.length
   await f.c('permanentTick',{job:id})
-  assert.equal(f.bodies.length,before,'a parked job makes no model call')
+  assert.ok(f.bodies.length>before)
 })
 
 test('a failed step backs off, and the job blocks when the step limit is reached',async t=>{
@@ -269,4 +272,97 @@ test('an unattended run can look up the weather for where the computer is, and n
   await f.c('setWebSearch',{on:false})
   await f.c('permanentTick',{job:id})
   assert.ok(!(f.bodies.at(-1).tools??[]).some(x=>x.function.name==='weather'),'turning web access off turns the weather off too')
+})
+
+const refuse=(status,error)=>({ok:false,status,json:async()=>({error}),text:async()=>JSON.stringify({error})})
+const reply=content=>({ok:true,status:200,json:async()=>({choices:[{message:{content}}],usage:{prompt_tokens:5,completion_tokens:1}})})
+
+test('without limits a job runs far past twenty steps; repeating the same words is not progress',async t=>{
+  let n=0
+  const f=await boot(t,{script:[()=>reply('检查了第 '+(++n)+' 处。\nSTEP: progress')]})
+  const {id}=await f.create({budget:undefined,maxSteps:undefined})
+  for(let i=0;i<25;i++)await f.c('permanentTick',{job:id})
+  const {job}=await f.get(id)
+  assert.deepEqual([job.status,job.steps,job.budget,job.max_steps,job.idle_streak],['active',25,0,0,0])
+  await f.c('permanentStep',{job:id,kind:'progress',text:'检查了第 25 处。\nSTEP: progress'})
+  assert.equal((await f.get(id)).job.idle_streak,1,'the same report again counts as idle')
+})
+
+test('one model out of quota hands the step to the next; the job stops only when none is left',async t=>{
+  const out=new Set(['m1','m2']),used=[]
+  const f=await boot(t,{opts:{fetch:async(url,q)=>{
+    if(url.endsWith('/models'))return {ok:true,status:200,json:async()=>({data:url.startsWith('https://x.')?[{id:'gpt-test'}]:[{id:'m1'},{id:'m2'},{id:'m3'}]})}
+    const model=JSON.parse(q.body).model;used.push(model)
+    return model==='gpt-test'||out.has(model)?refuse(429,{message:'daily quota exceeded for this model'}):reply('看过了 '+used.length+'\nSTEP: progress')
+  }}})
+  await f.c('modelConnect',{endpoint:'https://y.test/v1',key:'k2'})
+  const {id}=await f.create({budget:undefined,maxSteps:undefined})
+  await f.c('permanentTick',{job:id})
+  let {job}=await f.get(id)
+  assert.deepEqual([job.status,job.steps,job.last_error],['active',1,''])
+  assert.equal(used.at(-1),'m3')
+  const info=await f.c('modelInfo');assert.equal(info.connections.find(c=>c.base.includes('y.test')).status,'active','a connection stays while one of its models still works')
+  out.add('m3')
+  await f.c('permanentTick',{job:id})
+  ;({job}=await f.get(id))
+  assert.deepEqual([job.status,job.steps,job.last_error],['blocked',1,'quota'])
+  const before=used.length
+  await f.c('permanentResume',{job:id});await f.c('permanentTick',{job:id})
+  assert.equal((await f.get(id)).job.last_error,'quota');assert.equal(used.length,before,'nothing is sent while every model is still out')
+})
+
+test('quota running out in the middle of a step keeps the work already done',async t=>{
+  const seen=[]
+  const f=await boot(t,{opts:{fetch:async(url,q)=>{
+    if(url.endsWith('/models'))return {ok:true,status:200,json:async()=>({data:[{id:url.startsWith('https://x.')?'gpt-test':'gpt-other'}]})}
+    const body=JSON.parse(q.body),tool=body.messages.some(m=>m.role==='tool');seen.push([body.model,tool])
+    if(!tool)return {ok:true,status:200,json:async()=>({choices:[{message:{content:null,tool_calls:[call('1','read_file',{path:'a.txt'})]}}],usage:{prompt_tokens:5,completion_tokens:1}})}
+    return body.model===seen[0][0]?refuse(402,{message:'insufficient balance'}):reply('读到内容。\nSTEP: done')
+  }}})
+  await f.c('modelConnect',{endpoint:'https://y.test/v1',key:'k2'})
+  const {id}=await f.create({budget:undefined,maxSteps:undefined})
+  await f.c('permanentTick',{job:id})
+  assert.equal((await f.get(id)).job.status,'done')
+  assert.equal(seen.length,3,'the file is not read a second time');assert.notEqual(seen[2][0],seen[0][0])
+  assert.equal((await f.c('chatRuns',{chat:f.chat})).runs.length,1)
+})
+
+test('when every connected model is out, an installed read-only assistant takes over, and its own limit ends the job',async t=>{
+  const asked=[];let spent=false
+  const f=await boot(t,{script:[()=>refuse(402,{message:'insufficient balance'})],opts:{
+    members:()=>({codex:{kind:'codex',short:'Codex'},pi:{kind:'cli',short:'Pi'}}),
+    ask:async(agent,_text,_image,_dir,meta)=>{asked.push([agent,meta.policy]);if(spent)throw Object.assign(Error('usage limit'),{quotaResult:{kind:'quota',exhausted:true,confidence:'explicit',resetAt:Date.now()+3600000}});return '本机助手看过了。\nSTEP: progress'}}})
+  const {id}=await f.create({budget:undefined,maxSteps:undefined})
+  await f.c('permanentTick',{job:id})
+  let {job}=await f.get(id)
+  assert.deepEqual(asked,[['codex','read']],'only an assistant with an enforced read-only mode is used')
+  assert.deepEqual([job.status,job.steps],['active',1])
+  spent=true
+  await f.c('permanentTick',{job:id})
+  ;({job}=await f.get(id))
+  assert.deepEqual([job.status,job.last_error],['blocked','quota'])
+})
+
+test('a limit the user set still stops the job, and resuming grants the same amount again',async t=>{
+  const f=await boot(t)
+  const {id}=await f.create({budget:undefined,maxSteps:2})
+  await f.c('permanentStep',{job:id,kind:'progress',text:'一'});await f.c('permanentStep',{job:id,kind:'progress',text:'二'})
+  assert.equal((await f.get(id)).job.last_error,'steps')
+  await f.c('permanentResume',{job:id})
+  const {job}=await f.get(id);assert.deepEqual([job.status,job.max_steps],['active',4])
+})
+
+test('jobs made with the old fixed 20 steps and 20000 tokens become unlimited once; chosen limits stay',t=>{
+  const root=mkdtempSync(join(realpathSync.native(tmpdir()),'pharness-permanent-old-')),file=join(root,'t.sqlite')
+  t.after(()=>{try{rmSync(root,{recursive:true,force:true})}catch{}})
+  let s=openStore(file);const chat=s.call({op:'newStandalone'})
+  const a=s.call({op:'permanentCreate',project:null,chat,title:'a',goal:'g',budget:20000,maxSteps:20}).id,b=s.call({op:'permanentCreate',project:null,chat,title:'b',goal:'g',budget:20000,maxSteps:10}).id
+  const data=s.exportTables();for(const row of data.permanent_jobs)delete row.fail_streak
+  s.close()
+  const db=new DatabaseSync(file);db.exec('ALTER TABLE permanent_jobs DROP COLUMN fail_streak');db.close()
+  s=openStore(file);const limits=id=>{const {job}=s.call({op:'permanentGet',job:id});return [job.budget,job.max_steps]}
+  assert.deepEqual([limits(a),limits(b)],[[0,0],[20000,10]])
+  const again=s.call({op:'permanentCreate',project:null,chat,title:'c',goal:'g',budget:20000,maxSteps:20}).id
+  s.close();s=openStore(file);assert.deepEqual(limits(again),[20000,20],'a limit chosen later is never rewritten');s.close()
+  const target=openStore(':memory:');target.importTables({data});assert.deepEqual(target.call({op:'permanentList'}).jobs.map(j=>[j.title,j.budget,j.max_steps]).sort(),[['a',0,0],['b',20000,10]]);target.close()
 })

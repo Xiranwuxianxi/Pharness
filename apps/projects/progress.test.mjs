@@ -53,10 +53,10 @@ test('an API Bot that keeps reopening the same file is stopped by evidence, not 
  const {events}=await f.c('botItem',{id});assert.deepEqual(events.filter(e=>e.type==='progress').map(e=>e.data.kind),['none','none','new_source']);assert.equal(end.review.observed.kind,'none')
  const {runs}=await f.c('chatRuns',{chat:bot,item:id});assert.equal(runs.length,3);assert.ok(f.bodies[2].messages.some(m=>m.role==='user'&&m.content.includes('Host-recorded handoff')))
 })
-test('inside one run, five steps with nothing new end the search and the model is told once',async t=>{
+test('inside one run, steps with nothing new change direction several times before the run closes',async t=>{
  const f=await app(t,{reply:(n,b)=>b.tools?{content:null,tool_calls:[call('c'+n,'read_file',{path:'none'+n+'.txt'})]}:{content:'gave up'}});await f.c('modelConnect',{endpoint:'https://x.test/v1',key:'k'})
  const chat=await f.c('newStandalone');await f.c('setWorkdir',{project:null,chat,path:f.dir,allow:true});await f.c('ask',{project:null,chat,agent:'api-auto',text:'x'})
- const run=await f.until(async()=>{const r=(await f.c('chatRuns',{chat})).runs[0];return r?.ended&&r},'run');assert.deepEqual([run.reason,run.steps],['no_progress',6]);assert.equal(JSON.stringify(f.bodies.at(-1)).split('Host note').length-1,1)
+ const run=await f.until(async()=>{const r=(await f.c('chatRuns',{chat})).runs[0];return r?.ended&&r},'run');assert.deepEqual([run.reason,run.steps],['no_progress',31]);assert.equal(JSON.stringify(f.bodies.at(-1)).split('pick a clearly different approach').length-1,5)
 })
 test('switching the main assistant keeps the goal and its budget and hands over recorded facts',async t=>{
  const f=await app(t,{ask:(n)=>{if(n===1)throw Error('HTTP 500');return review('progress')}}),{id,bot}=await f.goal('one');await f.c('botRulesUpdate',{bot,rules:{'run.continue':'approve'}})

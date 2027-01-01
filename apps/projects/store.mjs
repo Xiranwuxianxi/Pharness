@@ -393,8 +393,8 @@ export function openStore(file,initial,options={}){
     CREATE TABLE IF NOT EXISTS permanent_jobs(id INTEGER PRIMARY KEY AUTOINCREMENT,project INTEGER REFERENCES projects ON DELETE CASCADE,
       chat INTEGER NOT NULL REFERENCES chats ON DELETE CASCADE,title TEXT NOT NULL,goal TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','paused','blocked','done','stopped')),
-      budget INTEGER NOT NULL,budget_spent INTEGER NOT NULL DEFAULT 0,steps INTEGER NOT NULL DEFAULT 0,idle_streak INTEGER NOT NULL DEFAULT 0,
-      max_steps INTEGER NOT NULL DEFAULT 20,checkpoint TEXT NOT NULL DEFAULT '',next_at INTEGER NOT NULL,running INTEGER NOT NULL DEFAULT 0,
+      budget INTEGER NOT NULL DEFAULT 0,budget_spent INTEGER NOT NULL DEFAULT 0,steps INTEGER NOT NULL DEFAULT 0,idle_streak INTEGER NOT NULL DEFAULT 0,
+      max_steps INTEGER NOT NULL DEFAULT 0,fail_streak INTEGER NOT NULL DEFAULT 0,checkpoint TEXT NOT NULL DEFAULT '',next_at INTEGER NOT NULL,running INTEGER NOT NULL DEFAULT 0,
       last_error TEXT NOT NULL DEFAULT '',last_message INTEGER,created INTEGER NOT NULL,updated INTEGER NOT NULL,
       epoch INTEGER NOT NULL DEFAULT 0,owner_pid INTEGER NOT NULL DEFAULT 0,owner_start INTEGER,lease_until INTEGER NOT NULL DEFAULT 0);
     CREATE INDEX IF NOT EXISTS permanent_jobs_due ON permanent_jobs(status,next_at);
@@ -409,6 +409,11 @@ export function openStore(file,initial,options={}){
    const permanentColumns=new Set(db.prepare('PRAGMA table_info(permanent_jobs)').all().map(x=>x.name))
    for(const [column,type] of [['epoch','INTEGER NOT NULL DEFAULT 0'],['owner_pid','INTEGER NOT NULL DEFAULT 0'],['owner_start','INTEGER'],['lease_until','INTEGER NOT NULL DEFAULT 0']]){
      if(!permanentColumns.has(column))db.exec('ALTER TABLE permanent_jobs ADD COLUMN '+column+' '+type)
+   }
+   // v0.84：预算和步数写 0 表示不限。以前统一填的 20 步、2 万 token 不是用户定的，一并改成不限；已经停下的等用户点恢复。
+   if(!permanentColumns.has('fail_streak')){
+     db.exec('ALTER TABLE permanent_jobs ADD COLUMN fail_streak INTEGER NOT NULL DEFAULT 0')
+     db.exec('UPDATE permanent_jobs SET budget=0,max_steps=0 WHERE budget=20000 AND max_steps=20')
    }
    for(const [name,type] of [['shell_mode',"TEXT CHECK(shell_mode IS NULL OR shell_mode IN ('off','ask','auto'))"],
     ['browser_profile',"TEXT CHECK(browser_profile IS NULL OR browser_profile IN ('isolated','shared'))"],
@@ -796,7 +801,9 @@ export function openStore(file,initial,options={}){
      for(const row of rows('permanent_jobs')){
        const chatId=mapped(maps.chats,row.chat)
        if(chatId==null){count('skipped','permanent_jobs');continue}
-       insert('permanent_jobs',{...row,chat:chatId,project:mapped(maps.projects,row.project),running:0,owner_pid:0,owner_start:null,lease_until:0,next_at:Math.max(Number(row.next_at)||0,importedAt)},'INSERT OR IGNORE')
+       // 旧备份里统一填的 20 步、2 万 token 不是用户定的，按不限导入。
+       const open=row.fail_streak===undefined&&Number(row.budget)===20000&&Number(row.max_steps)===20?{budget:0,max_steps:0}:{}
+       insert('permanent_jobs',{...row,...open,chat:chatId,project:mapped(maps.projects,row.project),running:0,owner_pid:0,owner_start:null,lease_until:0,next_at:Math.max(Number(row.next_at)||0,importedAt)},'INSERT OR IGNORE')
      }
      return result
    })
@@ -934,12 +941,14 @@ export function openStore(file,initial,options={}){
    start({chat,message=null,botRun=null,origin,model='',budget=null,executor='api-auto',visibility='native_tools',policy=null,item=null,materials=null}){
      return transact(()=>{
        const started=Date.now()
-       const id=Number(run('INSERT INTO harness_runs(chat,message,bot_run,origin,model,status,owner_pid,owner_start,started,deadline,budget,executor,visibility,policy,item,materials) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',chat,message,botRun,origin,model,'running',process.pid,myStart(),started,budget?.maxMs?started+budget.maxMs:null,budget?JSON.stringify(budget):null,executor,visibility,policy,item,materials?JSON.stringify(materials):null).lastInsertRowid)
+       const id=Number(run('INSERT INTO harness_runs(chat,message,bot_run,origin,model,status,owner_pid,owner_start,started,deadline,budget,executor,visibility,policy,item,materials) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',chat,message,botRun,origin,model,'running',process.pid,myStart(),started,Number.isFinite(budget?.maxMs)&&budget.maxMs>0?started+budget.maxMs:null,budget?JSON.stringify(budget):null,executor,visibility,policy,item,materials?JSON.stringify(materials):null).lastInsertRowid)
        run('DELETE FROM harness_runs WHERE status!=? AND id<=(SELECT max(id) FROM harness_runs)-?','running',RUN_KEEP)
        return id
      })
    },
    ofMessage:(chat,message)=>runRow(one('SELECT * FROM harness_runs WHERE chat=? AND message=? ORDER BY id DESC LIMIT 1',chat,message)),
+   // 一条消息可能换过几次模型，每次运行花掉的都要算进来。
+   usageOfMessage(chat,message){let input=0,output=0;for(const r of all('SELECT usage FROM harness_runs WHERE chat=? AND message=?',chat,message)){const u=jsonValue(r.usage,null);input+=Number(u?.input)||0;output+=Number(u?.output)||0}return {input,output}},
    edits(id,value){run('UPDATE harness_runs SET edits=? WHERE id=?',value?JSON.stringify(value):null,id)},
    trusted:chat=>!!one('SELECT 1 FROM web_trust WHERE chat=?',chat),
    trust(chat){run('INSERT OR IGNORE INTO web_trust(chat,created) VALUES(?,?)',chat,Date.now())},
@@ -1706,7 +1715,8 @@ export function openStore(file,initial,options={}){
    if(!g)throw Error('群聊不存在')
    return g
  }
- const PERMANENT_STEP_MS=60000,PERMANENT_IDLE_MS=1800000,PERMANENT_IDLE_PARK=3
+ const PERMANENT_STEP_MS=60000,PERMANENT_IDLE_MS=1800000,PERMANENT_REST_AFTER=3
+ const PERMANENT_TURN='[换方向] 上一条路没有新进展，下一步换一个明显不同的做法'
  function permanentJob(id){
   const job=Number.isSafeInteger(Number(id))?one('SELECT * FROM permanent_jobs WHERE id=?',Number(id)):null
   if(!job)throw Error('长期任务不存在')
@@ -1853,10 +1863,11 @@ export function openStore(file,initial,options={}){
   if(a.op==='permanentCreate'){
     const title=String(a.title??'').replace(/\s+/g,' ').trim().slice(0,120)
     const goal=String(a.goal??'').trim().slice(0,2000)
-    const budget=Math.floor(Number(a.budget)||0),maxSteps=a.maxSteps==null?20:Math.floor(Number(a.maxSteps)||0)
+    const budget=Math.floor(Number(a.budget)||0),maxSteps=Math.floor(Number(a.maxSteps)||0)
     if(!title||!goal)throw Error('长期任务需要标题和目标')
-    if(!(budget>=1000&&budget<=2000000))throw Error('长期任务的 token 预算需在 1000 到 2000000 之间')
-    if(!(maxSteps>=1&&maxSteps<=200))throw Error('长期任务的步数上限需在 1 到 200 之间')
+    // 0 表示不限，也是默认。
+    if(budget!==0&&!(budget>=1000&&budget<=1e9))throw Error('长期任务的 token 上限至少 1000；不限就留空')
+    if(!(maxSteps>=0&&maxSteps<=1e6))throw Error('长期任务的步数上限不正确；不限就留空')
     scopedChat(a.project??null,a.chat)
     const id=Number(run("INSERT INTO permanent_jobs(project,chat,title,goal,status,budget,max_steps,next_at,created,updated) VALUES(?,?,?,?,'active',?,?,?,?,?)",
       a.project??null,a.chat,title,goal,budget,maxSteps,now,now,now).lastInsertRowid)
@@ -1884,14 +1895,15 @@ export function openStore(file,initial,options={}){
     // 原子认领：只有没人持有、或持有者的租约已过期时才能拿到。拿到即独占，别人不能再推进这一步。
     const job=permanentJob(a.job)
     if(job.status!=='active')return {claimed:false,reason:'status'}
-    if(job.budget_spent>=job.budget)return {claimed:false,reason:'budget'}
-    if(job.steps>=job.max_steps)return {claimed:false,reason:'steps'}
+    if(job.budget&&job.budget_spent>=job.budget)return {claimed:false,reason:'budget'}
+    if(job.max_steps&&job.steps>=job.max_steps)return {claimed:false,reason:'steps'}
     const pid=Number.isSafeInteger(a.pid)&&a.pid>0?a.pid:process.pid,lease=Math.max(1000,Math.floor(Number(a.leaseMs)||0)||900000)
     const r=run("UPDATE permanent_jobs SET running=1,owner_pid=?,owner_start=?,lease_until=?,updated=? WHERE id=? AND status='active' AND (running=0 OR (lease_until>0 AND lease_until<=?))",pid,myStart(),now+lease,now,job.id,now)
     if(!r.changes)return {claimed:false,reason:'running'}
     const cur=permanentJob(job.id)
-    permanentEvent(job.id,'claimed',{pid,epoch:cur.epoch,remaining:cur.budget-cur.budget_spent})
-    return {claimed:true,epoch:cur.epoch,remaining:cur.budget-cur.budget_spent}
+    const remaining=cur.budget?cur.budget-cur.budget_spent:null
+    permanentEvent(job.id,'claimed',{pid,epoch:cur.epoch,remaining})
+    return {claimed:true,epoch:cur.epoch,remaining}
   }
   if(a.op==='permanentLease'){
     const job=permanentJob(a.job)
@@ -1923,23 +1935,34 @@ export function openStore(file,initial,options={}){
     if(a.op==='permanentResume'&&job.status==='active')return {status:'active'}
     // 代次 +1：已经发出去的那一步回来时只会结账，不会覆盖这次决定。
     run('UPDATE permanent_jobs SET status=?,next_at=?,idle_streak=?,last_error=?,epoch=epoch+1,running=0,owner_pid=0,owner_start=NULL,lease_until=0,updated=? WHERE id=?',to,now,to==='active'?0:job.idle_streak,to==='active'?'':job.last_error,now,job.id)
+    // 碰到用户自己定的上限后点恢复，就再给一份同样的额度；否则一恢复又会马上停下。
+    if(to==='active'){
+      const first=JSON.parse(one("SELECT data FROM permanent_events WHERE job=? AND type='created' ORDER BY seq LIMIT 1",job.id)?.data??'{}')
+      if(job.budget&&job.budget_spent>=job.budget)run('UPDATE permanent_jobs SET budget=? WHERE id=?',job.budget_spent+(first.budget||job.budget),job.id)
+      if(job.max_steps&&job.steps>=job.max_steps)run('UPDATE permanent_jobs SET max_steps=? WHERE id=?',job.steps+(first.maxSteps||job.max_steps),job.id)
+    }
     permanentEvent(job.id,'status',{from:job.status,to,reason:'user'})
     return {status:to}
   }
   if(a.op==='permanentBlock'){
     const job=permanentJob(a.job)
-    const reason=['budget','steps'].includes(a.reason)?a.reason:'budget'
+    if(job.status!=='active')return {status:job.status}
+    const reason=['budget','steps','quota'].includes(a.reason)?a.reason:'budget'
     run("UPDATE permanent_jobs SET status='blocked',last_error=?,running=0,owner_pid=0,owner_start=NULL,lease_until=0,updated=? WHERE id=?",reason,now,job.id)
     permanentEvent(job.id,'status',{from:job.status,to:'blocked',reason})
     return {status:'blocked',reason}
   }
   if(a.op==='permanentStep'){
     const job=permanentJob(a.job)
-    const kind=['progress','idle','done','failed'].includes(a.kind)?a.kind:'failed'
+    let kind=['progress','idle','done','failed','again'].includes(a.kind)?a.kind:'failed'
+    // 自称有进展，内容却和最近某一步一字不差：算空转。
+    const said=String(a.text??'').replace(/STEP:\s*\w+\s*$/i,'').replace(/\s+/g,' ').trim().slice(0,300)
+    if(kind==='progress'&&said&&String(job.checkpoint).split('\n').some(x=>x===said))kind='idle'
     const usage=a.usage&&typeof a.usage==='object'?a.usage:{}
     // 无论这一步是否被采纳，已经花掉的 token 都要记账：失败、取消和被丢弃的尝试同样计费。
     const spent=job.budget_spent+Math.max(0,Math.floor(Number(usage.input)||0))+Math.max(0,Math.floor(Number(usage.output)||0))
-    const steps=job.steps+1,text=String(a.text??'').trim().slice(0,1200)
+    // again：换模型重来，这次不算一步。
+    const steps=job.steps+(kind==='again'?0:1),fails=kind==='failed'?job.fail_streak+1:0,text=String(a.text??'').trim().slice(0,1200)
     const epoch=Number.isSafeInteger(a.epoch)?a.epoch:job.epoch
     const pid=Number.isSafeInteger(a.pid)&&a.pid>0?a.pid:process.pid
     const mine=a.pid!=null&&job.owner_pid===pid&&job.owner_start===myStart()
@@ -1952,16 +1975,21 @@ export function openStore(file,initial,options={}){
       return {id:job.id,status:job.status,discarded:true,budget_spent:spent}
     }
     let status=job.status,next=now,idle=job.idle_streak,checkpoint=job.checkpoint,error=''
-    if(kind==='progress'||kind==='done'){idle=0;checkpoint=appendCheckpoint(job.checkpoint,text);next=now+PERMANENT_STEP_MS;if(kind==='done')status='done'}
-    else if(kind==='idle'){idle=job.idle_streak+1;next=now+PERMANENT_IDLE_MS;if(idle>=PERMANENT_IDLE_PARK)status='paused'}
-    else{error=String(a.error??'这一步没有完成').slice(0,400);next=now+Math.min(1800000,60000*2**Math.min(steps,5))}
+    if(kind==='progress'||kind==='done'){idle=0;checkpoint=appendCheckpoint(job.checkpoint,said);next=now+PERMANENT_STEP_MS;if(kind==='done')status='done'}
+    // 空转不停任务：记下来，下一步换方向；连着几次都没有新东西，就隔久一点再看。
+    else if(kind==='idle'){
+      idle=job.idle_streak+1;next=now+(idle>=PERMANENT_REST_AFTER?PERMANENT_IDLE_MS:PERMANENT_STEP_MS)
+      if(!checkpoint.endsWith(PERMANENT_TURN))checkpoint=appendCheckpoint(checkpoint,PERMANENT_TURN)
+    }
+    else if(kind==='again')next=now
+    else{error=String(a.error??'这一步没有完成').slice(0,400);next=now+Math.min(1800000,60000*2**Math.min(fails-1,5))}
     let reason=''
     if(status==='active'){
-      if(spent>=job.budget){status='blocked';reason='budget';error='budget'}
-      else if(steps>=job.max_steps){status='blocked';reason='steps';error='steps'}
+      if(job.budget&&spent>=job.budget){status='blocked';reason='budget';error='budget'}
+      else if(job.max_steps&&steps>=job.max_steps){status='blocked';reason='steps';error='steps'}
     }
-    run('UPDATE permanent_jobs SET status=?,budget_spent=?,steps=?,idle_streak=?,checkpoint=?,next_at=?,running=0,owner_pid=0,owner_start=NULL,lease_until=0,last_error=?,last_message=?,updated=? WHERE id=?',
-      status,spent,steps,idle,checkpoint,next,error,a.message??null,now,job.id)
+    run('UPDATE permanent_jobs SET status=?,budget_spent=?,steps=?,idle_streak=?,fail_streak=?,checkpoint=?,next_at=?,running=0,owner_pid=0,owner_start=NULL,lease_until=0,last_error=?,last_message=?,updated=? WHERE id=?',
+      status,spent,steps,idle,fails,checkpoint,next,error,a.message??null,now,job.id)
     permanentEvent(job.id,kind,{steps,spent,text:text.slice(0,400),error})
     if(status!==job.status)permanentEvent(job.id,'status',{from:job.status,to:status,reason})
     return {id:job.id,status,steps,budget_spent:spent,idle_streak:idle,next_at:next}
