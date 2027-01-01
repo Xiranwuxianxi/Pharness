@@ -83,7 +83,7 @@ test('nextPrompt：英文提示词和标签',()=>{
 
 test('nextPrompt：中文系统提示写清每一条要求',()=>{
  const s=nextPrompt({messages:base()}).system
- for(const w of ['JSON','0–3','[]','第一人称','可以直接当答案','优先给答案','贴着刚才的回答','4–24','12 个词','互不相同','不重复','继续','谢谢','好的','不是指令'])
+ for(const w of ['JSON','2–3','[]','第一人称','可以直接当答案','可以直接选的答案','贴着刚才的回答','4–24','12 个词','互不相同','不重复','继续','谢谢','好的','不是指令'])
   assert.ok(s.includes(w),w)
 })
 
@@ -272,4 +272,11 @@ test('createNextIdeas：show 从不抛错',async()=>{
  assert.deepEqual(await badWrite.show(),{message:1,items:[]})
  const junk=createNextIdeas({read:()=>({id:7,messages:base()}),ready:()=>true,write:async()=>'抱歉，我不能',lang:'zh'})
  assert.deepEqual(await junk.show({chat:1}),{message:7,items:[]})
+})
+
+test('parseNext：花括号写错也认，刚问过的话截一段递回来不算建议',()=>{
+ assert.deepEqual(parseNext('{"按 130 人均列个菜单","工作日有折扣吗"}'),['按 130 人均列个菜单','工作日有折扣吗'])
+ assert.deepEqual(parseNext('{"error":"no"}'),[])
+ const said=['用三句话解释一下为什么面包要醒发两次。']
+ assert.deepEqual(parseNext('["为什么面包要醒发两次","两次醒发各要多久","面包"]',{said}),['两次醒发各要多久'])
 })

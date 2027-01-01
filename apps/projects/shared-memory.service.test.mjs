@@ -102,7 +102,7 @@ test('a password said without a colon stays where it was said, and a reply that 
 
 test('next-step suggestions follow a finished answer in chats, projects and Aevra, once per answer, and one sentence turns them off',async t=>{
  const long='首页已经写好，菜单放了三款手冲，还缺店铺地址和营业时间。你想先补地址，还是先把首页的配色换成墨绿色？'
- const asks=b=>/JSON.*(?:最多|0–3|0-3)/s.test(String(b.messages[0].content))&&/接下来可以说的话|could say next/.test(String(b.messages[0].content))
+ const asks=b=>/JSON/.test(String(b.messages[0].content))&&/接下来可以说的话|could say next/.test(String(b.messages[0].content))
  const off=b=>/关掉下一步建议/.test(String(b.messages.at(-1).content))
  const f=await rig(t,{reply:b=>asks(b)?'["先补上店铺地址","把配色换成墨绿色"]':b.messages.at(-1).role==='tool'?'关掉了':off(b)?[call('1','pharness',{command:'/config suggestions off'})]:long}),count=()=>f.sent.filter(asks).length
  const {chat,aevra,project}=f.places,next=p=>f.c('nextIdeas',{project:p.project,chat:p.chat})
