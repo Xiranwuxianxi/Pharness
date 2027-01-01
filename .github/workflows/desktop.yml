@@ -226,6 +226,41 @@ jobs:
             node scripts/installed-smoke.mjs "$FILE" shots/images
           fi
 
+      # The in-app updater runs the new installer with /S over the old version. Do the same with the published one,
+      # in a folder the user picked, and check that it lands in the same place with data untouched.
+      - name: Upgrade from the published version
+        if: matrix.id == 'windows-x64'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $new = (Get-ChildItem one/*.exe).FullName
+          $want = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          gh release download --repo $env:GITHUB_REPOSITORY --pattern '*_x64-setup.exe' --dir old
+          if ($LASTEXITCODE) { throw 'Could not download the published version' }
+          $old = (Get-ChildItem old/*.exe).FullName
+          $dir = Join-Path $env:RUNNER_TEMP 'Picked Folder'
+          $data = Join-Path $env:APPDATA 'local.pharness.desktop'
+          function Installed { (Select-String -Path "$dir/apps/projects/updater.mjs" -Pattern "VERSION='([\d.]+)'").Matches[0].Groups[1].Value }
+          function Run($file, $arguments) {
+            $p = Start-Process -FilePath $file -ArgumentList $arguments -PassThru
+            if (-not $p.WaitForExit(300000)) { $p.Kill(); throw "Timed out: $file" }
+            if ($p.ExitCode) { throw "Exit code $($p.ExitCode): $file" }
+          }
+          Run $old "/S /D=$dir"
+          $before = Installed
+          New-Item -ItemType Directory -Force $data | Out-Null
+          Set-Content "$data/keep.txt" 'mine'
+          Run $new '/S'
+          $after = Installed
+          Write-Host "Upgraded $before to $after in $dir"
+          if ($after -ne $want) { throw "Expected $want, found $after" }
+          if (-not (Test-Path "$dir/pharness.exe")) { throw 'The app is missing after the upgrade' }
+          if ((Get-Content "$data/keep.txt") -ne 'mine') { throw 'Data was touched' }
+          & "$dir/runtime/node.exe" --input-type=module -e "const m=await import('file:///'+process.argv[1].replaceAll('\\','/')+'/apps/projects/service.mjs');if(!m.service)process.exit(1)" $dir
+          if ($LASTEXITCODE) { throw 'The upgraded app does not load' }
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ !cancelled() }}
         # Screenshots are for people; a failed upload must not block a release.
