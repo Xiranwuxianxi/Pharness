@@ -276,7 +276,9 @@ test('createNextIdeas：show 从不抛错',async()=>{
 
 test('parseNext：花括号写错也认，刚问过的话截一段递回来不算建议',()=>{
  assert.deepEqual(parseNext('{"按 130 人均列个菜单","工作日有折扣吗"}'),['按 130 人均列个菜单','工作日有折扣吗'])
+ assert.deepEqual(parseNext('好的，这是建议：{"把标题改短一点","预算两千以内"} 希望有用'),['把标题改短一点','预算两千以内'])
  assert.deepEqual(parseNext('{"error":"no"}'),[])
+ assert.deepEqual(parseNext('["update the read","please update the readme"]',{said:['Could you please update the readme today?']}),['update the read'])
  const said=['用三句话解释一下为什么面包要醒发两次。']
- assert.deepEqual(parseNext('["为什么面包要醒发两次","两次醒发各要多久","面包"]',{said}),['两次醒发各要多久'])
+ assert.deepEqual(parseNext('["为什么面包要醒发两次","醒发两次","两次醒发各要多久"]',{said}),['两次醒发各要多久'])
 })

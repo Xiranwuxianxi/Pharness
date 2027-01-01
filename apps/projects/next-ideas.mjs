@@ -18,6 +18,7 @@ const chars=s=>[...String(s??'').replace(/\s+/g,'')].length
 const words=s=>String(s??'').trim().split(/\s+/).filter(Boolean)
 const clean=s=>String(s??'').replace(TAG,'').replace(CTRL,'').replace(/\s+/g,' ').trim()
 const fold=s=>clean(s).toLowerCase().replace(/[\p{P}\p{S}\s]+/gu,'')
+const spaced=s=>' '+clean(s).toLowerCase().replace(/['’]/g,'').replace(/[\p{P}\p{S}\s]+/gu,' ').trim()+' '
 const langOf=l=>l==='en'?'en':'zh'
 const int=(n,d,lo,hi)=>{n=Number(n);if(!Number.isFinite(n))n=d;n=Math.trunc(n);return n<lo?lo:n>hi?hi:n}
 const nonceOf=n=>clean(n).replace(/[^\w-]/g,'').slice(0,32)
@@ -66,9 +67,9 @@ export function nextPrompt({messages=[],lang='zh',nonce=''}={}){
 
 // 扫出数组里已经完整的元素：字符串，或带 text 的对象；截断的丢掉。
 function scanItems(text){
- let s=String(text??'').replace(/```(?:json)?/gi,'').trim()
- // 小模型常把方括号写成花括号。
- if(/^\{\s*"(?:[^"\\]|\\.)*"\s*[,}]/.test(s)&&s.endsWith('}'))s='['+s.slice(1,-1)+']'
+ let s=String(text??'').replace(/```(?:json)?/gi,'')
+ // 小模型常把方括号写成花括号，前后还可能带句话。
+ if(!s.includes('['))s=s.replace(/\{(\s*"(?:[^"\\]|\\.)*"(?:\s*,\s*"(?:[^"\\]|\\.)*")*\s*,?\s*)\}/,'[$1]')
  const raw=[]
  let i=0
  while(i<s.length){
@@ -124,10 +125,10 @@ function sizeOk(t){
 
 export function parseNext(text,{said=[]}={}){
  try{
-  const ban=new Set()
+  const ban=new Set(),heard=[] // 英文按整词比，免得 read 撞上 readme
   for(const x of Array.isArray(said)?said:[]){
    const k=fold(typeof x==='string'?x:x?.text)
-   if(k)ban.add(k)
+   if(k){ban.add(k);heard.push(spaced(typeof x==='string'?x:x?.text))}
   }
   const out=[],seen=new Set()
   for(const raw of scanItems(text)){
@@ -136,7 +137,7 @@ export function parseNext(text,{said=[]}={}){
    const key=fold(t)
    if(!key||seen.has(key)||ban.has(key))continue
    // 把用户刚问过的话截一段又递回来，也算重复。
-   if(key.length>=(HAN.test(key)?6:16)&&[...ban].some(x=>x.includes(key)))continue
+   if(HAN.test(key)?[...ban].some(x=>x.includes(key)):heard.some(x=>x.includes(spaced(t))))continue
    seen.add(key)
    out.push(t)
    if(out.length>=3)break

@@ -941,8 +941,9 @@ export function service(initial,file=storagePath(),options={}){
     limits.maxContext=Math.max(1,session.contextPlan.room)
     const carried=session.cost(session.messages,[]).input
     if(limits.maxThread)limits.maxThread+=carried
-    // 历史每一步都要重发：不占这一轮的额度，否则长对话查一次资料就得收尾。
-    if(!options.runLimits&&!opts?.maxTokens&&limits.maxTokens)limits.maxTokens+=limits.maxSteps*carried
+    // 历史每一步都要重发（最后收尾还要一次）：不占这一轮的额度，否则长对话查一次资料就得收尾。
+    // 这一轮自己查来的东西也会逐步变长，至少留两个窗口的量。
+    if(!options.runLimits&&!opts?.maxTokens&&limits.maxTokens)limits.maxTokens=Math.max(limits.maxTokens,2*session.limit)+(limits.maxSteps+1)*carried
     out=await runLoop({turn:streamTurn,tools,messages:session.messages,plain:()=>{session.noTools();return session.plain()},
       signal,emit,limits,cost:session.cost,onTool:onToolWrap})
    }catch(e){

@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdirSync,mkdtempSync,realpathSync,rmSync} from 'node:fs'
+import {mkdirSync,mkdtempSync,realpathSync,rmSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {DatabaseSync} from 'node:sqlite'
@@ -92,7 +92,7 @@ async function app(t,{window=12000,count=0,length=500,report=window,summaryRepor
  if(historicSummary)await c('saveSummary',{chat,summary:historicSummary})
  const state=()=>c('state',{scope:'standalone',chat})
  const idle=async()=>{for(let i=0;i<1500;i++){const s=await state();if(!s.messages.some(x=>x.role==='pending'))return s;await wait(5)}throw Error('timeout')}
- return {c,chat,bodies,summaries,calls,state,idle,ask:(text='CURRENT-TURN')=>c('ask',{chat,agent:'api-auto',text})}
+ return {c,root,chat,bodies,summaries,calls,state,idle,ask:(text='CURRENT-TURN')=>c('ask',{chat,agent:'api-auto',text})}
 }
 
 test('segments are sized for the summary model and cover every old message exactly once',{timeout:10000},async t=>{
@@ -248,6 +248,17 @@ test('a long conversation can still take many tool steps before it has to wrap u
  assert.equal(state.messages.at(-1).body,'finished')
  assert.equal(f.bodies.length,7);assert.ok(f.bodies.slice(0,6).every(b=>b.tools?.length),'no step was forced to close early')
  assert.ok(estimateTokens(JSON.stringify(f.bodies[0].messages))>150000,'the history really is long')
+})
+
+test('with every step used up, a very long history still gets its closing answer',async t=>{
+ const step=n=>({id:'t'+n,type:'function',function:{name:'read_file',arguments:JSON.stringify({path:'f'+n+'.txt'})}})
+ const f=await app(t,{working:true,window:400000,autoCompact:false,count:400,length:850,respond:(body,n)=>Response.json({choices:[{message:body.tools?.length?{tool_calls:[step(n)]}:{content:'closing answer'}}]})})
+ for(let i=1;i<=40;i++)writeFileSync(join(f.root,'work','f'+i+'.txt'),'file '+i+' '+String(i).repeat(50))
+ await f.c('setWebSearch',{on:false});await f.ask('Read the files in this project one by one')
+ const state=await f.idle(),{runs}=await f.c('chatRuns',{chat:f.chat})
+ assert.match(state.messages.at(-1).body,/closing answer/)
+ assert.equal(runs[0].reason,'steps');assert.ok(runs[0].steps>=12,String(runs[0].steps))
+ assert.ok(estimateTokens(JSON.stringify(f.bodies[0].messages))>300000)
 })
 
 test('canceling an in-progress summary settles the run without advancing coverage',{timeout:10000},async t=>{
