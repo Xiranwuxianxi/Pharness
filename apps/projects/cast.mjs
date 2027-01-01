@@ -13,7 +13,7 @@ import {PROGRESS_GUIDE} from './gateway.mjs'
 import {which,newest,win,resolveCommand,runProcess,memberEnv,callCli,supportsBridge} from './assistants-process.mjs'
 import {callAcp} from './assistants-acp.mjs'
 import {callHttp,chatEndpoint} from './assistants-http.mjs'
-import {runWithModelFallback,classifyCastFailure} from './cast-fallback.mjs'
+import {runWithModelFallback,classifyCastFailure,modelLabel,plainModel} from './cast-fallback.mjs'
 import {registry} from './cast-registry.mjs'
 import {isTeamCopy} from './workcopy.mjs'
 export const config=join(dirname(storagePath()),'agents','config.json')
@@ -69,10 +69,26 @@ function launchFacts(id,m){
  for(const p of cmd.slice(0,2))try{const s=statSync(p);if(s.isFile())files.push([p,s.size,Math.round(s.mtimeMs)])}catch{}
  return {launch:'ok',fp:fingerprint({kind:m.kind,model:m.model,effort:m.effort,files})}
 }
+// HTTP 助手的密钥只看有没有，不读出来用。
+function keyMissing(m){
+ if(m.kind!=='http'||!m.key_env)return false
+ try{return !String(memberEnv(m,process.env)[m.key_env]??'').trim()}catch{return false}
+}
+// 换成能直接用的模型之后先记着，不必每次都撞一回；到期再试原来的：要登录的记三天，没额度的记到重置（不知道何时重置就一小时）。
+const READY_MS=3*86400000
+const readyOf=(data,id,m)=>{const r=data?.ready?.[id];return r&&typeof r.model==='string'&&r.for===(m.model||'')&&Date.now()<r.until&&r.until<=Date.now()+READY_MS?r:null}
+export function setReady(id,model='',{used='',reason='login',until=null}={}){
+ try{
+   const data=loadConfig(),old=data.ready?.[id]
+   if(!model&&!old)return
+   const ready={...data.ready};if(model)ready[id]={model,for:used,reason,until:Math.min(Date.now()+READY_MS,reason==='login'?Infinity:Number(until)>Date.now()?Number(until):Date.now()+3600000)};else delete ready[id]
+   saveConfig({...data,ready})
+ }catch{}
+}
 export function memberFacts(){
  let data={tested:{}}
  try{data=loadConfig()}catch{}
- return Object.fromEntries(Object.entries(seatMembers()).map(([id,m])=>[id,{...launchFacts(id,effective(data,id,m)),evidence:data.tested[id]?.by??null}]))
+ return Object.fromEntries(Object.entries(seatMembers()).map(([id,m])=>[id,{...launchFacts(id,effective(data,id,m)),evidence:data.tested[id]?.by??null,...(keyMissing(m)?{key:false}:{}),...(readyOf(data,id,effective(data,id,m))?{using:modelLabel(readyOf(data,id,effective(data,id,m)).model)}:{})}]))
 }
 // 真实回答过才记；记录跟着程序指纹走，程序更新后自动失效。
 function noteAnswer(id,member,policy){
@@ -330,10 +346,10 @@ function noteResult(id,error){
 /** Time allowed for one dispatched edit. */
 export const WRITE_TIMEOUT_MS=600000
 function summarizeAnswer(answer,got){
- const modelNote=Object.hasOwn(got,'switchedFrom')
-   ?'[Pharness note] Answered by '+safeError(got.model)+' after a usage limit on '+(got.switchedFrom?safeError(got.switchedFrom):'the default model')+'.\n\n':''
+ const from=got.switchedFrom?' ('+safeError(plainModel(got.switchedFrom))+')':'',to=safeError(plainModel(got.model))
+ const swapped=!Object.hasOwn(got,'switchedFrom')?'':(got.reason==='login'?'\n\n[Pharness 提醒] 原来的模型要登录，这次改用能直接用的 ':'\n\n[Pharness 提醒] 原来的模型没有额度了，这次改用 ')+to+from
  const warning=got.problems?.length?'\n\n[Pharness 提醒] '+got.problems.join('\n'):''
- return modelNote+answer+warning
+ return answer+swapped+warning
 }
 async function askOnce(id,text,image='',dir='',meta={}){
  if(typeof text!=='string'||!text.trim()||text.length>16000)throw Error('请输入 1 至 16000 个字符')
@@ -413,10 +429,11 @@ async function askOnce(id,text,image='',dir='',meta={}){
      ...(http?[]:['Project directory: '+job.workspace]),'Task:\n'+job.text].join('\n\n')
    const before=write||teamCopy?null:snapshot(job.workspace)
    dispatched=true
-   const got=await runWithModelFallback({member,env:childEnv,cwd:job.workspace,signal:meta.signal,timeoutMs,clock:meta.quotaClock||Date.now,
-     run:async(model,budget,fallback)=>{
+   const ready=readyOf(data,id,member)
+   const got=await runWithModelFallback({member,ready:ready?.model||'',env:childEnv,cwd:job.workspace,signal:meta.signal,timeoutMs,clock:meta.quotaClock||Date.now,
+     run:async(model,budget,fallback,swapped=false)=>{
        if(teamCopy&&!await isTeamCopy(meta.teamCopy,job.workspace))throw Object.assign(Error('The helper needs a verified temporary project copy.'),{refused:true})
-       const next={...member,model,firm:!fallback&&member.firm}
+       const next={...member,model,firm:!fallback&&!swapped&&member.firm}
        const task=fallback&&write?prompt+'\n\nThe previous model stopped mid-task. Inspect its partial changes and continue from the current state.':prompt
        const args={env:childEnv,cwd:job.workspace,prompt:task,timeoutMs:budget,signal:meta.signal}
        if(http)return callHttp({...args,member:next,folder:httpTools?job.workspace:'',write})
@@ -429,7 +446,12 @@ async function askOnce(id,text,image='',dir='',meta={}){
    const sandboxMismatch=strict&&got.problems?.includes('Unexpected sandbox')
    if(write&&sandboxMismatch)throw Object.assign(Error('Codex reported a different sandbox than the required restricted mode.'),{code:3})
    noteResult(id)
-   if(!changed&&!teamCopy&&!got.problems?.length&&!Object.hasOwn(got,'switchedFrom'))noteAnswer(id,member,policy)
+   if(got.kept){
+     // 用户自己点名的模型被换掉时，每次都要说一声。
+     if(member.model)Object.assign(got,{switchedFrom:member.model,reason:ready.reason})
+   }else if(got.reason&&!got.problems?.length)setReady(id,got.model,{used:member.model||'',reason:got.reason,until:got.until})
+   else if(ready)setReady(id)
+   if(!changed&&!teamCopy&&!got.problems?.length&&!got.kept&&!Object.hasOwn(got,'switchedFrom'))noteAnswer(id,member,policy)
    if(changed||sandboxMismatch){
      const message='只读运行检查发现异常，请核对工作目录和回答'
      throw Object.assign(Error(message),{code:3,stdout:summarizeAnswer(answer,got),stderr:message})

@@ -25,6 +25,10 @@ test('one blocker is shown at a time, earliest stage first',()=>{
  assert.equal(card({quota:{kind:'auth',cooldownUntil:4000}}).block.code,'login');assert.equal(card({quota:{kind:'network',cooldownUntil:4000}}).block.code,'cooldown')
  assert.equal(card({kind:'acp'}).note,'needs_human')
 })
+test('an assistant with no key is said to have none, and one on another model stays usable',()=>{
+ assert.deepEqual(card({kind:'http',key:false}).block,{code:'key',action:'choose_other'});assert.equal(card({launch:'missing',key:false}).block.code,'missing')
+ const c=card({kind:'acp',using:'M4'});assert.deepEqual([c.block,c.facts.using],[null,'M4'])
+})
 test('the assistant list and seats carry cards, and a broken facts source degrades to unknown',async t=>{
  const root=mkdtempSync(join(realpathSync.native(tmpdir()),'pharness-cap-'));let facts=()=>({main:{launch:'broken',fp:''}})
  const api=service(undefined,join(root,'t.sqlite'),{botAuto:false,secrets:memoryBox(),members:()=>({main:{kind:'claude',provider:'a',cmd:['C:/secret/claude.exe']}}),memberFacts:()=>facts(),ask:async()=>'x'})

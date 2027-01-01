@@ -10,8 +10,14 @@ import {safeError} from './cast-output.mjs'
 const effortSuffix=/-(low|medium|high|xhigh|max)$/i
 const depth=model=>effortSuffix.exec(model)?.[1]?.toLowerCase()||''
 const family=model=>model.toLowerCase().replace(/,thinking$/,'').replace(effortSuffix,'')
-const provider=model=>model.includes('/')?model.split('/')[0].toLowerCase():''
-const free=model=>/[-:]free$/i.test(model)
+// 模型编号有两种写法：“供应商/模型”，或 DeepSeek Harness 的 ["供应商","模型"]。
+const pair=model=>{if(model.startsWith('['))try{const v=JSON.parse(model);if(Array.isArray(v)&&v.length>1&&v.every(x=>typeof x==='string'))return v}catch{}return null}
+const provider=model=>pair(model)?.[0].toLowerCase()??(model.includes('/')?model.split('/')[0].toLowerCase():'')
+/** 给人看的模型名：去掉供应商和写法上的括号。 */
+export const modelLabel=model=>pair(String(model))?.at(-1)??String(model).split('/').at(-1)
+const free=model=>/[-:]free$/i.test(modelLabel(model))
+// 只会画图、听写、翻译之类的模型不能拿来回答。
+const special=model=>/image|video|audio|tts|asr|realtime|ocr|embed|rerank|speech|whisper|wan\d|happywan|decision|intent|character|(?:^|[-_])mt(?:[-_]|$)/i.test(modelLabel(model))
 const paid=model=>/(?:^|[-_:])(?:pay|paid|premium|extra)(?:$|[-_:])/i.test(model)
 const quotaKinds=new Set(['quota','credits','rate_limit'])
 
@@ -42,14 +48,26 @@ async function listed(member,{env,cwd,signal,timeoutMs}){
   return []
 }
 
+/** 给提示用：JSON 写法只留模型名，其余原样。 */
+export const plainModel=model=>pair(String(model))?.at(-1)??String(model)
+
 export function automaticModels(models,used,kind){
-  const clean=models.filter(m=>typeof m==='string'&&m.trim()&&!/^(?:default|auto)$/i.test(m)&&!paid(m))
+  const clean=models.filter(m=>typeof m==='string'&&m.trim()&&!/^(?:default|auto)$/i.test(modelLabel(m))&&!paid(m)&&!special(m))
   const home=provider(used),providers=new Set(clean.map(provider))
   return clean.filter(m=>free(m)||kind!=='http'&&(home?provider(m)===home:providers.size===1))
     .sort((a,b)=>Number(depth(b)===depth(used))-Number(depth(a)===depth(used)))
 }
 
-export async function runWithModelFallback({member,env,cwd,signal,timeoutMs,clock=Date.now,run,list=listed}){
+/** 这个模型要登录或没额度时，同一位助手里还能直接用的：先免费的，再从别的供应商各挑一个（用户已配好密钥或登录过）。出问题的那家不再试，除非是它的免费模型。 */
+export function readyModels(models,used){
+  const clean=models.filter(m=>typeof m==='string'&&m.trim()&&!/^(?:default|auto)$/i.test(modelLabel(m))&&!paid(m)&&!special(m)&&m!==used)
+  const home=provider(used),each=new Map()
+  for(const m of clean)if(!free(m)&&provider(m)&&provider(m)!==home&&!each.has(provider(m)))each.set(provider(m),m)
+  return [...clean.filter(free).slice(0,2),...each.values()].slice(0,6)
+}
+
+/** ready 是上次换成功、记下来的模型：直接从它开始，用不了再走原来的路。 */
+export async function runWithModelFallback({member,env,cwd,signal,timeoutMs,clock=Date.now,run,list=listed,ready=''}){
   const deadline=performance.now()+timeoutMs
   const remaining=()=>{
     if(signal?.aborted)throw cancelledError()
@@ -57,11 +75,35 @@ export async function runWithModelFallback({member,env,cwd,signal,timeoutMs,cloc
     if(ms<1)throw timeoutError()
     return ms
   }
+  const stop=error=>error?.refused||['ABORT_ERR','ETIMEDOUT'].includes(error?.code)||error?.name==='AbortError'
+  let retry=false
+  if(ready)try{const result=await run(ready,timeoutMs,false,true);return {...result,model:result.model||ready,kept:true}}catch(error){
+    if(signal?.aborted)throw cancelledError()
+    if(stop(error))throw error
+    retry=true
+  }
+  // 原来的模型用不了，就看这位助手还有没有能直接用的（已配好密钥，或免费）；一个都没有才把原来的原因告诉用户。
+  async function elsewhere(models,used,reason,skip=()=>false){
+    for(const model of readyModels(models,used)){
+      if(skip(model))continue
+      if(signal?.aborted)throw cancelledError()
+      if(deadline-performance.now()<5000)break // 剩下的时间不够答一句
+      try{const result=await run(model,remaining(),true);return {...result,model:result.model||model,switchedFrom:used,...reason}}
+      catch(e){if(signal?.aborted)throw cancelledError();if(stop(e))throw e}
+    }
+  }
   let first,initial=member.model||''
-  try{return await run(initial,timeoutMs,false)}catch(error){
+  try{return await run(initial,retry?remaining():timeoutMs,retry)}catch(error){
     if(signal?.aborted)throw cancelledError()
     if(error?.refused||['ABORT_ERR','ETIMEDOUT'].includes(error?.code)||error?.name==='AbortError')throw error
     const quota=classifyCastFailure(error,clock())
+    if(quota.kind==='auth'&&member.kind==='acp'){
+      let models=[]
+      try{models=await list(member,{env,cwd,signal,timeoutMs:Math.min(remaining(),60000)})}catch{remaining();throw error}
+      const got=await elsewhere(models,error.model||initial,{reason:'login'},m=>m===ready)
+      if(got)return got
+      throw error
+    }
     if(!quotaKinds.has(quota.kind))throw error
     first=Object.assign(error,{quotaResult:quota})
     initial=error.model||initial
@@ -96,8 +138,14 @@ export async function runWithModelFallback({member,env,cwd,signal,timeoutMs,cloc
     if(signal?.aborted)throw cancelledError()
     if(classifyCastFailure(error,clock()).kind==='auth')throw error
   }
-  const automatic=await tryModels(automaticModels(models,initial,member.kind))
+  // 同一家多半共用一份额度：再试两个就够，别把整张清单撞一遍。
+  const near=automaticModels(models,initial,member.kind),same=near.filter(m=>provider(m)===provider(initial)&&!free(m)&&!seen.has(family(m)))
+  const automatic=await tryModels(near.filter(m=>!same.includes(m)||!provider(initial)||same.indexOf(m)<2))
   if(automatic)return automatic
+  if(member.kind==='acp'){
+    const got=await elsewhere(models,initial,{reason:'quota',until:first.quotaResult.resetAt??null},m=>m===ready||seen.has(family(m)))
+    if(got)return got
+  }
   remaining()
   if(nonQuota)throw nonQuota
   if(tried.length)first.message+='\nOther eligible models also reached usage limits: '+tried.map(safeError).join(', ')+'.'

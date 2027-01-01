@@ -108,7 +108,7 @@ createInterface({input:process.stdin}).on('line',line=>{
   if(process.env.FIXTURE_MODE==='auth')return send({id:m.id,error:{code:-32000,message:'401 login required token=fixture-secret-value'}})
   send({id:m.id,result:{protocolVersion:1}})
  }else if(m.method==='session/new'){
-  send({id:m.id,result:{sessionId:'s1',...(process.env.FIXTURE_MODE==='legacy'?{models:{availableModels:[{modelId:'model-1',name:'Fixture'}]}}:{configOptions:[{id:'model',category:'model',options:[{group:'models',options:[{value:'model-1',name:'Fixture'}]}]},{id:'depth',category:'thought_level',options:[{value:'high'}]}]})}})
+  send({id:m.id,result:{sessionId:'s1',...(process.env.FIXTURE_MODE==='legacy'?{models:{availableModels:[{modelId:'model-1',name:'Fixture'}]}}:{configOptions:[{id:'model',category:'model',options:[{group:'models',options:(process.env.FIXTURE_MODELS||'model-1').split(',').map(value=>({value,name:'Fixture'}))}]},{id:'depth',category:'thought_level',options:[{value:'high'}]}]})}})
  }else if(m.method==='session/set_config_option'||m.method==='session/set_model'){globalThis.picked=true;send({id:m.id,result:{}})}
  else if(m.method==='session/prompt'){
   promptId=m.id
@@ -479,13 +479,24 @@ for(const mode of ['deny','legacy','incomplete'])test('ACP handles '+mode+' comp
   await reaped([f.events()[0].pid])
 })
 
-test('ACP login failures never retry another model, even with configured fallbacks',async t=>{
+test('ACP login failures look for a model that works, but never guess without a provider name',async t=>{
   const f=await fixture(t)
   process.env.FIXTURE_MODE='stale-key'
   f.configure({opencode:{kind:'acp',cmd:[process.execPath,f.acp],fallbacks:['fixture/model-1']}})
   await assert.rejects(f.api.ask('opencode','q'),/API-key|登录/)
-  assert.equal(f.events().filter(e=>e.method==='initialize').length,1)
+  assert.equal(f.events().filter(e=>e.method==='session/prompt').length,1)
   assert.equal(f.events().some(e=>e.method==='session/set_config_option'),false)
+})
+
+test('an assistant whose default needs a sign-in answers with a keyed model and remembers it',async t=>{
+  const f=await fixture(t);t.after(()=>{delete process.env.FIXTURE_MODELS})
+  process.env.FIXTURE_MODE='stale-key';process.env.FIXTURE_MODELS='keyed/m1,keyed/image-1';process.env.PHARNESS_ASSISTANT_TIMEOUT_MS='30000'
+  f.configure({opencode:{kind:'acp',cmd:[process.execPath,f.acp]}})
+  const prompts=()=>f.events().filter(e=>e.method==='session/prompt').length
+  assert.match(await f.api.ask('opencode','q'),/^ACP answer[\s\S]*改用能直接用的 keyed\/m1$/);assert.equal(prompts(),2)
+  assert.equal(f.api.memberFacts().opencode.using,'m1')
+  assert.equal(await f.api.ask('opencode','q'),'ACP answer','the next question goes straight there, without repeating the note');assert.equal(prompts(),3)
+  f.api.setReady('opencode');assert.equal(f.api.memberFacts().opencode.using,undefined)
 })
 
 test('ACP hands unlisted full model IDs to the assistant',async t=>{
@@ -817,7 +828,7 @@ test('opt-in HTTP tools stay inside the host copy and model fallback reports the
   })
   assert.equal(await f.api.ask('http','question','',original),'text only')
   const answer=await f.api.ask('http','edit','',dir,{policy:'copy_edit',dispatch:true,teamCopy:proof})
-  assert.match(answer,/^\[Pharness note\] Answered by second-served[^\n]+\n\nedited$/)
+  assert.match(answer,/^edited\n\n\[Pharness 提醒\] 原来的模型没有额度了，这次改用 second-served( \([^)]+\))?$/)
   assert.deepEqual(calls.map(r=>r.model),['first','first','second','second'])
   assert.equal(readFileSync(join(dir,'a.txt'),'utf8'),'copy only')
   assert.equal(readFileSync(join(original,'a.txt'),'utf8'),'original')

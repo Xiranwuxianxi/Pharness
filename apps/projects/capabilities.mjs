@@ -14,14 +14,14 @@ export function fingerprint({kind,model='',effort='',files=[],platform=process.p
  * evidence：{chat:{at,fp},read:{at,fp}}，由真实回答写入
  * block 是当前最先要处理的一件事，action 是对应的动作；note 不阻塞但要让用户知道。
  */
-export function capabilityCard({kind,launch='unknown',fp='',evidence=null,quota={},now=Date.now()}={}){
+export function capabilityCard({kind,launch='unknown',fp='',evidence=null,quota={},key=true,using='',now=Date.now()}={}){
  const current=policy=>{const e=evidence?.[policy];return e&&typeof e.at==='string'&&fp&&e.fp===fp?e.at.slice(0,10):null}
  const read=current('read'),chat=current('chat'),stale=!read&&!chat&&!!(evidence?.read||evidence?.chat)
  const cooling=Number(quota.cooldownUntil)>now,waiting=quota.exhausted&&!(quota.resetAt&&quota.resetAt<=now)
  const account=quota.kind==='auth'&&cooling?'login':waiting?'exhausted':cooling?'cooldown':read||chat?'ok':'unknown'
  const attended=resolvePolicy(kind,'read'),alone=resolvePolicy(kind,'read',{attended:false})
- const facts={found:launch!=='missing',launch,account,answered:{read,chat,stale},policy:{bot:attended,unattended:alone}}
- const block=launch==='missing'?{code:'missing',action:'install'}:launch==='broken'?{code:'broken',action:'reinstall'}:
+ const facts={found:launch!=='missing',launch,account,answered:{read,chat,stale},policy:{bot:attended,unattended:alone},...(using?{using}:{})}
+ const block=launch==='missing'?{code:'missing',action:'install'}:launch==='broken'?{code:'broken',action:'reinstall'}:key===false?{code:'key',action:'choose_other'}:
   attended!=='allow'?{code:'unsupported',action:'choose_other'}:account==='login'?{code:'login',action:'login'}:
   account==='exhausted'?{code:'exhausted',action:'wait',until:quota.resetAt??null}:account==='cooldown'?{code:'cooldown',action:'wait',until:quota.cooldownUntil}:null
  return {facts,block,note:!block&&alone==='needs_human'?'needs_human':!block&&!read?'untested':null}
