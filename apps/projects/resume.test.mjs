@@ -31,10 +31,14 @@ test('什么都没做过就没有记录；很长时只留最近的；换行不�
  assert.match(resumeNote([{run:{visibility:'boundary_only',executor:'codex'},events:[]}]),/cut off[\s\S]*- codex/)
 })
 
+test('只写过待保存的文件就断掉：说明里仍有备好的改动',()=>{
+ assert.match(resumeNote([],{files:[{path:'b.txt'}]}),/waiting for the user to save[\s\S]*"b\.txt"/)
+})
+
 const call=(id,name,args)=>({id,type:'function',function:{name,arguments:JSON.stringify(args)}})
-test('断掉后重发：下一次请求带着上次的步骤接着做，普通新消息不带',async t=>{
+for(const [what,first,seen] of [['读过文件',['read_file',{path:'a.txt'}],/read_file/],['只写过待保存的文件',['write_file',{path:'new.txt',content:'草稿'}],/new\.txt/]])test('断掉后重发（'+what+'）：下一次请求带着上次的步骤接着做，普通新消息不带',async t=>{
  const root=mkdtempSync(join(realpathSync.native(tmpdir()),'ph-resume-')),dir=join(root,'docs'),bodies=[];mkdirSync(dir);writeFileSync(join(dir,'a.txt'),'内容\n')
- const script=[[call('c1','read_file',{path:'a.txt'})],null,'接上了','好']
+ const script=[[call('c1',...first)],null,'接上了','好']
  const api=service(undefined,join(root,'t.sqlite'),{botAuto:false,secrets:memoryBox(),members:()=>({}),noFetch:true,searchProvider:null,memoryRoot:join(root,'memory'),modelProbe:false,
   fetch:async(url,q)=>{
    if(url.endsWith('/models'))return {ok:true,status:200,json:async()=>({data:[{id:'gpt-test'}]})}
@@ -49,7 +53,7 @@ test('断掉后重发：下一次请求带着上次的步骤接着做，普通�
  const before=bodies.length;script.length=before;script.push('接上了','好')
  await c('ask',{project:null,chat,agent:'api-auto',resend:list[0].id});list=await idle(chat);assert.equal(list.at(-1).body,'接上了')
  const asked=b=>JSON.stringify(b.messages.at(-1).content)
- assert.match(asked(bodies[before]),/earlier attempt at this same request was cut off/);assert.match(asked(bodies[before]),/read_file/)
+ assert.match(asked(bodies[before]),/earlier attempt at this same request was cut off/);assert.match(asked(bodies[before]),seen)
  const {runs}=await c('chatRuns',{chat});assert.ok(runs.reduce((a,b)=>a.id>b.id?a:b).materials.includes('opened_files'),'上次读过文件要记着')
  await c('ask',{project:null,chat,agent:'api-auto',text:'谢谢'});await idle(chat);assert.doesNotMatch(JSON.stringify(bodies.at(-1).messages),/earlier attempt at this same request/)
 })

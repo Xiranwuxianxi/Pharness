@@ -2294,7 +2294,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    const events=id=>{const out=[];for(let after=0;out.length<2000;){const page=store.runs.events(id,after);out.push(...page);if(page.length<500)break;after=page.at(-1).seq}return out}
    // 换模型时会留下几条什么都没做的记录，不能让它们把真正做过事的那次挤掉。
    const tried=[];for(const run of all){const a={run,events:events(run.id),todo:store.runs.todoOf(run.id)};if(resumeNote([a])&&tried.unshift(a)===3)break}
-   const note=tried.length?resumeNote(tried,{files:store.runs.pendingEdits(chat)?.edits.files??[]}):''
+   const files=all.length?store.runs.pendingEdits(chat)?.edits.files??[]:[],note=tried.length||files.length?resumeNote(tried,{files}):''
    // 上次读过的私有材料一并记上，上网前的检查才不会漏。
    const materials=[...new Set(all.flatMap(r=>r.materials??['earlier_material']))]
    return note||materials.length?{note,materials}:null
