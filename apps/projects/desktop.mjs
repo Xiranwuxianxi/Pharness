@@ -86,14 +86,20 @@ export function detectDesktopHandoff({windowInfo=null,nodes=[]}={}){
  const title=String(windowInfo?.title??'').trim()
  const docTitle=DOC_TITLE.test(title)
  const list=Array.isArray(nodes)?nodes:[]
- const pwdBoxes=[],edits=[],buttons=[],checks=[],labels=[]
+ const pwdBoxes=[],edits=[],offscreenEdits=[],buttons=[],checks=[],labels=[]
  for(const n of list){
-  if(!n||n.visible===false)continue
+  if(!n)continue
   const role=String(n.role??'').trim(),name=String(n.name??'').trim()
   const enabled=n.enabled!==false
   const isPwd=enabled&&(Boolean(n.password)||PWD_ROLE.test(role))
+  const isEdit=isPwd||enabled&&(EDIT_ROLE.test(role)||role==='text')
+  if(n.visible===false){
+   // 滚动出视口的普通输入框仍带有效尺寸，不属于“全窗只有密码框”的解锁弹窗；若滚出的是账号框，反而仍是登录页。
+   if(isEdit&&!isPwd&&n.w>0&&n.h>0)offscreenEdits.push({n,name,isPwd:false})
+   continue
+  }
   if(isPwd)pwdBoxes.push({n,name})
-  if(isPwd||enabled&&(EDIT_ROLE.test(role)||role==='text'))edits.push({n,name,isPwd})
+  if(isEdit)edits.push({n,name,isPwd})
   if(enabled&&BTN_ROLE.test(role))buttons.push({n,name})
   if(enabled&&CHECK_ROLE.test(role))checks.push({n,name})
   if(!BODY_ROLE.test(role)&&name&&name.length<=60&&!/[。！？]/.test(name.slice(0,-1)))labels.push({n,name})
@@ -109,8 +115,8 @@ export function detectDesktopHandoff({windowInfo=null,nodes=[]}={}){
  if(shown(TFA_CTRL)&&(edits.length>0||shown(/两步验证|双重验证|二次验证|two[- ]factor|2[- ]?step verification|verify your identity/i)))return {reason:'two_factor'}
  const hasAccount=edits.some(e=>!e.isPwd&&ACCOUNT_INPUT.test(e.name))
  if(pwdBoxes.length>0){
-  if(hasAccount||buttons.some(b=>LOGIN_BTN.test(b.name))||(!docTitle&&LOGIN_TITLE.test(title))||labels.some(l=>/登录|登入|sign\s*in|log\s*in|login/i.test(l.name)))return {reason:'login'}
-  if(edits.every(e=>e.isPwd)||(!docTitle&&PWD_TITLE.test(title))||labels.some(l=>/请输入密码|输入密码|解锁|enter.*password|unlock/i.test(l.name)))return {reason:'password'}
+  if(hasAccount||offscreenEdits.some(e=>ACCOUNT_INPUT.test(e.name))||buttons.some(b=>LOGIN_BTN.test(b.name))||(!docTitle&&LOGIN_TITLE.test(title))||labels.some(l=>/登录|登入|sign\s*in|log\s*in|login/i.test(l.name)))return {reason:'login'}
+  if(edits.every(e=>e.isPwd)&&!offscreenEdits.length||(!docTitle&&PWD_TITLE.test(title))||labels.some(l=>/请输入密码|输入密码|解锁|enter.*password|unlock/i.test(l.name)))return {reason:'password'}
  }
  if(hasAccount&&buttons.some(b=>LOGIN_STRONG_BTN.test(b.name)))return {reason:'login'}
  if(!docTitle&&mostly(title,LOGIN_WORD))return {reason:'login'}

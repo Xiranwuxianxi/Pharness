@@ -30,6 +30,7 @@ const start=async(t,answer,o)=>{const f=rig(t,answer,o);await f.call('modelConne
 
 test('并行：两个项目各写各的，改动留在副本，合并后才落盘，可以撤销',async t=>{
  const f=await start(t,(b,n)=>/Records:/.test(all(b))?'都完成了':n?'写好了':tool('write_file',{path:'new.txt',content:/网站/.test(all(b))?'web':'api'}))
+ await f.call('hostConfigSet',{key:'concurrency',value:4})
  const a=await f.project('web',{'a.txt':'1'}),b=await f.project('api',{'b.txt':'2'})
  const r=await f.call('taskCreate',{goal:'两件事',tasks:[{key:'w',project:a.id,brief:'改网站'},{key:'s',project:b.id,brief:'改接口'}]}),g=await f.settled(r.group)
  assert.deepEqual(g.tasks.map(x=>x.status),['review','review']);assert.equal(g.summary,'都完成了');assert.equal(existsSync(join(a.dir,'new.txt')),false)
@@ -41,6 +42,7 @@ test('并行：两个项目各写各的，改动留在副本，合并后才落�
 })
 test('同一仓库：先后任务看得到前一个的改动；并行改同一处时报冲突，不覆盖',async t=>{
  const f=await start(t,(b,n)=>{const s=all(b);if(/Records:/.test(s))return '总结';if(/合并两边/.test(s))return n?'看过':tool('list_files',{path:'.'});if(n)return 'ok';if(/第二步/.test(s))return tool('edit_file',{path:'x.txt',old:'one',new:'one two'});return tool('write_file',{path:'x.txt',content:/左/.test(s)?'left':/右/.test(s)?'right':'one'})})
+ await f.call('hostConfigSet',{key:'concurrency',value:4})
  const p=await f.project('repo',{'readme.md':'r'})
  const g=await f.settled((await f.call('taskCreate',{goal:'g',tasks:[{key:'a',project:p.id,brief:'第一步'},{key:'b',project:p.id,brief:'第二步',after:['a']}]})).group)
  assert.equal(g.tasks[0].chat,g.tasks[1].chat);const d=await f.call('taskDiff',{id:g.tasks[1].id});await f.call('taskApply',{id:g.tasks[1].id,hash:d.hash});assert.equal(readFileSync(join(p.dir,'x.txt'),'utf8'),'one two');rmSync(join(p.dir,'x.txt'))
@@ -86,6 +88,8 @@ test('重启：执行中关闭后重开自动继续，保留同一对话与已�
 test('重开：明确暂停/停止不会复活，正常运行的任务自动继续',async t=>{
  let block=true
  const f=await start(t,(b,n,signal)=>{const s=all(b);if(/Records/.test(s))return '汇总';return block?new Promise((_,no)=>signal.addEventListener('abort',()=>no(Object.assign(Error('a'),{name:'AbortError'})),{once:true})):'完成任务'})
+ // 小核数测试机上 defaultConcurrency() 只有 1~2，三个任务无法同时进入 running。
+ await f.call('hostConfigSet',{key:'concurrency',value:4})
  const p=await f.project('w',{'a.txt':'1'})
  const made=await f.call('taskCreate',{goal:'g',tasks:[{key:'p',project:p.id,brief:'要暂停'},{key:'s',project:p.id,brief:'要停止'},{key:'a',project:p.id,brief:'正常运行'}]})
  const byKey=Object.fromEntries(made.tasks.map(x=>[x.key,x.id]))

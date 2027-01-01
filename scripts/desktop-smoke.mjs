@@ -195,8 +195,9 @@ async function smoke(platform){
   const children=[]
   let watchTimer=null
   let bad=0
+  const detailOf=r=>r&&r.ok===false?`未执行(${r.reason||'failed'}): ${r.message||JSON.stringify(r)}`:r?.paused?`已暂停(${r.handoff?.reason||r.reason||''}): ${r.handoff?.message||r.message||''}`:''
   const check=(name,ok,note='')=>{if(!ok)bad++;console.log((ok?'通过  ':'失败  ')+name+(note?'：'+note:''))}
-  const error=async(op,args)=>{try{await api.call(chat,op,args);return ''}catch(e){return (e.code||'error')+' '+e.message}}
+  const error=async(op,args)=>{try{const r=await api.call(chat,op,args);return r?.ok===false||r?.paused?'未报错，返回 '+detailOf(r):'未报错，返回 '+JSON.stringify(r)}catch(e){return (e.code||'error')+' '+e.message}}
   const timed=async(op,args)=>{const from=Date.now();const result=await api.call(chat,op,args);return {result,ms:Date.now()-from}}
   const tools=mkTools(platform)
 
@@ -270,12 +271,13 @@ async function smoke(platform){
 
       const typed=await timed('type',{windowId,ref:named('输入框').ref,text:'你好 Hello'})
       nodes=await reload()
-      check('通过元素输入文字',named('输入框')?.value==='你好 Hello',typed.ms+'ms')
-      check('输入口令框被拒绝',/密码框/.test(await error('type',{windowId,ref:named('口令').ref,text:'x'})))
+      check('通过元素输入文字',named('输入框')?.value==='你好 Hello',[typed.ms+'ms',detailOf(typed.result)].filter(Boolean).join(' '))
+      const pwdErr=await error('type',{windowId,ref:named('口令').ref,text:'x'})
+      check('输入口令框被拒绝',/密码框/.test(pwdErr),pwdErr)
 
       const clicked=await timed('click',{windowId,ref:named('测试按钮').ref})
       nodes=await reload()
-      check('点击按钮控件',named('状态标签')?.value==='已点击'&&clicked.result.via==='atspi','方式 '+clicked.result.via)
+      check('点击按钮控件',named('状态标签')?.value==='已点击'&&clicked.result.via==='atspi',['方式 '+clicked.result.via,detailOf(clicked.result)].filter(Boolean).join(' '))
 
       const box=named('输入框')
       const at={x:box.x+Math.floor(box.w/2),y:box.y+Math.floor(box.h/2)}
@@ -298,14 +300,14 @@ async function smoke(platform){
       const postedButton=await timed('click',{windowId,x:go2At.x,y:go2At.y})
       await wait(150)
       nodes=await reload()
-      check('后台坐标点击送达按钮',named('状态标签')?.value==='已点击二'&&postedButton.result.via==='atspi','方式 '+postedButton.result.via)
+      check('后台坐标点击送达按钮',named('状态标签')?.value==='已点击二'&&postedButton.result.via==='atspi',['方式 '+postedButton.result.via,detailOf(postedButton.result)].filter(Boolean).join(' '))
 
       // GTK3 会忽略 XSendEvent 合成按键，所以这里只核对调用不报错、不抢焦点；按键限制见 README。
       const keyed=await timed('key',{windowId,key:'x'})
       await wait(150)
       nodes=await reload()
-      console.log('  key',keyed.ms+'ms','按键记录',JSON.stringify(named('按键记录')?.value),'（GTK3 忽略合成按键属已知限制）')
-      check('后台按键调用完成且不改前台',keyed.result.ok===true)
+      console.log('  key',keyed.ms+'ms','按键记录',JSON.stringify(named('按键记录')?.value),detailOf(keyed.result),'（GTK3 忽略合成按键属已知限制）')
+      check('后台按键调用完成且不改前台',keyed.result.ok===true,detailOf(keyed.result))
 
       const scrolls=[]
       for(const [label,args] of [['无坐标',{direction:'down',amount:2}],['带坐标',{direction:'down',amount:2,x:at.x,y:at.y}]]){
@@ -313,11 +315,12 @@ async function smoke(platform){
         await wait(250)
         nodes=await reload()
         const val=Number(named('滚动记录')?.value||0)
-        scrolls.push({label,val,via:scrolled.result.via})
-        console.log('  scroll',label,scrolled.ms+'ms','滚动记录',JSON.stringify(named('滚动记录')?.value),'方式',scrolled.result.via)
+        const note=detailOf(scrolled.result)
+        scrolls.push({label,val,via:scrolled.result.via,note})
+        console.log('  scroll',label,scrolled.ms+'ms','滚动记录',JSON.stringify(named('滚动记录')?.value),'方式',scrolled.result.via,note)
       }
       // 无坐标与带坐标的滚动都要真实生效（位置递增）且都走 AT-SPI 滚动条，而不是只看最终值大于 0。
-      check('后台滚轮送达窗口（无坐标与带坐标）',scrolls[0].val>0&&scrolls[1].val>scrolls[0].val&&scrolls.every(s=>s.via==='atspi'),scrolls.map(s=>s.label+' '+s.val+' '+s.via).join('；'))
+      check('后台滚轮送达窗口（无坐标与带坐标）',scrolls[0].val>0&&scrolls[1].val>scrolls[0].val&&scrolls.every(s=>s.via==='atspi'),scrolls.map(s=>s.label+' '+s.val+' '+s.via+(s.note?'('+s.note+')':'')).join('；'))
 
       clearInterval(watchTimer);watchTimer=null
       const activeAfter=tools.active()
@@ -414,12 +417,13 @@ async function smoke(platform){
       await api.handle({op:'desktopSetPref',risk:'allow'})
       const typed=await timed('type',{windowId,ref:named('输入框').ref,text:'你好 Hello'})
       nodes=await reload()
-      check('通过元素输入文字',named('输入框')?.value==='你好 Hello',typed.ms+'ms')
-      check('输入口令框被拒绝',/密码框/.test(await error('type',{windowId,ref:named('口令').ref,text:'x'})))
+      check('通过元素输入文字',named('输入框')?.value==='你好 Hello',[typed.ms+'ms',detailOf(typed.result)].filter(Boolean).join(' '))
+      const pwdErr=await error('type',{windowId,ref:named('口令').ref,text:'x'})
+      check('输入口令框被拒绝',/密码框/.test(pwdErr),pwdErr)
 
       const clicked=await timed('click',{windowId,ref:named('测试按钮').ref})
       nodes=await reload()
-      check('点击按钮控件',named('状态标签')?.value==='已点击','方式 '+clicked.result.via)
+      check('点击按钮控件',named('状态标签')?.value==='已点击',['方式 '+clicked.result.via,detailOf(clicked.result)].filter(Boolean).join(' '))
 
       // 坐标点击「测试按钮二」：每次用最新树坐标重投（窗口可能被用户拖动），最多 3 次，
       // 仍只走同一套后台坐标点击 API，并记录实际送达次数。
@@ -432,14 +436,14 @@ async function smoke(platform){
         nodes=await reload()
         tries++
       }while(named('状态标签')?.value!=='已点击二'&&tries<3)
-      check('后台坐标点击送达按钮',named('状态标签')?.value==='已点击二','方式 '+postedButton.result.via+'，投递 '+tries+' 次')
+      check('后台坐标点击送达按钮',named('状态标签')?.value==='已点击二',['方式 '+postedButton.result.via+'，投递 '+tries+' 次',detailOf(postedButton.result)].filter(Boolean).join(' '))
 
       const box=named('输入框')
       const at={x:box.x+Math.floor(box.w/2),y:box.y+Math.floor(box.h/2)}
       const posted=await timed('click',{windowId,x:at.x,y:at.y})
-      await timed('type',{windowId,text:'abc'})
+      const typedAt=await timed('type',{windowId,text:'abc'})
       nodes=await reload()
-      check('后台坐标点击后再输入文字',/abc/.test(named('输入框')?.value||'')&&/你好 Hello/.test(named('输入框')?.value||''),'方式 '+posted.result.via+'，值 '+JSON.stringify(named('输入框')?.value))
+      check('后台坐标点击后再输入文字',/abc/.test(named('输入框')?.value||'')&&/你好 Hello/.test(named('输入框')?.value||''),['方式 '+posted.result.via+'，值 '+JSON.stringify(named('输入框')?.value),detailOf(posted.result),detailOf(typedAt.result)].filter(Boolean).join(' '))
 
       // 按键前先坐标点击输入框：后台窗口的焦点读取依赖其队列的活动状态，先点击确保焦点落在非口令控件上，
       // 也避免焦点读空时按键落到窗口根节点、被「内含口令框」规则拒绝。KeyPreview 会把按键写进「按键记录」。
@@ -448,8 +452,8 @@ async function smoke(platform){
       const keyed=await timed('key',{windowId,key:'x'})
       await wait(200)
       nodes=await reload()
-      console.log('  key',keyed.ms+'ms','按键记录',JSON.stringify(named('按键记录')?.value))
-      check('后台按键送达窗口',named('按键记录')?.value==='key:X')
+      console.log('  key',keyed.ms+'ms','按键记录',JSON.stringify(named('按键记录')?.value),detailOf(keyed.result))
+      check('后台按键送达窗口',named('按键记录')?.value==='key:X',detailOf(keyed.result))
 
       // 滚动：无坐标时落在窗口中心（滚动区面板），带坐标时指定面板中心；滚动记录是面板的真实滚动位置。
       const panel=named('滚动区')
@@ -462,8 +466,8 @@ async function smoke(platform){
       await wait(300)
       nodes=await reload()
       const v2=Number(named('滚动记录')?.value||0)
-      console.log('  scroll',scroll1.ms+'ms /',scroll2.ms+'ms','滚动记录',v1,'→',v2)
-      check('后台滚轮送达窗口',v1>0&&v2>v1,'滚动记录 '+v1+' → '+v2)
+      console.log('  scroll',scroll1.ms+'ms /',scroll2.ms+'ms','滚动记录',v1,'→',v2,detailOf(scroll1.result),detailOf(scroll2.result))
+      check('后台滚轮送达窗口',v1>0&&v2>v1,['滚动记录 '+v1+' → '+v2,detailOf(scroll1.result),detailOf(scroll2.result)].filter(Boolean).join(' '))
 
       await api.handle({op:'desktopSetPref',risk:'guard'})
       nodes=await reload()

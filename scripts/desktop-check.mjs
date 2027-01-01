@@ -47,9 +47,11 @@ const store=openStore(':memory:')
 const api=desktop(store,{dataDir:dir})
 const chat=Number(store.call({op:'newStandalone'}))
 let child,watcher,bad=0
+const detailOf=r=>r&&r.ok===false?`未执行(${r.reason||'failed'}): ${r.message||JSON.stringify(r)}`:r?.paused?`已暂停(${r.handoff?.reason||r.reason||''}): ${r.handoff?.message||r.message||''}`:''
 const check=(name,ok,note='')=>{if(!ok)bad++;console.log((ok?'通过  ':'失败  ')+name+(note?'：'+note:''))}
 const timed=async(op,args)=>{const from=Date.now(),result=await api.call(chat,op,args);return {result,ms:Date.now()-from}}
-const error=async(op,args)=>{try{await api.call(chat,op,args);return ''}catch(e){return e.message}}
+const act=async(op,args)=>{const r=await api.call(chat,op,args);if(r?.ok===false||r?.paused)console.log('  动作未执行',op,detailOf(r));return r}
+const error=async(op,args)=>{try{const r=await api.call(chat,op,args);return r?.ok===false||r?.paused?'未报错，返回 '+detailOf(r):'未报错，返回 '+JSON.stringify(r)}catch(e){return e.message}}
 
 try{
  console.log('平台',process.platform)
@@ -111,50 +113,62 @@ try{
    if(input){
      const box=()=>nodes.find(n=>n.name==='输入框')
      const reload=async()=>{nodes=(await api.call(chat,'getTree',{windowId})).nodes}
-     const same=want=>[box().value===want,box().value===want?'':'读回 '+box().value.length+' 字，应为 '+want.length+' 字']
+     const same=(want,extra='')=>[box().value===want,box().value===want?'':'读回 '+box().value.length+' 字，应为 '+want.length+' 字'+(extra?'（'+extra+'）':'')]
      const stop=join(dir,'stop')
      watcher=spawn('powershell.exe',['-NoProfile','-Command',WATCH(child.pid,stop)],{windowsHide:true,stdio:['ignore','pipe','inherit']})
      let watched='';watcher.stdout.on('data',d=>{watched+=d})
      await wait(1500)
+     // 窗口内含「登录口令」密码框：按新规则会先识别为登录页并暂停操作，用户点击「继续」后才进入后续流程。
+     check('含登录口令框时读树提示登录暂停',tree.result.paused===true&&tree.result.handoff?.reason==='login',detailOf(tree.result)||JSON.stringify(tree.result.handoff))
+     const pausedType=await api.call(chat,'type',{windowId,ref:box().ref,text:'x'})
+     check('未点继续前输入被登录暂停拦下',pausedType.ok===false&&pausedType.paused===true&&pausedType.reason==='login',detailOf(pausedType)||JSON.stringify(pausedType))
+     await api.handle({op:'desktopContinue',chat})
+     const afterContinue=await api.handle({op:'desktopState',chat})
+     check('点击继续后解除登录暂停',afterContinue.handoff===null,JSON.stringify(afterContinue.handoff))
      // 测试窗口属于 powershell 进程，默认策略应当拦截。
-     check('高危窗口默认被拦截',/安全策略拦截/.test(await error('type',{windowId,ref:box().ref,text:'x'})))
+     const guardErr=await error('type',{windowId,ref:box().ref,text:'x'})
+     check('高危窗口默认被拦截',/安全策略拦截/.test(guardErr),guardErr)
      await api.handle({op:'desktopSetPref',risk:'allow'})
      const typed=await timed('type',{windowId,ref:box().ref,text:'你好 Hello'})
      await reload()
-     check('向控件输入文字',...same('你好 Hello'))
-     console.log('  type',typed.ms+'ms')
-     await api.call(chat,'type',{windowId,ref:box().ref,text:'{{address}}'})
+     check('向控件输入文字',...same('你好 Hello',detailOf(typed.result)))
+     console.log('  type',typed.ms+'ms',detailOf(typed.result))
+     const addrTyped=await act('type',{windowId,ref:box().ref,text:'{{address}}'})
      await reload()
-     check('占位符在本机替换且读回时掩码',box().value==='•••')
+     check('占位符在本机替换且读回时掩码',box().value==='•••',box().value==='•••'?'':detailOf(addrTyped)||'读回 '+JSON.stringify(box().value))
      const covered=await api.call(chat,'screenshot',{windowId})
      await locate()
-     check('刚输入的资料夹内容在截图中已涂黑',covered.sent&&region(decodePng(Buffer.from(covered.image.data,'base64')),box()).every(p=>p===0x000000ff))
-     check('密码框拒绝输入',/密码框/.test(await error('type',{windowId,ref:nodes.find(n=>n.password).ref,text:'x'})))
-     const clicked=await api.call(chat,'click',{windowId,ref:find('测试按钮').ref})
+     check('刚输入的资料夹内容在截图中已涂黑',covered.sent&&region(decodePng(Buffer.from(covered.image.data,'base64')),box()).every(p=>p===0x000000ff),covered.note||'')
+     const pwdErr=await error('type',{windowId,ref:nodes.find(n=>n.password).ref,text:'x'})
+     check('密码框拒绝输入',/密码框/.test(pwdErr),pwdErr)
+     const clicked=await act('click',{windowId,ref:find('测试按钮').ref})
      await reload()
-     check('点击按钮',!!find('已点击'),'方式 '+clicked.via)
+     check('点击按钮',!!find('已点击'),'方式 '+clicked.via+(detailOf(clicked)?'，'+detailOf(clicked):''))
      // 以下只投递窗口消息，不经过控件编号。
      const at=box()
-     await api.call(chat,'focus',{windowId})
-     const posted=await api.call(chat,'click',{x:at.x+Math.floor(at.w/2),y:at.y+Math.floor(at.h/2)})
-     await api.call(chat,'key',{key:'a',modifiers:['ctrl']})
+     await act('focus',{windowId})
+     const posted=await act('click',{x:at.x+Math.floor(at.w/2),y:at.y+Math.floor(at.h/2)})
+     const keyA=await act('key',{key:'a',modifiers:['ctrl']})
      await reload()
-     check('后台组合键送达',!!find('收到快捷键'))
-     check('组合键没有变成输入字母',box().value==='•••')
-     await api.call(chat,'key',{key:'home'})
-     await api.call(chat,'key',{key:'end',modifiers:['shift']})
-     await api.call(chat,'type',{text:'键盘输入 abc'})
+     check('后台组合键送达',!!find('收到快捷键'),detailOf(keyA)||detailOf(posted))
+     check('组合键没有变成输入字母',box().value==='•••',box().value==='•••'?'':'读回 '+JSON.stringify(box().value))
+     await act('key',{key:'home'})
+     await act('key',{key:'end',modifiers:['shift']})
+     const keyTyped=await act('type',{text:'键盘输入 abc'})
      await reload()
-     check('后台坐标点击、选择键与文字输入',...same('键盘输入 abc'))
-     console.log('  坐标点击方式',posted.via)
-     await api.call(chat,'scroll',{direction:'down',amount:1})
+     check('后台坐标点击、选择键与文字输入',...same('键盘输入 abc',detailOf(keyTyped)||detailOf(posted)))
+     console.log('  坐标点击方式',posted.via,detailOf(posted))
+     const scrolled=await act('scroll',{direction:'down',amount:1})
      await reload()
-     check('后台滚动送达',!!find('已滚动'))
+     check('后台滚动送达',!!find('已滚动'),detailOf(scrolled))
      // 此时焦点还在输入框里，Win 组合键应当由适配器明确拒绝，而不是被密码框规则拦下。
-     check('Win 组合键明确报错',/Win 组合键/.test(await error('key',{key:'d',modifiers:['win']})))
+     const winKeyErr=await error('key',{key:'d',modifiers:['win']})
+     check('Win 组合键明确报错',/Win 组合键/.test(winKeyErr),winKeyErr)
      // 焦点从输入框经制表符移到密码框后必须停下。
-     check('制表符移入密码框后停止输入',/密码框/.test(await error('type',{text:'甲\t乙'})))
-     check('焦点在密码框时拒绝按键',/密码框/.test(await error('key',{key:'b'})))
+     const tabPwdErr=await error('type',{text:'甲\t乙'})
+     check('制表符移入密码框后停止输入',/密码框/.test(tabPwdErr),tabPwdErr)
+     const focusPwdErr=await error('key',{key:'b'})
+     check('焦点在密码框时拒绝按键',/密码框/.test(focusPwdErr),focusPwdErr)
      writeFileSync(stop,'')
      await once(watcher,'close')
      const seen=JSON.parse(watched)
@@ -163,7 +177,7 @@ try{
      await api.handle({op:'desktopSetPref',risk:'guard'})
      check('未误点删除按钮',!find('误删'))
      const audit=JSON.stringify((await api.handle({op:'desktopAudit'})).items)
-     check('审计不含资料夹真实值',!audit.includes(SECRET)&&audit.includes('{{address}}'))
+     check('审计不含资料夹真实值',!audit.includes(SECRET)&&audit.includes('{{address}}'),audit.includes(SECRET)?'包含敏感值':audit.includes('{{address}}')?'':'缺少 {{address}} 审计记录')
    }
  }
 }catch(e){check('检查过程',false,e.message)}

@@ -1383,6 +1383,53 @@ test('登录、密码、两步验证与人机验证判定：命中真实场景�
   node('2','Hyperlink','修改密码','',10,80,80,20),
   node('3','Button','保存','',10,120,60,24),
  ]),null)
+ // 7. 可滚动普通表单把上方普通输入框滚出视口（visible:false 但仍有尺寸）时，下方口令框不误判为纯密码解锁窗。
+ assert.equal(hit({title:'服务配置'},[
+  node('0','Window','服务配置','',0,0,480,360),
+  node('1','text','输入框','',20,-20,400,32,{visible:false}),
+  node('2','password text','口令','',20,18,400,32,{password:true,visible:true}),
+  node('3','push button','测试按钮','',20,60,100,28),
+ ]),null)
+ // 8. 滚动出视口的是账号输入框时，仍属于登录页，不能漏判。
+ assert.equal(hit({title:'服务配置'},[
+  node('0','Window','服务配置','',0,0,480,360),
+  node('1','text','用户名','',20,-20,400,32,{visible:false}),
+  node('2','password text','口令','',20,18,400,32,{password:true,visible:true}),
+ ]),'login')
+ // 9. 零尺寸或禁用的隐藏输入框不算有效普通输入，纯密码解锁窗照常暂停。
+ assert.equal(hit({title:'保险箱'},[
+  node('0','Window','保险箱','',0,0,300,200),
+  node('1','Edit','隐藏占位','',0,0,0,0,{visible:false}),
+  node('2','Edit','禁用输入','',10,10,100,24,{visible:false,enabled:false}),
+  node('3','Edit','主密码','',10,40,200,24,{password:true,visible:true}),
+  node('4','Button','确定','',10,80,60,24),
+ ]),'password')
+})
+
+test('可滚动表单：滚出普通输入框后不误触发密码暂停，后续带坐标滚动照常送达',async t=>{
+ const formWin={...WIN,id:19,title:'测试表单'}
+ const beforeScroll=[
+  node('0','window','测试表单','',0,0,480,360),
+  node('1','text','输入框','',20,24,420,32,{visible:true}),
+  node('2','password text','口令','',20,64,420,32,{password:true,visible:true}),
+  node('3','push button','测试按钮','',20,110,100,28,{visible:true}),
+ ]
+ const afterScroll=[
+  node('0','window','测试表单','',0,0,480,360),
+  node('1','text','输入框','',20,-30,420,32,{visible:false}),
+  node('2','password text','口令','',20,10,420,32,{password:true,visible:true}),
+  node('3','push button','测试按钮','',20,56,100,28,{visible:true}),
+ ]
+ const s=setup(t,{level:'control',fake:{windows:[formWin],nodes:beforeScroll,reply:{ok:true,via:'atspi'}}})
+ const s1=await s.run('scroll',{windowId:19,direction:'down',amount:2})
+ assert.deepEqual(s1,{ok:true,via:'atspi'})
+ s.f.nodes=afterScroll
+ const tree=await s.run('getTree',{windowId:19})
+ assert.equal(tree.paused,undefined)
+ assert.equal((await s.rpc('desktopState',{chat:s.chat})).handoff,null)
+ const s2=await s.run('scroll',{windowId:19,direction:'down',amount:2,x:230,y:40})
+ assert.deepEqual(s2,{ok:true,via:'atspi'})
+ assert.equal(s.f.did('scroll').length,2)
 })
 
 test('登录和验证码暂停：登录窗口不执行动作，读树带提示且仍脱敏，继续或界面恢复后才能做',async t=>{
