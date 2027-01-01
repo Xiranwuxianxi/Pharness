@@ -7,7 +7,51 @@ import {randomInt} from 'node:crypto'
 
 export const TASK_STATES=Object.freeze(['queued','running','waiting','paused','interrupted','review','done','failed','canceled','blocked'])
 export const TASK_MODES=Object.freeze(['think','read','write'])
-export const TASK_LIMITS=Object.freeze({perGroup:12,title:80,brief:8000,result:60000,fixes:2,redirects:5,leaseMs:60000,graceMs:5000,events:500})
+export const TASK_LIMITS=Object.freeze({perGroup:12,title:80,brief:8000,result:60000,fixes:2,redirects:5,leaseMs:60000,graceMs:5000,events:500,recoveries:2})
+// 自动恢复只相信本机可核对、或只改隔离副本/暂存区的工具；命令、外发、记忆写入、派活等一律等人工处理。
+export const RECOVERY_SAFE_TOOLS=Object.freeze([
+ 'list_files','search_files','read_file','write_file','edit_file','move_file','delete_file',
+ 'search_notes','todo_write','list_skills','read_skill','memory_list','memory_read','memory_search',
+ 'companion_recall','group_roster','compact_context','local_files'
+])
+const SAFE_TOOLS=new Set(RECOVERY_SAFE_TOOLS)
+const SAFE_EVENTS=new Set(['accepted','context_refs','model_waiting','model_timeout','tools_unsupported','tool_started','tool_rejected','tool_result','todo_updated','edits_ready','loop_pivot'])
+/** 核对某个任务本次尝试留下的真实运行记录；没有运行记录说明尚未开始，可以自动恢复。 */
+export function recoveryAudit(task,runs){
+ if(task?.chat==null)return {safe:true,reason:'not_started'}
+ if(typeof runs?.list!=='function')return {safe:false,reason:'run_store_unavailable'}
+ const attemptAt=Number(task.attemptAt??task.started??0)||0
+ let list
+ try{list=runs.list(task.chat,200)}catch{return {safe:false,reason:'run_store_unavailable'}}
+ if(!Array.isArray(list))return {safe:false,reason:'run_store_unavailable'}
+ const current=new Map()
+ const inAttempt=r=>{
+  if(!r||r.chat!==task.chat)return false
+  const ended=Number(r.ended)
+  if(r.ended!=null&&Number.isFinite(ended)&&ended<=attemptAt)return false
+  const started=Number(r.started)
+  return !Number.isFinite(started)||started>=attemptAt
+ }
+ for(const r of list)if(inAttempt(r))current.set(r.id,r)
+ if(task.run!=null&&typeof runs.get==='function')try{const r=runs.get(task.run);if(inAttempt(r))current.set(r.id,r)}catch{}
+ if(!current.size)return {safe:true,reason:'not_started'}
+ for(const r of current.values()){
+  if((r.executor??'api-auto')!=='api-auto')return {safe:false,reason:'external_executor'}
+  if(typeof runs.events!=='function')return {safe:false,reason:'run_events_unavailable'}
+  let events
+  try{events=runs.events(r.id,0)}catch{return {safe:false,reason:'run_events_unavailable'}}
+  if(!Array.isArray(events))return {safe:false,reason:'run_events_unavailable'}
+  for(const e of events){
+   const type=e?.type
+   if(!SAFE_EVENTS.has(type))return {safe:false,reason:'event:'+(typeof type==='string'?type:'unknown')}
+   if(type==='tool_started'||type==='tool_rejected'||type==='tool_result'){
+    const name=e?.data?.name
+    if(typeof name!=='string'||!SAFE_TOOLS.has(name))return {safe:false,reason:'tool:'+(typeof name==='string'?name:'unknown')}
+   }
+  }
+ }
+ return {safe:true,reason:'local_only'}
+}
 const LIVE=['queued','running','waiting','paused','interrupted'],SETTLED=['review','done','failed','canceled','blocked'],OK=['review','done']
 const fail=(code,message)=>Object.assign(Error(message),{code,safe:true})
 const line=(v,max)=>Array.from(String(v??'').replace(/[\u0000-\u001f\u007f]+/g,' ').replace(/\s+/g,' ').trim()).slice(0,max).join('')
@@ -47,9 +91,9 @@ const SCHEMA=`CREATE TABLE IF NOT EXISTS task_groups(id INTEGER PRIMARY KEY AUTO
  status TEXT NOT NULL DEFAULT 'running',summary TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL,updated INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY AUTOINCREMENT,grp INTEGER NOT NULL REFERENCES task_groups ON DELETE CASCADE,key TEXT NOT NULL,project INTEGER,chat INTEGER,
  title TEXT NOT NULL,brief TEXT NOT NULL,mode TEXT NOT NULL,agent TEXT NOT NULL DEFAULT 'auto',candidates TEXT NOT NULL DEFAULT '[]',model INTEGER,check_cmd TEXT,
- priority INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'queued',reason TEXT NOT NULL DEFAULT '',control TEXT NOT NULL DEFAULT '',attempts INTEGER NOT NULL DEFAULT 0,rounds INTEGER NOT NULL DEFAULT 0,
+ priority INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'queued',reason TEXT NOT NULL DEFAULT '',control TEXT NOT NULL DEFAULT '',attempts INTEGER NOT NULL DEFAULT 0,recoveries INTEGER NOT NULL DEFAULT 0,rounds INTEGER NOT NULL DEFAULT 0,
  used_agent TEXT NOT NULL DEFAULT '',run INTEGER,result TEXT NOT NULL DEFAULT '',verified TEXT NOT NULL DEFAULT '',files TEXT NOT NULL DEFAULT '[]',timeout_ms INTEGER NOT NULL DEFAULT 0,
- owner_pid INTEGER,owner_start INTEGER,lease_until INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL,started INTEGER,ended INTEGER,updated INTEGER NOT NULL,UNIQUE(grp,key));
+ owner_pid INTEGER,owner_start INTEGER,lease_until INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL,started INTEGER,attempt_at INTEGER,ended INTEGER,updated INTEGER NOT NULL,UNIQUE(grp,key));
 CREATE TABLE IF NOT EXISTS task_deps(task INTEGER NOT NULL REFERENCES tasks ON DELETE CASCADE,dep INTEGER NOT NULL REFERENCES tasks ON DELETE CASCADE,PRIMARY KEY(task,dep));
 CREATE TABLE IF NOT EXISTS task_events(id INTEGER PRIMARY KEY AUTOINCREMENT,task INTEGER NOT NULL REFERENCES tasks ON DELETE CASCADE,type TEXT NOT NULL,data TEXT NOT NULL DEFAULT '{}',at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS task_events_task ON task_events(task,id);
@@ -61,6 +105,10 @@ CREATE TABLE IF NOT EXISTS host_leases(role TEXT PRIMARY KEY,pid INTEGER NOT NUL
 export function openTasks(file,{now=Date.now,pid=process.pid,start=randomInt(1,2**47)}={}){
  const db=new DatabaseSync(file)
  db.exec('PRAGMA busy_timeout=4000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;');db.exec(SCHEMA)
+ // 旧任务库没有这些列：补列后旧的中断任务也能按同一套上限恢复，旧数据默认从未自动恢复过。
+ const columns=new Set(db.prepare('PRAGMA table_info(tasks)').all().map(x=>x.name))
+ if(!columns.has('recoveries'))try{db.exec('ALTER TABLE tasks ADD COLUMN recoveries INTEGER NOT NULL DEFAULT 0')}catch{}
+ if(!columns.has('attempt_at'))try{db.exec('ALTER TABLE tasks ADD COLUMN attempt_at INTEGER')}catch{}
  // 0 表示不限时长。以前默认一小时，没做完的任务改成不限，只改一次。
  if(db.prepare('PRAGMA user_version').get().user_version<1)db.exec("UPDATE tasks SET timeout_ms=0 WHERE timeout_ms=3600000 AND status IN ('"+LIVE.join("','")+"'); PRAGMA user_version=1")
  const cache=new Map(),st=sql=>{let s=cache.get(sql);if(!s)cache.set(sql,s=db.prepare(sql));return s}
@@ -68,13 +116,13 @@ export function openTasks(file,{now=Date.now,pid=process.pid,start=randomInt(1,2
  let depth=0
  const tx=fn=>{if(depth)return fn();db.exec('BEGIN IMMEDIATE');depth++;try{const v=fn();db.exec('COMMIT');return v}catch(e){db.exec('ROLLBACK');throw e}finally{depth--}}
  const view=r=>r?{id:r.id,group:r.grp,key:r.key,project:r.project,chat:r.chat,title:r.title,brief:r.brief,mode:r.mode,agent:r.agent,candidates:json(r.candidates,[]),model:r.model,check:json(r.check_cmd,null),
-  priority:r.priority,status:r.status,reason:r.reason,control:r.control,attempts:r.attempts,rounds:r.rounds,usedAgent:r.used_agent,run:r.run,result:r.result,verified:r.verified,files:json(r.files,[]),timeoutMs:r.timeout_ms,
-  created:r.created,started:r.started,ended:r.ended,updated:r.updated,after:all('SELECT dep FROM task_deps WHERE task=? ORDER BY dep',r.id).map(x=>x.dep)}:null
+  priority:r.priority,status:r.status,reason:r.reason,control:r.control,attempts:r.attempts,recoveries:r.recoveries??0,rounds:r.rounds,usedAgent:r.used_agent,run:r.run,result:r.result,verified:r.verified,files:json(r.files,[]),timeoutMs:r.timeout_ms,
+  created:r.created,started:r.started,attemptAt:r.attempt_at??r.started??null,ended:r.ended,updated:r.updated,after:all('SELECT dep FROM task_deps WHERE task=? ORDER BY dep',r.id).map(x=>x.dep)}:null
  const event=(task,type,data={})=>{
   run('INSERT INTO task_events(task,type,data,at) VALUES(?,?,?,?)',task,type,JSON.stringify(data).slice(0,4000),now())
   run('DELETE FROM task_events WHERE task=? AND id<=(SELECT max(id) FROM task_events WHERE task=?)-?',task,task,TASK_LIMITS.events*4)
  }
- const FIELDS={chat:'chat',agent:'agent',status:'status',reason:'reason',control:'control',rounds:'rounds',usedAgent:'used_agent',run:'run',result:'result',verified:'verified',files:'files',ended:'ended',started:'started',model:'model',attempts:'attempts',priority:'priority'}
+ const FIELDS={chat:'chat',agent:'agent',status:'status',reason:'reason',control:'control',rounds:'rounds',recoveries:'recoveries',usedAgent:'used_agent',run:'run',result:'result',verified:'verified',files:'files',ended:'ended',started:'started',model:'model',attempts:'attempts',priority:'priority'}
  const update=(id,patch)=>{
   const keys=Object.keys(patch).filter(k=>Object.hasOwn(FIELDS,k)&&patch[k]!==undefined)
   if(keys.length)run('UPDATE tasks SET '+keys.map(k=>FIELDS[k]+'=?').join(',')+',updated=? WHERE id=?',...keys.map(k=>k==='files'?JSON.stringify(patch[k]):patch[k]),now(),id)
@@ -83,19 +131,15 @@ export function openTasks(file,{now=Date.now,pid=process.pid,start=randomInt(1,2
  }
  const get=id=>view(one('SELECT * FROM tasks WHERE id=?',Number(id)))
  const mine=r=>r.owner_pid===pid&&(r.owner_start??null)===(start??null)
- const exists=p=>{if(p===pid)return true;try{process.kill(p,0);return true}catch(e){return e.code!=='ESRCH'}}
+ const exists=p=>{if(!Number.isSafeInteger(p)||p<=0)return false;if(p===pid)return true;try{process.kill(p,0);return true}catch(e){return e.code!=='ESRCH'}}
  const hold=(role,ms)=>run('INSERT INTO host_leases(role,pid,start,until) VALUES(?,?,?,?) ON CONFLICT(role) DO UPDATE SET pid=excluded.pid,start=excluded.start,until=excluded.until',role,pid,start,now()+ms)
- /** 租约过期但进程还在，多半是电脑刚从睡眠醒来：先等它自己续约，过几秒还没续才接管。 */
- const doubt=new Map()
- const abandoned=r=>{
-  if(mine(r)||exists(r.owner_pid)&&r.lease_until>now()){doubt.delete(r.id);return false}
-  if(!exists(r.owner_pid))return true
-  const d=doubt.get(r.id);if(d?.lease===r.lease_until)return now()-d.at>=TASK_LIMITS.graceMs
-  doubt.set(r.id,{lease:r.lease_until,at:now()});return false
- }
+ const ownerAlive=r=>!!r.owner_pid&&exists(r.owner_pid)
+ // 旧进程还活着就绝不抢：即使租约过期，也可能是暂停、卡住或正在续约；等人工暂停/停止或进程真正退出。
+ const abandoned=r=>!mine(r)&&!ownerAlive(r)
  const group=id=>one('SELECT * FROM task_groups WHERE id=?',Number(id))??null
  return {
   event,get,update,group,tx,
+  draining(id){const r=one('SELECT status,owner_pid FROM tasks WHERE id=?',id);return !!r&&r.status!=='running'&&ownerAlive(r)},
   create({goal,chat=null,project=null,source='',tasks}){
    const list=normalizeTasks(tasks)
    return tx(()=>{
@@ -129,8 +173,8 @@ export function openTasks(file,{now=Date.now,pid=process.pid,start=randomInt(1,2
   claim(id,limit,chat=null){
    return tx(()=>{
     const n=one("SELECT count(*) AS n FROM tasks WHERE status='running'").n
-    if(n>=limit||chat!=null&&one("SELECT 1 FROM tasks WHERE status='running' AND chat=? AND id<>?",chat,id))return null
-    const r=run("UPDATE tasks SET status='running',reason='',chat=coalesce(chat,?),owner_pid=?,owner_start=?,lease_until=?,attempts=attempts+1,started=coalesce(started,?),ended=NULL,updated=? WHERE id=? AND status='queued' AND control=''",chat,pid,start,now()+TASK_LIMITS.leaseMs,now(),now(),id)
+    if(n>=limit||chat!=null&&all("SELECT status,owner_pid FROM tasks WHERE owner_pid IS NOT NULL AND chat=? AND id<>?",chat,id).some(r=>r.status==='running'||ownerAlive(r)))return null
+    const r=run("UPDATE tasks SET status='running',reason='',chat=coalesce(chat,?),owner_pid=?,owner_start=?,lease_until=?,attempts=attempts+1,started=coalesce(started,?),attempt_at=?,ended=NULL,updated=? WHERE id=? AND status='queued' AND control=''",chat,pid,start,now()+TASK_LIMITS.leaseMs,now(),now(),now(),id)
     if(!r.changes)return null
     event(id,'status',{status:'running'});return get(id)
    })
@@ -143,19 +187,70 @@ export function openTasks(file,{now=Date.now,pid=process.pid,start=randomInt(1,2
   },
   settle(id,patch){
    return tx(()=>{const r=one('SELECT * FROM tasks WHERE id=?',id);if(!r||r.status!=='running'||!mine(r))return null
-    run('UPDATE tasks SET owner_pid=NULL,owner_start=NULL,lease_until=0,control=? WHERE id=?','',id)
-    return update(id,{...patch,...(SETTLED.includes(patch.status)?{ended:now()}:{})})})
+    const done=SETTLED.includes(patch.status)
+    run('UPDATE tasks SET owner_pid=NULL,owner_start=NULL,lease_until=0,control=?,recoveries=CASE WHEN ? THEN 0 ELSE recoveries END WHERE id=?','',done?1:0,id)
+    return update(id,{...patch,...(done?{ended:now()}:{})})})
   },
-  /** 所有者进程已不在：只读任务可以安全重来一次；写入任务标为已中断，等用户决定。 */
-  recover(){
+  interruptForClose(id){
+   return tx(()=>{const r=one('SELECT * FROM tasks WHERE id=?',id);if(!r||r.status!=='running'||!mine(r))return null
+    return update(id,{status:'interrupted',reason:'host_closed'})})
+  },
+  releaseAfterClose(id){
+   run("UPDATE tasks SET owner_pid=NULL,owner_start=NULL,lease_until=0 WHERE id=? AND status!='running' AND owner_pid=? AND owner_start=?",id,pid,start)
+  },
+  /**
+   * 回收中断任务。所有者进程已不在（硬退出）或上次正常关闭时留下的 host_closed，满足安全条件就自动重新排队，
+   * 读取与受控项目副本写入都支持；连续自动恢复次数落在库里并封顶，超限或状态不明的任务停在中转状态等人。
+   * 手动叫停/暂停/交接先落库的 control 优先；活跃租约、已完成、等待审批/授权等状态一概不碰。
+   */
+  recover({audit=null}={}){
    const out=[]
-   for(const r of all("SELECT * FROM tasks WHERE status='running'")){
-    if(!abandoned(r))continue
-    doubt.delete(r.id)
-    tx(()=>{const fresh=one('SELECT * FROM tasks WHERE id=?',r.id);if(fresh.status!=='running'||fresh.owner_pid!==r.owner_pid||fresh.owner_start!==r.owner_start)return
-     const again=r.mode!=='write'&&r.attempts<2&&!r.control
-     run('UPDATE tasks SET owner_pid=NULL,owner_start=NULL,lease_until=0,control=? WHERE id=?','',r.id)
-     update(r.id,{status:again?'queued':r.control==='stop'?'canceled':'interrupted',reason:'owner_gone'});out.push(r.id)})
+   const act=(r,fromRunning)=>{
+    tx(()=>{
+     const fresh=one('SELECT * FROM tasks WHERE id=?',r.id)
+     if(!fresh||(fromRunning?(fresh.status!=='running'||fresh.owner_pid!==r.owner_pid||fresh.owner_start!==r.owner_start):(fresh.status!=='interrupted'||fresh.reason!==r.reason)))return
+     // 原子复查：拿锁后旧 owner 仍活着就不接管，免得两个进程同时写同一份隔离副本。
+     if(ownerAlive(fresh))return
+     // 已经落库的用户指令不能被中断恢复覆盖。
+     if(fresh.control==='stop'){
+      run('UPDATE tasks SET owner_pid=NULL,owner_start=NULL,lease_until=0,control=?,recoveries=0 WHERE id=?','',fresh.id)
+      update(fresh.id,{status:'canceled',reason:'user',ended:now()});out.push(fresh.id);return
+     }
+     if(fresh.control==='pause'){
+      run('UPDATE tasks SET owner_pid=NULL,owner_start=NULL,lease_until=0,control=? WHERE id=?','',fresh.id)
+      update(fresh.id,{status:'paused',reason:'user'});out.push(fresh.id);return
+     }
+     if(fresh.control==='handoff'){
+      run('UPDATE tasks SET owner_pid=NULL,owner_start=NULL,lease_until=0,control=?,recoveries=0 WHERE id=?','',fresh.id)
+      this.reopenGroup(fresh.grp)
+      update(fresh.id,{status:'queued',reason:'handoff',ended:null});out.push(fresh.id);return
+     }
+     const source=fromRunning?'owner_gone':fresh.reason
+     let audited=true
+     if(typeof audit==='function')try{const v=audit(view(fresh));audited=v===true||(v&&v.safe===true)}catch{audited=false}
+     const safe=!fresh.control&&audited&&(['think','read','write'].includes(fresh.mode))&&!(fresh.mode==='write'&&fresh.project==null)
+     if(!safe){
+      run('UPDATE tasks SET owner_pid=NULL,owner_start=NULL,lease_until=0 WHERE id=?',fresh.id)
+      if(fromRunning||['host_closed','owner_gone'].includes(fresh.reason))update(fresh.id,{status:'interrupted',reason:'recovery_unsafe'})
+      out.push(fresh.id);return
+     }
+     const count=Number(fresh.recoveries??0)+1
+     run('UPDATE tasks SET owner_pid=NULL,owner_start=NULL,lease_until=0,control=? WHERE id=?','',fresh.id)
+     if(count>TASK_LIMITS.recoveries){
+      update(fresh.id,{status:'interrupted',reason:'recovery_limit'})
+      event(fresh.id,'recovery_limit',{count,from:source});out.push(fresh.id);return
+     }
+     run('UPDATE tasks SET recoveries=?,ended=NULL WHERE id=?',count,fresh.id)
+     this.reopenGroup(fresh.grp)
+     update(fresh.id,{status:'queued',reason:source})
+     event(fresh.id,'recovered',{count,from:source,mode:fresh.mode})
+     out.push(fresh.id)
+    })
+   }
+   for(const r of all("SELECT * FROM tasks WHERE status='running'"))if(abandoned(r))act(r,true)
+   for(const r of all("SELECT * FROM tasks WHERE status='interrupted' AND reason IN ('host_closed','owner_gone')")){
+    if(ownerAlive(r))continue
+    act(r,false)
    }
    return out
   },
@@ -314,7 +409,7 @@ export function createOrchestra({store,host,now=Date.now,everyMs=1000,concurrenc
    try{patch=await work(task,controller);if(controller.signal.aborted)throw Error('aborted')}
    catch(e){
     if(controller.signal.aborted){
-     try{saveCheckpoint(store.get(task.id),why==='pause'?'pause':'stop')}catch{}
+     try{saveCheckpoint(store.get(task.id),why==='pause'?'pause':why==='handoff'?'handoff':why==='closed'?'interrupt':'stop')}catch{}
      patch=why==='pause'?{status:'paused',reason:'user'}:why==='handoff'?{status:'queued',reason:'handoff'}:why==='timeout'?{status:'interrupted',reason:'timeout'}:closed?{status:'interrupted',reason:'host_closed'}:{status:'canceled',reason:'user'}
     }else patch={status:'failed',reason:'error',result:e?.safe?e.message:''}
    }finally{clearInterval(beat);clearTimeout(limit);live.delete(task.id)}
@@ -330,7 +425,8 @@ export function createOrchestra({store,host,now=Date.now,everyMs=1000,concurrenc
   if(pumping){again=true;return}
   pumping=true
   try{
-   store.recover();store.staleSummaries();store.blockDependents()
+   store.recover({audit:host.recoverAudit})
+   store.staleSummaries();store.blockDependents()
    const limit=Math.max(1,Number(concurrency())||1),busyChats=new Set(store.running().map(t=>t.chat).filter(Boolean))
    for(const t of store.ready(only)){
     // 同一项目里前后相接的任务共用一个对话与副本：前一个没做完就先等。
@@ -339,6 +435,8 @@ export function createOrchestra({store,host,now=Date.now,everyMs=1000,concurrenc
     const got=store.claim(t.id,limit,chat??null)
     if(!got){if(store.running().length>=limit)break;continue}
     if(chat)busyChats.add(chat)
+    // 认领成功后再写恢复检查点，别的执行者不会提前开始并读到旧检查点。
+    if(got.recoveries>0)try{saveCheckpoint(got,'recovery')}catch{}
     start(got)
    }
    for(let g;(g=store.takeFinished(only));){
@@ -348,6 +446,7 @@ export function createOrchestra({store,host,now=Date.now,everyMs=1000,concurrenc
   }finally{pumping=false;if(again){again=false;queueMicrotask(pump)}}
  }
  const need=(id,states)=>{const t=store.get(id);if(!t)throw fail('not_found','没有找到这个任务');if(states&&!states.includes(t.status))throw fail('bad_state','这个任务现在不能这样操作');return t}
+ const ensureReleased=id=>{if(store.draining(id))throw fail('bad_state','上一个任务执行者还在退出，请稍后再继续。')}
  return {
   pump,saveCheckpoint,live,
   begin(group=null){if(!begun){begun=true;only=group;timer=setInterval(pump,everyMs);timer.unref?.();queueMicrotask(pump)}},
@@ -357,21 +456,33 @@ export function createOrchestra({store,host,now=Date.now,everyMs=1000,concurrenc
    if(t.status==='running'){store.update(id,{control:'stop'});live.get(id)?.stop('stop');return store.get(id)}
    return store.update(id,{status:'canceled',reason:'user',ended:now()})
   },
-  resume(id){const t=need(id,['paused','interrupted','waiting','blocked']);store.reopenGroup(t.group);const r=store.update(id,{status:'queued',reason:'',control:''});pump();return r},
-  retry(id){const t=need(id,['failed','canceled','interrupted','waiting','blocked']);store.reopenGroup(t.group);const r=store.update(id,{status:'queued',reason:'retry',control:'',ended:null});store.requeueDependents(id);pump();return r},
+  resume(id){const t=need(id);if(t.status==='queued'||t.status==='running')return t.recoveries?store.update(id,{recoveries:0}):t;if(!['paused','interrupted','waiting','blocked'].includes(t.status))throw fail('bad_state','这个任务现在不能这样操作');ensureReleased(t.id);store.reopenGroup(t.group);const r=store.update(id,{status:'queued',reason:'',control:'',recoveries:0});pump();return r},
+  retry(id){const t=need(id,['failed','canceled','interrupted','waiting','blocked']);ensureReleased(t.id);store.reopenGroup(t.group);const r=store.update(id,{status:'queued',reason:'retry',control:'',ended:null,recoveries:0});store.requeueDependents(id);pump();return r},
   /** 交接：先留检查点，再换执行者；新执行者从检查点接着做，不用用户重讲一遍。 */
   handoff(id,agent){
    const t=need(id),name=line(agent,120);if(!name)throw fail('bad_agent','请指定要交接给谁')
+   ensureReleased(t.id)
    const checkpoint=saveCheckpoint(t,'handoff');store.reopenGroup(t.group)
    if(t.status==='running'){store.update(id,{agent:name,control:'handoff'});live.get(id)?.stop('handoff')}
-   else store.update(id,{agent:name,status:'queued',reason:'handoff',control:'',ended:null})
+   else store.update(id,{agent:name,status:'queued',reason:'handoff',control:'',ended:null,recoveries:0})
    note(id,'handoff',{to:name,checkpoint});pump();return {task:store.get(id),checkpoint}
   },
 /** 同步收尾：先留检查点并标为已中断，再中止；迟到的结果写不进来。 */
   close(){
    closed=true;clearInterval(timer);const jobs=[...live]
-   for(const [id,l] of jobs){try{saveCheckpoint(store.get(id),'stop')}catch{};try{store.settle(id,{status:'interrupted',reason:'host_closed'})}catch{};l.stop('')}
-   return Promise.allSettled(jobs.map(([,l])=>l.job))
+   for(const [id,l] of jobs){
+    const t=store.get(id)
+    if(!t||t.status!=='running'){l.stop('');continue}
+    // 关闭前已经明确暂停、停止或交接的任务按用户指令落库，不伪装成服务中断。
+    if(t.control==='pause'){try{store.settle(id,{status:'paused',reason:'user'})}catch{};l.stop('pause');continue}
+    if(t.control==='stop'){try{store.settle(id,{status:'canceled',reason:'user'})}catch{};l.stop('stop');continue}
+    if(t.control==='handoff'){l.stop('handoff');continue}
+    try{saveCheckpoint(t,'interrupt')}catch{}
+    // The row records the interruption immediately, but another runner cannot take over until this one stops.
+    try{store.interruptForClose(id)}catch{}
+    l.stop('closed')
+   }
+   return Promise.allSettled(jobs.map(([id,l])=>l.job.finally(()=>store.releaseAfterClose(id))))
   }
  }
 }

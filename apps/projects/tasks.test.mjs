@@ -2,10 +2,10 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {mkdtempSync,rmSync} from 'node:fs'
+import {DatabaseSync} from 'node:sqlite'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {DatabaseSync} from 'node:sqlite'
-import {checkpointText,createOrchestra,defaultConcurrency,normalizeTasks,openTasks,rankAgents,taskPrompt} from './tasks.mjs'
+import {TASK_LIMITS,checkpointText,createOrchestra,defaultConcurrency,normalizeTasks,openTasks,rankAgents,taskPrompt} from './tasks.mjs'
 import {parsePlanReply,plannerSystem} from './planner.mjs'
 
 const T=(key,more={})=>({key,project:1,brief:'做 '+key,mode:'write',...more})
@@ -44,14 +44,50 @@ test('认领：多个真实进程抢同一批任务，每个任务只执行一�
   const got=(await Promise.all([run(),run(),run()])).flat();assert.deepEqual(got.sort((x,y)=>x-y),ids);for(const id of ids)assert.equal(s.get(id).attempts,1)
  }finally{s.close();rmSync(dir,{recursive:true,force:true})}
 })
-test('恢复：进程没了，只读任务重来一次，写任务标为已中断不自动重跑',()=>{
+test('恢复：进程没了，读写任务都自动重排；连续恢复次数持久化并封顶，人工重试可重置',()=>{
  let clock=1e6;const dir=mkdtempSync(join(tmpdir(),'ph-rec-')),file=join(dir,'t.sqlite'),dead=openTasks(file,{pid:999999,now:()=>clock}),s=openTasks(file,{now:()=>clock})
  try{const [r,w]=dead.create({goal:'g',tasks:[T('r',{mode:'read'}),T('w')]}).tasks;dead.claim(r.id,9);dead.claim(w.id,9)
-  assert.deepEqual(s.recover().sort(),[r.id,w.id]);assert.equal(s.get(r.id).status,'queued');assert.deepEqual([s.get(w.id).status,s.get(w.id).reason],['interrupted','owner_gone'])
-  dead.claim(r.id,9);s.recover();assert.equal(s.get(r.id).status,'interrupted','第二次就不再自动重来')
-  // 编号被别的程序复用：租约过期后一样能认出来。
-  const other=openTasks(file,{pid:process.ppid,start:1,now:()=>clock}),[z]=other.create({goal:'g',tasks:[T('z')]}).tasks;other.claim(z.id,9);assert.deepEqual(s.recover(),[]);clock+=61000;assert.deepEqual(s.recover(),[],'进程还在就先等它续约');clock+=5000;assert.deepEqual(s.recover(),[z.id]);other.close()
+  assert.deepEqual(s.recover().sort(),[r.id,w.id]);assert.deepEqual([s.get(r.id).status,s.get(w.id).status],['queued','queued']);assert.deepEqual([s.get(r.id).recoveries,s.get(w.id).recoveries],[1,1])
+  // 再连续中断会一直累加并封顶；旧库打开后计数仍在，不会因为重开服务无限重试。
+  for(let i=2;i<=TASK_LIMITS.recoveries;i++){dead.claim(w.id,9);assert.deepEqual(s.recover(),[w.id]);assert.equal(s.get(w.id).status,'queued');assert.equal(s.get(w.id).recoveries,i)}
+  dead.claim(w.id,9);assert.deepEqual(s.recover(),[w.id]);assert.deepEqual([s.get(w.id).status,s.get(w.id).reason],['interrupted','recovery_limit']);assert.deepEqual(s.recover(),[],'超过上限后不会再次自动恢复')
+  const again=openTasks(file,{now:()=>clock});assert.deepEqual([again.get(w.id).status,again.get(w.id).reason],['interrupted','recovery_limit']);again.close()
+  // 编号被别的程序复用、旧 owner 进程还活着：即使租约过期也不抢，留给人工处理。
+  const other=openTasks(file,{pid:process.ppid,start:1,now:()=>clock}),[z]=other.create({goal:'g',tasks:[T('z')]}).tasks;other.claim(z.id,9);assert.deepEqual(s.recover(),[]);clock+=61000+5000;assert.deepEqual(s.recover(),[],'旧 owner 还活着就不接管');assert.equal(s.get(z.id).status,'running');other.close()
  }finally{dead.close();s.close();rmSync(dir,{recursive:true,force:true})}
+})
+test('恢复：显式停止/暂停/交接优先，已完成、等待审批与活跃租约不抢跑',()=>{
+ let clock=1e6;const dir=mkdtempSync(join(tmpdir(),'ph-ctlrec-')),file=join(dir,'t.sqlite'),dead=openTasks(file,{pid:999999,now:()=>clock}),s=openTasks(file,{now:()=>clock})
+ try{
+  const made=dead.create({goal:'g',tasks:[T('stop'),T('pause'),T('wait'),T('done')]}).tasks
+  const [stop,pause,wait,done]=made
+  dead.claim(stop.id,9);dead.update(stop.id,{control:'stop'})
+  dead.claim(pause.id,9);dead.update(pause.id,{control:'pause'})
+  dead.claim(wait.id,9);dead.settle(wait.id,{status:'waiting',reason:'folder_access'})
+  dead.claim(done.id,9);dead.settle(done.id,{status:'done',result:'好'})
+  const alive=openTasks(file,{pid:process.pid,start:999,now:()=>clock})
+  try{
+   const [hold]=alive.create({goal:'g',tasks:[T('hold')]}).tasks;alive.claim(hold.id,9)
+   const ids=s.recover().sort()
+   assert.deepEqual(ids,[stop.id,pause.id].sort())
+   assert.deepEqual([s.get(stop.id).status,s.get(stop.id).reason],['canceled','user'])
+   assert.deepEqual([s.get(pause.id).status,s.get(pause.id).reason],['paused','user'])
+   assert.deepEqual([s.get(wait.id).status,s.get(wait.id).reason],['waiting','folder_access'],'等待授权状态原样保留')
+   assert.equal(s.get(done.id).status,'done');assert.equal(s.get(hold.id).status,'running','有活跃租约的任务不抢')
+   // 租约过期但持有者进程还活着：不接管，等它续约或由人工暂停/停止。
+   const rawLease=new DatabaseSync(file);rawLease.prepare('UPDATE tasks SET lease_until=? WHERE id=?').run(clock-1,hold.id);rawLease.close();assert.deepEqual(s.recover(),[]);clock+=TASK_LIMITS.graceMs;assert.deepEqual(s.recover(),[]);assert.equal(s.get(hold.id).status,'running')
+  }finally{alive.close()}
+ }finally{dead.close();s.close();rmSync(dir,{recursive:true,force:true})}
+})
+test('恢复：旧任务库补列后能恢复历史 host_closed；并发实例只有一个能把任务重新排队并认领',()=>{
+ let clock=1e6;const dir=mkdtempSync(join(tmpdir(),'ph-oldrec-')),file=join(dir,'t.sqlite'),seed=openTasks(file,{pid:999999,now:()=>clock})
+ try{const [w]=seed.create({goal:'g',tasks:[T('w')]}).tasks;seed.claim(w.id,9);seed.close()
+  const raw=new DatabaseSync(file);raw.exec('ALTER TABLE tasks DROP COLUMN recoveries');raw.prepare("UPDATE tasks SET status='interrupted',reason='host_closed',control='',owner_pid=NULL,owner_start=NULL,lease_until=0 WHERE id=?").run(w.id);raw.close()
+  const a=openTasks(file,{now:()=>clock}),b=openTasks(file,{now:()=>clock})
+  try{assert.equal(a.get(w.id).recoveries,0);assert.deepEqual(a.recover(),[w.id]);assert.deepEqual(b.recover(),[]);assert.equal(a.get(w.id).status,'queued');assert.equal(a.get(w.id).recoveries,1)
+   assert.ok(a.claim(w.id,9)||b.claim(w.id,9));assert.equal(a.claim(w.id,9),null);assert.equal(b.claim(w.id,9),null)
+  }finally{a.close();b.close()}
+ }finally{rmSync(dir,{recursive:true,force:true})}
 })
 test('依赖：独立的并行，有先后的等前一个；前面失败后面标为受阻，重试后自动恢复',async t=>{
  let now=0,peak=0,fail=true;const f=rig(t,{execute:async({task})=>{now++;peak=Math.max(peak,now);await new Promise(r=>setTimeout(r,20));now--;if(task.key==='c'&&fail)throw Error('坏');return {text:task.key+' 完',files:[]}}})

@@ -1228,6 +1228,8 @@ export function service(initial,file=storagePath(),options={}){
        if(!state.has(path)&&state.size>=50)throw Object.assign(Error('too_large'),{code:'too_large'})
        if(!opened){await copies.open(copy,root);opened=true;store.runs.edits(run,{copy,root,state:'pending',files:[]})}
        await copies.stage(copy,path,data);await refresh()
+       // 中途也把当前改动列表写回，让中断检查点能如实列出已经备好的文件。
+       store.runs.edits(run,{copy,root,state:'pending',files:[...state].map(([path,kind])=>({path,kind})).slice(0,50)})
      },
      /** 中途先把这批改动存进文件夹；save 负责审和写。存成了就从一份空的重新开始。 */
      async flush(save){
@@ -3823,8 +3825,13 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    botCaches.clear()
    dispatchRoutes.clear()
    try{imTaskLoop.close()}catch{}
-   ending.end();changes.close();library.close();store.close();try{tokenDb.close()}catch{}
-   return done
+   changes.close();library.close();store.close();try{tokenDb.close()}catch{}
+   // Keep the task database open until workers release their recovery ownership. A stuck worker
+   // must not hold up the application shutdown or allow a second runner to reuse its work copy.
+   let waitForTasks
+   const settled=ending.done.finally(()=>{clearTimeout(waitForTasks);ending.end()})
+   const grace=new Promise(resolve=>{waitForTasks=setTimeout(resolve,2000)})
+   return Promise.all([done,Promise.race([settled,grace])])
  },taskCounts:()=>tasks.db.counts(),tasks,resultText,startIpc:()=>desktopApi.startIpc(),setHost(h){host=h},wake:()=>changes.wake(),callDesktop:(chat,op,args)=>desktopApi.call(chat,op,args),async handle(a){
    if(/^kb|^memory/.test(a.op))return library.handle(a)
    if(TASK_OPS.has(a.op))return tasks.handle(a)

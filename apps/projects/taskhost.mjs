@@ -3,7 +3,7 @@
 import {existsSync,readFileSync} from 'node:fs'
 import {randomUUID} from 'node:crypto'
 import {join} from 'node:path'
-import {createOrchestra,defaultConcurrency,openTasks,checkpointText,TASK_MODES} from './tasks.mjs'
+import {createOrchestra,defaultConcurrency,openTasks,checkpointText,recoveryAudit,TASK_MODES} from './tasks.mjs'
 import {langHint,SUMMARY_SYSTEM,parsePlanReply,plainSummary,plannerSystem,summaryInput} from './planner.mjs'
 import {classifyRunError} from './harness/contracts.mjs'
 import {parseCommand} from './harness/shell.mjs'
@@ -69,6 +69,7 @@ export function createTaskHost(d){
  }
  const host={
   sharedChat,
+  recoverAudit:task=>recoveryAudit(task,store.runs),
   agents:task=>agents({mode:task.mode,force:task.agent!=='auto'}),
   failure:e=>e?.quota?'quota':e?.quotaSkip||e?.started===false?'not_started':classifyRunError(e),
   async open(task,deps){
@@ -127,7 +128,9 @@ export function createTaskHost(d){
    return {state:r.code==='copy_unavailable'||r.code==='canceled'||MISSING.test(r.text)?'not_run':'failed',command:command.join(' '),text:r.text}
   },
   facts(task){
-   const p=task.project==null?null:projectOf(task.project),run=task.run?store.runs.get(task.run):null,group=db.group(task.group)
+   const p=task.project==null?null:projectOf(task.project),group=db.group(task.group)
+   // 没来得及写回 task.run 就被中断时，从该对话最近一次运行里取回未完成的步骤。
+   const runId=task.run??(task.chat?store.runs.list(task.chat,1)[0]?.id:null),run=runId?store.runs.get(runId):null
    // 一次交代涉及别的项目时，原话不进这个项目的检查点，免得把别处的内容带过来。
    const own=db.list({group:task.group}).every(t=>t.project===task.project)
    let summary='';try{if(task.chat)summary=store.call({op:'state',project:task.project,chat:task.chat,scope:task.project==null?'standalone':'project'}).summary?.summary??''}catch{}
