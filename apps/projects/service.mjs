@@ -5,6 +5,7 @@ import {learning} from './learning.mjs'
 import {assembleContext,contextLimit,contextView,estimateTokens,normalizeSummary,planCompaction,resolveModelWindow,summaryBatch,summaryTarget} from './context.mjs'
 import {parseSchedule,nextRun,describeSchedule} from './schedule.mjs'
 import {optimizePrompt} from './prompt-optimizer.mjs'
+import {resumeNote} from './resume.mjs'
 import {createIdeas} from './ideas.mjs'
 import {ideaNews} from './idea-news.mjs'
 import {createNextIdeas} from './next-ideas.mjs'
@@ -770,7 +771,7 @@ export function service(initial,file=storagePath(),options={}){
  }
  // 每个对话选定的系统提示；模型、角色、工具清单和配置都没变就原样复用，不重新拼。
  const systems=new Map()
- async function harnessTurn(message,{project,chat,text,history,opts,signal,origin,botRun=null,unattended=false,summarized=false,canEdit=true,previousPlan=null,privateRef=false,summaryMeta=null,excludeRefs=[],worker=false,readOnly=false,attached=[],shared=[],note='',summaryRow=null,allowCompact=true,recovery={retried:false,emitted:false,effects:false}}){
+ async function harnessTurn(message,{project,chat,text,history,opts,signal,origin,botRun=null,unattended=false,summarized=false,canEdit=true,previousPlan=null,privateRef=false,summaryMeta=null,excludeRefs=[],worker=false,readOnly=false,attached=[],shared=[],note='',summaryRow=null,allowCompact=true,carried=[],recovery={retried:false,emitted:false,effects:false}}){
    let access=store.access(project,chat)
    // 全托管：还没决定的文件夹直接放行；用户明确拒绝过的照样不碰。
    if(access.dir&&access.mode==='ask'&&access.decision==='none'&&managedOn({chat,origin,worker,unattended})){store.call({op:'decideDir',project,chat,allow:true,path:access.dir});access=store.access(project,chat)}
@@ -822,7 +823,7 @@ export function service(initial,file=storagePath(),options={}){
    if(previousPlan)recordSwitch({from:previousPlan,to:session.plan,kind:'quota',reason:'quota',exhausted:true,at:now()})
    if(guided&&!session.supportsTools)throw Object.assign(Error(NO_TOOLS),{safe:true})
    const usable=guided,base={chat,message,botRun,origin,policy:usable?'read':'text'}
-   const materials=new Set([...(attached.length?['opened_files']:[]),...(privateRef?['bot_context']:[]),...(earlierMaterial({history,summary:summarized?'x':'',runOf:id=>store.runs.ofMessage(chat,id)})?['earlier_material']:[])])
+   const materials=new Set([...carried,...(attached.length?['opened_files']:[]),...(privateRef?['bot_context']:[]),...(earlierMaterial({history,summary:summarized?'x':'',runOf:id=>store.runs.ofMessage(chat,id)})?['earlier_material']:[])])
    const limits={...runLimits,
      ...(web&&!options.runLimits?{maxThread:45000}:{})}
    if(Number.isSafeInteger(opts?.maxTokens)&&opts.maxTokens>0)limits.maxTokens=Math.min(opts.maxTokens,runLimits.maxTokens||opts.maxTokens)
@@ -1049,13 +1050,13 @@ export function service(initial,file=storagePath(),options={}){
    if(out.error?.code==='no_tools'&&(recovery.toolless??0)<3&&!Number.isSafeInteger(opts?.modelId)&&!signal?.aborted){
      // 拒收的已记为不支持，这次会选到别的；最多换三次。
      recovery.toolless=(recovery.toolless??0)+1
-     return harnessTurn(message,{project,chat,text,history,opts,signal,origin,botRun,unattended,summarized,canEdit,privateRef,summaryMeta,excludeRefs,worker,readOnly,attached,shared,note,summaryRow,allowCompact,recovery,previousPlan})
+     return harnessTurn(message,{project,chat,text,history,opts,signal,origin,botRun,unattended,summarized,canEdit,privateRef,summaryMeta,excludeRefs,worker,readOnly,attached,shared,note,summaryRow,allowCompact,carried,recovery,previousPlan})
    }
    // 一个没额度就换下一个，直到所有模型都试过；点名的模型不替用户换。
    const unfit=out.status==='failed'&&!out.steps&&!pinned&&!signal?.aborted
    if(unfit&&(out.error?.quota?models.hasOther():out.error?.status===429&&(recovery.busy??0)<8&&models.hasOther({calm:true}))){
      if(!out.error.quota)recovery.busy=(recovery.busy??0)+1
-     return harnessTurn(message,{project,chat,text,history,opts,signal,origin,botRun,unattended,summarized,canEdit,privateRef,summaryMeta,excludeRefs,worker,readOnly,attached,shared,note,summaryRow,allowCompact,recovery,previousPlan:session.plan})
+     return harnessTurn(message,{project,chat,text,history,opts,signal,origin,botRun,unattended,summarized,canEdit,privateRef,summaryMeta,excludeRefs,worker,readOnly,attached,shared,note,summaryRow,allowCompact,carried,recovery,previousPlan:session.plan})
    }
    // 宿主只读索引：普通对话的运行记一条短条目，失败再写一条报告。伙伴自己的运行不进索引。
    if(!companion)try{
@@ -2090,6 +2091,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    if(prompt&&prompt.instructions!==undefined)extra.instructions=prompt.instructions
    if(Number.isSafeInteger(prompt?.maxTokens)&&prompt.maxTokens>0)extra.maxTokens=prompt.maxTokens
    if(prompt?.reference)extra.reference=prompt.reference
+   if(prompt?.resume&&agent!=='api-auto')extra.reference=[extra.reference,prompt.resume.note].filter(Boolean).join('\n\n')
    if(prompt?.minOutput)extra.minOutput=prompt.minOutput
    if(Number.isSafeInteger(prompt?.modelId))extra.modelId=prompt.modelId
    if(EFFORTS.includes(prompt?.effort))extra.effort=prompt.effort
@@ -2116,7 +2118,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    if(agent==='api-auto'){
      // API 选模后再装配，避免预裁剪丢掉校准系数允许保留的历史。
      const signal=prompt?.signal??turnControllers.get(chat)?.signal
-     const result=await harnessTurn(id,{project,chat,text,attached,shared,note:callsMe?appNote({name:pal.name||'Aevra',glow:glowTo,now:store.toolsSettings().glow}):'',history,summaryRow:snap.summary,allowCompact:!prompt?.isolated,summarized:!!summary,summaryMeta,excludeRefs:[...excluded],opts:{summary,...limits,...extra},signal,origin:prompt?.permanent?'permanent':prompt?.bot||prompt?.isolated?'bot':project!=null?'project':'chat',botRun:prompt?.runId??null,unattended:!!(prompt?.bot||prompt?.isolated)&&(!!prompt.unattended||prompt.attended!==true),canEdit:!prompt?.crew,worker:!!prompt?.worker,readOnly:!!prompt?.readOnly,privateRef:!!prompt?.reference})
+     const result=await harnessTurn(id,{project,chat,text,attached,shared,note:[callsMe?appNote({name:pal.name||'Aevra',glow:glowTo,now:store.toolsSettings().glow}):'',prompt?.resume?.note].filter(Boolean).join('\n\n'),carried:prompt?.resume?.materials??[],history,summaryRow:snap.summary,allowCompact:!prompt?.isolated,summarized:!!summary,summaryMeta,excludeRefs:[...excluded],opts:{summary,...limits,...extra},signal,origin:prompt?.permanent?'permanent':prompt?.bot||prompt?.isolated?'bot':project!=null?'project':'chat',botRun:prompt?.runId??null,unattended:!!(prompt?.bot||prompt?.isolated)&&(!!prompt.unattended||prompt.attended!==true),canEdit:!prompt?.crew,worker:!!prompt?.worker,readOnly:!!prompt?.readOnly,privateRef:!!prompt?.reference})
      role=result.model;reply=result.connectBlock?runConnectBlock({chat,message:id},result.text):result.text
      if(result.workBlock)reply=await runWorkBlock({project,chat,message:id,agent},reply)
    }else{
@@ -2284,6 +2286,14 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    if(project!=null||!Number.isSafeInteger(chat))return null
    try{return store.bots.get(chat)}catch{return null}
  }
+ /** 这句话上几次没答完时做到了哪里；要在重发删掉失败提示之前取。 */
+ function cutShort(chat,message){
+   const tried=store.runs.list(chat).filter(r=>r.message>message&&r.status!=='completed'&&r.status!=='running').slice(0,3).reverse()
+   const events=id=>{const out=[];for(let after=0;out.length<2000;){const page=store.runs.events(id,after);out.push(...page);if(page.length<500)break;after=page.at(-1).seq}return out}
+   const note=tried.length?resumeNote(tried.map(run=>({run,events:events(run.id),todo:store.runs.todoOf(run.id)})),{files:store.runs.pendingEdits(chat)?.edits.files??[]}):''
+   // 上次读过的私有材料一并记上，上网前的检查才不会漏。
+   return note?{note,materials:[...new Set(tried.flatMap(r=>r.materials??['earlier_material']))]}:null
+ }
  async function dispatch(id,job,dir){
    const {project,chat,agent,text}=job
    if(closed)return
@@ -2298,7 +2308,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      if(split)prompt.instructions=prompt.instructions.slice(0,8000-split.length-2)+'\n\n'+split
      const excluded=excludedRefs(job.excludeRefs)
      const chosen={...(Number.isSafeInteger(job.modelId)?{modelId:job.modelId}:{}),...(EFFORTS.includes(job.effort)?{effort:job.effort}:{})}
-     const withRefs=excluded.length||Object.keys(chosen).length?{...(prompt??{}),...chosen,...(excluded.length?{excludeRefs:excluded}:{})}:prompt
+     const withRefs=excluded.length||Object.keys(chosen).length||job.resume?{...(prompt??{}),...chosen,...(excluded.length?{excludeRefs:excluded}:{}),...(job.resume?{resume:job.resume}:{})}:prompt
      const result=job.debateTopic&&!bot
        ?await chatDebate(id,job,controller.signal)
        :await executeTurn(id,{project,chat,agent:bot?bot.model||'api-auto':agent,text},dir,withRefs)
@@ -3899,6 +3909,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    }
    if(a.op==='ask'){
      nextIdeas.drop(a.chat)
+     const resume=a.resend!=null&&store.unanswered(a.chat,a.resend)?cutShort(a.chat,a.resend):null
      if(a.resend!=null)a={...a,text:store.unanswered(a.chat,a.resend).body,images:undefined}
      // 长文多半是粘贴来的：里面的路径只给看，不拿来当工作文件夹。
      const pasted=a.text?.length>600?splitPaths(a.text).paths:null
@@ -3920,7 +3931,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
      const topic=ordinary&&/agent|智能体|助手|模型|自动建|debate/i.test(a.text)
        ?debateTopic(a.text,store.call({op:'state',project:a.project,chat:a.chat,scope:a.project==null?'standalone':'project'}).messages.filter(m=>!['pending','error'].includes(m.role))):''
      const id=store.begin(topic?{...a,agent:'pharness-debate'}:a)
-     const job={...a,excludeRefs:excluded,debateTopic:topic&&shortPaths(topic)}
+     const job={...a,excludeRefs:excluded,debateTopic:topic&&shortPaths(topic),resume}
      setImmediate(()=>dispatch(id,job,dir).catch(()=>console.error('助手消息保存失败，请检查本地数据库。')))
      return {pending:true}
    }

@@ -651,14 +651,17 @@ async function workAct(el){
  }catch(e){fail(e)}finally{el.disabled=false}
 }
 // 没有得到回答的那句话：写明原因，换个助手就能接着答，不用重新打字。
+// 上次断掉前已经动过手：按钮写明是接着做，不是从头来。
+const wasCut=m=>{const run=m.role==='error'&&runInfo.byMsg.get(String(m.id));return !!run&&['failed','interrupted','canceled'].includes(run.status)&&(run.steps>1||(runInfo.events.get(run.id)||[]).some(e=>e.type==='tool_result'||e.type==='command_finished'))}
 function resendHtml(m){
  const th=state.thread,from=unansweredId(state.messages)
  if(from==null||pending()||!th||th.archived||internalRequest(state.messages.find(x=>x.id===from)?.body))return ''
  const why=m.role==='user'?'<p>'+escape(t('resend.local'))+'</p>':''
- if(th.kind==='bot')return why+'<div class="resend">'+btn('resend',t('resend.again'),'retry','primary small','bot')+(needsOtherAssistant(m.body)?botBtn('edit',t('run.switchBot'),th.id,'small'):'')+'</div>'
+ const cut=wasCut(m),label=cut?'resend.continue':m.role==='user'?'resend.now':'resend.again',hint=cut?t('resend.continueHint'):''
+ if(th.kind==='bot')return why+'<div class="resend">'+btn('resend',t(label),'retry','primary small','bot',hint)+(needsOtherAssistant(m.body)?botBtn('edit',t('run.switchBot'),th.id,'small'):'')+'</div>'
  const can=agents.filter(a=>!blockedAgent(a)),spent=m.role==='error'&&needsOtherAssistant(m.body)
  const again=!spent&&can.find(a=>a.id===selected),others=can.filter(a=>a.id!==selected)
- return why+'<div class="resend">'+(again?btn('resend',t(m.role==='user'?'resend.now':'resend.again'),'retry','primary small',escape(again.id),assistantLabel(again.id)):'')+
+ return why+'<div class="resend">'+(again?btn('resend',t(label),'retry','primary small',escape(again.id),hint||assistantLabel(again.id)):'')+
   (others.length?'<details class="bot-menu pick-menu"><summary>'+icon('team')+escape(t('resend.other'))+'</summary><div class="bot-menu-list">'+others.map(a=>agentItem('resend',a)).join('')+'</div></details>':'')+
   (again||others.length?'':btn('switchAgent',t('run.switch'),'team','primary small'))+'</div>'
 }

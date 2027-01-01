@@ -187,6 +187,7 @@
       "../apps/projects/websearch.mjs": "apps/projects/websearch.mjs",
       "../apps/projects/programs.mjs": "apps/projects/programs.mjs",
       "../apps/projects/search-open.mjs": "apps/projects/search-open.mjs",
+      "../apps/projects/resume.mjs": "apps/projects/resume.mjs",
       "../apps/projects/workbench.mjs": "apps/projects/workbench.mjs",
       "../apps/projects/workcopy.mjs": "apps/projects/workcopy.mjs",
       "../LICENSE": "LICENSE",
