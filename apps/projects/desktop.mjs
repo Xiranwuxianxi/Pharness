@@ -296,6 +296,7 @@ export function desktop(store,options={}){
    rememberTree(chat,args.windowId,nodes)
    return nodes
  }
+ const ACK_MS=options.handoffAckMs??300000
  // 判定登录/密码/两步验证/人机验证；界面已无特征时自动解除，用户点“继续”后仅对同一原因放行。
  function checkHandoff(chat,windowInfo,nodes,windowId,values){
    const hit=detectDesktopHandoff({windowInfo,nodes})
@@ -305,7 +306,10 @@ export function desktop(store,options={}){
      if(handoffs.has(chat)&&sameId(handoffs.get(chat).windowId,windowId))handoffs.delete(chat)
      return null
    }
-   if(handoffAck.get(key)?.reason===hit.reason)return null
+   // “继续”是对眼前这个界面说的：一段时间没用到就失效，以后再出现登录页重新暂停。
+   const ack=handoffAck.get(key)
+   if(ack?.reason===hit.reason&&now()-ack.at<ACK_MS){ack.at=now();return null}
+   handoffAck.delete(key)
    const windowTitle=sanitizeText(String(windowInfo?.title??''),values)
    const info={windowId,windowTitle,reason:hit.reason,detectedAt:now(),message:handoffMessage(hit.reason,windowTitle)}
    handoffs.set(chat,info)
@@ -388,13 +392,15 @@ export function desktop(store,options={}){
    const latest=[...trees.get(chat)?.values()||[]].at(-1)?.windowId
    send.windowId??=send.ref!=null?latest??targets.get(chat):targets.get(chat)??latest
    if(send.windowId==null)throw Error(NO_TARGET)
-   const needFresh=handoffs.has(chat)||handoffAck.has(chat+':'+String(send.windowId))
+   // 动手前都重新看一眼窗口：网页能在同一个窗口里换成登录页，之前读到的说明不了现在。滚动只在已经暂停时才重看。
+   const needFresh=['click','type','key'].includes(op)||op==='scroll'&&handoffs.has(chat)
    const list=needFresh?await windows(true):await windowsFor(send.windowId)
    plan.window=list.find(w=>sameId(w.id,send.windowId))||null
    // 列表可用却找不到该窗口时无法判断风险，不执行。
    if(!plan.window&&list.length)throw Error('窗口不存在或已关闭，请重新列出窗口')
    if(send.ref!=null){
-     if(needFresh||!treeOf(chat,send.windowId)?.elements.has(send.ref))try{await readTree(chat,{windowId:send.windowId},{fresh:needFresh})}catch(e){if(e?.code==='secure_desktop')throw e}
+     // 助手是按它上次读到的树选的编号，不能拿新树里同编号的控件顶替；对不上由适配器按 expect 拒绝。
+     if(!treeOf(chat,send.windowId)?.elements.has(send.ref))try{await readTree(chat,{windowId:send.windowId},{fresh:needFresh})}catch(e){if(e?.code==='secure_desktop')throw e}
      plan.element=treeOf(chat,send.windowId)?.elements.get(send.ref)||null
      // 让适配器核对目标仍是判断过的那个控件，避免界面变化后点到别处。
      if(plan.element)send.expect={role:plan.element.role,name:plan.element.name}
@@ -403,7 +409,7 @@ export function desktop(store,options={}){
      // 坐标点击：缓存的树可能早于界面变化或根本没读过，因此每次重新读取，只用这次读到的结果判断命中控件。
      // 读取失败时不退回旧缓存，只按窗口标题判断风险。
      let fresh=null
-     try{await readTree(chat,{windowId:send.windowId},{fresh:true});fresh=treeOf(chat,send.windowId)}catch(e){if(e?.code==='secure_desktop')throw e}
+     try{plan.nodes=await readTree(chat,{windowId:send.windowId},{fresh:true});fresh=treeOf(chat,send.windowId)}catch(e){if(e?.code==='secure_desktop')throw e}
      plan.element=hitAt(fresh,send.x,send.y)
      // expect 协议（适配器据此核对实际要点的控件，不一致即拒绝且不执行动作）：
      //   {role,name}：调用方按该控件判断过风险，适配器选中的必须是它；
@@ -411,10 +417,8 @@ export function desktop(store,options={}){
      //   字段不存在：不要求核对（只出现在按 ref 操作且树里找不到该控件时，沿用原有行为）。
      send.expect=plan.element?{role:plan.element.role,name:plan.element.name}:null
    }
-   if((op==='type'&&send.ref==null)||op==='key'){
-     const have=treeOf(chat,send.windowId)
-     if(have&&!needFresh)plan.nodes=[...have.elements.values()]
-     else try{
+   if(needFresh&&!(op==='click'&&send.ref==null)){
+     try{
        const res=await (await adapter()).getTree({windowId:send.windowId})
        plan.nodes=Array.isArray(res?.nodes)?res.nodes:[]
      }catch(e){if(e?.code==='secure_desktop')throw e}
@@ -448,6 +452,8 @@ export function desktop(store,options={}){
      pending.set(item.id,item)
    })
  }
+ // 监听可能自己断掉（进程被重启、系统拒绝）：不能还说“正在听”，下一步操作时重新装上。
+ const escDead=()=>!!escWatcher&&escWatcher.alive?.()===false
  function stopEscWatch(){
    const w=escWatcher;escWatcher=null
    if(escState.active)escState={...escState,active:false}
@@ -455,6 +461,7 @@ export function desktop(store,options={}){
  }
  // 只在 AI 正在操作电脑的这一轮里监听物理 Esc（两步之间也算）；监听失败不阻断动作，如实记为 Esc 不可用。
  async function startEscWatch(){
+   if(escDead())stopEscWatch()
    if(escWatcher||closed||stopped||!operating())return
    if(escStarting){await escStarting;return}
    escStarting=(async()=>{
@@ -688,7 +695,7 @@ export function desktop(store,options={}){
        throw refuse(reason==='self'?'不能操作 Pharness 自己的窗口，请由用户本人处理。':'密码框不允许自动输入。','blocked')
      }
      // 点击、输入、按键前：目标窗口处在登录、输入密码、两步验证或人机验证时暂停并交给用户。
-     if(['click','type','key'].includes(op)){
+     if(['click','type','key'].includes(op)||op==='scroll'&&handoffs.has(chat)){
        const nodes=plan.nodes??[...(treeOf(chat,plan.send.windowId)?.elements.values()||[])]
        const paused=checkHandoff(chat,plan.window,nodes,plan.send.windowId,values)
        if(paused){
@@ -745,21 +752,31 @@ export function desktop(store,options={}){
      if(a.chat!=null)try{level=levelOf(a.chat,state.mode)}catch{}
      const waiting=[...pending.values()].filter(x=>a.chat==null||x.chat===a.chat).length
      const handoff=a.chat!=null&&handoffs.has(a.chat)?{...handoffs.get(a.chat)}:null
-     return {platform:process.platform,...state,level,stopped,stoppedBy,operating:operating(),esc:{...escState},handoff,capabilities:await capabilities(),pending:waiting}
+     return {platform:process.platform,...state,level,stopped,stoppedBy,operating:operating(),esc:{...escState,...(escDead()?{active:false,available:false,reason:'failed'}:{})},handoff,capabilities:await capabilities(),pending:waiting}
    },
    desktopSetPref:a=>publicPrefs(store.call({op:'desktopSetPref',mode:a.mode,risk:a.risk,image:a.image,drive:a.drive,onboarded:a.onboarded,closeAction:a.closeAction})),
    desktopGrant:a=>store.call({op:'desktopGrantSet',chat:a.chat,level:a.level}),
    desktopStop:()=>stop({by:'user'}),
    desktopResume(){stopped=false;stoppedBy='';return {stopped}},
-   desktopContinue(a){
-     if(a.chat!=null){
-       const cur=handoffs.get(a.chat)
-       if(cur){handoffAck.set(a.chat+':'+String(cur.windowId),{reason:cur.reason});handoffs.delete(a.chat)}
-     }else{
-       for(const [c,cur] of handoffs)handoffAck.set(c+':'+String(cur.windowId),{reason:cur.reason})
-       handoffs.clear()
-     }
+   async desktopContinue(a){
      treeCache.invalidate()
+     for(const [c,cur] of a.chat!=null?[[a.chat,handoffs.get(a.chat)]]:[...handoffs]){
+       if(!cur)continue
+       // 当场再看一眼：已经登录好的不留放行，下次再出现登录页照样暂停；仍停在那一页才算用户让它接着做。
+       let still=true,timer
+       try{
+         const look=(async()=>{
+           const list=await windows(true),win=list.find(w=>sameId(w.id,cur.windowId));if(!win)return false
+           const res=await (await adapter()).getTree({windowId:cur.windowId})
+           return !!detectDesktopHandoff({windowInfo:win,nodes:Array.isArray(res?.nodes)?res.nodes:[]})
+         })()
+         look.catch(()=>{})
+         still=await Promise.race([look,new Promise(r=>{timer=setTimeout(r,3000,true)})])
+       }catch{}finally{clearTimeout(timer)}
+       const key=c+':'+String(cur.windowId)
+       if(still)handoffAck.set(key,{reason:cur.reason,at:now()});else handoffAck.delete(key)
+       if(handoffs.get(c)===cur)handoffs.delete(c)
+     }
      return {ok:true,handoff:null}
    },
    desktopPending(a){

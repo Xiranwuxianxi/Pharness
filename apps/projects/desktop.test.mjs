@@ -1150,7 +1150,8 @@ test('界面树缓存：同一窗口短时间复用，输入动作之后重新�
  assert.equal(s.f.did('getTree').length,1,'第二次读命中缓存')
  await s.run('click',{windowId:7,ref:'6'})
  await s.run('getTree',{windowId:7})
- assert.equal(s.f.did('getTree').length,2,'动作之后重新读取')
+ // 动作之前核对是不是登录页读一次，动作之后再读一次。
+ assert.equal(s.f.did('getTree').length,3,'动作之后重新读取')
 })
 
 test('填表计划：只给占位符，密码与验证码类字段列在跳过里',async t=>{
@@ -1448,6 +1449,42 @@ test('误报样例不暂停：普通页面只有登录按钮或正文提及密�
  assert.equal((await s.rpc('desktopState',{chat:s.chat})).handoff,null)
 })
 
+test('登录暂停：同一窗口换成登录页后，按旧界面发来的按键、输入和点击都停下，滚动也停',async t=>{
+ const win={...WIN,id:21,title:'GitHub'},work=[node('0','Window','GitHub','',100,50,300,200),node('1','Edit','搜索','',120,80,180,24),node('3','Button','新建','',120,150,80,28)]
+ const login=[node('0','Window','GitHub','',100,50,300,200),node('1','Edit','用户名','',120,80,180,24),node('2','Edit','密码','',120,115,180,24,{password:true}),node('3','Button','Sign in','',120,150,80,28)]
+ for(const [op,args] of [['key',{key:'a'}],['type',{text:'x'}],['type',{ref:'1',text:'x'}],['click',{ref:'3'}],['click',{x:130,y:160}]]){
+  const s=setup(t,{level:'control',fake:{windows:[win],nodes:work}})
+  await s.run('getTree',{windowId:21});s.f.nodes=login
+  const r=await s.run(op,{windowId:21,...args})
+  assert.deepEqual([r.ok,r.reason],[false,'login'],op+JSON.stringify(args));assert.equal(s.f.did(op).length,0)
+  assert.equal((await s.run('scroll',{windowId:21,direction:'down',amount:3})).paused,true)
+  assert.equal(s.f.did('scroll').length,0)
+ }
+})
+
+test('登录暂停：点继续时已经登录好就不留放行，下次登录页照样停；还在那一页才放行，久了也失效',async t=>{
+ const win={...WIN,id:22,title:'GitHub'},work=[node('0','Window','GitHub','',100,50,300,200),node('3','Button','新建','',120,150,80,28)]
+ const login=[node('0','Window','GitHub','',100,50,300,200),node('1','Edit','用户名','',120,80,180,24),node('2','Edit','密码','',120,115,180,24,{password:true}),node('3','Button','Sign in','',120,150,80,28)]
+ let clock=Date.now()
+ const s=setup(t,{level:'control',now:()=>clock,fake:{windows:[win],nodes:login}})
+ assert.equal((await s.run('getTree',{windowId:22})).paused,true)
+ s.f.nodes=work;await s.rpc('desktopContinue',{chat:s.chat});s.f.nodes=login
+ assert.equal((await s.run('key',{windowId:22,key:'a'})).reason,'login','已经离开过，重新暂停')
+ await s.rpc('desktopContinue',{chat:s.chat})
+ assert.equal((await s.run('key',{windowId:22,key:'a'})).ok,true,'还在登录页时点继续，照用户的意思接着做')
+ clock+=360000;assert.equal((await s.run('key',{windowId:22,key:'a'})).reason,'login','隔久了重新问')
+})
+
+test('Esc 监听：中途断掉时状态照实显示，下一步操作会重新装上',async t=>{
+ let alive=true,starts=0
+ const s=setup(t,{level:'control',turnActive:()=>true})
+ s.f.adapter.watchEsc=()=>{starts++;alive=true;return {supported:true,active:true,stop(){},alive:()=>alive}}
+ const esc=async()=>(await s.rpc('desktopState',{chat:s.chat})).esc.available
+ await s.run('key',{windowId:7,key:'a'});assert.equal(await esc(),true)
+ alive=false;assert.equal(await esc(),false)
+ await s.run('key',{windowId:7,key:'a'});assert.deepEqual([starts,await esc()],[2,true])
+})
+
 test('Esc 收回控制：仅操作期间监听，按下后立即取消排队与在途动作，操作结束后监听停止',async t=>{
  let triggerEsc=null,starts=0,stops=0,active=false
  const gates=[]
@@ -1582,6 +1619,25 @@ test('Esc 监听：注入的 Esc 不触发、监听失败不影响操作且如�
  assert.equal(stNo.esc.supported,false)
  assert.equal(stNo.esc.available,false)
  assert.equal(stNo.esc.reason,'unsupported')
+})
+
+test('win.mjs：钩子刚装好就按 Esc 不会丢；常驻进程换过之后监听算断掉',async()=>{
+ const {createAdapter}=await import('./desktop/win.mjs'),{EventEmitter}=await import('node:events'),children=[]
+ let early=false
+ const spawnChild=()=>{
+  const c=new EventEmitter();c.stdout=new EventEmitter();c.stderr=new EventEmitter();c.kill=()=>c.emit('close')
+  c.stdin={on(){},end(){},write(b){for(const line of String(b).trim().split('\n')){
+   let q;try{q=JSON.parse(line)}catch{q=JSON.parse(Buffer.from(line,'base64').toString('utf8'))}
+   const out=x=>c.stdout.emit('data',JSON.stringify(x)+'\n')
+   queueMicrotask(()=>{if(q.op==='watchEscStart'&&early)out({event:'esc'});out({id:q.id,...(q.op==='watchEscStart'?{active:true}:{ok:true})})})
+  }}}
+  children.push(c);return c
+ }
+ const a=createAdapter({spawnChild});let hits=0
+ const w=await a.watchEsc(()=>{hits++});assert.deepEqual([w.active,w.alive(),hits],[true,true,0])
+ children[0].emit('close');assert.equal(w.alive(),false);w.stop()
+ early=true;const w2=await a.watchEsc(()=>{hits++});assert.deepEqual([w2.active,hits],[false,1],'按一次只收回一次')
+ a.stop()
 })
 
 test('win.mjs 常驻会话：异步 esc 事件单独回调，不干扰按 id 匹配的请求回复',async()=>{

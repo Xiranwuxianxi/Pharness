@@ -114,10 +114,10 @@ public static class Desk {
         lock (EscLock) {
             escFired = 0;
             ManualResetEventSlim ready = new ManualResetEventSlim(false);
-            bool installed = false;
+            bool installed = false, abandoned = false;
+            object gate = new object();
             Thread t = new Thread(delegate() {
                 uint tid = GetCurrentThreadId();
-                escThreadId = tid;
                 HookProc proc = delegate(int nCode, IntPtr wParam, IntPtr lParam) {
                     if (nCode >= 0) {
                         uint msg = (uint)wParam.ToInt64();
@@ -131,12 +131,17 @@ public static class Desk {
                     }
                     return CallNextHookEx(escHook, nCode, wParam, lParam);
                 };
-                escProc = proc;
                 IntPtr h = SetWindowsHookExW(13, proc, GetModuleHandleW(null), 0);
-                escHook = h;
-                installed = h != IntPtr.Zero;
+                lock (gate) {
+                    // 等太久、外面已经当作失败：马上拆掉，不留下没人管的钩子。
+                    if (abandoned) { if (h != IntPtr.Zero) UnhookWindowsHookEx(h); return; }
+                    escProc = proc;
+                    escHook = h;
+                    escThreadId = h == IntPtr.Zero ? 0 : tid;
+                    installed = h != IntPtr.Zero;
+                }
                 ready.Set();
-                if (!installed) { escThreadId = 0; escProc = null; return; }
+                if (!installed) { escProc = null; return; }
                 try {
                     MSG m;
                     while (GetMessageW(out m, IntPtr.Zero, 0, 0) > 0) {
@@ -154,7 +159,7 @@ public static class Desk {
             escThread = t;
             t.Start();
             ready.Wait(2000);
-            if (!installed) { escThread = null; return false; }
+            lock (gate) { if (!installed) { abandoned = true; escThread = null; return false; } }
             return true;
         }
     }

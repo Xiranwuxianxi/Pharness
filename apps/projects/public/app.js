@@ -245,8 +245,10 @@ async function syncLoop(){
 }
 const sideKey=s=>JSON.stringify([s.projects,s.current,s.chats,s.standaloneChats,s.companion,s.thread&&{...s.thread,draft:0,updated:0}])
 async function pullChanges(){
+ // 正忙着发消息时也要更新：AI 可能刚好停下来等用户登录。
+ void loadDesktop()
  if(busy||dispatching||renderedSeq!==seq)return
- botUi.prefetch();void loadCompanion();void loadDesktop()
+ botUi.prefetch();void loadCompanion()
  if(activeKb||mode==='board'&&composing)return
  const ticket=seq,chat=state.thread?.id,next=await rpc({op:'state',scope:view,...(view!=='standalone'&&state.current?{project:state.current.id}:{}),chat,query:mode==='board'?'':q})
  if(ticket!==seq||busy)return
@@ -7602,7 +7604,7 @@ function askOptimize(questions,chat){
   if(own){own.setAttribute('aria-expanded',String(p.open));own.hidden=p.open;input.hidden=!p.open}
   if(input.value!==p.custom)input.value=p.custom
  }
- const go=()=>{d.close();if(state.thread?.id!==chat||$('draft')?.value!==asked)return tell(t('opt.stale'));optimizeDraft(optAnswers(qs,picks),true).catch(fail)}
+ const go=()=>{d.close();if(state.thread?.id!==chat||$('draft')?.value!==asked)return tell(t('opt.stale'));optimizeDraft(optAnswers(qs,picks),true,picks.filter(p=>p.choice==null).map(p=>String(p.custom??'').trim()).filter(Boolean)).catch(fail)}
  d.onclick=e=>{
   const b=e.target.closest?.('button');if(!b)return
   if('optClose' in b.dataset)return d.close()

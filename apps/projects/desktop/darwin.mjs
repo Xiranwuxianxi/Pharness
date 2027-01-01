@@ -570,12 +570,13 @@ export function createAdapter(options = {}) {
         try { c.kill() } catch {}
       }
     }
-    const startSlice = () => {
+    // 换下一段的空当里可能正好按着 Esc：接续的那一段开始时就按着也算。一段尽量长，空当才少。
+    const startSlice = (follow = false) => {
       if (!active) return
       let out = ''
       let c
       try {
-        c = spawnChild('osascript', ['-l', 'JavaScript', scriptPath, JSON.stringify({op: 'watchEsc', intervalMs: 40, maxMs: 15000})], {
+        c = spawnChild('osascript', ['-l', 'JavaScript', scriptPath, JSON.stringify({op: 'watchEsc', intervalMs: 40, maxMs: 120000, follow})], {
           env,
           stdio: ['ignore', 'pipe', 'pipe'],
         })
@@ -599,13 +600,13 @@ export function createAdapter(options = {}) {
           return
         }
         if (parsed?.ok && parsed.result?.timeout) {
-          startSlice()
+          startSlice(true)
           return
         }
         stop()
       })
     }
-    const handle = {supported: true, active: true, stop}
+    const handle = {supported: true, active: true, stop, alive: () => active}
     escWatchers.add(handle)
     startSlice()
     if (!active) {

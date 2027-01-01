@@ -117,11 +117,11 @@ export function createSession({spawnChild=spawn,shell=SHELL,args=BASE,idleMs=SES
  }
 }
 
-export function createAdapter(){
+export function createAdapter({spawnChild}={}){
  const running=new Set()
  const oneshot=process.env.PHARNESS_DESKTOP_ONESHOT==='1'
  let escHandler=null
- const session=createSession({onEvent:e=>{if(e?.event==='esc')escHandler?.()}})
+ const session=createSession({...(spawnChild?{spawnChild}:{}),onEvent:e=>{if(e?.event==='esc')escHandler?.()}})
  function once(op,args={},timeout=15000){
    return new Promise((resolve,reject)=>{
      const child=execFile(SHELL,[...BASE],
@@ -173,9 +173,11 @@ export function createAdapter(){
    // 被动低级键盘钩子监听物理 Esc，复用现有常驻 PowerShell 进程，不吞按键、排除注入按键。
    async watchEsc(onEsc){
      if(oneshot)return {supported:false,active:false,reason:'oneshot',stop(){}}
-     let active=false,stopped=false
+     let active=false,stopped=false,early=false,born=0
      const handler=()=>{
-       if(!active||stopped)return
+       if(stopped)return
+       // 钩子刚装好、这边还没收到回复时就按了：先记下，收到回复马上处理。钩子只响一次，丢了就再也听不到。
+       if(!active){early=true;return}
        active=false;stopped=true;escHandler=null;session.setWatching(false)
        try{onEsc?.()}catch{}
      }
@@ -189,9 +191,16 @@ export function createAdapter(){
      }
      const res=await session.ask('watchEscStart',{},5000)
      if(stopped){if(session.alive)session.ask('watchEscStop',{},2000).catch(()=>{});return {supported:true,active:false,stop(){}}}
-     if(!res?.active){if(escHandler===handler)escHandler=null;return {supported:true,active:false,reason:String(res?.reason||'hook_failed'),stop(){}}}
-     active=true;session.setWatching(true)
-     return {supported:true,active:true,stop}
+     if(!res?.active){
+       if(escHandler===handler)escHandler=null
+       if(session.alive)session.ask('watchEscStop',{},2000).catch(()=>{})
+       return {supported:true,active:false,reason:String(res?.reason||'hook_failed'),stop(){}}
+     }
+     active=true;born=session.starts
+     if(early){handler();return {supported:true,active:false,stop(){}}}
+     session.setWatching(true)
+     // 钩子活在常驻进程里：进程换过就没了。
+     return {supported:true,active:true,stop,alive:()=>active&&session.alive&&session.starts===born}
    },
    // 停止时中断仍在执行的动作。
    stop(){escHandler=null;session.setWatching(false);session.stop();for(const child of running){child.stopped=true;child.kill()}},

@@ -944,9 +944,9 @@ function opWatchEsc(req) {
     throw makeErr('unsupported', '当前 macOS 环境无法读取硬件按键状态');
   }
   var intervalSec = Math.max(0.02, Math.min(0.2, safeNum(req.intervalMs, 40) / 1000));
-  var maxMs = Math.max(200, Math.min(30000, Math.round(safeNum(req.maxMs, 15000))));
+  var maxMs = Math.max(200, Math.min(150000, Math.round(safeNum(req.maxMs, 15000))));
   var deadline = Date.now() + maxMs;
-  var wasDown = isHardwareEscDown();
+  var wasDown = req.follow === true ? false : isHardwareEscDown();
   while (Date.now() < deadline) {
     var down = isHardwareEscDown();
     if (down && !wasDown) {
