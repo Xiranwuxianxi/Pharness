@@ -136,6 +136,12 @@ test('the deadline ends a call that never returns, keeps time for one closing an
  let clock=0;const r=await runLoop({turn:async()=>{clock=1000;return says('late')},tools:{specs:[],run:async()=>{}},messages:[],limits:{maxMs:5},now:()=>clock});assert.deepEqual([r.status,r.reason],['failed','time'])
  const c=new AbortController(),stop=rig([slow]);setTimeout(()=>c.abort(),5);assert.equal((await stop.go({signal:c.signal})).status,'canceled');assert.equal(stop.seen.length,1)
 })
+test('a timer that fires a moment early still counts as the end of the run',async()=>{
+ // 时钟永远比总时限慢一点：到点的是计时器，不是时钟。
+ const t0=Date.now(),now=()=>Math.min(Date.now(),t0+149)
+ const model=rig([slow,says('partial')]),a=await model.go({now,limits:lim()});assert.deepEqual([a.reason,a.text,model.seen.length],['time','partial',2])
+ const tool=rig([wants(call('1','read_file',{path:'a'}),call('2','read_file',{path:'b'})),says('ok')],slow),b=await tool.go({now:()=>Math.min(Date.now(),t0+149),limits:lim()});assert.deepEqual([b.reason,tool.ran.length],['time',1])
+})
 test('tokens are reserved before each request, settled on real usage, and estimated when the provider gives none',async()=>{
  const cost=()=>({input:100,output:50}),more=n=>({message:wants(call(String(n),'read_file',{path:'p'+n})).message,usage:{prompt_tokens:100,completion_tokens:50}})
  const r=rig([more(1),more(2),more(3),says('end')]),out=await r.go({cost,limits:{maxTokens:600}});assert.deepEqual([out.reason,out.text,r.seen.length],['tokens','end',4]);assert.ok(out.usage.input+out.usage.output<=600);assert.equal(out.usage.estimated,undefined)

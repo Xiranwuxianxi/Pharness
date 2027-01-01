@@ -110,7 +110,9 @@ export async function runLoop({turn,tools,messages,plain,signal,emit=()=>{},limi
    if(L.maxTokens&&input+output+need.input+need.output>L.maxTokens)return done('failed','','tokens')
    emit('model_waiting',{turn:thread.filter(m=>m.role==='assistant').length+1,...(closing?{closing}:{})})
    let reply
-   try{reply=await within(s=>turn(thread,specs,{signal:s}),{signal,until:Math.min(closing?end:workEnd,now()+L.turnMs),now});slow=0}
+   // 计时器可能早响一毫秒，所以按“被哪个时限截断”判断总时间到没到，不再看时钟。
+   const last=closing?end:workEnd,until=Math.min(last,now()+L.turnMs)
+   try{reply=await within(s=>turn(thread,specs,{signal:s}),{signal,until,now});slow=0}
    catch(e){
     // 服务商明确拒绝（4xx）才算没有用量。
     if(!(e?.status>=400&&e.status<500)){estimated=true;interrupted++;add(need.input,need.output)}
@@ -121,7 +123,7 @@ export async function runLoop({turn,tools,messages,plain,signal,emit=()=>{},limi
     if(closing||now()>=end)return done('failed','','time')
     emit('model_timeout',{})
     // 只是这一次请求太久：再试一次；连续两次才收尾。
-    if(now()>=workEnd||++slow>1)closing='time'
+    if(until>=last||now()>=workEnd||++slow>1)closing='time'
     continue
    }
    const u=reply?.usage
@@ -154,9 +156,10 @@ export async function runLoop({turn,tools,messages,plain,signal,emit=()=>{},limi
      if(onTool)try{onTool({phase:'call',id:call.id,name:call.name,args:call.args})}catch{}
      // 被拒绝的调用也要给出可恢复的反馈：缺的是哪项能力，而不是一个光秃秃的 unknown_tool。
      const rejected=code==='bad_json'||code==='args_too_long'?'The arguments were cut off or invalid. Send less at once; write long files in parts with append.':code==='unknown_tool'?(tools.explainUnavailable?.(call.name)??''):code==='loop_blocked'?BLOCKED:''
-     try{result=code?{ok:false,code,text:rejected}:await within(s=>tools.run(call.name,call.args,{signal:s,trace}),{signal,until:Math.min(workEnd,now()+L.toolMs),now})}
+     const until=Math.min(workEnd,now()+L.toolMs)
+     try{result=code?{ok:false,code,text:rejected}:await within(s=>tools.run(call.name,call.args,{signal:s,trace}),{signal,until,now})}
      catch(e){
-      if(e?.deadline){result={ok:false,code:'timeout',text:''};if(now()>=workEnd)closing='time'}
+      if(e?.deadline){result={ok:false,code:'timeout',text:''};if(until>=workEnd||now()>=workEnd)closing='time'}
       else{
        // 取消时也留下结果，说明查询是否已经发出。
        if(signal?.aborted)try{emit('tool_result',{id:call.id,name:call.name,ok:false,code:'canceled',...trace})}catch{}
