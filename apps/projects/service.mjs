@@ -1111,7 +1111,7 @@ export function service(initial,file=storagePath(),options={}){
    const write=task.mode==='write',read=task.mode==='read',policy=write?'copy_edit':'read'
    const access=collaboration?teamAccess(members()[helper.id]):null
    const hasFiles=read||write,isolated=access==='gated'||hasFiles&&access==='file_tools'
-   const run=(dir,proof)=>teamRun(helper.id,signal,tracked({...base,policy,files:hasFiles&&!!dir,attended:true},signal,()=>request(helper.id,prompt,'',dir,{signal,policy,dispatch:true,...(write?{write:true}:{}),noFailover:true,...(proof?{teamCopy:proof}:{})})))
+   const run=(dir,proof)=>teamRun(helper.id,signal,tracked({...base,policy,files:hasFiles&&!!dir,attended:true},signal,()=>request(helper.id,prompt,'',dir,{signal,policy,dispatch:true,work:true,...(write?{write:true}:{}),noFailover:true,...(proof?{teamCopy:proof}:{})})))
    if(!write&&!isolated){
      const dir=read?root:''
      return {text:await run(dir)}
@@ -2132,7 +2132,7 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
        const local=localContext(agent,message,history,summary,{...limits,...extra,...more})
        sentContexts.set(chat,{system:local.system,tools:0})
        const context={summary:local.summary,messages:local.messages,meta:local.meta}
-       return tracked({chat,message:id,botRun:prompt?.runId??null,origin:prompt?.permanent?'permanent':policy==='read'?'bot':project!=null?'project':'chat',executor:agent,visibility:'boundary_only',policy,files:!!dir,attended:policy==='read'?prompt?.attended===true:true},signal,run=>(note(run),request(agent,message,'',dir,{chat,project,policy,connect:connect?{chat,self,excluded,app:self||asksApp&&policy==='chat',looksBack,run,emit:(type,data)=>{if(!closed)try{store.runs.event(run,type,data)}catch{}}}:null,...(prompt?.noFailover?{noFailover:true}:{}),...(policy==='read'?{attended:prompt?.attended===true,desktop:prompt?.attended===true&&!prompt.crew&&['read','control'].includes(store.call({op:'desktopGrantGet',chat}).level)}:{}),context:{...context,...extra,...more},...(signal?{signal}:{})})))
+       return tracked({chat,message:id,botRun:prompt?.runId??null,origin:prompt?.permanent?'permanent':policy==='read'?'bot':project!=null?'project':'chat',executor:agent,visibility:'boundary_only',policy,files:!!dir,attended:policy==='read'?prompt?.attended===true:true},signal,run=>(note(run),request(agent,message,'',dir,{chat,project,policy,work:true,connect:connect?{chat,self,excluded,app:self||asksApp&&policy==='chat',looksBack,run,emit:(type,data)=>{if(!closed)try{store.runs.event(run,type,data)}catch{}}}:null,...(prompt?.noFailover?{noFailover:true}:{}),...(policy==='read'?{attended:prompt?.attended===true,desktop:prompt?.attended===true&&!prompt.crew&&['read','control'].includes(store.call({op:'desktopGrantGet',chat}).level)}:{}),context:{...context,...extra,...more},...(signal?{signal}:{})})))
      }
      // 本机主管用约定的代码块请宿主派活；宿主收齐结果后请它收尾，只来回一次。
      const teamOn=policy==='chat'&&!prompt?.isolated&&!prompt?.unattended&&!prompt?.worker&&!prompt?.crew&&!prompt?.permanent&&!prompt?.readOnly

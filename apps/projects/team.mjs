@@ -1,6 +1,6 @@
 // 多智能体协作：主 agent 当主管兼架构师，把局部任务并行交给本机其他助手或模型，自己收结果、合并、验收，也自己动手。
 // 这里只有规则与编排，不启动助手、不读写文件、不碰数据库；真正的调用由宿主注入。
-export const TEAM_TASKS_MAX=4,TEAM_PARALLEL=4,TEAM_TOTAL_MAX=12,TEAM_TIMEOUT_MS=720000
+export const TEAM_TASKS_MAX=4,TEAM_PARALLEL=4,TEAM_TOTAL_MAX=12,TEAM_TIMEOUT_MS=7100000
 export const TEAM_MODES=Object.freeze(['think','read','write'])
 /** 同一句话发给所有助手：一次最多几位、同时几位、每位最多等多久。 */
 export const EVERYONE_MAX=24,EVERYONE_PARALLEL=5,EVERYONE_EACH_MS=120000,EVERYONE_TIMEOUT_MS=720000

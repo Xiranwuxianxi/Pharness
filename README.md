@@ -162,7 +162,7 @@ Payments, publishing, pushes, privilege escalation, actions involving passwords,
 | **Weather** | No need to name a city, and scheduled reports work too. |
 | **Memory** | Your companion, chats and projects share one memory. Only related items are sent; you can see which ones and remove them one by one. |
 | **Long conversations** | The limit follows the model's real context window, up to 400k tokens on automatic. At about 80% the older part is summarized, and original messages are kept. |
-| **Long tasks** | Conversations and long-running goals no longer stop at a step, time or token count. When one approach keeps finding nothing new, it changes direction and goes on. If a model runs out of quota the next one continues from the same point; work stops only when none has quota left. |
+| **Long tasks** | Conversations, background tasks and long-running goals no longer stop at a step, time or token count. When one approach keeps finding nothing new, it changes direction and goes on. If a model runs out of quota the next one continues from the same point; work stops only when none has quota left. |
 | **Models** | Most provider templates need only a key, custom addresses support five API formats, and connections with no quota or an invalid key move to a waiting area. |
 | **Local assistants** | When a model is out of quota, the same assistant switches to one that works; some also do this when a model needs a sign-in. Ask every ready assistant at once, and hold group chats with up to 20 members. |
 | **Reliability** | Instructions and tools stay the same on every turn, so the model is far less likely to forget what it can do halfway through. |

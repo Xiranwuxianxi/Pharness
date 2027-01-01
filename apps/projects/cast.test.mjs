@@ -544,6 +544,12 @@ for(const mode of ['auth','exit','init-hang','overflow'])test('ACP cleans up on 
   await reaped([f.events()[0].pid])
 })
 
+test('work the user is waiting for is not cut off after two minutes; short questions still are',async()=>{
+  const {assistantTimeout}=await import('./cast.mjs')
+  assert.deepEqual([assistantTimeout({},{}),assistantTimeout({write:true},{}),assistantTimeout({work:true},{}),assistantTimeout({work:true,write:true},{})],[120000,600000,7200000,7200000])
+  assert.equal(assistantTimeout({work:true},{PHARNESS_ASSISTANT_TIMEOUT_MS:'1800'}),1800);assert.throws(()=>assistantTimeout({},{PHARNESS_ASSISTANT_TIMEOUT_MS:'x'}),/超时配置无效/)
+})
+
 for(const kind of ['claude','acp'])test(kind+' timeout kills the entire tree and ACP sends cancellation',async t=>{
   const f=await fixture(t,{local:kind})
   process.env.FIXTURE_MODE='hang';process.env.PHARNESS_ASSISTANT_TIMEOUT_MS='1800'

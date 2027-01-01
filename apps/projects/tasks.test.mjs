@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import {mkdtempSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {DatabaseSync} from 'node:sqlite'
 import {checkpointText,createOrchestra,defaultConcurrency,normalizeTasks,openTasks,rankAgents,taskPrompt} from './tasks.mjs'
 import {parsePlanReply,plannerSystem} from './planner.mjs'
 
@@ -12,7 +13,7 @@ const until=async(f,ms=5000)=>{for(const end=Date.now()+ms;;){const v=await f();
 const quota=()=>Object.assign(Error('额度'),{kind:'quota',safe:true})
 function rig(t,{execute,verify=async()=>({state:'passed'}),agents,open,concurrency=4,store=openTasks(':memory:'),summarize=async()=>'汇总',...host}={}){
  const log=[],o=createOrchestra({store,everyMs:5,concurrency:()=>concurrency,host:{
-  agents:async()=>agents??[{id:'n',label:'Native',kind:'native',modes:['think','read','write']},{id:'x',label:'X',kind:'seat',modes:['think','read','write']}],
+  agents:async()=>(typeof agents==='function'?agents():agents)??[{id:'n',label:'Native',kind:'native',modes:['think','read','write']},{id:'x',label:'X',kind:'seat',modes:['think','read','write']}],
   open:open??(async task=>({chat:task.id*10})),failure:e=>e.kind??'error',facts:task=>({progress:task.result,agent:task.usedAgent}),verify,summarize,
   execute:async a=>{log.push([a.task.key,a.agent.id,a.prompt]);return execute?execute(a,log.length):{text:'好',files:[{path:'a',kind:'added'}]}},...host}})
  t.after(async()=>{await o.close();try{store.close()}catch{}})
@@ -63,10 +64,25 @@ test('换人：额度用完带着检查点交给下一个；点名的不换，�
  const [a,b]=f.add([T('a'),T('b',{agent:'n'})]).tasks.map(x=>x.id);await settled(f,[a,b])
  assert.equal(f.store.get(a).usedAgent,'x');assert.match(f.log.find(x=>x[0]==='a'&&x[1]==='x')[2],/taking over unfinished work/);assert.deepEqual([f.status(b),f.store.get(b).reason],['waiting','quota'])
 })
-test('续轮：预算用完且有进展就继续，原样不动停下等用户，不无限循环',async t=>{
- const f=rig(t,{execute:async({task},n)=>task.key==='go'?{text:'部分',reason:f.log.filter(x=>x[0]==='go').length<3?'steps':'',progress:n,files:[]}:{text:'卡住',reason:'steps',progress:'same',files:[]}})
+test('续轮：有进展就一直继续，原样不动先换方向，连着几次没进展才等用户',async t=>{
+ const f=rig(t,{execute:async({task},n)=>task.key==='go'?{text:'部分',reason:f.log.filter(x=>x[0]==='go').length<9?'steps':'',progress:n,files:[]}:{text:'卡住',reason:'steps',progress:'same',files:[]}})
  const [a,b]=f.add([T('go'),T('stuck')]).tasks.map(x=>x.id);await settled(f,[a,b])
- assert.deepEqual([f.status(a),f.store.get(a).rounds],['done',3]);assert.deepEqual([f.status(b),f.store.get(b).reason],['waiting','stalled']);assert.ok(f.log.filter(x=>x[0]==='stuck').length<=2)
+ assert.deepEqual([f.status(a),f.store.get(a).rounds],['done',9]);assert.deepEqual([f.status(b),f.store.get(b).reason],['waiting','stalled'])
+ const stuck=f.log.filter(x=>x[0]==='stuck');assert.equal(stuck.length,7);assert.match(stuck[2][2],/clearly different approach/)
+})
+test('时长：不写就不限，写了照旧；以前默认一小时的未完成任务改成不限，只改一次',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'ph-time-')),file=join(dir,'t.sqlite');let s=openTasks(file)
+ try{const ids=s.create({goal:'g',tasks:[T('a'),T('b',{timeoutMs:3600000}),T('c',{timeoutMs:60000})]}).tasks;assert.deepEqual(ids.map(t=>t.timeoutMs),[0,3600000,60000]);s.close()
+  s=openTasks(file);assert.equal(s.get(ids[1].id).timeoutMs,3600000,'用户自己写的一小时不动');s.close()
+  const old=new DatabaseSync(file);old.exec('UPDATE tasks SET timeout_ms=3600000 WHERE id='+ids[0].id+'; PRAGMA user_version=0');old.close()
+  s=openTasks(file);assert.equal(s.get(ids[0].id).timeoutMs,0);assert.equal(s.get(ids[2].id).timeoutMs,60000)
+ }finally{s.close();rmSync(dir,{recursive:true,force:true})}
+})
+test('额度：每位助手都试过、全没额度才停下等；中间有别的原因就说没做成',async t=>{
+ const many=['n','x','y','z','w'].map(id=>({id,label:id,kind:'seat',modes:['think','read','write']}))
+ const f=rig(t,{agents:()=>many,execute:async({agent,task})=>{throw task.key==='b'&&agent.id==='y'?Object.assign(Error('登录失效'),{kind:'auth'}):quota()}})
+ const [a,b]=f.add([T('a'),T('b')]).tasks.map(x=>x.id);await settled(f,[a,b])
+ assert.equal(new Set(f.log.filter(x=>x[0]==='a').map(x=>x[1])).size,5);assert.deepEqual([f.status(a),f.store.get(a).reason],['waiting','quota']);assert.deepEqual([f.status(b),f.store.get(b).reason],['failed','agents_failed'])
 })
 test('检查：失败把输出交回去修，最多两次；仍失败交给用户看并标明',async t=>{
  let n=0;const f=rig(t,{verify:async({task})=>task.key==='a'&&++n>1?{state:'passed',command:'npm test'}:{state:'failed',command:'npm test',text:'断言失败 X'}})

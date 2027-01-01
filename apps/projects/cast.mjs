@@ -345,6 +345,13 @@ function noteResult(id,error){
 }
 /** Time allowed for one dispatched edit. */
 export const WRITE_TIMEOUT_MS=600000
+// 用户在等它干活时只防卡死：和其他工具一样给两小时，不因为做得久就掐断。短问答仍用短时限。
+export const WORK_TIMEOUT_MS=7200000
+export function assistantTimeout({work=false,write=false}={},env=process.env){
+ const set=env.PHARNESS_ASSISTANT_TIMEOUT_MS,ms=Number(set||(work?WORK_TIMEOUT_MS:120000))
+ if(!Number.isFinite(ms)||ms<=0||ms>2147483647)throw Error('助手超时配置无效')
+ return write?Math.max(ms,WRITE_TIMEOUT_MS):ms
+}
 function summarizeAnswer(answer,got){
  const from=got.switchedFrom?' ('+safeError(plainModel(got.switchedFrom))+')':'',to=safeError(plainModel(got.model))
  const swapped=!Object.hasOwn(got,'switchedFrom')?'':(got.reason==='login'?'\n\n[Pharness 提醒] 原来的模型要登录，这次改用能直接用的 ':'\n\n[Pharness 提醒] 原来的模型没有额度了，这次改用 ')+to+from
@@ -358,8 +365,7 @@ async function askOnce(id,text,image='',dir='',meta={}){
  let job,connection
  let dispatched=false
  try{
-   let timeoutMs=Number(process.env.PHARNESS_ASSISTANT_TIMEOUT_MS||120000)
-   if(!Number.isFinite(timeoutMs)||timeoutMs<=0||timeoutMs>2147483647)throw Error('助手超时配置无效')
+   let timeoutMs=assistantTimeout(meta)
    const env=castEnv(meta)
    const data=id==='pi-direct'?null:loadConfig(),saved=data?.members[id]
    const http=saved?.kind==='http'

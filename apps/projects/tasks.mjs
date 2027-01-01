@@ -7,7 +7,7 @@ import {randomInt} from 'node:crypto'
 
 export const TASK_STATES=Object.freeze(['queued','running','waiting','paused','interrupted','review','done','failed','canceled','blocked'])
 export const TASK_MODES=Object.freeze(['think','read','write'])
-export const TASK_LIMITS=Object.freeze({perGroup:12,title:80,brief:8000,result:60000,rounds:4,fixes:2,switches:3,leaseMs:60000,graceMs:5000,events:500})
+export const TASK_LIMITS=Object.freeze({perGroup:12,title:80,brief:8000,result:60000,fixes:2,redirects:5,leaseMs:60000,graceMs:5000,events:500})
 const LIVE=['queued','running','waiting','paused','interrupted'],SETTLED=['review','done','failed','canceled','blocked'],OK=['review','done']
 const fail=(code,message)=>Object.assign(Error(message),{code,safe:true})
 const line=(v,max)=>Array.from(String(v??'').replace(/[\u0000-\u001f\u007f]+/g,' ').replace(/\s+/g,' ').trim()).slice(0,max).join('')
@@ -33,7 +33,7 @@ export function normalizeTasks(list,{perGroup=TASK_LIMITS.perGroup}={}){
   return {key,project,title:line(raw.title,TASK_LIMITS.title)||line(brief,40),brief,mode,agent,
    candidates:Array.isArray(raw.candidates)?raw.candidates.map(x=>line(x,120)).filter(Boolean).slice(0,12):[],
    model:Number.isSafeInteger(raw.model)?raw.model:null,priority:Number.isSafeInteger(priority)?Math.max(-9,Math.min(9,priority)):0,
-   check,timeoutMs:Number.isSafeInteger(raw.timeoutMs)&&raw.timeoutMs>=5000?Math.min(raw.timeoutMs,86400000):3600000,
+   check,timeoutMs:Number.isSafeInteger(raw.timeoutMs)&&raw.timeoutMs>=5000?Math.min(raw.timeoutMs,86400000):0,
    after:[...new Set((Array.isArray(raw.after)?raw.after:[]).map(x=>line(x,40)))]}
  })
  for(const t of out)if(t.after.some(k=>k===t.key||!keys.has(k)))throw fail('bad_deps','任务依赖无效')
@@ -48,7 +48,7 @@ const SCHEMA=`CREATE TABLE IF NOT EXISTS task_groups(id INTEGER PRIMARY KEY AUTO
 CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY AUTOINCREMENT,grp INTEGER NOT NULL REFERENCES task_groups ON DELETE CASCADE,key TEXT NOT NULL,project INTEGER,chat INTEGER,
  title TEXT NOT NULL,brief TEXT NOT NULL,mode TEXT NOT NULL,agent TEXT NOT NULL DEFAULT 'auto',candidates TEXT NOT NULL DEFAULT '[]',model INTEGER,check_cmd TEXT,
  priority INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'queued',reason TEXT NOT NULL DEFAULT '',control TEXT NOT NULL DEFAULT '',attempts INTEGER NOT NULL DEFAULT 0,rounds INTEGER NOT NULL DEFAULT 0,
- used_agent TEXT NOT NULL DEFAULT '',run INTEGER,result TEXT NOT NULL DEFAULT '',verified TEXT NOT NULL DEFAULT '',files TEXT NOT NULL DEFAULT '[]',timeout_ms INTEGER NOT NULL DEFAULT 3600000,
+ used_agent TEXT NOT NULL DEFAULT '',run INTEGER,result TEXT NOT NULL DEFAULT '',verified TEXT NOT NULL DEFAULT '',files TEXT NOT NULL DEFAULT '[]',timeout_ms INTEGER NOT NULL DEFAULT 0,
  owner_pid INTEGER,owner_start INTEGER,lease_until INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL,started INTEGER,ended INTEGER,updated INTEGER NOT NULL,UNIQUE(grp,key));
 CREATE TABLE IF NOT EXISTS task_deps(task INTEGER NOT NULL REFERENCES tasks ON DELETE CASCADE,dep INTEGER NOT NULL REFERENCES tasks ON DELETE CASCADE,PRIMARY KEY(task,dep));
 CREATE TABLE IF NOT EXISTS task_events(id INTEGER PRIMARY KEY AUTOINCREMENT,task INTEGER NOT NULL REFERENCES tasks ON DELETE CASCADE,type TEXT NOT NULL,data TEXT NOT NULL DEFAULT '{}',at INTEGER NOT NULL);
@@ -61,6 +61,8 @@ CREATE TABLE IF NOT EXISTS host_leases(role TEXT PRIMARY KEY,pid INTEGER NOT NUL
 export function openTasks(file,{now=Date.now,pid=process.pid,start=randomInt(1,2**47)}={}){
  const db=new DatabaseSync(file)
  db.exec('PRAGMA busy_timeout=4000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;');db.exec(SCHEMA)
+ // 0 表示不限时长。以前默认一小时，没做完的任务改成不限，只改一次。
+ if(db.prepare('PRAGMA user_version').get().user_version<1)db.exec("UPDATE tasks SET timeout_ms=0 WHERE timeout_ms=3600000 AND status IN ('"+LIVE.join("','")+"'); PRAGMA user_version=1")
  const cache=new Map(),st=sql=>{let s=cache.get(sql);if(!s)cache.set(sql,s=db.prepare(sql));return s}
  const one=(sql,...a)=>st(sql).get(...a),all=(sql,...a)=>st(sql).all(...a),run=(sql,...a)=>st(sql).run(...a)
  let depth=0
@@ -261,15 +263,15 @@ export function createOrchestra({store,host,now=Date.now,everyMs=1000,concurrenc
   if(place.chat!==task.chat)task=store.update(task.id,{chat:place.chat})
   if(place.wait)return {status:'waiting',reason:place.wait}
   const last=store.checkpoints({task:task.id,limit:1})[0]??null,tried=new Set()
-  let checkpoint=task.attempts>1||last?.kind==='handoff'?last:null,noteText='',rounds=0,fixes=0,idle=0,seen='',agent=null,answer='',lastError=''
+  let checkpoint=task.attempts>1||last?.kind==='handoff'?last:null,noteText='',rounds=0,fixes=0,idle=0,seen='',dry=true,agent=null,answer='',lastError=''
   for(;;){
    if(!agent){
     const busy=new Map();for(const t of store.running())if(t.id!==task.id&&t.usedAgent)busy.set(t.usedAgent,(busy.get(t.usedAgent)??0)+1)
     const picked=rankAgents(task,await host.agents(task),{prefer:store.config('prefer')??[],busy,avoid:tried})[0]
-    if(!picked)return {status:tried.size?'failed':'waiting',reason:tried.size?'agents_failed':'no_agent',result:answer||lastError}
+    // 都试过了：全是没额度就等着，额度回来点继续；有别的原因才算失败。
+    if(!picked)return tried.size&&!dry?{status:'failed',reason:'agents_failed',result:answer||lastError}:{status:'waiting',reason:tried.size?'quota':'no_agent',result:answer||lastError}
     agent=picked.agent;store.update(task.id,{usedAgent:agent.id});note(task.id,'agent',{id:agent.id,label:agent.label,why:picked.why})
    }
-   if(rounds>=TASK_LIMITS.rounds)return {status:'waiting',reason:'round_limit',result:answer}
    rounds++;store.update(task.id,{rounds:task.rounds+rounds})
    const prompt=taskPrompt(task,{deps,checkpoint,note:noteText,review:place.review??''})
    let out
@@ -278,20 +280,21 @@ export function createOrchestra({store,host,now=Date.now,everyMs=1000,concurrenc
     if(controller.signal.aborted)throw e
     const kind=host.failure(e);if(e?.safe)lastError=e.message
     note(task.id,'attempt_failed',{agent:agent.id,kind,message:line(e?.safe?e.message:'',200)})
-    // 额度、登录、网络或没启动：换人接着做。其他失败直接交给用户，不闷头重试。
-    if(!['quota','auth','network','not_started','rate_limit'].includes(kind)||task.agent!=='auto'||tried.size+1>=TASK_LIMITS.switches)
-     return {status:kind==='quota'||kind==='rate_limit'?'waiting':'failed',reason:kind,result:e?.safe?e.message:''}
-    tried.add(agent.id);checkpoint=store.checkpointOf(saveCheckpoint(store.get(task.id),'switch'));noteText='';agent=null;rounds--;continue
+    const spent=kind==='quota'||kind==='rate_limit'
+    // 额度、登录、网络或没启动：换人接着做，直到都试过。其他失败直接交给用户，不闷头重试。
+    if(!['quota','auth','network','not_started','rate_limit'].includes(kind)||task.agent!=='auto')
+     return {status:spent?'waiting':'failed',reason:kind,result:e?.safe?e.message:''}
+    dry&&=spent;tried.add(agent.id);checkpoint=store.checkpointOf(saveCheckpoint(store.get(task.id),'switch'));noteText='';agent=null;rounds--;continue
    }
    // 已被中止或服务已关闭：迟到的结果不再写进任务。
    if(controller.signal.aborted)throw Error('aborted')
    answer=out.text;store.update(task.id,{run:out.run??null,result:cut(answer,TASK_LIMITS.result),files:out.files??[]})
    note(task.id,'round',{round:rounds,reason:out.reason||'finished',files:(out.files??[]).length})
    if(['steps','time','tokens'].includes(out.reason)){
-    // 还没做完：有新进展才继续；连续两轮原样不动就停下来。
+    // 还没做完就接着做，不限轮数。原样不动就换个方向，连着换几次仍没进展才停下来。
     const mark=String(out.progress??'');idle=mark===seen?idle+1:0;seen=mark
-    if(idle>=1)return {status:'waiting',reason:'stalled',result:answer}
-    checkpoint=store.checkpointOf(saveCheckpoint(store.get(task.id),'round'));noteText='The previous round ran out of budget. Continue with the unfinished steps.';continue
+    if(idle>TASK_LIMITS.redirects)return {status:'waiting',reason:'stalled',result:answer}
+    checkpoint=store.checkpointOf(saveCheckpoint(store.get(task.id),'round'));noteText=idle?'The last round changed nothing, so that approach is not working. Say in one line what you tried and why it failed, then take a clearly different approach to the same goal.':'The previous round ran out of budget. Continue with the unfinished steps.';continue
    }
    if(task.mode!=='write')return {status:'done',result:answer}
    const check=await host.verify({task:store.get(task.id),signal:controller.signal,files:out.files??[]})
@@ -304,8 +307,8 @@ export function createOrchestra({store,host,now=Date.now,everyMs=1000,concurrenc
  }
  function start(task){
   const controller=new AbortController();let why=''
-  const beat=setInterval(()=>{let c;try{c=store.beat(task.id)}catch{return}if(c&&!controller.signal.aborted){why=c;controller.abort()}},Math.min(everyMs,1000)),limit=setTimeout(()=>{why='timeout';controller.abort()},task.timeoutMs)
-  beat.unref?.();limit.unref?.()
+  const beat=setInterval(()=>{let c;try{c=store.beat(task.id)}catch{return}if(c&&!controller.signal.aborted){why=c;controller.abort()}},Math.min(everyMs,1000)),limit=task.timeoutMs?setTimeout(()=>{why='timeout';controller.abort()},task.timeoutMs):null
+  beat.unref?.();limit?.unref?.()
   const job=(async()=>{
    let patch
    try{patch=await work(task,controller);if(controller.signal.aborted)throw Error('aborted')}
