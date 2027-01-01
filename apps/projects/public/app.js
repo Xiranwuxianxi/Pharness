@@ -7565,7 +7565,7 @@ function setDraft(text){
 }
 function syncOptimize(){const b=document.querySelector('.compose [data-go=optimize]');if(b){const on=optimizing.has(state.thread?.id);b.disabled=on;b.classList.toggle('working',on);b.title=t(on?'opt.busy':'chat.optimizeHint')}}
 /** final：用户已经填过表单或跳过，这次必须给成品。 */
-async function optimizeDraft(answers=[],final=false){
+async function optimizeDraft(answers=[],final=false,typed=[]){
  const own=ownChat(),chat=own.chat,text=$('draft')?.value??''
  if(!chat||state.thread?.archived||optimizing.has(chat))return
  if(!text.trim())return tell(t('opt.emptyPrompt'))
@@ -7574,7 +7574,7 @@ async function optimizeDraft(answers=[],final=false){
  const given=()=>{const x=draftExtra(chat);return JSON.stringify([$('draft')?.value,x.quote,[...x.paths,...x.images].map(p=>p.name)])},before=given()
  try{
   const x=draftExtra(chat),has=[...x.paths,...x.images].map(p=>p.name)
-  r=await rpc({op:'optimizePrompt',...own,text,answers,final,...(x.quote||has.length?{context:[has.length?'Attached: '+has.join(', '):'',x.quote?'Quoted: '+x.quote:''].filter(Boolean).join('\n')}:{})})
+  r=await rpc({op:'optimizePrompt',...own,text,answers,final,...(typed.length?{typed}:{}),...(x.quote||has.length?{context:[has.length?'Attached: '+has.join(', '):'',x.quote?'Quoted: '+x.quote:''].filter(Boolean).join('\n')}:{})})
  }finally{optimizing.delete(chat);syncOptimize()}
  // 等结果时换了对话或又改了字：不覆盖用户的内容。
  if(state.thread?.id!==chat||given()!==before)return tell(t('opt.stale'))

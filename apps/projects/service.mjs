@@ -27,7 +27,7 @@ import {CONNECTORS,connectorBySlug,installPlan,normalizeSlug} from './connectors
 import {probeAgentVoice} from './localprobe.mjs'
 import {ask,discover,setReady,memberLabel,openLogin,memberFacts,seatMembers,quotaPeers,withQuota,taskPackagePrompt,promptWithContext,WRITE_TIMEOUT_MS} from './cast.mjs'
 import {desktop} from './desktop.mjs'
-import {checkChanges,takeSnapshot,evidenceHead,normalizePaths,IGNORED_DIRS} from './evidence.mjs'
+import {checkChanges,takeSnapshot,evidenceHead,normalizePaths,IGNORED_DIRS,redact as redactText} from './evidence.mjs'
 import {createUpdater} from './updater.mjs'
 import {validateChecks,validateRules,parseReview,evaluateChecks,decide,isHardDenied,watchSuggestions,createDefaultIo,DEFAULT_RULES} from './items.mjs'
 import {buildHookRequest} from './notify.mjs'
@@ -3979,14 +3979,14 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    if(a.op==='nextIdeas')return nextIdeas.show({project:a.project??null,chat:a.chat})
    if(a.op==='optimizePrompt'){
     const context=optimizeContext(a)
-    // 用户这次亲手写的原文和回答算自己的话；背景信息和最近对话算材料。
-    const own=[a.text,...Array.isArray(a.answers)?a.answers:typeof a.answers==='string'?[a.answers]:[]].filter(x=>typeof x==='string').join('\n')
+    // 只有原文和亲手打的回答算用户自己的话；问题和选项是模型写的，可能把对话里的内容带进来。
+    const own=[a.text,...Array.isArray(a.typed)?a.typed.slice(0,20):[]].filter(x=>typeof x==='string').join('\n')
     const materials=typeof context==='string'&&context.trim()?['earlier_material']:[]
     let withheld=0
     // 每条搜索词发出前都按对话那套规则判断：要问或不允许的词不发，按搜索不可用交还模型。
     const search=async(query,o)=>{
      // 像密钥的词和普通对话一样直接不发。
-     const verdict=redact(query).redacted!==query&&optimizeWebOn()?'deny':egressDecision({on:optimizeWebOn(),attended:true,materials,text:query,own})
+     const verdict=(redact(query).redacted!==query||redactText(query)!==query)&&optimizeWebOn()?'deny':egressDecision({on:optimizeWebOn(),attended:true,materials,text:query,own})
      if(verdict==='allow')return promptSearch(query,o)
      if(verdict!=='off')withheld++
      throw Error('搜索不可用')

@@ -206,6 +206,17 @@ test('优化时的搜索词先过出站判断：材料里的隐私片段一条�
   assert.match(talks[1],/搜索不可用/)
 })
 
+test('像密码的词一律不发；模型写在问题里的内容不算用户说过的，亲手打的回答才算',async t=>{
+  const keys=['api_key=prod_abc12345 报错','password=MyPass123','密码：123456 登录'],a=optApi(t,{queries:keys})
+  await a.api.handle({op:'setWebSearch',on:true})
+  assert.equal((await a.api.handle({op:'optimizePrompt',text:'帮我写登录说明 '+keys[1]})).withheldQueries,3);assert.deepEqual(a.sent,[])
+  for(const [typed,sent] of [[undefined,0],[['就是 '+CANARY],1]]){
+    const f=optApi(t,{queries:['who is '+CANARY]});await f.api.handle({op:'setWebSearch',on:true})
+    const r=await f.api.handle({op:'optimizePrompt',text:'写封邮件',context:'客户 '+CANARY,answers:['是要联系 '+CANARY+' 吗？：不确定'],final:true,...(typed?{typed}:{})})
+    assert.equal(f.sent.length,sent);assert.equal(r.withheldQueries??0,1-sent)
+  }
+})
+
 test('用户自己写的原文里有同样的邮箱时算自己的话，照常搜；没有材料时也不拦',async t=>{
   const mine=optApi(t,{queries:['who is '+CANARY]})
   await mine.api.handle({op:'setWebSearch',on:true})

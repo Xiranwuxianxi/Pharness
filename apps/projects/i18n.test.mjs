@@ -2372,7 +2372,7 @@ test('clarify answers: options and custom input are exclusive and collected as "
   assert.deepEqual(optAnswers(qs, [{choice: 5, custom: 'own'}])[0], 'Tone?：own')
   // DOM 接线：按题目顺序收集，填完就直接出成品。
   const app = stripJsComments(readFileSync(join(here, 'public/app.js'), 'utf8'))
-  assert.ok(app.includes('optimizeDraft(optAnswers(qs,picks),true)'))
+  assert.ok(app.includes('optimizeDraft(optAnswers(qs,picks),true,'))
   assert.ok(app.includes("picks[i]=optPick(picks[i],{type:'choice',value:Number(b.dataset.choice)})"))
   assert.ok(app.includes("picks[i]=optPick(picks[i],{type:'input',value:input.value})"))
   assert.ok(app.includes("b.setAttribute('aria-pressed',String(Number(b.dataset.choice)===p.choice))"))
