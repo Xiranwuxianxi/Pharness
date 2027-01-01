@@ -172,3 +172,80 @@ test('没有可用模型时换本机助手来改：只给文字，不给文件�
   assert.deepEqual(await api.handle({op:'optimizePrompt',text:'周报弄短'}),{type:'rewrite',text:'把周报改短一点'})
   assert.deepEqual(seen,[['helper','',true]])
 })
+
+// ===== 优化时的搜索词也要过对话那套出站判断：材料里的隐私片段不发，用户自己写的词照发，关掉联网一条不发 =====
+const CANARY='canary-7f3a@private.test'
+// 第一轮要搜索，之后直接交付成品；onRound 在模型开口前跑一次，用来模拟中途关掉联网。
+function optApi(t,{queries=[],onRound=null}={}){
+  const sent=[],talks=[];let round=0,api
+  api=service(undefined,':memory:',{
+    promptComplete:async({messages})=>{
+      const first=round++===0
+      if(first&&onRound)await onRound(api)
+      talks.push(messages.at(-1).content)
+      return first?JSON.stringify({type:'search',queries}):'{"type":"rewrite","text":"介绍某产品","assumptions":["检索不到的部分按未知处理"]}'
+    },
+    webSearch:async query=>{sent.push(query);return {query,results:[{title:'发布页',url:'https://example.com/release',snippet:'3.2 已发布'}]}}
+  })
+  t.after(()=>api.close())
+  return {api,sent,talks}
+}
+
+test('优化时的搜索词先过出站判断：材料里的隐私片段一条都不发，结果照常返回并记下条数',async t=>{
+  const {api,sent,talks}=optApi(t,{queries:['who is '+CANARY,'电话 138 0013 8000','某产品 最新版本']})
+  await api.handle({op:'setWebSearch',on:true})
+  const chat=await api.handle({op:'newStandalone'})
+  await api.handle({op:'message',project:null,chat,text:'客户邮箱是 '+CANARY})
+  const r=await api.handle({op:'optimizePrompt',chat,text:'帮我写某产品的介绍'})
+  assert.deepEqual(sent,['某产品 最新版本'])
+  assert.ok(!sent.some(q=>q.includes(CANARY)||q.includes('138 0013 8000')))
+  assert.equal(r.type,'rewrite')
+  assert.equal(r.text,'介绍某产品')
+  assert.equal(r.withheldQueries,2)
+  // 交还给模型的说法仍是“搜索不可用”，不报错。
+  assert.match(talks[1],/搜索不可用/)
+})
+
+test('用户自己写的原文里有同样的邮箱时算自己的话，照常搜；没有材料时也不拦',async t=>{
+  const mine=optApi(t,{queries:['who is '+CANARY]})
+  await mine.api.handle({op:'setWebSearch',on:true})
+  const chat=await mine.api.handle({op:'newStandalone'})
+  await mine.api.handle({op:'message',project:null,chat,text:'客户邮箱是 '+CANARY})
+  const r=await mine.api.handle({op:'optimizePrompt',chat,text:'帮我查 '+CANARY+' 的公开资料'})
+  assert.deepEqual(mine.sent,['who is '+CANARY])
+  assert.equal(r.type,'rewrite')
+  assert.ok(!('withheldQueries' in r))
+  const bare=optApi(t,{queries:['某产品 最新版本']})
+  await bare.api.handle({op:'setWebSearch',on:true})
+  await bare.api.handle({op:'optimizePrompt',text:'帮我写某产品的介绍'})
+  assert.deepEqual(bare.sent,['某产品 最新版本'])
+})
+
+test('关掉联网后一条都不发：开始前关、中途关都立即生效，优化照常返回',async t=>{
+  const before=optApi(t,{queries:['某产品 最新版本','某产品 价格']})
+  await before.api.handle({op:'setWebSearch',on:false})
+  const r=await before.api.handle({op:'optimizePrompt',text:'帮我写某产品的介绍'})
+  assert.deepEqual(before.sent,[])
+  assert.equal(r.type,'rewrite')
+  assert.ok(!('withheldQueries' in r))
+  const midway=optApi(t,{queries:['某产品 最新版本','某产品 价格'],onRound:api=>api.handle({op:'setWebSearch',on:false})})
+  await midway.api.handle({op:'setWebSearch',on:true})
+  const r2=await midway.api.handle({op:'optimizePrompt',text:'帮我写某产品的介绍'})
+  assert.deepEqual(midway.sent,[])
+  assert.equal(r2.type,'rewrite')
+})
+
+test('优化结果那一行会用一句话说明有几条搜索词因可能带隐私没发出去（中英两套）',async()=>{
+  const {optBarHtml}=await import('./public/app.js')
+  const {t,setLangValue}=await import('./public/i18n.js')
+  for(const lang of ['en','zh']){
+    setLangValue(lang)
+    const said=t('opt.withheld',{n:2})
+    assert.ok(said.length>0&&!said.includes('opt.'))
+    assert.ok(optBarHtml({assumptions:[],sources:[],withheldQueries:2}).includes(said))
+    assert.doesNotMatch(optBarHtml({assumptions:[],sources:[],withheldQueries:2}),/opt.w+/)
+    assert.ok(!optBarHtml({assumptions:[],sources:[]}).includes(said))
+    assert.ok(!optBarHtml({assumptions:[],sources:[],withheldQueries:0}).includes(t('opt.withheld',{n:0})))
+  }
+  setLangValue('en')
+})

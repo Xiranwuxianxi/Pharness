@@ -1183,6 +1183,8 @@ export function service(initial,file=storagePath(),options={}){
      if(snap.thread?.id!==chat||snap.thread.archived||snap.thread.kind==='bot'||!last||['user','pending','error'].includes(last.role))return null
      return {id:last.id,messages:rawHistory(snap.messages).slice(-4).map(m=>({role:m.role,body:shortPaths(m.body)}))}
    }})
+ // 提示词优化用同一个联网开关：每条搜索词发出前现查一遍，关掉后立刻一条都不发。
+ const optimizeWebOn=()=>{try{return !closed&&store.webSearchOn()}catch{return false}}
  // 附上最近 4 条消息，“它”“上面那个”才有着落；从新到旧装，总共不超过 2000 字。
  function optimizeContext(a){
    const given=a.context??''
@@ -3973,7 +3975,24 @@ async function executeTurn(id,{project,chat,agent,text},dir,prompt){
    if(a.op==='ideas')return homeIdeas.show({chat:a.chat,more:a.more===true,wait:a.wait===true})
    if(a.op==='ideaUsed')return homeIdeas.use(a.title)
    if(a.op==='nextIdeas')return nextIdeas.show({project:a.project??null,chat:a.chat})
-   if(a.op==='optimizePrompt')return optimizePrompt({text:a.text,context:optimizeContext(a),answers:a.answers,final:a.final===true},{complete:optimizeComplete,search:promptSearch})
+   if(a.op==='optimizePrompt'){
+    const context=optimizeContext(a)
+    // 用户这次亲手写的原文和回答算自己的话；背景信息和最近对话算材料。
+    const own=[a.text,...Array.isArray(a.answers)?a.answers:typeof a.answers==='string'?[a.answers]:[]].filter(x=>typeof x==='string').join('\n')
+    const materials=typeof context==='string'&&context.trim()?['earlier_material']:[]
+    let withheld=0
+    // 每条搜索词发出前都按对话那套规则判断：要问或不允许的词不发，按搜索不可用交还模型。
+    const search=async(query,o)=>{
+     // 像密钥的词和普通对话一样直接不发。
+     const verdict=redact(query).redacted!==query&&optimizeWebOn()?'deny':egressDecision({on:optimizeWebOn(),attended:true,materials,text:query,own})
+     if(verdict==='allow')return promptSearch(query,o)
+     if(verdict!=='off')withheld++
+     throw Error('搜索不可用')
+    }
+    const result=await optimizePrompt({text:a.text,context,answers:a.answers,final:a.final===true},{complete:optimizeComplete,search})
+    if(withheld)result.withheldQueries=withheld
+    return result
+   }
    if(a.op==='compressSummary'){
      const chat=a.chat,project=a.project??null
      if(!Number.isSafeInteger(chat)||chat<1)throw Error('对话不存在或已切换')

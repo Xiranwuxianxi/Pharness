@@ -7520,7 +7520,9 @@ export function optQuestionsHtml(questions){
 export function optBarHtml(o){
  if(!o)return ''
  const links=(o.sources||[]).filter(x=>/^https?:\/\//i.test(x.url)).slice(0,5).map((x,i)=>'<a href="'+escape(x.url)+'" target="_blank" rel="noopener noreferrer" title="'+escape(x.title||x.url)+'">'+(i+1)+'</a>').join('')
- return '<div class="opt-bar">'+icon('wand')+'<span>'+escape(o.assumptions?.length?t('opt.assumed',{what:o.assumptions.join(t('opt.join'))}):t('opt.done'))+(links?'<small>'+escape(t('opt.checked'))+links+'</small>':'')+'</span><button type="button" class="small" data-go="optUndo">'+escape(t('opt.undo'))+'</button></div>'
+ // 有搜索词因为可能带隐私没发出去：如实说一句。
+ const held=Number(o.withheldQueries)>0?'<small>'+escape(t('opt.withheld',{n:Number(o.withheldQueries)}))+'</small>':''
+ return '<div class="opt-bar">'+icon('wand')+'<span>'+escape(o.assumptions?.length?t('opt.assumed',{what:o.assumptions.join(t('opt.join'))}):t('opt.done'))+(links?'<small>'+escape(t('opt.checked'))+links+'</small>':'')+held+'</span><button type="button" class="small" data-go="optUndo">'+escape(t('opt.undo'))+'</button></div>'
 }
 function setDraft(text){
  const box=$('draft');if(!box)return
@@ -7542,9 +7544,9 @@ async function optimizeDraft(answers=[],final=false){
  // 等结果时换了对话或又改了字：不覆盖用户的内容。
  if(state.thread?.id!==chat||given()!==before)return tell(t('opt.stale'))
  if(r.type==='clarify')return askOptimize(r.questions,chat)
- if(r.type==='keep'||!r.text?.trim()||r.text.trim()===text.trim())return tell(t('opt.keep'))
+ if(r.type==='keep'||!r.text?.trim()||r.text.trim()===text.trim())return tell(t('opt.keep')+(r.withheldQueries?' '+t('opt.withheld',{n:r.withheldQueries}):''))
  setDraft(r.text)
- optimized.set(chat,{before:text,after:r.text,assumptions:r.assumptions,sources:r.sources});paintExtra()
+ optimized.set(chat,{before:text,after:r.text,assumptions:r.assumptions,sources:r.sources,withheldQueries:r.withheldQueries});paintExtra()
 }
 function undoOptimize(){
  const o=optimized.get(state.thread?.id);if(!o)return
